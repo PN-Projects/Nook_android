@@ -1,0 +1,12 @@
+# Host names that may appear in production sources (ADR-012). Users can override endpoints in Settings; the runtime
+# EgressPolicy allows exactly the configured endpoints plus the partner's peer-to-peer addresses.
+
+# Default public STUN servers
+stun.cloudflare.com
+stun.l.google.com
+stun.nextcloud.com
+
+# Default public MQTT rendezvous brokers (TLS, platform trust store)
+broker.hivemq.com
+broker.emqx.io
+test.mosquitto.org

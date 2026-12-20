@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Window background before Compose draws; matches the Ember Night token "Ink". -->
+    <color name="nook_ink">#FF120F14</color>
+</resources>

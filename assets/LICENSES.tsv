@@ -1,0 +1,16 @@
+# Asset license manifest (COUPLE_UI_AND_ASSETS.md section 4). Tab separated: path relative to core/assets/src/main, license, source and attribution.
+# Approved licenses: Original-Nook, OFL-1.1, CC0-1.0, Apache-2.0, MIT, License-Text. The build fails on any asset missing here.
+res/font/nook_sans_medium.ttf	OFL-1.1	Source Sans 3, Copyright 2010-2020 Adobe (http://www.adobe.com/); instanced and subset by tools/assets/prepare_fonts.py
+res/font/nook_sans_regular.ttf	OFL-1.1	Source Sans 3, Copyright 2010-2020 Adobe (http://www.adobe.com/); instanced and subset by tools/assets/prepare_fonts.py
+res/font/nook_sans_semibold.ttf	OFL-1.1	Source Sans 3, Copyright 2010-2020 Adobe (http://www.adobe.com/); instanced and subset by tools/assets/prepare_fonts.py
+res/font/nook_serif_light.ttf	OFL-1.1	Fraunces, Copyright 2018 The Fraunces Project Authors; instanced and subset by tools/assets/prepare_fonts.py
+res/font/nook_serif_regular.ttf	OFL-1.1	Fraunces, Copyright 2018 The Fraunces Project Authors; instanced and subset by tools/assets/prepare_fonts.py
+res/font/nook_serif_semibold.ttf	OFL-1.1	Fraunces, Copyright 2018 The Fraunces Project Authors; instanced and subset by tools/assets/prepare_fonts.py
+res/font/nook_hand_medium.ttf	OFL-1.1	Caveat, Copyright 2014 The Caveat Project Authors; instanced and subset by tools/assets/prepare_fonts.py
+assets/licenses/OFL-Caveat.txt	License-Text	SIL Open Font License 1.1 text shipped with the font as the license requires
+assets/licenses/OFL-Fraunces.txt	License-Text	SIL Open Font License 1.1 text shipped with the font as the license requires
+assets/licenses/OFL-SourceSans3.txt	License-Text	SIL Open Font License 1.1 text shipped with the font as the license requires
+res/drawable/ic_launcher_background.xml	Original-Nook	Original artwork drawn for Nook (Us motif, COUPLE_UI_AND_ASSETS.md 3.5)
+res/drawable/ic_launcher_foreground.xml	Original-Nook	Original artwork drawn for Nook (Us motif, COUPLE_UI_AND_ASSETS.md 3.5)
+res/drawable/ic_launcher_monochrome.xml	Original-Nook	Original artwork drawn for Nook (Us motif, COUPLE_UI_AND_ASSETS.md 3.5)
+res/mipmap-anydpi/ic_launcher.xml	Original-Nook	Original artwork drawn for Nook (Us motif, COUPLE_UI_AND_ASSETS.md 3.5)

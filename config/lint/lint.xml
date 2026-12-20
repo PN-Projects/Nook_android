@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Nook lint policy: all warnings are errors (ENGINEERING_STANDARDS.md section 9). Only the checks below are
+     relaxed, each with its reason. -->
+<lint>
+    <!-- Versions are pinned deliberately and changed only through ADR-011 with checksum verification. -->
+    <issue id="GradleDependency" severity="ignore" />
+    <issue id="NewerVersionAvailable" severity="ignore" />
+    <issue id="AndroidGradlePluginVersion" severity="ignore" />
+    <!-- Target API is held at 36 until the app is verified on an API 37 device (ADR-030). -->
+    <issue id="OldTargetApi" severity="ignore" />
+    <!-- Security-relevant checks are raised to fatal. -->
+    <issue id="AllowBackup" severity="fatal" />
+    <issue id="DataExtractionRules" severity="fatal" />
+    <issue id="InsecureBaseConfiguration" severity="fatal" />
+    <issue id="UnsafeIntentLaunch" severity="fatal" />
+    <issue id="ExportedService" severity="fatal" />
+    <issue id="ExportedReceiver" severity="fatal" />
+    <issue id="ExportedContentProvider" severity="fatal" />
+    <issue id="HardcodedDebugMode" severity="fatal" />
+    <issue id="LogConditional" severity="error" />
+    <issue id="SecureRandom" severity="fatal" />
+    <issue id="TrustAllX509TrustManager" severity="fatal" />
+    <issue id="BadHostnameVerifier" severity="fatal" />
+    <issue id="WorldReadableFiles" severity="fatal" />
+    <issue id="WorldWriteableFiles" severity="fatal" />
+</lint>

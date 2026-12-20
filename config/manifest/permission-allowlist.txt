@@ -1,0 +1,5 @@
+# Permissions the merged manifest may request. Extend only in the milestone that needs a permission, with a reason.
+# ${applicationId} is substituted by the hardening task.
+
+# AndroidX core: app-private signature permission protecting dynamically registered receivers (not user facing).
+${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION

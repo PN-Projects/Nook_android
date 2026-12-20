@@ -1,0 +1,11 @@
+plugins {
+    alias(libs.plugins.nook.android.library)
+}
+
+// Fakes and harnesses shared by tests: deterministic clock, seeded random, in-memory signaling hub, loopback link.
+dependencies {
+    api(project(":core:common"))
+    api(project(":core:protocol"))
+    api(libs.kotlinx.coroutines.test)
+    api(libs.junit4)
+}

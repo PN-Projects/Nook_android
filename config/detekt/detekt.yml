@@ -65,8 +65,11 @@ style:
         reason: 'Use the redacting NookLogger; release builds log nothing.'
       - value: 'android.webkit.*'
         reason: 'WebViews load remote content and are forbidden.'
-    # The debug-only logcat sink (app/src/debug) is the single place allowed to touch android.util.Log.
-    excludes: ['**/core/signaling/**', '**/core/rtc/**', '**/test/**', '**/androidTest/**', '**/app/src/debug/**']
+    # The debug-only logcat sink (app/src/debug) is the single place allowed to touch android.util.Log. Network-owning
+    # modules get no blanket exemption here; config/forbidden-apis.txt scopes raw networking per path instead.
+    excludes: ['**/test/**', '**/androidTest/**', '**/app/src/debug/**']
+  # Needs type resolution, which Detekt 1.23 cannot perform on Kotlin 2.4 code, so it is effectively inactive. The
+  # same bans are enforced by the root checkForbiddenApis task (config/forbidden-apis.txt). Kept for Detekt 2.
   ForbiddenMethodCall:
     active: true
     methods:

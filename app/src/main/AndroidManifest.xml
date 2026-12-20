@@ -3,7 +3,9 @@
   Hardened manifest (SECURITY_AND_THREAT_MODEL.md section 5). Asserted on every build by checkReleaseManifestHardening:
   - no cloud backup or device transfer (allowBackup, fullBackupContent and dataExtractionRules exclude everything)
   - no cleartext traffic; user-installed CAs are not trusted (network_security_config)
-  - only the launcher activity is exported; no URL schemes or app links
+  - only the launcher activity is exported; no URL schemes or app links; empty task affinity (no task hijacking)
+  - no library initializer that can reach the network (emoji2 would ask the system font provider, which on phones
+    with Google services is Play Services, to download an emoji font)
   - permissions are added only by the milestone that needs them, each allow-listed in config/manifest
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
@@ -21,6 +23,7 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
+        android:taskAffinity=""
         android:theme="@style/Theme.Nook"
         android:usesCleartextTraffic="false"
         tools:targetApi="36">
@@ -37,6 +40,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Security (CLAUDE.md rule 1): EmojiCompat's default config downloads a font through a font provider. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.emoji2.text.EmojiCompatInitializer"
+                tools:node="remove" />
+        </provider>
 
         <!--
           Security: androidx.profileinstaller (pulled in by Compose) merges an exported receiver used only by

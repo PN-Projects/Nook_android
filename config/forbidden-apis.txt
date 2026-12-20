@@ -18,3 +18,11 @@
 \bjavax\.net\.	Raw TLS sockets only in network-owning modules behind EgressPolicy.	core/signaling/,core/rtc/
 \bjava\.nio\.channels\.(Server)?(Socket|Datagram)	Raw sockets only in network-owning modules.	core/signaling/,core/rtc/
 \bandroid\.content\.ClipboardManager\b	Clipboard use goes through a reviewed helper (threat model section 5).	-
+\bjava\.util\.logging\b	java.util.logging reaches logcat on Android; use NookLogger.	-
+\bSystem\.(out|err)\b	Standard streams reach logcat on Android; use NookLogger.	-
+\bDownloadManager\b	The system download service fetches on the app's behalf, outside EgressPolicy.	-
+\bEmojiCompat\b	EmojiCompat's default config downloads fonts through a font provider.	-
+\bFontRequest\b	Downloadable fonts reach a font provider (Play Services).	-
+\bgooglefonts\b	Downloadable Google Fonts reach Play Services.	-
+\bClass\.forName\s*\(	Reflection by name hides banned APIs from this scan.	-
+\bimport\s+android\.util\.\*	Wildcard import would hide android.util.Log.	-

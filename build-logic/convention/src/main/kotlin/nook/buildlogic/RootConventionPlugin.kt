@@ -30,10 +30,14 @@ class RootConventionPlugin : Plugin<Project> {
                     }
                     include("*.gradle.kts", "gradle.properties", "app/*.gradle.kts", "app/*.pro")
                     include("core/*/*.gradle.kts", "core/*/*.pro", "feature/*/*.gradle.kts", "feature/*/*.pro")
+                    // Convention plugins can inject build config fields and resources into every module.
+                    include("build-logic/convention/src/main/**/*.kt", "build-logic/*.kts", "build-logic/*/*.kts")
                     // Tests are not shipped and legitimately name example and denied hosts.
                     exclude("**/src/test/**", "**/src/androidTest/**", "**/src/testFixtures/**", "**/build/**")
                     // Bundled licence texts are displayed, never fetched; they cite the licence authors' sites.
                     exclude("**/assets/licenses/**")
+                    // The dependency denylist is data: Maven group ids are reverse-DNS names, never contacted.
+                    exclude("build-logic/convention/src/main/kotlin/nook/buildlogic/PolicyTasks.kt")
                 },
             )
             allowList.set(layout.projectDirectory.file("config/egress/allowlist.txt"))

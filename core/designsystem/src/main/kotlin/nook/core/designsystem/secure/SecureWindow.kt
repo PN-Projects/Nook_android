@@ -16,6 +16,17 @@ import android.view.WindowManager
  */
 object SecureWindow {
 
+    /**
+     * Flags only, without touching the decor view. Safe before an activity's onCreate (touching the decor that early
+     * would make a later requestWindowFeature call throw).
+     */
+    fun applyFlags(activity: Activity) {
+        activity.window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            activity.setRecentsScreenshotEnabled(false)
+        }
+    }
+
     fun apply(activity: Activity) {
         applyToWindow(activity.window)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

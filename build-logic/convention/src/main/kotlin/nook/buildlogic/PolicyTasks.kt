@@ -30,15 +30,24 @@ abstract class ForbiddenDependencyTask : DefaultTask() {
     @get:PathSensitive(PathSensitivity.NONE)
     abstract val allowList: RegularFileProperty
 
+    /** Group or coordinate prefixes that are never acceptable (config/dependencies/denylist.txt). */
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val denyList: RegularFileProperty
+
     @get:OutputFile
     abstract val report: RegularFileProperty
 
     @TaskAction
     fun check() {
-        val allowed = allowList.get().asFile.readLines().map { it.substringBefore('#').trim() }
-            .filter { it.isNotEmpty() }.toSet()
+        val read = { file: java.io.File ->
+            file.readLines().map { it.substringBefore('#').trim() }.filter { it.isNotEmpty() }
+        }
+        val allowed = read(allowList.get().asFile).toSet()
+        val forbiddenPrefixes = read(denyList.get().asFile)
+        if (forbiddenPrefixes.isEmpty()) throw GradleException("Dependency denylist is empty")
         val modules = resolvedComponents.get().map { it.substringBeforeLast(':') }.distinct().sorted()
-        val forbidden = modules.filter { module -> FORBIDDEN_PREFIXES.any { module.startsWith(it) } }
+        val forbidden = modules.filter { module -> forbiddenPrefixes.any { module.startsWith(it) } }
         val unlisted = modules.filterNot { it in allowed }
         val violations = forbidden.map { "forbidden: $it" } + unlisted.map { "not in allowlist: $it" }
         report.get().asFile.apply { parentFile.mkdirs() }.writeText(
@@ -50,51 +59,6 @@ abstract class ForbiddenDependencyTask : DefaultTask() {
                     violations.joinToString("\n - "),
             )
         }
-    }
-
-    companion object {
-        val FORBIDDEN_PREFIXES = listOf(
-            "com.google.firebase",
-            "com.google.android.gms",
-            "com.google.android.play",
-            "com.google.android.datatransport",
-            "com.google.mlkit",
-            "com.crashlytics",
-            "io.fabric",
-            "io.sentry",
-            "com.bugsnag",
-            "com.instabug",
-            "com.facebook",
-            "com.appsflyer",
-            "com.adjust",
-            "com.branch",
-            "io.branch",
-            "com.mixpanel",
-            "com.amplitude",
-            "com.segment",
-            "com.onesignal",
-            "com.google.ads",
-            "com.applovin",
-            "com.unity3d.ads",
-            "com.squareup.okhttp3:logging-interceptor",
-            "org.acra",
-            "com.huawei.hms",
-            "com.huawei.agconnect",
-            "io.opentelemetry",
-            "com.newrelic",
-            "com.datadoghq",
-            "com.microsoft.appcenter",
-            "com.google.android.recaptcha",
-            "com.google.android.ump",
-            "com.yandex",
-            "com.flurry",
-            "com.kochava",
-            "io.embrace",
-            "com.heapanalytics",
-            "com.posthog",
-            "com.smartlook",
-            "io.bitdrift",
-        )
     }
 }
 

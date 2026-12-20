@@ -9,6 +9,7 @@ detekt = "1.23.8"
 coroutines = "1.11.0"
 compose-bom = "2026.12.00"
 activity = "1.13.1"
+fragment = "1.9.2"
 lifecycle = "2.11.1"
 navigation = "2.10.2"
 core-ktx = "1.20.0"
@@ -57,6 +58,7 @@ androidx-lifecycle-process = { module = "androidx.lifecycle:lifecycle-process", 
 androidx-lifecycle-service = { module = "androidx.lifecycle:lifecycle-service", version.ref = "lifecycle" }
 androidx-navigation-compose = { module = "androidx.navigation:navigation-compose", version.ref = "navigation" }
 androidx-biometric = { module = "androidx.biometric:biometric", version.ref = "biometric" }
+androidx-fragment = { module = "androidx.fragment:fragment", version.ref = "fragment" }
 androidx-room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
 androidx-room-ktx = { module = "androidx.room:room-ktx", version.ref = "room" }
 androidx-room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }

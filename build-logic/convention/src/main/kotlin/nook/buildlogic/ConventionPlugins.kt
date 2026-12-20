@@ -166,6 +166,7 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
                 },
             )
             allowList.set(rootProject.layout.projectDirectory.file("config/dependencies/allowlist.txt"))
+            denyList.set(rootProject.layout.projectDirectory.file("config/dependencies/denylist.txt"))
             report.set(layout.buildDirectory.file("reports/nook/forbidden-dependencies.txt"))
         }
     }

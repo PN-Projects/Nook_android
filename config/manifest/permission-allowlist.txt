@@ -3,3 +3,8 @@
 
 # AndroidX core: app-private signature permission protecting dynamically registered receivers (not user facing).
 ${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+
+# M1 app lock (FR-SEC-1), from androidx.biometric. Normal-protection permissions that grant only the use of the
+# system biometric and fingerprint prompts; no data access. USE_FINGERPRINT serves API 26 and 27.
+android.permission.USE_BIOMETRIC
+android.permission.USE_FINGERPRINT

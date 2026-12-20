@@ -4,15 +4,28 @@
 # Baseline (M0): AndroidX Compose, activity, lifecycle and startup stack; Kotlin stdlib and coroutines; Hilt/Dagger;
 # annotation-only jars (jspecify, findbugs jsr305, javax/jakarta inject, guava listenablefuture stub).
 # androidx.emoji2 is present as a Compose dependency; its network-capable initializer is removed in the manifest.
+# M1 additions (2026-12-21). Jars were scanned for java.net and javax.net.ssl references: tink-android and
+# sqlcipher-android have none; gson uses java.net.URL only as a type adapter; bcprov contains network-capable JCA
+# provider code (OCSP, CRL, URL-seeded DRBG), which is never registered (checkForbiddenApis rule) and is absent from
+# the R8 release dex (no java.net or javax.net.ssl type references at all, checked 2026-12-21).
+# - Storage: androidx.room, androidx.sqlite (and androidx.tracing via room/fragment), net.zetetic sqlcipher-android.
+# - Crypto (ADR-029): tink-android, plus its gson (JSON keyset I/O, unused and shrunk by R8) and errorprone
+#   annotations; bcprov-jdk18on (Argon2id only).
+# - App lock (ADR-037): androidx.biometric, which pulls appcompat 1.2.0 with appcompat-resources, cursoradapter,
+#   drawerlayout and vectordrawable for its pre-API-28 fingerprint dialog.
+# - Feature convention (every feature module): lifecycle-viewmodel-compose, navigation-compose and hilt navigation.
 androidx.activity:activity
 androidx.activity:activity-compose
 androidx.activity:activity-ktx
 androidx.annotation:annotation
 androidx.annotation:annotation-experimental
 androidx.annotation:annotation-jvm
+androidx.appcompat:appcompat
+androidx.appcompat:appcompat-resources
 androidx.arch.core:core-common
 androidx.arch.core:core-runtime
 androidx.autofill:autofill
+androidx.biometric:biometric
 androidx.collection:collection
 androidx.collection:collection-jvm
 androidx.collection:collection-ktx
@@ -57,13 +70,18 @@ androidx.concurrent:concurrent-futures
 androidx.core:core
 androidx.core:core-ktx
 androidx.core:core-viewtree
+androidx.cursoradapter:cursoradapter
 androidx.customview:customview
 androidx.customview:customview-poolingcontainer
+androidx.drawerlayout:drawerlayout
 androidx.emoji2:emoji2
 androidx.fragment:fragment
 androidx.graphics:graphics-path
 androidx.graphics:graphics-shapes
 androidx.graphics:graphics-shapes-android
+androidx.hilt:hilt-lifecycle-viewmodel
+androidx.hilt:hilt-lifecycle-viewmodel-compose
+androidx.hilt:hilt-navigation-compose
 androidx.interpolator:interpolator
 androidx.lifecycle:lifecycle-common
 androidx.lifecycle:lifecycle-common-java8
@@ -80,35 +98,61 @@ androidx.lifecycle:lifecycle-runtime-ktx
 androidx.lifecycle:lifecycle-runtime-ktx-android
 androidx.lifecycle:lifecycle-viewmodel
 androidx.lifecycle:lifecycle-viewmodel-android
+androidx.lifecycle:lifecycle-viewmodel-compose
+androidx.lifecycle:lifecycle-viewmodel-compose-android
 androidx.lifecycle:lifecycle-viewmodel-ktx
 androidx.lifecycle:lifecycle-viewmodel-savedstate
 androidx.lifecycle:lifecycle-viewmodel-savedstate-android
 androidx.loader:loader
+androidx.navigation:navigation-common
+androidx.navigation:navigation-common-android
+androidx.navigation:navigation-compose
+androidx.navigation:navigation-compose-android
+androidx.navigation:navigation-runtime
+androidx.navigation:navigation-runtime-android
 androidx.navigationevent:navigationevent
 androidx.navigationevent:navigationevent-android
 androidx.navigationevent:navigationevent-compose
 androidx.navigationevent:navigationevent-compose-android
 androidx.profileinstaller:profileinstaller
+androidx.room:room-common
+androidx.room:room-common-jvm
+androidx.room:room-ktx
+androidx.room:room-runtime
+androidx.room:room-runtime-android
 androidx.savedstate:savedstate
 androidx.savedstate:savedstate-android
 androidx.savedstate:savedstate-compose
 androidx.savedstate:savedstate-compose-android
 androidx.savedstate:savedstate-ktx
+androidx.sqlite:sqlite
+androidx.sqlite:sqlite-android
+androidx.sqlite:sqlite-framework
+androidx.sqlite:sqlite-framework-android
+androidx.sqlite:sqlite-ktx
 androidx.startup:startup-runtime
 androidx.tracing:tracing
+androidx.tracing:tracing-android
+androidx.vectordrawable:vectordrawable
+androidx.vectordrawable:vectordrawable-animated
 androidx.versionedparcelable:versionedparcelable
 androidx.viewpager:viewpager
 androidx.window:window
 androidx.window:window-core
 androidx.window:window-core-android
 com.google.code.findbugs:jsr305
+com.google.code.gson:gson
+com.google.crypto.tink:tink-android
 com.google.dagger:dagger
 com.google.dagger:dagger-lint-aar
 com.google.dagger:hilt-android
 com.google.dagger:hilt-core
+com.google.errorprone:error_prone_annotations
 com.google.guava:listenablefuture
 jakarta.inject:jakarta.inject-api
 javax.inject:javax.inject
+net.zetetic:sqlcipher-android
+org.bouncycastle:bcprov-jdk18on
 org.jetbrains.kotlin:kotlin-stdlib
 org.jetbrains.kotlinx:kotlinx-coroutines-android
 org.jetbrains.kotlinx:kotlinx-coroutines-bom

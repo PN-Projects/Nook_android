@@ -58,6 +58,9 @@ enum class ErrorCode(val family: ErrorFamily, val stableId: Int, val retryable: 
     STORAGE_MIGRATION_FAILED(ErrorFamily.Storage, 4005, retryable = false),
     STORAGE_CONSTRAINT_VIOLATION(ErrorFamily.Storage, 4006, retryable = false),
 
+    /** Storage was wiped in this process; nothing may reopen or recreate it until the process restarts. */
+    STORAGE_WIPED(ErrorFamily.Storage, 4007, retryable = false),
+
     // Protocol (wire format)
     PROTOCOL_MALFORMED(ErrorFamily.Protocol, 5000, retryable = false),
     PROTOCOL_TRUNCATED(ErrorFamily.Protocol, 5001, retryable = false),

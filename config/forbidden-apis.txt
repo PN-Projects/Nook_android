@@ -26,3 +26,4 @@
 \bgooglefonts\b	Downloadable Google Fonts reach Play Services.	-
 \bClass\.forName\s*\(	Reflection by name hides banned APIs from this scan.	-
 \bimport\s+android\.util\.\*	Wildcard import would hide android.util.Log.	-
+\bBouncyCastleProvider\b|\bSecurity\s*\.\s*(addProvider|insertProviderAt)\b|org\.bouncycastle\.jce\.provider|org\.bouncycastle\.jcajce	BouncyCastle is used only for Argon2BytesGenerator (ADR-029); its JCA provider contains OCSP, CRL and URL-seeded DRBG code that can reach the network, so it is never registered or imported	-

@@ -1,10 +1,12 @@
 package nook.app.di
 
+import android.content.Context
 import android.os.SystemClock
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import nook.core.common.egress.EgressPolicy
 import nook.core.common.platform.DefaultDispatcherProvider
@@ -13,6 +15,7 @@ import nook.core.common.platform.JvmSecureRandomSource
 import nook.core.common.platform.NookClock
 import nook.core.common.platform.SecureRandomSource
 import nook.core.common.platform.SystemNookClock
+import nook.core.storage.StorageSession
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -47,4 +50,13 @@ object CoreProviders {
     @Provides
     @Singleton
     fun egressPolicy(): EgressPolicy = EgressPolicy()
+
+    /** The one storage session: database and vault keys live here between unlock and lock (ADR-036). */
+    @Provides
+    @Singleton
+    fun storageSession(
+        @ApplicationContext context: Context,
+        random: SecureRandomSource,
+        dispatchers: DispatcherProvider,
+    ): StorageSession = StorageSession(context, random, dispatchers)
 }

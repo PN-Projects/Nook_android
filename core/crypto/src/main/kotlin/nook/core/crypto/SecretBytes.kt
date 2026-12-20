@@ -2,20 +2,27 @@ package nook.core.crypto
 
 import nook.core.common.platform.SecureRandomSource
 import java.io.Closeable
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 /**
  * Owner of secret key material (secure-crypto-storage skill, "Rules").
  *
- * - The bytes are reachable only inside [read]; they never appear in [toString] and the class is not serializable.
- * - [close] zeroes the array. Using a closed instance is a programming error and throws [IllegalStateException].
+ * - The bytes are reachable only inside [read] or [readIfOpen]; they never appear in [toString] and the class is not
+ *   serializable.
+ * - Thread-safe: [read] holds a shared lock for the duration of its block and [close] takes the exclusive lock, marks
+ *   the secret closed and only then zeroes it. A reader therefore sees either the real key or a refusal, never a
+ *   partially or fully zeroed key (closing a key during auto-lock cannot make another thread encrypt under zeros).
  * - Equality is identity; compare contents with [contentEquals], which runs in constant time for equal lengths.
  *
  * Zeroing is best effort on the JVM: copies made by libraries (for example a cipher's key schedule) are outside our
- * control, which is why keys are also kept short-lived and dropped on lock.
- *
- * Not thread-safe with respect to [close]; an owner closes it once it is no longer shared.
+ * control, which is why keys are also kept short-lived and dropped on lock. Blocks passed to [read] must be short:
+ * [close] waits for them.
  */
 class SecretBytes private constructor(private val bytes: ByteArray) : Closeable {
+    private val lock = ReentrantReadWriteLock()
+
     @Volatile
     private var closed = false
 
@@ -23,22 +30,35 @@ class SecretBytes private constructor(private val bytes: ByteArray) : Closeable 
 
     val isClosed: Boolean get() = closed
 
-    /** Gives [block] the live array. [block] must not retain or leak it. */
-    fun <T> read(block: (ByteArray) -> T): T {
+    /** Gives [block] the live array. Using a closed secret is a programming error ([IllegalStateException]). */
+    fun <T> read(block: (ByteArray) -> T): T = lock.read {
         check(!closed) { "Invariant: secret used after close" }
-        return block(bytes)
+        block(bytes)
     }
+
+    /** Like [read], but returns null when the secret was closed (for example by app lock) instead of throwing. */
+    fun <T : Any> readIfOpen(block: (ByteArray) -> T?): T? = lock.read { if (closed) null else block(bytes) }
 
     /** Independent copy with its own lifetime. */
     fun copy(): SecretBytes = read { copyOf(it) }
 
-    fun contentEquals(other: SecretBytes): Boolean = read { mine ->
-        other.read { theirs -> ConstantTime.equals(mine, theirs) }
+    /**
+     * Constant-time comparison. Never holds both locks at once (two readers nesting locks in opposite order can
+     * deadlock once writers queue), so one side is compared through a copy that is zeroed straight after.
+     */
+    fun contentEquals(other: SecretBytes): Boolean {
+        if (other === this) return !closed
+        val mine = read { it.copyOf() }
+        return try {
+            other.read { theirs -> ConstantTime.equals(mine, theirs) }
+        } finally {
+            mine.fill(0)
+        }
     }
 
-    override fun close() {
-        bytes.fill(0)
+    override fun close() = lock.write {
         closed = true
+        bytes.fill(0)
     }
 
     override fun toString(): String = "SecretBytes(size=$size, redacted)"

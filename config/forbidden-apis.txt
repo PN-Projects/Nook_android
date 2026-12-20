@@ -14,11 +14,14 @@
 \bokhttp3\.	No HTTP clients: there is no backend.	-
 \bretrofit2\.	No HTTP clients: there is no backend.	-
 \bio\.ktor\.	No HTTP clients: there is no backend.	-
+\b(HttpURLConnection|HttpsURLConnection|URLConnection)\b|\bjava\.net\.URL\b|\.openConnection\s*\(	No HTTP clients: there is no backend (ADR-041). No exemption, not even in network-owning modules.	-
+\b(HostnameVerifier|X509TrustManager|TrustManagerFactory|TrustManager|SSLSocketFactory|setDefaultHostnameVerifier|setDefaultSSLSocketFactory)\b	Platform certificate and hostname verification are never replaced or customised (ADR-041).	-
 \bjava\.net\.	Raw networking only in network-owning modules behind EgressPolicy.	core/signaling/,core/rtc/
 \bjavax\.net\.	Raw TLS sockets only in network-owning modules behind EgressPolicy.	core/signaling/,core/rtc/
 \bjava\.nio\.channels\.(Server)?(Socket|Datagram)	Raw sockets only in network-owning modules.	core/signaling/,core/rtc/
 \bandroid\.content\.ClipboardManager\b	Clipboard use goes through a reviewed helper (threat model section 5).	-
-\bjava\.util\.logging\b	java.util.logging reaches logcat on Android; use NookLogger.	-
+# Exemption: HiveMqRuntime only switches the "io.netty" java.util.logging logger OFF (ADR-041).
+\bjava\.util\.logging\b	java.util.logging reaches logcat on Android; use NookLogger.	core/signaling/src/main/kotlin/nook/core/signaling/mqtt/HiveMqRuntime.kt
 \bSystem\.(out|err)\b	Standard streams reach logcat on Android; use NookLogger.	-
 \bDownloadManager\b	The system download service fetches on the app's behalf, outside EgressPolicy.	-
 \bEmojiCompat\b	EmojiCompat's default config downloads fonts through a font provider.	-

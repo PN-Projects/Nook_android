@@ -41,6 +41,8 @@ android {
 
     packaging {
         resources.excludes += setOf("META-INF/*.kotlin_module", "META-INF/AL2.0", "META-INF/LGPL2.1", "DebugProbesKt.bin")
+        // Netty jar indexes and version stamps (ADR-041): duplicated across its jars and unused at runtime.
+        resources.excludes += setOf("META-INF/INDEX.LIST", "META-INF/io.netty.versions.properties")
     }
 
     dependenciesInfo {
@@ -54,6 +56,7 @@ dependencies {
     implementation(project(":core:common"))
     implementation(project(":core:designsystem"))
     implementation(project(":core:storage"))
+    implementation(project(":core:signaling"))
     implementation(project(":feature:lock"))
 
     implementation(libs.androidx.core.ktx)

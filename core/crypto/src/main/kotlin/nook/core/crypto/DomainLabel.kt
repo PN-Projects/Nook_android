@@ -13,6 +13,15 @@ enum class DomainLabel(val value: String) {
     WrapVaultKey("nook/v1/wrap/vault-key"),
     VaultFileKey("nook/v1/vault/file-key"),
     VaultFileContent("nook/v1/vault/file-content"),
+
+    // Signaling and pairing (PROTOCOL.md sections 2.6 to 2.8, ADR-039 to ADR-042).
+    SignalingSenderTag("nook/v1/signaling/sender-tag"),
+    SignalingSeal("nook/v1/signaling/seal"),
+    SignalingSignature("nook/v1/signaling/signature"),
+    SignalingSignatureMask("nook/v1/signaling/signature-mask"),
+    TopicRoom("nook/v1/topic/room"),
+    TopicPair("nook/v1/topic/pair"),
+    PairingSeal("nook/v1/pair/seal"),
     ;
 
     val bytes: ByteArray get() = value.toByteArray(Charsets.UTF_8)

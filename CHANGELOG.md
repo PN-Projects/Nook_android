@@ -2,6 +2,121 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## M2 — Protocol Core and Signaling (2026-12-21)
+
+### Added
+- **core:protocol** (PROTOCOL.md sections 2.6 to 2.8, ADR-039, ADR-042): total, allocation-safe parsers and encoders for the signaling envelope, every signaling body, and the fixed 317-byte pairing envelope and bodies.
+  - Strict UTF-8 and base32, padding buckets with strict unpadding, and constant frame-kind bytes. Message types travel sealed.
+- **core:signaling**:
+  - **Envelopes:** signed and sealed (ADR-039).
+    - A per-day sender tag and a direction-bound seal key, both from the static X25519 secret.
+    - A fresh random salt per frame for the seal key and the signature mask. The session nonce, the counter and the message type travel only inside the sealed plaintext; the timestamp is the only clear field that is not constant.
+    - A stateless timestamp plausibility check (with its own error code) before any keyed work.
+    - An Ed25519 signature masked so that only the partner can verify it.
+    - Time-derived counters shared per keyring and checked after decryption, a 128-entry replay window, and a ±120-second window with learned skew.
+    - Partner-signed frames that do not decode raise a security event.
+  - **Pairing cipher** (ADR-042): direction keys from the pairing secret (at least 128 bits), a sealed type, and freshness plus a replay window after authentication.
+  - **Topics:** daily UTC room topics and the pair topic (ADR-040), with one broker connection set per listening day and a 5-minute overlap around midnight.
+  - **Fan-out** (ADR-041): multi-broker, with per-subscription connections, a circuit breaker and full-jitter back-off per broker, per-broker rate limits and fair buffer shares, and de-duplication recorded only after delivery.
+  - **MQTT 5 transport** (HiveMQ client):
+    - TLS 1.3 or 1.2 and forward-secret AEAD suites only, filtered to what the platform supports.
+    - HiveMQ's own hostname verification, and EgressPolicy re-checked on every connect.
+    - A random client id per connection, no session or retain, QoS 1, and a 120-second expiry.
+- **core:common:** CircuitBreaker, and the SIGNALING_AUTHENTICATED_FRAME_INVALID error code.
+- **core:testing:** InMemorySignalingHub, with the chaos profiles of TESTING_STRATEGY.md section 3, outages, injection and a published-frame record.
+- **Vectors:** tools/vectors/signaling_m2.py, an independent Python implementation (cryptography and PyNaCl). It re-derives the tag, seal key, mask and topics, decrypts the frozen frame and verifies its unmasked signature, and builds a pairing frame that the Kotlin tests must open.
+- **Dependencies** (ADR-041), each allow-listed and checked against Maven Central checksums: HiveMQ MQTT client 1.4.2, Netty 4.1.140 (the HTTP codec, proxy and epoll modules are excluded), RxJava 2.2.21, reactive-streams 1.0.4, jctools 4.0.7 and Dagger 2.42.
+- **Gates:**
+  - New forbidden-API rules ban HttpURLConnection, URL.openConnection, HostnameVerifier, TrustManager and SSLSocketFactory in shipped code, with no module exemption.
+  - java.util.logging is allowed only in the file that switches Netty's logger off.
+  - New test knobs: `-Pnook.fuzzSeconds`, `-Pnook.fuzzSeed` and `-Pnook.liveBrokers`.
+
+### Security review
+- **First M2 review: FAIL.** It raised one High issue, four Medium issues and fourteen Low issues. All are fixed or recorded as accepted:
+  - **H1:** the cleartext signature let anyone holding both public keys link frames across days. The signature is now masked (ADR-039 item 3).
+  - **M1:** topic rotation on one connection let a broker chain days. Each day now gets its own connections (ADR-040).
+  - **M2:** de-duplication before delivery let a malicious broker suppress honest copies. Frames are now recorded after delivery, with fair shares per broker.
+  - **M3:** pairing frames had no direction binding or replay protection, and the type was in the clear. Fixed (ADR-042).
+  - **M4:** forcing TLS 1.3 would have broken Android 8 and 9. Versions are now filtered to what the platform supports.
+  - **Lows:**
+    - The custom hostname verifier is removed.
+    - Cipher suites are restricted.
+    - Egress is checked on every connect.
+    - Post-signature failures raise a security event.
+    - The counter is shared per keyring.
+    - Plaintext buffers are zeroed.
+    - The RxJava error handler counts instead of swallowing.
+    - The pairing secret must be at least 128 bits.
+    - Topic failures are counted.
+    - The disconnect listener has a generation guard.
+    - Documentation drift is fixed.
+    - Known-answer, hostname and state-preservation tests are added.
+  - **Accepted residual (L5):** the clear timestamp, documented in ADR-039. (The counter was later sealed, see below.)
+  - **Deferred to M4 (L8):** tying the keyring's and topics' lifetimes to app lock.
+- **First re-review: PASS, on condition of N-M1 (Medium).**
+  - The session nonce was still in the clear, so a call spanning midnight UTC linked the two days' connections.
+  - Fixed: a fresh random salt per frame now keys each frame, and the session nonce travels sealed (ADR-039, ADR-040).
+  - Its Lows were fixed with it: one clock reading per send; a stateless plausibility check before any keyed work; threat model section 4.4; the forward-secrecy residual (ADR-039, R31); more zeroing; a fuzz mode that seals mutated plaintexts; pairing security events.
+- **Second re-review: PASS.**
+  - **L1:** after a backward clock step, the clear counter became a sequence that chained frames across days and networks. The counter is now sealed and checked after decryption (ADR-039 item 5).
+  - **Other Lows:**
+    - The overclaim in threat model section 4.4 is corrected.
+    - SIGNALING_TIMESTAMP_IMPLAUSIBLE is a distinct error code.
+    - UTF-8 buffers are zeroed.
+    - A fuzz mode corrupts the padding.
+    - ADR-039 is renumbered; it records the per-frame HKDF deviation and best-effort zeroing.
+    - The sealer takes the time as a parameter.
+    - ClockSkew validates its bounds.
+- **Third review: PASS.** Its Lows were fixed:
+  - Unpadding checks before it copies.
+  - UTF-8 conversion uses one preallocated buffer, zeroed on every path.
+  - Failed frames are remembered by their signed salt, so a broker cannot replay one partner fault into many security events.
+  - VerifiedSignal no longer prints the counter.
+  - Doc drift is fixed, including rule 5 and the pairing counter rationale (ADR-042: one cipher per invitation).
+  - Tests now cover invalid counters at the opener and state preservation after decryption failures.
+- **Not met yet: the full pre-release checklist** (threat model section 10). That is expected at M2: most items need M4, later milestones or a device.
+
+### Verified
+Final wire format, on 2026-12-21:
+- **Verify gate** (`./gradlew verify`): BUILD SUCCESSFUL. It covers debug and release builds, unit tests, lint, Detekt, dependency checksums, the egress allowlist and the forbidden-API rules.
+- **Unit tests:** 141 run, 0 failures, 1 skipped (the opt-in live broker test). By module: core:common 27, core:crypto 25, core:designsystem 6, core:protocol 15, core:signaling 45, core:storage 13, feature:lock 10.
+- **Known-answer vectors:** tools/vectors/signaling_m2.py prints ALL CHECKS PASSED. Python independently decrypts the frozen frame, verifies its unmasked signature, and confirms that the session nonce and counter never appear in the clear. Kotlin opens a pairing frame that Python built.
+- **Fuzz, one hour** (`-Pnook.fuzzSeconds=600`, 6 targets for 10 minutes each), 0 failures:
+  - padding 1.08 billion executions;
+  - plaintexts 0.56 billion;
+  - pairing envelope 1.87 billion;
+  - pairing bodies 1.50 billion;
+  - envelope 0.65 billion;
+  - full opener 2.96 million: 1.59 million reached the stages after the signature, 24,834 accepted.
+  
+  This run used the final wire format, before the third review's Low fixes, which do not change the format.
+- **Fuzz on the final binary:** 60 seconds per target, 0 failures (opener 294,054 executions).
+- **Live public brokers** (`-Pnook.liveBrokers=true`, verified TLS):
+  - All 3 passed earlier today, with the same transport code.
+  - On the final build, broker.hivemq.com and broker.emqx.io passed. test.mosquitto.org:8886 timed out: a raw MQTT CONNECT probe got no reply within 10 seconds on 2 of 3 attempts. That is public test-server availability (R2), which the multi-broker fan-out exists for.
+- **Emulator** (Android 16, API 36.1): the debug APK installs, MainActivity resumes, no crashes in logcat.
+- **Not verified:**
+  - physical devices;
+  - Android TLS behaviour on API 26 to 35;
+  - whether Conscrypt or Netty share a TLS session cache across per-day connections, which would link them through resumption;
+  - broker honouring of no-local and message expiry;
+  - a CVE scan of the new dependencies (run OSV-Scanner or OWASP Dependency-Check before release);
+  - the R8-minified release build of the MQTT stack, which is not yet injected into the app.
+
+### Open items
+- **M4:**
+  - Persist the receiver's replay high-water mark.
+  - Reject frames whose session nonce is not current.
+  - Close the keyring and RoomTopics at app lock.
+  - Tear down the session on a signaling security event.
+  - Add STUN endpoints to EgressPolicy.
+  - Test release minification of the MQTT stack and add keep rules (R8 removes it until the fan-out is injected).
+  - Keep one SignalingOpener per keyring lifetime, so the replay window survives session changes.
+  - Check that TLS session resumption does not link per-day or per-network broker connections.
+- **M3:** one PairingCipher per invitation, never reused (ADR-042).
+- **Settings milestone:** the broker override UI (Brokers.validate is its rule).
+- Carried from M1: L3, L5 and L7 from the storage re-review, the lock-delay UI, 30-day key rotation (M10), the database-only unlock (M5B), the secure dialog wrapper, and the ADR-011 and ADR-032 release checks.
+
 ## M1 — Identity, Crypto, Storage, Lock (2026-12-21)
 
 ### Added

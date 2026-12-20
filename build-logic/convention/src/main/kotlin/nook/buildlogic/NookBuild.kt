@@ -113,6 +113,12 @@ internal fun Project.addUnitTestDependencies(configuration: String = "testImplem
     if (!file("src/test").exists()) {
         tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach { failOnNoDiscoveredTests.set(false) }
     }
+    // Opt-in test knobs passed from `-P` to the test JVM: fuzz budget and seed, and the live public-broker test.
+    tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+        listOf("nook.fuzzSeconds", "nook.fuzzSeed", "nook.liveBrokers").forEach { key ->
+            providers.gradleProperty(key).orNull?.let { systemProperty(key, it) }
+        }
+    }
     dependencies {
         add(configuration, libs.lib("junit4"))
         add(configuration, libs.lib("kotest-property"))

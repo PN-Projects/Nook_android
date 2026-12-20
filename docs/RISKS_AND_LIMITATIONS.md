@@ -34,6 +34,8 @@ Read this before promising anything to yourself or your partner. These are the h
 
 **R13. Loss of phone means loss of history** unless an encrypted backup was exported.
 
+**R31. Signaling has no forward secrecy.** Signaling frames are sealed under keys derived from the two identity keys (ADR-039). Someone who records broker traffic and later steals either phone's identity agreement key can read past signaling: network addresses, session descriptions and session nonces. Never call or chat content, which uses ephemeral keys. Mitigations: identity keys stay wrapped by the Keystore; an ephemeral key exchange in signaling is planned for a later protocol minor version.
+
 ## 4. Product and Engineering
 
 **R14. Large native dependency** increases build size and complexity. Mitigation: ABI splits, R8, pinned builds.

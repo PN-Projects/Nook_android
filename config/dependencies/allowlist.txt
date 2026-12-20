@@ -163,3 +163,19 @@ org.jetbrains.kotlinx:kotlinx-serialization-core
 org.jetbrains.kotlinx:kotlinx-serialization-core-jvm
 org.jetbrains:annotations
 org.jspecify:jspecify
+
+# ADR-041 (M2): HiveMQ MQTT client and its runtime stack, the app's rendezvous transport. These are network
+# libraries by design; they connect only to broker endpoints authorized by EgressPolicy (HiveMqTransport takes an
+# AuthorizedEndpoint). HiveMQ's optional Netty modules (HTTP codec, proxy, epoll) are excluded in core:signaling.
+# Checksums were cross-checked against Maven Central (.sha256, or .sha1 where only that is published).
+com.hivemq:hivemq-mqtt-client
+io.netty:netty-buffer
+io.netty:netty-codec
+io.netty:netty-common
+io.netty:netty-handler
+io.netty:netty-resolver
+io.netty:netty-transport
+io.netty:netty-transport-native-unix-common
+io.reactivex.rxjava2:rxjava
+org.jctools:jctools-core
+org.reactivestreams:reactive-streams

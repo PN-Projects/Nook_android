@@ -56,6 +56,14 @@ On top of the WebRTC transport encryption (DTLS-SRTP and SCTP over DTLS), an **a
 
 Every signaling message is: version, message type, sender identity hash, per-sender monotonically increasing counter, timestamp, sealed payload, signature. Receivers enforce a tight timestamp window, counter monotonicity per sender, and a bounded de-duplication window, so replays by brokers are discarded. Messages are published to multiple brokers; the first valid copy wins and duplicates are dropped.
 
+What a broker sees is narrower than that list (PROTOCOL.md section 2.6, ADR-039, ADR-040):
+- The message type, the counter and the session nonce are inside the sealed payload.
+- The sender identity hash is sent only as a per-day tag that only the two phones can compute.
+- The signature is masked, so only the partner can verify it. A third party who knows both public identity keys can neither verify a frame nor link it to an identity.
+- Each frame carries a fresh random salt for its own key. The per-day tag links frames within one UTC day only, as the day's topic already does.
+- Still visible: the version, the timestamp (needed before any keyed work), the padded size bucket, and the publish time and network address. The timestamp's offset from true time is a weak clock fingerprint that can link frames across days and networks; it is the one protocol-level cross-day signal, accepted in ADR-039. Network addresses can link connections regardless of the protocol (ADR-040).
+- Signaling keys are static-static, so signaling has no forward secrecy against later theft of an identity key; media and chat do (section 4.3; RISKS_AND_LIMITATIONS.md R31).
+
 ### 4.5 Data at Rest
 
 - Database encrypted with SQLCipher using a random 256-bit key wrapped by the Keystore.

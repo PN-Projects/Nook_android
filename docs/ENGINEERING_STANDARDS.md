@@ -1,0 +1,102 @@
+# ENGINEERING STANDARDS — Nook
+
+These rules apply to every line written for this project. They encode the product owner's requirements: robust, best-performing in algorithmic terms, exceptionally good exception handling, scalable, and modular code that fully accomplishes the required functionality.
+
+## 1. Definition of Done (for any task)
+
+A task is done only when all of these hold:
+
+1. The functionality works end to end against the acceptance criteria in ROADMAP.md.
+2. All inputs from outside the module are validated; all failure modes enumerated and handled with typed errors.
+3. Algorithmic complexity of hot paths is stated in a comment or doc and meets the targets here.
+4. Unit tests cover normal, boundary, and failure cases; protocol and crypto code also has property and known-answer tests.
+5. No new lint, static analysis, or compiler warnings; no suppressed warnings without a written reason.
+6. No secrets, message content, or full addresses in logs.
+7. Module boundaries respected; no cyclic dependencies; no feature-to-feature imports.
+8. Documentation updated: the relevant doc in /docs and a DECISIONS.md entry if a rule was bent.
+9. The security checklist items touched by the change are re-verified.
+
+## 2. Exception and Error Handling Policy
+
+1. **Typed errors, not strings.** Use the closed taxonomy from ARCHITECTURE.md. Each error has a stable code, a category, a retryability flag, an optional cause, and safe context fields.
+2. **Values across boundaries.** Public functions of modules return a result type. Exceptions are for programmer errors only (violated invariants) and are caught at the process edge.
+3. **Catch narrowly, at the right layer.** Never catch the broadest exception type except in the single outermost handler of a coroutine scope, and never swallow cancellation.
+4. **No silent failures.** Every error path either recovers deterministically, retries with policy, or surfaces to the user via the Error Presenter. A bare log line is not handling.
+5. **Retries:** only for errors flagged retryable; exponential back-off with full jitter; maximum attempts and maximum elapsed time; cancellable; idempotent operations only (or guarded by idempotency identifiers).
+6. **Timeouts everywhere.** Every network, disk-wait, and peer-wait operation has an explicit timeout with a distinct error code.
+7. **Resource safety.** Everything closable is closed in all paths using structured resource patterns; native objects (peer connection, factories, codecs, players) have a single owner and a documented disposal order.
+8. **Fail safe.** On any cryptographic, signature, replay, or fingerprint failure the session is torn down and an explicit security event is shown; never fall back to an insecure mode.
+9. **Poison inputs.** A malformed message from the peer increments a counter and is dropped; after a threshold in a window the session is closed with a protocol error.
+10. **Global handlers.** An uncaught-exception handler records a redacted local crash record and restarts into a safe screen; background coroutine scopes use supervised handlers that map failures to taxonomy errors.
+11. **Invariants.** Use explicit precondition checks for internal assumptions with messages that identify the broken invariant; never use them to validate external input.
+
+## 3. Performance and Algorithmic Rules
+
+| Concern | Required approach | Bound |
+|---------|-------------------|-------|
+| Chat history paging | Keyset on indexed columns | Page cost independent of history size |
+| De-duplication of messages and signaling frames | Hash set with bounded size plus time-ordered eviction | O(1) expected |
+| Block cache for Stream mode | Fixed-capacity LRU keyed by block index | O(1) get and put |
+| Tracking received byte ranges | Balanced interval structure (sorted map of non-overlapping ranges, merged on insert) | O(log r) per operation, r = ranges |
+| Pending request tracking and cancellation | Hash map by identifier plus priority queues | O(1) cancel, O(log p) enqueue |
+| Overlay events | Fixed-size ring buffer | O(1) |
+| Stats history | Fixed-size ring buffer | O(1) |
+| File fingerprint | Constant number of sampled blocks | O(1) in file size |
+| Attachment hashing and encryption | Streaming with fixed buffer | O(n) time, O(1) memory |
+| Vault listing | Keyset paging with thumbnails only | Page cost independent of vault size |
+| Expiry sweeper | Ordered index scan in bounded batches | O(k + log n) |
+| Crypto per message | One AEAD operation, no per-message key derivation beyond ratchet step | O(message size) |
+
+Additional rules:
+- No quadratic loops over message history, vault, or buffers.
+- Never load whole attachments or whole files into memory; always stream with bounded buffers.
+- Never allocate based on an unvalidated length from the network.
+- Avoid object churn in per-frame and per-chunk paths; reuse buffers through pools with strict bounds.
+- UI lists use stable keys, immutable models, and avoid recomposition storms; high-frequency state is conflated.
+- Measure before optimizing beyond these rules; record benchmark results in /docs/perf when a bound is claimed.
+
+## 4. Scalability Rules
+
+- All unbounded growth is forbidden: every list, queue, cache, log, and table has a cap or retention policy.
+- Back-pressure is mandatory on every producer–consumer boundary (data channel buffers, file reads, decode).
+- The design must hold at 500,000 messages, 50,000 vault items, and files of 20 GiB or more.
+- Features are additive modules; adding a new message type or feature must not require editing unrelated modules (registry-based dispatch for protocol types and feature entry points).
+
+## 5. Modularity and Code Structure
+
+- One responsibility per class; small functions; dependency inversion through interfaces defined in the consumer's module.
+- Public API surface of each module is minimal; everything else is internal.
+- Construction through dependency injection; no global mutable singletons except the injection graph.
+- Pure logic is isolated from the Android framework to be tested on the JVM.
+- Every external service (clock, random, keystore, brokers, peer connection, file system) is behind an interface with a fake in core:testing.
+- Naming reveals intent; no abbreviations other than universally known ones; comment why, not what.
+
+## 6. Concurrency Rules
+
+- Structured concurrency only; every coroutine has an owning scope with a lifecycle.
+- Shared mutable state is confined to a single-threaded dispatcher or an actor-style owner; avoid locks; where unavoidable use the narrowest possible critical section and document lock order.
+- Flows: cold by default; hot state flows only for state; shared flows only for events with explicit replay and buffer policy; never an unbounded buffer.
+- No blocking calls on the main thread or inside coroutine contexts not meant for blocking.
+
+## 7. Security Coding Rules
+
+- Secrets live in dedicated types that zero themselves on close, are excluded from string conversion, and are not serialized.
+- Constant-time comparison for any secret or authenticator comparison.
+- Random values only from the secure random source.
+- No custom cryptography primitives; compose vetted libraries according to SECURITY_AND_THREAT_MODEL.md.
+- Every parser is total: any byte sequence yields a value or a typed error.
+- Principle of least privilege for permissions, exported components, and file access.
+
+## 8. Code Review Checklist (self-review before declaring done)
+
+1. Could any input make this crash, hang, or allocate without bound?
+2. What happens if the network drops right here? If the process dies right here?
+3. What is the complexity, and does it grow with history, file size, or time?
+4. Is every error either handled, retried by policy, or shown?
+5. Could any log line or error message leak content or addresses?
+6. Is the code testable without Android? Is it tested?
+7. Is anything duplicated that belongs in core?
+
+## 9. Tooling Gates
+
+Static analysis (Detekt plus Android Lint with warnings as errors), formatting check, dependency verification, unit tests, and the instrumentation smoke test must all pass in the local verification command before any milestone is declared complete.

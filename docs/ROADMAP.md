@@ -1,0 +1,130 @@
+# ROADMAP — Milestones for Claude Code
+
+Build in this order. Each milestone is independently verifiable, ends with a runnable app state, and has explicit acceptance criteria. Do not start a milestone until the previous one passes its gates. Use the /implement-milestone command with the milestone identifier.
+
+## M0 — Foundation and Decisions
+
+Deliverables: Gradle multi-module skeleton per ARCHITECTURE.md; convention plugins; version catalog; dependency verification; Detekt and Lint configuration with warnings as errors; Hilt wiring; error taxonomy and result type; logger; dispatcher provider; clock and random interfaces; design system tokens from UX_SPEC.md; build identity configuration; manifest hardened (no backup, no cleartext, minimal permissions, non-exported components); DECISIONS.md filled with confirmed library versions and the chosen default brokers and STUN servers.
+Acceptance: app launches to an empty themed screen; all gates pass; a manifest test asserts hardening; the egress allowlist test harness exists (may have no traffic yet).
+
+## M1 — Identity, Crypto, Storage, Lock
+
+Deliverables: identity generation with Keystore wrapping; crypto wrappers with known-answer tests; encrypted database with entities from DATA_MODEL.md and migration test harness; attachment vault with streaming encryption; app lock with biometrics; secure flag policy; wipe.
+Acceptance: restart persistence; stolen-file inspection shows no plaintext; wipe leaves no residue; lock engages on background; benchmark of the vault streaming path recorded.
+
+## M2 — Protocol Core and Signaling
+
+Deliverables: frame codec and validation for all signaling and pairing messages; fuzz and property tests; Signaling Transport interface; MQTT transport with multi-broker fan-out, de-duplication, health, circuit breaker; topic derivation and rotation; in-memory hub in core:testing.
+Acceptance: two in-process peers exchange signed sealed signaling messages through the hub under chaos profiles; replay and forgery rejected; one hour fuzz clean.
+
+## M3 — Pairing and Verification
+
+Deliverables: invitation creation and parsing (QR and text), expiry and single-use; pair handshake; SAS derivation and screens; verified/unverified gating; identity-change blocking; revoke and re-pair.
+Acceptance: two emulators pair using real public brokers (manual test) and via the hub (automated); mismatched SAS aborts; attack simulations pass.
+
+## M4 — Peer Session and Calls
+
+Deliverables: Peer Session Manager state machine; WebRTC wrapper; STUN and optional TURN configuration UI; session establishment with signed fingerprint binding; application handshake; data channels; audio and video tracks; reconnect and ICE restart; foreground service with correct types; call UI with cover, mute, flip, routing, low-data; diagnostics screen.
+Acceptance: two phones on different networks call successfully with a direct path; network switch survives; relay path works with a configured TURN; MITM test rejects rewritten SDP; state machine tests complete.
+
+## M4A — Call Quality Engineering
+
+Deliverables: everything in CALL_QUALITY.md sections 3 to 6: audio profiles, device processing allow-list, capability-based codec selection, video ladder and presets, connection probe, adaptation controller with hysteresis, handover without dropping, TLS relay fallback, thermal and battery adaptation, Quality Lab panel and connection test; automated chaos and objective-metric harness.
+Acceptance: all targets in CALL_QUALITY.md section 1 met on the reference device matrix and recorded in docs/perf; adaptation never oscillates under the chaos matrix; audio remains intelligible at 20 percent loss.
+
+## M5 — Chat and Presence
+
+Deliverables: chat channel protocol sealed with the Double Ratchet per ADR-020 and the history mirror write path (delivered only after the partner persisted the item); message state machine; outbox persistence; receipts, reactions, replies, typing; presence; neutral notifications; composer privacy flags; chat UI with paging.
+Acceptance: 100 messages exchanged with correct states across process death and reconnect; offline queue delivers after reconnect; 500,000-message fixture paginates smoothly.
+
+## M5A — Shared Collections Sync Engine
+
+Deliverables: core:shared per PROTOCOL.md section 12: operations, logical clock, register, add-wins set and ordered list types, summaries, batched sync with acknowledgments, tombstone collection, compaction, flood limits; typed collection helpers; in-process two-peer tests.
+Acceptance: concurrent offline edits on both peers converge deterministically after reconnect across the chaos matrix; property tests prove convergence, idempotency and order independence; sync cost is proportional to missed operations.
+
+## M5B — Mailbox Ratchet and Companion Link
+
+Deliverables: mailbox ratchet with skip window and replay rejection; mailbox message kinds; Companion Link foreground service with multi-broker low-power subscription, health reporting, battery cost display and vendor guidance; incoming-call ringing from the mailbox; neutral notifications.
+Acceptance: a call invitation rings a closed app within 5 seconds on healthy broker connectivity; battery cost measured over 12 hours and reported; ratchet property tests pass; broker outages degrade gracefully.
+
+## M6 — Attachments and Vault
+
+Deliverables: transfer channel with resume and hash verification; thumbnails; media capture and picker integrations; voice notes; view-once and disappearing; vault screens; secure delete; export with confirmation; pause-incoming-media.
+Also deliver everything in INTIMATE_MEDIA_PROTECTION.md marked P0 (in-app capture, metadata stripping, vault-only storage, crypto-shredding, secure lock requirement, sensitive-by-default blur, send gating on verified sessions, startup sweeper) with its acceptance tests.
+Acceptance: all acceptance tests in INTIMATE_MEDIA_PROTECTION.md section 7 that are automatable pass; 20 mixed attachments including a 500 MB video transfer with a forced disconnect resume correctly; view-once consumed once; no plaintext attachment files anywhere on disk.
+
+## M6A — Stickers and Sticker Packs
+
+Deliverables: core:stickers conversion pipeline (static and animated, bounded memory, size fitting, cancellation); sticker editor (crop shapes, cut-out, outline, text, emoji, doodle; animated timeline with trim, speed, loop, boomerang); send-as-sticker and send-as-animated-sticker flows on the attachment preview; sticker tray; pack manager; received sticker save flow with duplicate detection; hash-first transfer; sensitive flag and locked packs; built-in starter packs; P1 items once P0 passes: video to sticker, text stickers, pack sharing, collaborative packs, background removal, sticker reactions.
+Acceptance: all acceptance tests in STICKERS.md section 8; conversion memory does not grow with frame count; storage scan shows no stickers outside the vault.
+
+## M6B — History Mirror, Partner-Assisted Restore, Backups
+
+Deliverables: daily digests and repair; restore source and requester flows with biometric-gated invitation, mandatory SAS, scope choice, identity replacement and audit lines; newest-first paged restore with resumable attachments and shared collections; exclusions; buddy backup with recovery code; encrypted export and import and scheduled export to a chosen folder; disclosure screens.
+Acceptance: all acceptance tests in HISTORY_AND_RESTORE.md section 8; restore time to first usable screen under 15 seconds on a healthy link.
+
+## M7 — Watch Together: Sync Mode
+
+Deliverables: Media3 player module; file picker with persisted access; fingerprinting; watch negotiation flow; clock sync; transport commands; drift correction; buffering coordination; countdown; track and subtitle selection (embedded); player UI; audio mix and ducking; resume positions deferred to P1.
+Acceptance: median drift under 150 ms and p95 under 400 ms across the chaos matrix in the harness and on two real phones; simultaneous commands converge; per-person track selection works.
+
+## M8 — Watch Together: Stream Mode
+
+Deliverables: Range Server on host; custom data source on guest; block cache with interval set; request prioritization and cancellation; pacing and bandwidth cap; spill file with ephemeral key; end-of-file-first access pattern support; link-too-slow detection and messaging; host revoke handling.
+Acceptance: a 2-hour 1080p film streams across two networks with a forced 20-second drop and automatic recovery; seeking storms stay responsive; memory under target; call audio remains clear during streaming.
+
+## M9 — Overlays and Couple Features
+
+Deliverables: reactions tray and animations; on-screen text bubbles; partner camera bubble; haptics; rate limiting and flood tests; scrubber partner marker; polish of countdown and sync chips.
+Acceptance: overlay flood test shows no frame drops beyond threshold; accessibility announcements work; reduce-motion honored.
+
+## M9A — Together Basics
+
+Deliverables: presence extensions with granular sharing controls; Two Skies hero; overlap finder; Can you talk ping; call me when free; shared countdowns; anniversaries and special dates; check-in cards; thinking-of-you pulse with haptic patterns; couple theme system, per-partner accents and the Us motif.
+Acceptance: all P0 FR-LD items in these areas pass; DST and time zone change tests pass; sharing toggles verifiably stop the corresponding data from leaving the phone.
+
+## M9B — Sealed Deliveries
+
+Deliverables: scheduled reveal, open-when letters, anniversary surprises, voice alarm with exact alarm handling, sealed envelope UI and reveal animation, tamper-evidence checks.
+Acceptance: items arrive while sealed, reveal at the right instant in the receiver's time zone, survive reboot and process death, detect clock rewind, and open correctly when the phone was offline at reveal time.
+
+## M9C — Shared Planner and Play
+
+Deliverables: shared lists and templates; date planner with dual time zones and local reminders; journal and timeline; starred and pinned messages; daily question commit-reveal; decks; quick games; shared doodle board.
+Acceptance: offline concurrent edits converge; commit-reveal proven not to leak the first answer; reminders fire on both phones.
+
+## M9D — Date Modes, Listen and View Together, Call Extras
+
+Deliverables: Date Modes (Movie night, Sleep call and Private call as P0; Cook, Dinner, Study, Workout, Walk with me as P1); hold hands; touch canvas; listen together; photo viewing together; consented snapshot; stickers over video; call notes; home screen widgets with privacy-safe content.
+Acceptance: Private call mode disables snapshots and hides notifications; consented snapshot never occurs without a fresh acceptance; listen together meets the Watch sync bounds.
+
+## M9E — Live Location and Safety
+
+Deliverables: core:location with platform location APIs and adaptive sampling; location channel and mailbox path; share, request, once and extend and stop flows; persistent notification; daily re-confirmation; bundled coarse world map and radar fallback; optional imported regions; find each other; places and arrival alerts; safe walk; SOS; Companion Link integration.
+Acceptance: all acceptance tests in LOCATION_SHARING.md section 13; no coordinates in logs or diagnostics; sharing ends exactly on time on both phones.
+
+## M9F — Fun Activities and Game Engine
+
+Deliverables: core:games with registry, reducers, move log, commit-reveal; deck schema and loaders; P0 games and decks; P1 games, virtual dates library, challenges and suggestions.
+Acceptance: determinism and divergence-repair tests pass; offline play converges; commit-reveal cheating detected.
+
+## M9G — Intimacy Mode
+
+Deliverables: feature:intimacy with separate navigation graph, key tier and store; enable and disable flows; mutual enablement; consent tools, pause and stop; boundaries map; heat levels; Spark, invitations, notes; custom cards and deck import; Intimacy Call Mode; intimacy gallery and identity-protection tools; P1 games and guided experiences; isolation tests.
+Acceptance: all acceptance tests in INTIMACY_MODE.md section 6.
+
+## M10 — Hardening and P1 Features
+
+Deliverables: optional per-frame media encryption layer with measured CPU cost; padding to size buckets; evaluation of hybrid post-quantum key agreement (ADR-027); external security review preparation; encrypted backup and restore; manual signaling fallback; subtitle files; resume positions; edit and delete-for-both; picture-in-picture; discreet mode; panic lock; screenshot and recording detection; hold-to-view; environment integrity warnings; guarded export; optional remote wipe request; optional wake-up nudge; battery and OEM guidance screens; soak tests; performance documentation.
+Acceptance: full security checklist ticked; soak test clean; battery report recorded.
+
+## M11 — Release
+
+Deliverables: signed release build with ABI splits and R8; SBOM; dependency allow-list verification; release report with PRD acceptance run on two real phones; installation guide for the partner including signature fingerprint check.
+Acceptance: every item in PRD section 13 passes and the report is saved in /docs/release-reports.
+
+## Cross-Milestone Rules
+
+- Each milestone ends with an updated CHANGELOG entry and any DECISIONS entries.
+- Never reduce the security posture to unblock a feature; raise it in DECISIONS.md first.
+- Keep the app runnable on the main branch at the end of every milestone.

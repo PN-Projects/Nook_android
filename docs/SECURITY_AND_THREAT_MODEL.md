@@ -1,0 +1,174 @@
+# SECURITY AND THREAT MODEL — Nook
+
+Note: INTIMATE_MEDIA_PROTECTION.md extends this model for private photos, videos and chat and has priority when documents conflict.
+
+The product promise: content exists only on the two phones. This document defines exactly what that means, what it does not mean, and how it is enforced.
+
+## 1. Assets
+
+1. Message bodies, attachment bytes, voice notes, call audio and video, movie bytes in transit.
+2. The couple's identity keys and the relationship itself (that these two devices talk to each other).
+3. Data at rest on each phone: history, vault, settings.
+4. The couple's privacy at the moment of use (who is nearby, what the lock screen shows).
+
+## 2. Adversaries and Outcomes
+
+| Adversary | Capability | Required outcome |
+|-----------|-----------|------------------|
+| Passive network observer (Wi-Fi owner, ISP, carrier) | Sees all packets | Cannot read content; sees only that the phone talks to STUN, a broker and the partner's or relay's IP |
+| Active network attacker | Can drop, alter, replay, impersonate | Cannot read or forge anything; session fails safe |
+| Rendezvous broker operator | Sees topics, timing, IPs, ciphertext | Cannot read, forge, or replay-accept signaling; may deny service |
+| STUN or TURN operator | Sees IPs; TURN sees encrypted packets | Cannot read content |
+| Pairing-channel eavesdropper (the app used to send the invitation) | Sees the invitation link | Cannot impersonate the partner without being caught by SAS verification; invitation is single-use and short-lived |
+| Another app on the phone | Standard sandbox; may hold overlay or accessibility powers | Cannot read private storage; secure flag blocks capture; document residual risk from accessibility abuse |
+| Person who picks up the unlocked or locked phone | Physical access | Auth gate on the app; hidden previews; quick lock; secure wipe |
+| Stolen powered-off phone | Offline attack | Database and files unreadable without the Keystore key; passphrase backup is strongly encrypted |
+| Cloud or OS backup services | Pull app data | Backups disabled; nothing eligible for transfer |
+| Malicious update or dependency | Supply chain | Minimal pinned dependencies, verified checksums, signed builds, owner-controlled signing key |
+
+## 3. Out of Scope (and said honestly in the app)
+
+- **A partner who captures the screen with another camera or device.** No software can stop this. The app offers view-once, timers and the secure flag as friction and consent signals, not as guarantees.
+- **A compromised phone** (rooted by malware, malicious keyboard with full access, spyware). The app reduces exposure with keyboard learning disabled and a secure window, but cannot defend a hostile OS.
+- **Traffic analysis.** A network observer can tell when and roughly how much the couple communicates.
+- **IP exposure to the partner and to STUN/TURN operators.** A direct peer-to-peer connection necessarily reveals each phone's IP address to the other, and to STUN servers. Relaying through TURN hides the partner's address from the other partner but exposes it to the relay operator. This must be explained plainly in onboarding with the option to force relay-only mode (requires a configured TURN server).
+
+## 4. Cryptographic Design (described in prose)
+
+### 4.1 Identity
+
+Each phone creates a long-term **signing identity** and a long-term **key-agreement identity**. Private keys are stored as Keystore-wrapped blobs; the wrapping key is hardware-backed where available and uses StrongBox when present. The public identity fingerprint is a hash of both public keys.
+
+### 4.2 Pairing
+
+- The inviter creates a random one-time **pairing secret** (at least 128 bits) and an invitation containing: protocol version, inviter public identities, the pairing secret, an expiry time, and a list of rendezvous hints.
+- A rendezvous topic for the first meeting is derived from the pairing secret using a domain-separated key derivation. Both phones then run an authenticated key exchange in which each side proves possession of the pairing secret and signs the transcript with its identity key.
+- After the exchange, both phones derive a **Short Authentication String** from the transcript hash and display it as several words from a fixed list or a short emoji sequence. The partners compare aloud over a live channel. If it matches, both tap "It matches"; the relationship moves from Unverified to Verified.
+- The pairing secret is destroyed after first use or at expiry. A fresh session key schedule uses only identity keys from then on.
+
+### 4.3 Per-Session Handshake and Forward Secrecy
+
+Every connection starts with signed, encrypted signaling. The offer and answer carry the sender's DTLS certificate fingerprint inside a signed, encrypted envelope; the receiver rejects the session if the fingerprint in the WebRTC description does not match the signed one. This binds the media transport to the pinned identity and defeats a malicious broker or relay.
+
+On top of the WebRTC transport encryption (DTLS-SRTP and SCTP over DTLS), an **application-layer session** is established on the control channel with a Noise-style handshake using ephemeral keys and the pinned identity keys, producing fresh send and receive keys. All chat, transfer, stream and overlay payloads are sealed with an AEAD cipher under these keys, with a monotonic nonce counter per direction and replay rejection. Result: compromise of a long-term key later does not reveal past sessions' content, and even a TURN operator who somehow breaks transport-layer assumptions learns nothing.
+
+### 4.4 Signaling Envelope
+
+Every signaling message is: version, message type, sender identity hash, per-sender monotonically increasing counter, timestamp, sealed payload, signature. Receivers enforce a tight timestamp window, counter monotonicity per sender, and a bounded de-duplication window, so replays by brokers are discarded. Messages are published to multiple brokers; the first valid copy wins and duplicates are dropped.
+
+### 4.5 Data at Rest
+
+- Database encrypted with SQLCipher using a random 256-bit key wrapped by the Keystore.
+- Attachment files encrypted individually with a streaming AEAD; per-file keys live in the encrypted database.
+- Optional setting requires fresh biometric authentication to unwrap keys after a timeout, so that a locked app has no usable keys in memory.
+- On lock, in-memory secrets are zeroed where feasible; on wipe, keys are deleted first, then files are overwritten and removed.
+- Backup export is a single file encrypted under a key derived from a user passphrase with Argon2id using conservative cost parameters, with an authenticated format and a version header.
+
+## 5. Platform Hardening Checklist
+
+- Cloud backup and device transfer disabled through both the legacy and the current data extraction rules.
+- Cleartext network traffic disabled globally; all brokers over TLS with certificate validation by the platform trust store.
+- Window secure flag on every window that shows private content, including dialogs and the player.
+- Recents thumbnail hidden; app lock engaged on return.
+- Composer fields flagged to disable personalized keyboard learning; autofill disabled; no suggestions stored.
+- Clipboard: never place message content on the clipboard except on explicit user copy, then clear after a short time on supported API levels and mark as sensitive.
+- Notifications: neutral text, no sender, no previews, lock-screen visibility set to private or secret.
+- Exported components: none except the launcher activity and explicitly required service entry points; all others declared not exported.
+- No custom URL scheme or app link that executes actions; invitations are parsed only after the user opens the Join screen or explicitly shares into the app, and every field is validated.
+- Logging in release builds: off. Debug builds redact secrets and message content by construction.
+- Screenshots of the diagnostics screen contain no raw addresses.
+- Dependencies: allow-listed in a document, pinned, checked with Gradle dependency verification, scanned for known issues before each release, SBOM generated.
+- Reproducible builds as far as practical; release APK signature fingerprint shown in Settings.
+
+## 6. Abuse and Safety Considerations
+
+- The app is for two consenting adults. Pairing and every sensitive feature are explicit, mutual and reversible by either partner at any time.
+- Either partner can instantly cover their camera, end the call, and block media from arriving into the vault ("pause incoming media").
+- Delete-for-both and view-once are best-effort and are labeled so in the UI. Never claim a guarantee the platform cannot give.
+- Age and consent are the users' responsibility; the app contains no discovery, public profiles, or contact with strangers by design.
+
+## 7. Network Egress Allowlist
+
+The only destinations the app may contact: the configured STUN servers; the configured rendezvous brokers; the configured TURN server; the optional wake-up relay; the partner (peer-to-peer). Anything else is a defect. One user-initiated exception exists: downloading optional detailed map regions from a host the user chooses (LOCATION_SHARING.md), never active during location sharing and off by default. A CI test runs the app in an instrumented environment with a recording proxy and fails if any other host name is resolved or contacted.
+
+## 8. Key Management Lifecycle
+
+Generation at first run; rotation of the database wrapping key on each successful unlock after 30 days; no rotation of identity keys except via re-pair; destruction on wipe; export only inside the encrypted backup. Loss of the phone means re-pairing and losing history unless an encrypted backup exists.
+
+## 9. Incident Response (personal scale)
+
+If a phone is lost or compromised: the other partner uses "Revoke partner device" which deletes the pairing locally and refuses any session from the old identity. Re-pair on a clean install with a fresh identity and fresh SAS.
+
+## 10. Pre-Release Security Checklist (must be fully ticked)
+
+1. Static manifest review shows no unexpected permission, no exported component beyond the allowed list, backups disabled, cleartext disabled.
+2. Egress allowlist test passes.
+3. Fuzz run of the protocol codec for at least one hour with zero crashes and zero unbounded allocation.
+4. Cryptographic known-answer tests pass; nonce reuse test proves counters never repeat across reconnects.
+5. MITM test: a broker that rewrites the SDP is detected and the session is rejected.
+6. Replay test: a replayed offer is rejected.
+7. Secure flag verified on all private screens, including the player and dialogs.
+8. Database file inspected at rest on a rooted test device: no plaintext message or file name fragments found.
+9. Wipe leaves no readable database, attachment, key alias or preference residue.
+10. Dependency list matches the allow-list; no analytics or tracking library present in the final APK (verified by inspecting the merged manifest and class list).
+11. All acceptance tests in INTIMATE_MEDIA_PROTECTION.md section 7 pass.
+12. Metadata stripping verified on sample images and videos containing location and device tags.
+13. No decrypted media bytes found in any cache, temporary, thumbnail or media-index location after a full usage session.
+14. Crypto-shredding verified: after delete the per-file key no longer exists anywhere and the ciphertext cannot be decrypted.
+15. Capture never invokes the system camera app and never writes to shared storage (verified by code search and a runtime storage scan).
+16. Vault refuses to open on a device without a secure lock screen.
+
+
+## 11. Layered End-to-End Encryption Stack
+
+The aim is the strongest practical protection of intimate content between two people, assessed layer by layer.
+
+1. **Identity and verification:** pinned long-term identities, mandatory Short Authentication String verification, loud alerts on any key change, permanent audit lines in chat for identity replacement.
+2. **Transport:** WebRTC DTLS with certificate fingerprints bound to the pinned identities through signed signaling; SRTP media; SCTP data channels over DTLS.
+3. **Application session:** the Noise-style handshake with ephemeral keys per connection (section 4.3) sealing every channel payload.
+4. **Chat and history messages:** an asynchronous **Double Ratchet** per direction, seeded from the pairing and refreshed with every verified session handshake, giving forward secrecy and post-compromise recovery even when messages are produced offline and delivered later. The preferred implementation is the audited Signal protocol library (ADR-020, with its license implications); a custom ratchet is allowed only if that is rejected, and then only with an external review.
+5. **Mailbox ratchet:** for small asynchronous messages through the rendezvous brokers (location updates, pulses, alerts, call invitations): a symmetric hash ratchet per direction, reseeded at every session handshake and daily, with a bounded skip window. Each message uses a one-time key.
+6. **Media frame encryption (optional, P1):** an additional per-frame encryption of audio and video keyed from the session so that even a compromised transport endpoint (for example a malicious relay with a forged certificate) cannot read media. Costs CPU; enabled by a setting and measured in the Quality Lab.
+7. **At rest:** database and files under hardware-backed keys, per-file keys, crypto-shredding, a separate key tier for Intimacy Mode.
+8. **Post-quantum readiness (P2):** a hybrid key agreement in pairing and session handshakes combining the classic exchange with a standardized post-quantum key encapsulation, to resist "record now, decrypt later" collection of intimate traffic. Adopt when a vetted library for the target platform is available (ADR-027).
+9. **Metadata minimization:** no phone numbers, no accounts, no contact discovery, no server-side graph; rotating opaque topics; padding of mailbox and channel messages to bucket sizes to reduce size leakage.
+
+## 12. Mailbox Ratchet Specification (prose)
+
+Each direction has a chain key. A message key and the next chain key are derived from the current chain key with distinct domain labels; the message key is used once and discarded; message index is included as authenticated data. The receiver may skip ahead at most a fixed number of indices, storing skipped keys in a bounded, expiring cache. Both chains are reseeded from the application session secret at every successful handshake and from a daily epoch label, so a stolen chain key exposes at most a limited window. Replays are rejected by index. Failure to decrypt never falls back to a weaker key.
+
+## 13. Honest Comparison with Mainstream Messengers
+
+| Property | Nook (this design) | Typical mainstream messenger |
+|----------|--------------------|------------------------------|
+| Who runs servers that see metadata | Only public relays seeing IP addresses and opaque topics; no accounts or contact graph | The provider sees phone numbers, contact graph, timing, IPs, device data |
+| Account identity | Pinned keys verified by the couple; no phone number | Phone number based; verification optional and rarely used |
+| Chat encryption | Signal-class double ratchet plus session layer | Signal-class double ratchet (strong) |
+| Call media encryption | DTLS-SRTP bound to verified identities, optional frame layer | SRTP with keys negotiated through the provider's servers |
+| Cloud backup | None; local archive and partner mirror only | Optional cloud backups that are often not end-to-end encrypted by default |
+| Private media handling | Vault only, metadata stripped, no gallery write, crypto-shred, separate intimacy key tier, secure windows | Media saved to the gallery by default in many setups |
+| Open verification | Reproducible builds and external audit planned | Mostly closed clients |
+| Reliability worldwide | Weaker: depends on public relays and an optional TURN; no push without Companion Link | Much stronger: global relay and push infrastructure |
+| Multi-device and large groups | Not supported | Supported |
+| Maturity | New code; needs audit | Years of scrutiny |
+
+Product copy must stay honest: Nook can be stronger on privacy and on how private media is handled, but it cannot claim to be "more secure in every way" than mature, heavily audited products until independent review is complete. The release criteria include an external security review recommendation (section 14).
+
+## 14. Assurance Plan
+
+1. Threat model reviews at the end of each milestone touching crypto or protocol.
+2. Continuous fuzzing of all parsers; property tests of ratchets (no key reuse, correct skipping, replay rejection).
+3. Known-answer tests against the chosen ratchet library and independent reimplementation checks for derivations.
+4. Dependency audit and software bill of materials per release.
+5. Reproducible builds as far as the toolchain allows; signature fingerprint verification in the app.
+6. Strongly recommended before sharing widely: an independent professional review of the protocol design and the Android implementation.
+7. Public (or partner-shared) source availability if the chosen ratchet library's license requires it.
+
+## 15. Additional Release Checklist Items
+
+17. Ratchet tests: no message key reused, forward secrecy demonstrated by test (old keys cannot decrypt new messages after a ratchet step), recovery after compromise demonstrated.
+18. Mailbox ratchet skip window and replay tests pass.
+19. Intimacy key tier inaccessible when locked (memory and storage inspection).
+20. Partner-assisted restore threat tests in HISTORY_AND_RESTORE.md pass.
+21. Location payload inspection: approximate precision never leaks exact coordinates; retained broker data cleared at share end.
+22. Optional frame-level encryption verified with a malicious-relay simulation when enabled.

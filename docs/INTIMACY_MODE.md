@@ -1,0 +1,113 @@
+# INTIMACY MODE — A Separate, Private Section for Adult Long-Distance Intimacy
+
+Intimacy Mode is an optional, completely separate area of the app for two consenting adults. It is **off by default**, enabled only from Settings, and when enabled it appears as its own screen with its own lock. It never mixes with the everyday app: its content is excluded from recents, statistics, widgets, "On this day", suggestions, notification text and screenshots.
+
+This document specifies the product, safety design and content policy. It deliberately keeps built-in content tasteful (flirty, romantic, sensual and playful) and gives the couple tools to author and exchange anything more explicit entirely among themselves, locally and encrypted.
+
+## 1. Principles
+
+1. **Consent first, always visible.** Every activity starts with a mutual opt-in and can be stopped by either person at any time with one tap, no explanation needed.
+2. **Mutual enablement.** Each partner enables Intimacy Mode independently and privately. Mutual features appear only when both have enabled it. A partner who has not enabled it is never told that the other has, except through an explicit, gentle invitation card the sender chooses to send, which the other can ignore silently.
+3. **Separation by cryptography, not just by screen.** Intimacy data lives under its own encryption key that is wrapped separately and unlocked only by fresh authentication. When locked, the data is unreadable even inside a running app.
+4. **Nothing leaves the two phones.** All the rules of INTIMATE_MEDIA_PROTECTION.md apply with stricter defaults.
+5. **Adults only.** Enabling requires an explicit confirmation that both partners are adults and consenting; the feature is unavailable otherwise.
+6. **Content policy.** Built-in content is non-graphic. The app ships no explicit imagery, no explicit scripts and no third-party adult content. The couple can write their own cards, stories and plans and import their own decks from local files.
+7. **Wellbeing.** Tools support comfort, pacing and aftercare. Nothing pressures anyone; declining is easy and private.
+
+## 2. Enabling and Access
+
+- Settings, Privacy, "Intimacy Mode". Turning it on shows a short plain explanation, the adult confirmation, a choice of how it is locked (biometrics required every entry, with an optional separate passcode), and a choice of how it appears (a separate tab, or hidden entirely behind a long press on a neutral element; the app icon and discreet mode are independent).
+- Entering the section requires authentication every time and relocks within 30 seconds of leaving the app, switching tabs or on the cover gesture.
+- Turning it off asks whether to keep or destroy the data; destroying crypto-shreds the intimacy key.
+- Notifications about intimacy activities are always neutral ("Something new") and can be disabled.
+
+## 3. What Is Inside
+
+### 3.1 Connection and Flirting
+- **Spark:** a daily flirty or romantic prompt for each partner with a sealed exchange of replies.
+- **Compliment roulette** and **desire notes**: send short, private notes that open when the partner chooses.
+- **Sealed invitations:** propose a private date night for a chosen time in the partner's time zone as a sealed card they can accept, change or decline gently ("Not tonight, love you").
+- **Slow burn:** multi-day challenges that build anticipation through small, timed, sealed surprises (voice notes, playlists by name, questions) with an optional heat level chosen by both.
+
+### 3.2 Heat Levels
+Every activity has a level chosen jointly before starting: Romantic, Flirty, Sensual, Spicy. Built-in content stops at Spicy and remains non-graphic. The couple's own custom cards can be labeled with any level and are never judged or inspected by the app.
+
+### 3.3 Consent and Comfort Tools
+- **Boundaries map (Yes, Maybe, No):** each partner privately marks a large list of ideas. The app reveals only the items both marked Yes or Maybe, using commit-reveal so that nothing about a mismatch is ever disclosed to either side. The list can be edited and re-run at any time.
+- **Pause and stop:** a prominent Pause button on every intimacy screen and call. When pressed, both screens show a calm pause state with options to resume, change level, take a break or end the activity. No questions asked.
+- **Safe word:** a configurable word that either person can type or say (voice detection is not used; it is a button label and agreement) that ends the activity immediately.
+- **Check-in prompts:** optional gentle prompts during longer activities ("Still good?") with one-tap answers.
+- **Aftercare:** at the end of an activity an optional card offers a short check-in, a calming prompt, a sticker, and a note.
+- **Decline gracefully:** pre-written kind declines.
+
+### 3.4 Intimate Games
+All turn-based or real-time on the Fun Activities engine, with commit-reveal where secrecy matters. Examples: Truth or dare with leveled decks; Would you rather (intimate edition); Never have I ever (intimate edition); Fantasy exchange (each writes privately, then both reveal on a shared timer); Heat dice (local dice produce an action and a body-part-free theme card from the chosen level, and the partners agree before doing it); Whisper game (voice notes with a prompt, revealed together); Blindfold voice date (guided audio-only experience with prompts); Compliment duel; Desire jar (a shared jar of sealed ideas drawn at random with veto); Memory lane (relive a favorite moment prompts); Quiz: how well do you know my desires (answers by commit-reveal); Co-write a story (alternate lines, any level the couple selects, stored encrypted and exportable only under guarded export).
+- **Custom cards and decks:** the couple writes cards, labels the level, and the app can import encrypted deck files from local storage. Authoring never touches any server.
+
+### 3.5 Guided Private Experiences
+Scripted, timed "date night" sequences for private calls that coordinate lighting reminders, music from local files, pacing prompts and pauses: Candlelight call, Slow dance (shared music sync using the Listen Together engine), Letters and lights, Breathe together (synchronized breathing visual with matching haptics), Massage-for-yourself relaxation guide narrated by prompts, Sleep together (the Sleep call mode with soft sound), Morning wake-up message routine. Content is relaxation- and connection-oriented and non-graphic.
+
+### 3.6 Intimacy Call Mode
+An enhanced Private call mode, started only after a short mutual consent check:
+- Both phones show who will see what; either can start with video blurred or off.
+- One-tap Cover (blank video, mute) and Pause available on a thumb-reachable control; shake to cover optionally.
+- No snapshots, no recording, no stickers burned into the video, secure window enforced, screen kept awake, notifications and previews suppressed, system Do Not Disturb suggested, auto-lock and cover when the app is interrupted.
+- Subdued UI, a "Lighting tips" card, and a framing helper that shows each person's own preview before going live.
+- Data Saver off, quality presets tuned for low light.
+- Optional "End and lock" that ends the call, locks Intimacy Mode and clears memory in one gesture.
+
+### 3.7 Private Media Tools
+Built on the main vault rules with a separate Intimacy gallery under the intimacy key:
+- Everything is sensitive by default, view-once or timer defaults selectable, ask-before-showing for incoming items.
+- **Identity-protection tools** in the editor: cover or blur regions, an automatic on-device face-hide option (P1, bundled model, no network), and a "remove distinguishing marks" blur brush. These help reduce harm if something ever leaks.
+- Screenshot and recording detection notices where the OS supports them.
+- Guarded export with extra confirmation; no share sheet.
+
+### 3.8 Devices (P2, evaluate carefully)
+Optional pairing with third-party partner-controlled devices over short-range wireless using open device-control standards, strictly local with no cloud account. Safety requirements before any implementation: explicit per-session permission from the person using the device, a global emergency stop reachable on every screen and honored within one second, no auto-start, strict command rate and intensity limits, no background control, minimal retention of device identifiers, and a security review of the wireless pairing. If these cannot be met, the feature is not built.
+
+### 3.9 Wellbeing and Communication Library
+A small bundled library of respectful, non-graphic guidance about communication, consent, long-distance intimacy, handling mismatched desires, rebuilding closeness after a conflict, and sexual health and safety references to consult professionals. Presented as reading cards the couple can discuss.
+
+## 4. Data and Security Design
+
+- **Separate key tier:** an Intimacy key, wrapped by the hardware-backed keystore with required user authentication and a short validity window, protects a separate encrypted store and a separate attachment area. When the section is locked, the key is not available to the process.
+- **Isolation:** intimacy data is excluded from search, statistics, widgets, suggestions, shared timeline suggestions, "On this day", backups of other categories, notifications text, accessibility announcements of content, and diagnostics.
+- **Sync:** mutual activities use the same shared collections engine and sealed session, but under collection types marked Intimacy so they are routed to the separate store and are stored only after the partner is verified.
+- **History restore:** intimacy items sent between partners are part of the mirrored history and are restored from the partner's phone into the separate store, but only after the restoring person unlocks Intimacy Mode on the new phone; if they never enable it, those items stay sealed in the archive transfer and are discarded after confirmation.
+- **Wipe and panic:** panic lock locks the section first; "Wipe this phone" destroys the intimacy key first.
+- **Telemetry:** none, as everywhere.
+- **Screens:** secure window flag always on, recents thumbnail blank, no automatic previews anywhere.
+
+## 5. Requirements
+
+| ID | Requirement | Pri |
+|----|-------------|-----|
+| FR-INT-1 | Optional, off-by-default section enabled in Settings with adult confirmation, separate lock and relock policy | P0 |
+| FR-INT-2 | Separate key tier and storage with fresh authentication required to unlock | P0 |
+| FR-INT-3 | Mutual enablement and private invitation card | P0 |
+| FR-INT-4 | Pause, stop, safe word, check-ins and aftercare tools on every activity | P0 |
+| FR-INT-5 | Heat levels with mutual selection; built-in content capped at non-graphic Spicy | P0 |
+| FR-INT-6 | Boundaries map with commit-reveal that reveals only mutual matches | P0 |
+| FR-INT-7 | Spark, sealed invitations, desire notes, slow burn challenges | P0 for Spark, invitations and notes; P1 for slow burn |
+| FR-INT-8 | Intimate games on the game engine (Truth or dare, Would you rather, Never have I ever, Fantasy exchange, Heat dice, Whisper game) | P1 |
+| FR-INT-9 | Custom cards, custom decks and local deck import | P0 |
+| FR-INT-10 | Intimacy Call Mode with consent check, cover, pause and lock gestures | P0 |
+| FR-INT-11 | Intimacy gallery with sensitive defaults, view-once or timer defaults, ask-before-showing | P0 |
+| FR-INT-12 | Identity-protection editing tools including on-device face-hide | P1 |
+| FR-INT-13 | Guided private experiences (Candlelight call, Slow dance, Breathe together, Blindfold voice date) | P1 |
+| FR-INT-14 | Wellbeing and communication library | P1 |
+| FR-INT-15 | Third-party device integration | P2, gated by the safety requirements in section 3.8 |
+| FR-INT-16 | Exclusion of intimacy data from every non-intimacy surface (verified by tests) | P0 |
+| FR-INT-17 | Destroy-on-disable option using crypto-shredding | P0 |
+
+## 6. Acceptance Tests
+
+1. With Intimacy Mode off, no intimacy UI, strings, storage or network messages exist for that user.
+2. Locked state: a memory-and-storage inspection shows the intimacy key is unavailable and data unreadable.
+3. Boundaries map reveals exactly the mutual set; a malicious partner modifying their reveal is detected; mismatches are never disclosed.
+4. Pressing Pause on one phone pauses the other within one second and leaves no residual activity running.
+5. No intimacy content appears in notifications, recents, widgets, statistics, suggestions, search or logs (automated scans).
+6. Disable and destroy leaves no readable data, key, or file residue.
+7. Intimacy Call Mode disables snapshots, previews and notifications and responds to cover and end-and-lock gestures instantly.
+8. After a partner-assisted restore, intimacy items come back only under the intimacy key and only after unlocking.

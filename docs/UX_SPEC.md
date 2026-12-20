@@ -1,0 +1,97 @@
+# UX SPECIFICATION — Nook
+
+Design intent: an intimate, calm, premium space for two people. Not a generic messenger, not a Material default. It should feel like a dimly lit room: warm, quiet, confident, with motion that is soft and purposeful. Avoid stock gradients, avoid emoji-heavy chrome, avoid anything that reads as templated or machine-generated.
+
+Note: COUPLE_UI_AND_ASSETS.md extends this specification with the couple identity system, themes, couple components and the full asset catalog and takes precedence for visual identity decisions. STICKERS.md and COUPLE_FEATURES.md define the screens for those features.
+
+## 1. Visual Language
+
+### 1.1 Palette (dark first; a light theme is P2)
+
+| Role | Hex | Use |
+|------|-----|-----|
+| Ink (background) | #120F14 | App background |
+| Surface | #1A161D | Cards, sheets |
+| Surface raised | #231E27 | Elevated panels, composer |
+| Hairline | #2E2833 | Dividers, outlines |
+| Text primary | #F1EBF2 | Body and titles |
+| Text secondary | #A99FAE | Captions, metadata |
+| Ember (primary accent) | #E8795C | Primary actions, my bubbles accent |
+| Rose (secondary accent) | #D95C8A | Reactions, hearts, partner accent |
+| Moss (success) | #6FB08A | Verified, connected |
+| Amber (warning) | #E3B04B | Degraded link, unverified |
+| Danger | #E0534F | Destructive, cover, wipe |
+
+Contrast: every text pair must meet AA; verify with an automated contrast test over the token table.
+
+### 1.2 Typography
+
+Bundled fonts only (no downloads): a humanist sans for UI and a soft serif for display moments (room title, countdown, empty states). Type scale on a 4 dp baseline; respect system font scaling up to 200 percent without clipping.
+
+### 1.3 Shape and Motion
+
+- Corner radii: 20 dp for sheets and cards, 14 dp for inputs, full pill for chips and bubbles.
+- Elevation expressed through surface tone, not drop shadows.
+- Motion: 180 to 260 ms ease-out for most transitions; reaction animations 1.2 to 2 seconds with slight randomness; reduce-motion setting disables flourishes.
+- Haptics: light tick on send, double tick on delivered partner reaction, soft pulse on partner kiss; all configurable.
+
+## 2. Navigation Map
+
+Lock Screen → Room (home) with bottom navigation: Room, Chat, Vault, Settings. Call and Watch are full-screen modes entered from the Room. Pairing flows live under onboarding and Settings.
+
+## 3. Screens
+
+### 3.1 Onboarding
+Short, three steps: what stays private and what does not (plain language including IP address exposure and the screenshot limit); create identity; set app lock. No account creation anywhere.
+
+### 3.2 Pair
+Two paths: "Invite my partner" and "I have an invitation". The invite screen shows the QR, a copy-link action, an expiry countdown and a plain explanation to send it through any messenger. The join screen offers scan from camera, import from an image, and paste. After connecting, the verification screen shows the Short Authentication String in large type with the instruction to read it aloud and confirm; the buttons are "It matches" and "It does not match" (the latter aborts and explains what to do). Unverified state is visible everywhere as an amber banner.
+
+### 3.3 Room (Home)
+A calm hero area: partner nickname, presence line (Offline, Online, In a call, Watching), connection quality, and one dominant Connect button that becomes Join when the partner is already waiting. Beneath: quick actions Start Call, Watch Together, Send Something. A small banner shows queued outgoing messages count. A diagnostics entry lives in Settings, not here.
+
+### 3.4 Call
+Full-screen partner video with own preview as a draggable bubble. Controls: mute, camera, flip, speaker route, cover, end. Cover is large and unmistakable. Low-data toggle in the overflow. Quality indicator is subtle (three bars). Landscape supported. While in a call, a pill at top shows duration and connection path (Direct or Relayed).
+
+### 3.5 Watch Together
+
+**Start flow:** Choose file (system picker) → App inspects file (name, duration, audio languages, subtitles) → Choose mode (Stream from my phone, or We both have this file; the app recommends Sync if the file is large relative to measured uplink) → Partner receives a clear invitation card showing the title and mode → Both press Ready → Countdown 3-2-1.
+
+**Player screen (landscape primary):**
+- Video fills the screen; controls auto-hide after 3 seconds and return on tap.
+- Top bar: title, connection quality, audio/subtitle button, overflow.
+- Center cluster: play/pause, 10-second skip back and forward; scrubber with buffered range and the partner's playhead shown as a small rose marker.
+- Bottom row: mic mute, camera bubble toggle, reaction tray, text-on-screen compose, volume mix slider.
+- **Reactions:** a tray of six reactions (heart, kiss, laugh, fire, tear, blush) plus a custom favorite. Tap sends one; press and hold sends a stream. They float up from the bottom with gentle wobble, partner reactions in rose, mine in ember. The receiver gets a haptic.
+- **On-screen text:** tap the chat bubble icon, a single-line field slides up over the video (secure keyboard flags apply), send puts the text as a pill near the lower third on both screens for six seconds.
+- **Partner bubble:** a draggable circular or rounded-rectangle live video; double-tap to enlarge; hide with a swipe.
+- **Tracks sheet:** two tabs, Audio and Subtitles, listing languages with human names; selection is local; a "Match [partner]" action sends the hint.
+- **Sync indicators:** small, unobtrusive state chips: "Waiting for [partner]…", "Syncing…", "Both in sync".
+- **Errors:** link too slow banner with an offer to switch to Sync mode, or to lower the host cap.
+
+### 3.6 Chat
+Conversation view with the partner's presence on top, message list, and composer. Bubbles are tonal, not saturated. Attachments appear as blurred thumbnails until accepted or opened. View-once appears as a sealed card with a single tap to open and an immediate countdown. Long-press for reply, react, copy, delete options. Composer includes attach, camera, voice note (hold to record, slide to cancel), timer selector, and send. A visible "Waiting for [partner]" status shows when messages are queued.
+
+### 3.7 Vault
+Grid of photos and videos with filters (Sent, Received, Videos, Voice). Multi-select for secure delete or export. Opening any item secures the window and requires the lock to be fresh within the configured window. The vault never appears in the system gallery.
+
+### 3.8 Settings
+Sections: Privacy and Security (lock, secure window, notifications, discreet mode, panic gesture, pause incoming media); Connection (STUN, TURN, brokers, relay-only mode, health checks, diagnostics); Calls and Watch (default controller policy, ducking, default bitrate cap); Appearance (reduce motion, text size); Backup; Partner (verification status, revoke, re-pair); Danger zone (wipe this phone). The signature fingerprint and the app version are shown at the bottom.
+
+### 3.9 Lock Screen
+Neutral, minimal, biometric prompt with device credential fallback; no partner name or last message shown.
+
+## 4. State and Feedback Principles
+
+- Every asynchronous action has four visible states: idle, working, success, failure.
+- Failures name what happened and what to do, never expose internal codes except in an expandable details area.
+- Connection states use the same vocabulary everywhere: Offline, Connecting, Connected, Weak connection, Reconnecting.
+- Empty states are warm and short, written in a human voice.
+
+## 5. Accessibility
+
+TalkBack labels for every control including the reaction tray; focus order logical; all gestures have button alternatives; captions for partner reactions available as announcements; 48 dp minimum touch targets; color is never the only signal; reduce-motion respected; large text tested at 200 percent.
+
+## 6. Copy Tone
+
+Plain, gentle, direct. Honest about limits. No cutesy exclamation marks, no corporate language. Examples of correct voice: "Waiting for Alex to come online", "This film is heavier than your connection can carry. Try Sync mode, or ask Alex to lower the stream quality."

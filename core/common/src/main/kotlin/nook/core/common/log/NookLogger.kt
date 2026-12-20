@@ -6,8 +6,8 @@ import javax.inject.Inject
 
 /**
  * The only logging API in the app (CLAUDE.md rule 2), redacting by construction:
- * - an event, a tag and every field key are identifiers checked against strict patterns (lowercase or camel-case
- *   words separated by dots; every segment starts with a letter, so no dotted number such as an IP fits);
+ * - an event (two segments, see [LogEvent]), a tag and every field key are constants checked against strict
+ *   patterns; every segment starts with a letter, so no dotted number such as an IP fits;
  * - field values can only be numbers, flags, enum names, error codes or an [AddressKind].
  * There is no free-text value anywhere, so message bodies, secrets, file names and addresses cannot be logged by
  * accident. An identifier that fails its pattern is replaced, never thrown: logging must not crash the app.
@@ -21,11 +21,15 @@ interface NookLogger {
 
 enum class LogLevel { Debug, Info, Warn, Error }
 
-/** Event identifier such as "session.transition". */
+/**
+ * Event identifier of exactly two segments, `area.event`, such as "session.transition". Pass a constant: the pattern
+ * rejects dotted numbers and most host names (three or more labels), but a two-label host would still fit, so a
+ * runtime string must never be used as an event. Debug builds only; release logs nothing.
+ */
 @JvmInline
 value class LogEvent private constructor(val name: String) {
     companion object {
-        private val PATTERN = Regex("[a-z][a-zA-Z0-9]{0,23}(\\.[a-z][a-zA-Z0-9]{0,23}){0,3}")
+        private val PATTERN = Regex("[a-z][a-zA-Z0-9]{0,23}\\.[a-z][a-zA-Z0-9]{0,23}")
         const val INVALID = "invalid.event"
 
         fun of(name: String): LogEvent = LogEvent(if (PATTERN.matches(name)) name else INVALID)

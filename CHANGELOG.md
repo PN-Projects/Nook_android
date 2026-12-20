@@ -10,11 +10,12 @@ The independent security review of M0 returned FAIL; all High and Medium finding
 - Endpoint scan rewritten (IANA TLD list, IP literals, templates, all shipped source sets and text resources).
 - New checkForbiddenApis gate, because Detekt type resolution is inactive on Kotlin 2.4; narrowed Detekt exclusions.
 - Release dependency allowlist (config/dependencies/allowlist.txt) plus a wider denylist.
-- Release builds end the process on a crash without writing the exception to logcat; R8 strips library log calls.
+- Release builds end the process on a crash without the platform crash report (dialog and DropBox); R8 strips library log calls. The runtime still logs "FATAL EXCEPTION" with the message before any handler runs (ADR-034).
 - Logger identifiers are validated, and addresses can only be logged as an address kind.
 - EgressPolicy is total, rejects non-ASCII hosts and returns an AuthorizedEndpoint token.
 - Bounded Reconnect retry policy; LRU cache reports replaced values; empty task affinity; secure window applied to every activity through lifecycle callbacks.
-- ADR-032 (dependency signatures before release), ADR-033 (security gates beyond Detekt).
+- ADR-032 (dependency signatures before release), ADR-033 (security gates beyond Detekt), ADR-034 (residual crash logging).
+- After a re-review: the forbidden-API scan now inspects code inside string templates; properties files are parsed with java.util.Properties; punycode TLDs, build-logic sources and more banned APIs (java.util.logging, System.out, DownloadManager, downloadable fonts, Class.forName) are covered; package tasks run the manifest gate; log events are limited to two segments.
 
 Open from the review (Low): NookError.cause stays available to code (never printed); SafeContext integer values rely on review; Compose dialogs need a secure wrapper, which lands with the first dialog in M1.
 

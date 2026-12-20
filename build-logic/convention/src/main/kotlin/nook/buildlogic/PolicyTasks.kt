@@ -213,16 +213,14 @@ abstract class HardcodedEndpointTask : DefaultTask() {
         val text = file.readText()
         val blank = { match: MatchResult -> match.value.map { if (it == '\n') '\n' else ' ' }.joinToString("") }
         return when (file.extension) {
-            in CODE_EXTENSIONS -> TEMPLATE.replace(text, blank)
+            // Comments are blanked first, so example hosts in documentation are not reported.
+            in CODE_EXTENSIONS -> TEMPLATE.replace(ForbiddenApiTask.blankCommentsAndStrings(text, keepStrings = true), blank)
             "xml", "html" -> XML_COMMENT.replace(text, blank)
             "pro" -> HASH_COMMENT.replace(text, blank)
-            "properties" -> text.lines().joinToString("\n") { line ->
-                val trimmed = line.trimStart()
-                when {
-                    trimmed.startsWith("#") || trimmed.startsWith("!") -> ""
-                    else -> " ".repeat(line.indexOf('=').coerceAtLeast(0)) + line.substringAfter('=', "")
-                }
-            }
+            // java.util.Properties handles `key=value`, `key: value`, `key value` and continuation lines exactly as
+            // Gradle reads them; only values are scanned (one per line; reported line numbers count entries, not file lines).
+            "properties" -> java.util.Properties().apply { file.reader().use(::load) }
+                .values.joinToString("\n") { it.toString() }
             else -> text
         }
     }
@@ -244,7 +242,7 @@ abstract class HardcodedEndpointTask : DefaultTask() {
         val STRING_LITERAL = Regex("\"\"\"[\\s\\S]*?\"\"\"|\"(?:[^\"\\\\\\n]|\\\\.)*\"")
 
         /** Dotted name; the last label is checked against the IANA list. Underscores are not part of a host. */
-        val HOST = Regex("""(?<![A-Za-z0-9_-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}(?![A-Za-z0-9_-])""")
+        val HOST = Regex("""(?<![A-Za-z0-9_-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+(?:[A-Za-z]{2,63}|[Xx][Nn]--[A-Za-z0-9-]{1,59})(?![A-Za-z0-9_-])""")
         val IPV4 = Regex("""(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9.])""")
         val IPV6_URL = Regex("""\[[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*]""")
 
@@ -304,14 +302,17 @@ abstract class ForbiddenApiTask : DefaultTask() {
 
     private data class Rule(val pattern: Regex, val reason: String, val exemptPrefixes: List<String>)
 
-    private companion object {
+    internal companion object {
         const val RULE_CELLS = 3
 
-        /** Replaces comments and string or char literal contents with spaces, preserving newlines. O(n). */
-        fun blankCommentsAndStrings(text: String): String {
+        /**
+         * Replaces comments and string or char literal contents with spaces, preserving newlines, but keeps the code
+         * inside string templates (`${'$'}{...}`) visible so `"${'$'}{java.net.Socket(h, p)}"` is still found. O(n).
+         */
+        fun blankCommentsAndStrings(text: String, keepStrings: Boolean = false): String {
             val out = StringBuilder(text.length)
             var i = 0
-            fun blank(until: Int) {
+            fun blankUntil(until: Int) {
                 while (i < until && i < text.length) {
                     out.append(if (text[i] == '\n') '\n' else ' ')
                     i++
@@ -319,21 +320,82 @@ abstract class ForbiddenApiTask : DefaultTask() {
             }
             while (i < text.length) {
                 when {
-                    text.startsWith("//", i) -> blank(text.indexOf('\n', i).let { if (it < 0) text.length else it })
-                    text.startsWith("/*", i) -> blank(text.indexOf("*/", i + 2).let { if (it < 0) text.length else it + 2 })
-                    text.startsWith("\"\"\"", i) ->
-                        blank(text.indexOf("\"\"\"", i + 3).let { if (it < 0) text.length else it + 3 })
-                    text[i] == '"' || text[i] == '\'' -> blank(endOfQuoted(text, i))
+                    text.startsWith("//", i) -> blankUntil(text.indexOf('\n', i).let { if (it < 0) text.length else it })
+                    text.startsWith("/*", i) -> blankUntil(text.indexOf("*/", i + 2).let { if (it < 0) text.length else it + 2 })
+                    text.startsWith(RAW_QUOTE, i) -> i = copyString(text, i, RAW_QUOTE, out, keepStrings)
+                    text[i] == '"' -> i = copyString(text, i, "\"", out, keepStrings)
+                    text[i] == '\'' && keepStrings -> endOfChar(text, i).let { end -> out.append(text, i, end); i = end }
+                    text[i] == '\'' -> blankUntil(endOfChar(text, i))
                     else -> out.append(text[i++])
                 }
             }
             return out.toString()
         }
 
-        private fun endOfQuoted(text: String, start: Int): Int {
-            val quote = text[start]
+        private const val RAW_QUOTE = "\"\"\""
+
+        /**
+         * Copies one string literal starting at [start] verbatim when [keep], otherwise blanks it with template blocks
+         * copied as code. Returns the end.
+         */
+        private fun copyString(text: String, start: Int, quote: String, out: StringBuilder, keep: Boolean): Int {
+            if (keep) {
+                val end = endOfString(text, start, quote)
+                out.append(text, start, end)
+                return end
+            }
+            repeat(quote.length) { out.append(' ') }
+            var j = start + quote.length
+            val raw = quote == RAW_QUOTE
+            while (j < text.length) {
+                when {
+                    text.startsWith(quote, j) -> {
+                        repeat(quote.length) { out.append(' ') }
+                        return j + quote.length
+                    }
+                    !raw && text[j] == '\n' -> return j // unterminated: let the main loop continue
+                    !raw && text[j] == '\\' && j + 1 < text.length -> {
+                        out.append("  ")
+                        j += 2
+                    }
+                    text.startsWith("${'$'}{", j) -> {
+                        out.append("  ")
+                        j += 2
+                        var depth = 1
+                        while (j < text.length && depth > 0) {
+                            when (text[j]) {
+                                '{' -> depth++
+                                '}' -> depth--
+                            }
+                            out.append(if (depth == 0) ' ' else text[j])
+                            j++
+                        }
+                    }
+                    else -> {
+                        out.append(if (text[j] == '\n') '\n' else ' ')
+                        j++
+                    }
+                }
+            }
+            return j
+        }
+
+        private fun endOfString(text: String, start: Int, quote: String): Int {
+            var j = start + quote.length
+            while (j < text.length) {
+                when {
+                    text.startsWith(quote, j) -> return j + quote.length
+                    quote.length == 1 && text[j] == '\n' -> return j
+                    quote.length == 1 && text[j] == '\\' -> j += 2
+                    else -> j++
+                }
+            }
+            return text.length
+        }
+
+        private fun endOfChar(text: String, start: Int): Int {
             var j = start + 1
-            while (j < text.length && text[j] != quote && text[j] != '\n') j += if (text[j] == '\\') 2 else 1
+            while (j < text.length && text[j] != '\'' && text[j] != '\n') j += if (text[j] == '\\') 2 else 1
             return minOf(j + 1, text.length)
         }
     }

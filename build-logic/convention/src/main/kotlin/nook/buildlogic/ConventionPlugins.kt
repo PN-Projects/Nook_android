@@ -151,9 +151,9 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
                 releaseVariant.set(variant.buildType == "release")
                 report.set(layout.buildDirectory.file("reports/nook/manifest-hardening-${variant.name}.txt"))
             }
-            // Security: every APK or bundle build runs the hardening gate, not only `verify`.
-            tasks.matching { it.name == "assemble$variantName" || it.name == "bundle$variantName" }
-                .configureEach { dependsOn(check) }
+            // Security: every APK or bundle produced, including by install tasks, runs the hardening gate first.
+            val gated = setOf("assemble$variantName", "bundle$variantName", "package$variantName")
+            tasks.matching { it.name in gated }.configureEach { dependsOn(check) }
         }
         tasks.register("checkForbiddenDependencies", ForbiddenDependencyTask::class.java) {
             group = "verification"

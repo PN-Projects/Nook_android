@@ -17,8 +17,9 @@ class NookApplication : Application() {
 
     /**
      * Safety net for FR-SEC-2: every activity gets the secure window policy even if it forgets to apply it itself.
-     * On API 29+ this runs before the activity's onCreate; activities still apply it explicitly first, which also
-     * covers older versions before any content exists.
+     * On API 29+ the flags are set before the activity's onCreate (flags only: touching the decor view that early
+     * would break requestWindowFeature); after onCreate the full policy, including the decor exclusions, is applied.
+     * Activities still apply the policy explicitly first, which covers older versions before any content exists.
      */
     private object SecureEveryActivity : ActivityLifecycleCallbacks {
         override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) = SecureWindow.apply(

@@ -198,6 +198,7 @@ class CommonUtilitiesTest {
     fun `log identifiers that could carry content are replaced`() = runTest {
         assertEquals(LogEvent.INVALID, LogEvent.of("peer 10.0.0.1 said hi").name)
         assertEquals(LogEvent.INVALID, LogEvent.of("ip.10.0.0.1").name)
+        assertEquals(LogEvent.INVALID, LogEvent.of("peer.broker.hivemq.com").name)
         assertEquals(LogTag.INVALID, LogTag.of("tag with spaces").name)
         assertEquals("ok.event invalidKey=1", formatLogLine(LogEvent.of("ok.event"), listOf(LogField.Number("a b", 1))))
         checkAll(PropTestConfig(seed = 7), Arb.string(0, 64)) { raw ->

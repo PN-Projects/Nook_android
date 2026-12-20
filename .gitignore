@@ -1,0 +1,29 @@
+# Build outputs
+build/
+.gradle/
+.kotlin/
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Local machine configuration (SDK path, signing secrets). Never commit these.
+local.properties
+keystore.properties
+*.jks
+*.keystore
+signing/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Claude local settings
+.claude/settings.local.json
+
+# Logs and crash dumps
+*.log
+hs_err_pid*

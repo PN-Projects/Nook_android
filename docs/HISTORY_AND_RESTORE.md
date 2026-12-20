@@ -1,0 +1,106 @@
+# HISTORY PRESERVATION AND PARTNER-ASSISTED RESTORE
+
+Requirement from the owner: the entire chat history lives only on the two phones. Each phone keeps a complete copy of everything that was sent or received. If one partner deletes the app or loses the phone, they can get the full history back from the other partner's phone. Everything is preserved except items sent as view-once.
+
+## 1. What Is Preserved
+
+Each phone is a full mirror of the shared history. Preserved on both phones:
+
+| Item | Preserved | Notes |
+|------|-----------|-------|
+| Text messages, replies, reactions, edits | Yes | Includes the edit history marker |
+| Photos, videos, voice notes, files | Yes | Original bytes with metadata already stripped on send |
+| Stickers and GIFs sent or received | Yes | Including animated stickers; sticker identities by hash |
+| Sticker packs that were shared or collaborative | Yes | Through the shared collections engine |
+| Shared collections (lists, countdowns, anniversaries, planner, journal, boards, game results) | Yes | Full state restored from the partner's operation log |
+| Sealed deliveries | Yes | Unrevealed items stay sealed; revealed items stay revealed |
+| Location sharing events (without coordinates) | Yes | System lines only |
+| Call log entries | Yes | Time, duration, type |
+| Check-ins, pulses, answered daily questions | Yes | |
+
+Not preserved, by design:
+
+1. **View-once items** after they are opened; they are destroyed on both phones by definition. Unopened view-once items are not mirrored for restore.
+2. **Disappearing messages** whose timer has expired.
+3. Items **deleted for both** (tombstoned).
+4. Anything that only ever existed on one phone: unsent drafts, private sticker packs never shared, vault items never sent, app settings, lock configuration, saved places, intimate-mode private content that was never shared. These need the buddy backup or an encrypted export (sections 5 and 6).
+
+"Delete for me" only hides an item on that phone; the partner's mirror still has it, so a restore brings it back unless it was also deleted for both. The UI states this before the first "Delete for me".
+
+## 2. Mirror Integrity Requirements
+
+1. Every message and attachment is stored on both phones before it is shown as Delivered. A message is Delivered only after the partner's phone has persisted it.
+2. Attachments are complete on both phones. When a partner declines or pauses an incoming media offer, the attachment is recorded as "not downloaded" and restore skips it until accepted; the sender's copy stays authoritative.
+3. History completeness check on every connection: both phones exchange a compact per-day digest (counts and rolling hashes of message identifiers and attachment hashes). Mismatched days trigger a bounded repair exchange. This is O(days) in steady state and O(differences) on repair.
+4. Message identifiers are time-sortable and globally unique; merging is idempotent.
+5. Retention of tombstones and receipts follows the shared collections rules.
+
+## 3. Partner-Assisted Restore Flow
+
+Scenario: Asha deleted the app (or got a new phone). Rohan's phone still has the history.
+
+1. **Fresh install.** Asha's new app creates a new identity and chooses "I am restoring my relationship".
+2. **Re-pair with a restore request.** She enters or scans a new invitation generated on Rohan's phone from Settings, "Help [partner] restore". The invitation carries a one-time restore token, an expiry (default 30 minutes), and Rohan's explicit, authenticated action: Rohan's phone requires biometric or device credential to create it.
+3. **Strong verification.** The Short Authentication String is mandatory and the app strongly recommends confirming over a live video call so each partner sees the other. Rohan's phone also shows a plain warning: "This will give the new phone a full copy of your private history."
+4. **Identity replacement.** Once verified, Rohan's phone marks Asha's old identity as Revoked and her new identity as the partner. The old identity can never again open a session. Rohan sees "Safety code changed because Asha restored her history" in the chat as a permanent system line.
+5. **Scope choice on Rohan's phone.** Everything (default), Chat only, or Choose (date range, include or exclude media, include stickers and collections).
+6. **Optional security delay.** In Settings Rohan can require a waiting period (none by default, up to 24 hours) between approving and the transfer starting, with notifications on his phone, so an unauthorized request can be cancelled. A "Cancel restore" button is always available.
+7. **Transfer.** Over the sealed session, in dependency order: partner profile and avatar, shared collections state, sticker identities and packs, messages newest first in pages (so the recent conversation is usable within seconds while older history streams in), then attachments in the same order, resumable and hash-verified. The new phone imports each item idempotently under its own new keys and shows progress ("Restored 12,480 of 31,902 messages").
+8. **Direction transformation.** The source phone converts its view: its Incoming items become the new phone's Outgoing, its Outgoing become Incoming, and read states are recomputed conservatively.
+9. **Completion.** Both phones record "History restored" in the chat. The restore token is destroyed. The new phone is then fully normal.
+
+Interrupted restores resume from the last committed page; the new phone never shows partially imported items as complete; bad hashes cause a retry of that item, never silent corruption.
+
+## 4. Security of Restore (threat handling)
+
+| Threat | Control |
+|--------|---------|
+| Someone steals the invitation | One-time, short expiry, bound to Rohan's biometric action, and useless without Rohan seeing and verifying the SAS on a live call |
+| Attacker who holds Asha's unlocked old phone | The old phone's app remains locked; restore is initiated from Rohan's side, never from the requester |
+| Attacker impersonates Asha | SAS mismatch aborts; security delay allows cancellation; permanent chat line records the identity change |
+| Brokers or relays | They see only ciphertext; the restore session is the normal sealed peer session |
+| Rohan's phone compromised | Out of scope: it already holds the full history |
+| Accidental restore overwriting data | A restore always imports into an empty install; for a non-empty install it offers merge only, never replace |
+
+The partner who helps cannot be forced by the other: there is no "restore without approval" path.
+
+## 5. Buddy Backup (opt-in) for Phone-Only Data
+
+To cover data that exists only on one phone, each phone can periodically send the other an **opaque encrypted backup blob**:
+
+- Contents (user chooses): settings, saved places, private sticker packs, drafts, intimate-mode preferences, and optionally vault items never sent to the partner (with a size cap).
+- Encrypted under a key derived from a **recovery code** (a long generated code shown once and a passphrase option) with a memory-hard key derivation. The partner's phone stores the blob but can never read it.
+- Restore: after re-pairing with the partner, the blob is returned and decrypted using the recovery code.
+- Limits: if the owner loses the recovery code, the blob is useless; the app says so plainly. Size is capped and shown to the partner as an opaque storage amount they can see and delete.
+- Versioned, authenticated, replaced atomically, with the previous version retained until the new one verifies.
+
+## 6. Encrypted Export and Auto-Backup to a User-Chosen Folder
+
+For the case where both phones are lost: the user can export the entire encrypted archive (history plus phone-only data) to a file protected by a passphrase, and optionally schedule automatic exports to a folder they choose through the system file picker. The user may point it at any storage they trust (including their own cloud drive folder); the file is useless without the passphrase. The app warns that cloud-synced folders keep copies outside the two phones. Import is validated completely before any data is replaced.
+
+## 7. Requirements
+
+| ID | Requirement | Pri |
+|----|-------------|-----|
+| FR-HIST-1 | Full mirrored history on both phones with delivery only after the partner persisted the item | P0 |
+| FR-HIST-2 | Daily digest verification and repair | P0 |
+| FR-HIST-3 | Partner-assisted restore with biometric-gated invitation, mandatory SAS, scope choice, identity replacement and permanent audit line | P0 |
+| FR-HIST-4 | Newest-first paged streaming restore with resumable attachments | P0 |
+| FR-HIST-5 | Restore of shared collections, stickers, sealed items and call log | P0 |
+| FR-HIST-6 | Optional security delay and cancel | P1 |
+| FR-HIST-7 | Buddy backup with recovery code | P1 |
+| FR-HIST-8 | Encrypted export, import and scheduled export to a chosen folder | P1 (export and import P0) |
+| FR-HIST-9 | Exclusion rules (view-once, expired disappearing, deleted for both) | P0 |
+| FR-HIST-10 | Clear disclosure of what cannot be restored | P0 |
+
+## 8. Acceptance Tests
+
+1. Wipe phone A after 10,000 messages and 500 attachments (including 20 animated stickers and a 500 MB video). Restore from phone B: all items present with correct directions, hashes and timestamps, except planted view-once items.
+2. Interrupt the restore at random points ten times; it resumes and ends identical.
+3. A wrong SAS aborts and leaves no data on the requester.
+4. Revoked old identity cannot connect.
+5. Restoring into a non-empty install merges without duplicates.
+6. Shared lists and countdowns converge to the partner's state; sealed unrevealed items remain sealed.
+7. Restore time to first usable screen (latest 200 messages) under 15 seconds on a healthy link.
+8. Buddy backup restore without the recovery code fails safely.
+9. Storage scan after restore shows no plaintext outside the vault.

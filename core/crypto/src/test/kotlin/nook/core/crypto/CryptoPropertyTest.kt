@@ -1,0 +1,248 @@
+package nook.core.crypto
+
+import io.kotest.property.Arb
+import io.kotest.property.PropTestConfig
+import io.kotest.property.arbitrary.byte
+import io.kotest.property.arbitrary.byteArray
+import io.kotest.property.arbitrary.int
+import io.kotest.property.checkAll
+import kotlinx.coroutines.test.runTest
+import nook.core.common.error.ErrorCode
+import nook.core.common.platform.JvmSecureRandomSource
+import nook.core.common.platform.NookClock
+import nook.core.common.result.Outcome
+import nook.core.common.result.errorOrNull
+import nook.core.common.result.failure
+import nook.core.common.result.getOrNull
+import nook.core.crypto.identity.IdentityKeyManager
+import nook.core.crypto.identity.WrappedIdentity
+import nook.core.crypto.keystore.KeyWrapper
+import nook.core.crypto.primitive.Ed25519
+import nook.core.crypto.primitive.StreamingFileCipher
+import nook.core.crypto.primitive.X25519
+import nook.core.crypto.primitive.XChaCha20Poly1305
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.channels.SeekableByteChannel
+import java.security.GeneralSecurityException
+
+class CryptoPropertyTest {
+    private val random = JvmSecureRandomSource()
+
+    @Test
+    fun `aead round trips and fails closed on any change`() = runTest {
+        val key = SecretBytes.random(XChaCha20Poly1305.KEY_SIZE, random)
+        checkAll(PropTestConfig(seed = 1), Arb.byteArray(Arb.int(0, 512), Arb.byte()), Arb.int(0, 10_000)) { pt, flip ->
+            val ad = DomainLabel.VaultFileKey.associatedData()
+            val sealed = XChaCha20Poly1305.seal(key, pt, ad, random)
+            assertArrayEquals(pt, XChaCha20Poly1305.open(key, sealed, ad).getOrNull())
+            val tampered = sealed.copyOf().also { it[flip % it.size] = (it[flip % it.size].toInt() xor 1).toByte() }
+            assertEquals(
+                ErrorCode.CRYPTO_AUTHENTICATION_FAILED,
+                XChaCha20Poly1305.open(key, tampered, ad).errorOrNull()?.code
+            )
+            val otherAd = DomainLabel.VaultFileContent.associatedData()
+            assertFalse(XChaCha20Poly1305.open(key, sealed, otherAd).isSuccess)
+            assertFalse(XChaCha20Poly1305.open(key, sealed.copyOf(sealed.size - 1), ad).isSuccess)
+        }
+        assertFalse(XChaCha20Poly1305.open(key, ByteArray(3), ByteArray(0)).isSuccess)
+    }
+
+    @Test
+    fun `aead nonces are fresh per seal`() {
+        val key = SecretBytes.random(XChaCha20Poly1305.KEY_SIZE, random)
+        val nonces = (1..1000).map { XChaCha20Poly1305.seal(key, ByteArray(1), ByteArray(0), random).copyOf(24).hex() }
+        assertEquals(1000, nonces.toSet().size)
+    }
+
+    @Test
+    fun `signatures verify only for the signed message and key`() = runTest {
+        val pair = Ed25519.generate(random).getOrNull()!!
+        val other = Ed25519.generate(random).getOrNull()!!
+        checkAll(PropTestConfig(seed = 2), Arb.byteArray(Arb.int(0, 256), Arb.byte())) { message ->
+            val signature = Ed25519.sign(pair.seed, message).getOrNull()!!
+            assertTrue(Ed25519.verify(pair.publicKey, message, signature).isSuccess)
+            assertFalse(Ed25519.verify(other.publicKey, message, signature).isSuccess)
+            assertFalse(Ed25519.verify(pair.publicKey, message + 0, signature).isSuccess)
+        }
+        // Malformed inputs are typed failures, never exceptions.
+        assertFalse(Ed25519.verify(ByteArray(5), ByteArray(0), ByteArray(64)).isSuccess)
+        assertFalse(Ed25519.verify(pair.publicKey, ByteArray(0), ByteArray(63)).isSuccess)
+    }
+
+    @Test
+    fun `key agreement is symmetric`() {
+        repeat(50) {
+            val a = X25519.generate(random).getOrNull()!!
+            val b = X25519.generate(random).getOrNull()!!
+            val ab = X25519.agree(a.privateKey, b.publicKey).getOrNull()!!
+            val ba = X25519.agree(b.privateKey, a.publicKey).getOrNull()!!
+            assertTrue(ab.contentEquals(ba))
+        }
+    }
+
+    @Test
+    fun `secret bytes zero on close and never print`() {
+        val secret = SecretBytes.copyOf(byteArrayOf(1, 2, 3))
+        var live: ByteArray? = null
+        secret.read { live = it }
+        assertFalse(secret.toString().contains("1, 2"))
+        secret.close()
+        assertArrayEquals(ByteArray(3), live)
+        assertTrue(runCatching { secret.read { it } }.isFailure)
+    }
+
+    @Test
+    fun `streaming cipher round trips across segment boundaries`() {
+        val sizes = listOf(0, 1, StreamingFileCipher.SEGMENT_SIZE - 100, StreamingFileCipher.SEGMENT_SIZE * 3 + 17)
+        sizes.forEach { size ->
+            val key = StreamingFileCipher.newFileKey(random)
+            val ad = DomainLabel.VaultFileContent.associatedData("file-$size".toByteArray())
+            val plain = random.nextBytes(size)
+            val sink = ByteArrayOutputStream()
+            StreamingFileCipher.encryptingStream(key, sink, ad).use { it.write(plain) }
+            val cipherText = sink.toByteArray()
+            assertEquals(StreamingFileCipher.ciphertextSize(key, size.toLong()), cipherText.size.toLong())
+            if (size > 32) assertFalse(cipherText.hex().contains(plain.copyOfRange(0, 32).hex()))
+            val decrypted = StreamingFileCipher.decryptingStream(
+                key,
+                ByteArrayInputStream(cipherText),
+                ad
+            ).use { it.readBytes() }
+            assertArrayEquals(plain, decrypted)
+        }
+    }
+
+    @Test
+    fun `streaming cipher rejects tampering truncation and the wrong owner`() {
+        val key = StreamingFileCipher.newFileKey(random)
+        val ad = DomainLabel.VaultFileContent.associatedData("a".toByteArray())
+        val plain = random.nextBytes(StreamingFileCipher.SEGMENT_SIZE * 2)
+        val sink = ByteArrayOutputStream()
+        StreamingFileCipher.encryptingStream(key, sink, ad).use { it.write(plain) }
+        val good = sink.toByteArray()
+        val tampered = good.copyOf().also { it[it.size / 2] = (it[it.size / 2].toInt() xor 1).toByte() }
+        val truncated = good.copyOf(good.size - StreamingFileCipher.SEGMENT_SIZE / 2)
+        val wrongOwner = DomainLabel.VaultFileContent.associatedData("b".toByteArray())
+        listOf(tampered to ad, truncated to ad, good to wrongOwner).forEach { (bytes, owner) ->
+            val error = runCatching {
+                StreamingFileCipher.decryptingStream(key, ByteArrayInputStream(bytes), owner).use { it.readBytes() }
+            }.exceptionOrNull()
+            assertTrue("decryption must fail", error is IOException || error is GeneralSecurityException)
+        }
+    }
+
+    @Test
+    fun `seekable decryption reads arbitrary ranges`() {
+        val key = StreamingFileCipher.newFileKey(random)
+        val ad = DomainLabel.VaultFileContent.associatedData()
+        val plain = random.nextBytes(StreamingFileCipher.SEGMENT_SIZE * 4 + 123)
+        val sink = ByteArrayOutputStream()
+        StreamingFileCipher.encryptingStream(key, sink, ad).use { it.write(plain) }
+        val channel = StreamingFileCipher.seekableDecrypting(key, InMemoryChannel(sink.toByteArray()), ad)
+        listOf(0L, 5L, StreamingFileCipher.SEGMENT_SIZE - 3L, plain.size - 50L).forEach { position ->
+            val buffer = ByteBuffer.allocate(40)
+            channel.position(position)
+            var read = 0
+            while (buffer.hasRemaining() && read >= 0) read = channel.read(buffer)
+            assertArrayEquals(plain.copyOfRange(position.toInt(), position.toInt() + 40), buffer.array())
+        }
+        assertEquals(plain.size.toLong(), channel.size())
+    }
+
+    @Test
+    fun `identity creation and unlock round trip and fail closed`() {
+        val wrapper = FakeKeyWrapper()
+        val manager = IdentityKeyManager(wrapper, random, FixedClock)
+        val (wrapped, keys) = manager.create().getOrNull()!!
+        val unlocked = manager.unlock(wrapped).getOrNull()!!
+        assertEquals(keys.fingerprint, unlocked.fingerprint)
+        assertEquals(wrapped.fingerprint, keys.fingerprint)
+        assertEquals(64, keys.fingerprint.toHex().length)
+
+        // Swapping the wrapped private keys between identities is detected.
+        val (other, _) = manager.create().getOrNull()!!
+        val franken = WrappedIdentity(
+            wrapped.signingPublicKey,
+            wrapped.agreementPublicKey,
+            other.wrappedSigningSeed,
+            wrapped.wrappedAgreementPrivateKey,
+            0,
+            1,
+        )
+        assertEquals(ErrorCode.CRYPTO_INVALID_KEY_MATERIAL, manager.unlock(franken).errorOrNull()?.code)
+
+        // The signing blob cannot be unwrapped as an agreement key (domain-separated associated data).
+        val crossed = WrappedIdentity(
+            wrapped.signingPublicKey,
+            wrapped.agreementPublicKey,
+            wrapped.wrappedAgreementPrivateKey,
+            wrapped.wrappedSigningSeed,
+            0,
+            1,
+        )
+        assertFalse(manager.unlock(crossed).isSuccess)
+
+        // Destroying the wrapping key crypto-shreds the identity.
+        wrapper.destroy()
+        assertEquals(ErrorCode.CRYPTO_KEY_UNAVAILABLE, manager.unlock(wrapped).errorOrNull()?.code)
+        assertNotEquals(keys.fingerprint, other.fingerprint)
+    }
+
+    /** JVM stand-in for the Android Keystore with the same contract (the real one is covered by instrumented tests). */
+    private class FakeKeyWrapper : KeyWrapper {
+        private val random = JvmSecureRandomSource()
+        private var key: SecretBytes? = SecretBytes.random(XChaCha20Poly1305.KEY_SIZE, random)
+
+        override fun wrap(secret: SecretBytes, associatedData: ByteArray): Outcome<ByteArray> {
+            val current = key ?: return failure(ErrorCode.CRYPTO_KEY_UNAVAILABLE)
+            return Outcome.Success(secret.read { XChaCha20Poly1305.seal(current, it, associatedData, random) })
+        }
+
+        override fun unwrap(blob: ByteArray, associatedData: ByteArray): Outcome<SecretBytes> {
+            val current = key ?: return failure(ErrorCode.CRYPTO_KEY_UNAVAILABLE)
+            return when (val opened = XChaCha20Poly1305.open(current, blob, associatedData)) {
+                is Outcome.Success -> Outcome.Success(SecretBytes.adopt(opened.value))
+                is Outcome.Failure -> opened
+            }
+        }
+
+        override fun destroy(): Outcome<Unit> {
+            key?.close()
+            key = null
+            return Outcome.Unit
+        }
+    }
+
+    private object FixedClock : NookClock {
+        override fun nowEpochMillis(): Long = 1_700_000_000_000
+        override fun monotonicNanos(): Long = 0
+        override fun bootElapsedMillis(): Long = 0
+    }
+
+    private class InMemoryChannel(private val bytes: ByteArray) : SeekableByteChannel {
+        private var position = 0L
+        override fun read(dst: ByteBuffer): Int {
+            if (position >= bytes.size) return -1
+            val count = minOf(dst.remaining(), bytes.size - position.toInt())
+            dst.put(bytes, position.toInt(), count)
+            position += count
+            return count
+        }
+        override fun write(src: ByteBuffer): Int = throw IOException("read-only")
+        override fun position(): Long = position
+        override fun position(newPosition: Long): SeekableByteChannel = apply { position = newPosition }
+        override fun size(): Long = bytes.size.toLong()
+        override fun truncate(size: Long): SeekableByteChannel = throw IOException("read-only")
+        override fun isOpen(): Boolean = true
+        override fun close() = Unit
+    }
+}

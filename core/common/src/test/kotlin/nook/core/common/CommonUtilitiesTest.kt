@@ -2,10 +2,12 @@ package nook.core.common
 
 import io.kotest.property.Arb
 import io.kotest.property.PropTestConfig
+import io.kotest.property.arbitrary.int
 import io.kotest.property.arbitrary.long
 import io.kotest.property.arbitrary.string
 import io.kotest.property.checkAll
 import kotlinx.coroutines.test.runTest
+import nook.core.common.collections.LruCache
 import nook.core.common.egress.EgressEndpoint
 import nook.core.common.egress.EgressPolicy
 import nook.core.common.egress.EgressPurpose
@@ -13,7 +15,10 @@ import nook.core.common.error.ErrorCode
 import nook.core.common.error.SafeValue
 import nook.core.common.error.toError
 import nook.core.common.id.TimeSortableId
+import nook.core.common.log.AddressKind
+import nook.core.common.log.LogEvent
 import nook.core.common.log.LogField
+import nook.core.common.log.LogTag
 import nook.core.common.log.Redact
 import nook.core.common.log.formatLogLine
 import nook.core.common.platform.NookClock
@@ -21,6 +26,7 @@ import nook.core.common.platform.SecureRandomSource
 import nook.core.common.ratelimit.PoisonCounter
 import nook.core.common.ratelimit.TokenBucket
 import nook.core.common.result.Outcome
+import nook.core.common.result.getOrNull
 import nook.core.common.retry.RetryPolicy
 import nook.core.common.retry.retrying
 import org.junit.Assert.assertEquals
@@ -134,6 +140,33 @@ class CommonUtilitiesTest {
     }
 
     @Test
+    fun `egress authorization is total and returns the checked endpoint`() = runTest {
+        val policy = EgressPolicy(setOf(EgressEndpoint("broker.emqx.io", 8883, EgressPurpose.Broker)))
+        val granted = policy.authorize(" BROKER.emqx.IO. ", 8883, EgressPurpose.Broker).getOrNull()
+        assertEquals("broker.emqx.io", granted?.host)
+        assertEquals(8883, granted?.port)
+        // Invalid ports and non-ASCII look-alike hosts are denied, never thrown.
+        listOf(0, -1, 65_536, Int.MIN_VALUE, Int.MAX_VALUE).forEach { port ->
+            assertFalse(policy.authorize("broker.emqx.io", port, EgressPurpose.Broker).isSuccess)
+        }
+        assertFalse(policy.authorize("broker.emqx.\u0131o", 8883, EgressPurpose.Broker).isSuccess)
+        assertFalse(policy.authorize("", 8883, EgressPurpose.Broker).isSuccess)
+        checkAll(PropTestConfig(seed = 11), Arb.string(0, 300), Arb.int()) { host, port ->
+            policy.authorize(host, port, EgressPurpose.Broker)
+        }
+    }
+
+    @Test
+    fun `lru cache reports replaced values so owners can zero them`() {
+        val evicted = mutableListOf<String>()
+        val cache = LruCache<String, String>(maxWeight = 4, onEvict = { _, value -> evicted += value })
+        cache.put("k", "old")
+        cache.put("k", "new")
+        assertEquals(listOf("old"), evicted)
+        assertEquals("new", cache["k"])
+    }
+
+    @Test
     fun `token bucket enforces burst and sustained rate`() {
         val bucket = TokenBucket(ratePerSecond = 8.0, burst = 20, startNanos = 0)
         val burst = (1..30).count { bucket.tryAcquire(0) }
@@ -154,14 +187,24 @@ class CommonUtilitiesTest {
 
     @Test
     fun `redaction never reveals any part of an address`() {
-        assertEquals("ipv4", Redact.addressClass("203.0.113.7:3478"))
-        assertEquals("ipv6", Redact.addressClass("2001:db8::1"))
-        assertEquals("hostname", Redact.addressClass("relay.example.net"))
-        val line = formatLogLine(
-            "ice.candidate",
-            listOf(LogField.AddressClass("remote", Redact.addressClass("10.0.0.1")))
-        )
-        assertFalse(line.contains("10.0"))
+        assertEquals(AddressKind.Ipv4, Redact.addressKind("203.0.113.7:3478"))
+        assertEquals(AddressKind.Ipv6, Redact.addressKind("2001:db8::1"))
+        assertEquals(AddressKind.Hostname, Redact.addressKind("relay.example.net"))
+        val line = formatLogLine(LogEvent.of("ice.candidate"), listOf(LogField.address("remote", "10.0.0.1")))
+        assertEquals("ice.candidate remote=Ipv4", line)
+    }
+
+    @Test
+    fun `log identifiers that could carry content are replaced`() = runTest {
+        assertEquals(LogEvent.INVALID, LogEvent.of("peer 10.0.0.1 said hi").name)
+        assertEquals(LogEvent.INVALID, LogEvent.of("ip.10.0.0.1").name)
+        assertEquals(LogTag.INVALID, LogTag.of("tag with spaces").name)
+        assertEquals("ok.event invalidKey=1", formatLogLine(LogEvent.of("ok.event"), listOf(LogField.Number("a b", 1))))
+        checkAll(PropTestConfig(seed = 7), Arb.string(0, 64)) { raw ->
+            val event = LogEvent.of(raw).name
+            assertTrue(event == LogEvent.INVALID || event == raw)
+            assertFalse(Regex("""\d+\.\d+\.\d+\.\d+""").containsMatchIn(event))
+        }
     }
 
     private class ManualClock : NookClock {

@@ -9,6 +9,7 @@ import nook.core.common.result.Outcome
 import kotlin.math.min
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -36,12 +37,16 @@ data class RetryPolicy(
     companion object {
         private const val MAX_SHIFT = 30
 
-        /** Reconnect policy from PROTOCOL.md section 3: back-off with jitter capped at 60 seconds. */
+        /**
+         * Reconnect policy from PROTOCOL.md section 3: back-off with jitter capped at 60 seconds, bounded in attempts
+         * and elapsed time (ENGINEERING_STANDARDS.md 2.5). When exhausted the session surfaces "can't reach partner"
+         * and a user action or a network change starts a fresh policy run.
+         */
         val Reconnect = RetryPolicy(
-            maxAttempts = Int.MAX_VALUE,
+            maxAttempts = 40,
             initialDelay = 500.milliseconds,
             maxDelay = 60.seconds,
-            maxElapsed = Duration.INFINITE,
+            maxElapsed = 30.minutes,
         )
 
         /** Short operations such as a single broker publish. */

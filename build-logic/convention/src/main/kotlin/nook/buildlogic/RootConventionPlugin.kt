@@ -24,14 +24,37 @@ class RootConventionPlugin : Plugin<Project> {
             description = "Fails when production sources contain a host name outside the egress allowlist."
             sources.from(
                 fileTree(rootDir) {
-                    include("app/src/main/**/*.kt", "app/src/main/**/*.xml")
-                    include("core/*/src/main/**/*.kt", "core/*/src/main/**/*.xml")
-                    include("feature/*/src/main/**/*.kt", "feature/*/src/main/**/*.xml")
-                    exclude("**/build/**")
+                    // Every shipped source set (main, debug, release, flavors) plus build scripts and text resources.
+                    TEXT_EXTENSIONS.forEach { ext ->
+                        include("app/src/**/*.$ext", "core/*/src/**/*.$ext", "feature/*/src/**/*.$ext")
+                    }
+                    include("*.gradle.kts", "gradle.properties", "app/*.gradle.kts", "app/*.pro")
+                    include("core/*/*.gradle.kts", "core/*/*.pro", "feature/*/*.gradle.kts", "feature/*/*.pro")
+                    // Tests are not shipped and legitimately name example and denied hosts.
+                    exclude("**/src/test/**", "**/src/androidTest/**", "**/src/testFixtures/**", "**/build/**")
+                    // Bundled licence texts are displayed, never fetched; they cite the licence authors' sites.
+                    exclude("**/assets/licenses/**")
                 },
             )
             allowList.set(layout.projectDirectory.file("config/egress/allowlist.txt"))
+            topLevelDomains.set(layout.projectDirectory.file("config/egress/iana-tlds.txt"))
+            nonHostLiterals.set(layout.projectDirectory.file("config/egress/non-host-literals.txt"))
             report.set(layout.buildDirectory.file("reports/nook/hardcoded-endpoints.txt"))
+        }
+
+        val forbiddenApis = tasks.register("checkForbiddenApis", ForbiddenApiTask::class.java) {
+            group = "verification"
+            description = "Fails on banned calls and APIs (logging, blocking, raw networking) in shipped sources."
+            sources.from(
+                fileTree(rootDir) {
+                    include("app/src/**/*.kt", "core/*/src/**/*.kt", "feature/*/src/**/*.kt")
+                    include("app/src/**/*.java", "core/*/src/**/*.java", "feature/*/src/**/*.java")
+                    exclude("**/src/test/**", "**/src/androidTest/**", "**/src/testFixtures/**", "**/build/**")
+                },
+            )
+            rootPath.set(rootDir.absolutePath)
+            rules.set(layout.projectDirectory.file("config/forbidden-apis.txt"))
+            report.set(layout.buildDirectory.file("reports/nook/forbidden-apis.txt"))
         }
 
         val assetsRoot = layout.projectDirectory.dir("core/assets/src/main")
@@ -52,22 +75,23 @@ class RootConventionPlugin : Plugin<Project> {
         tasks.register("verify") {
             group = "verification"
             description = "The milestone gate: every build, test, lint, static analysis and policy check."
-            dependsOn(boundaries, endpoints, licenses)
+            dependsOn(boundaries, endpoints, licenses, forbiddenApis)
             dependsOn(":app:assembleDebug", ":app:assembleRelease")
             // Container projects such as ":core" have no build file and no gates.
             dependsOn(subprojects.filter { it.buildFile.exists() }.map { "${it.path}:nookVerify" })
         }
     }
 
+    /** Every declared project dependency in every configuration (api, implementation, ksp, test, *Only, ...). */
     private fun Project.collectProjectEdges(): List<String> = subprojects.flatMap { project ->
-        project.configurations
-            .filter { it.name in BOUNDARY_CONFIGURATIONS || it.name.endsWith("Implementation") || it.name.endsWith("Api") }
-            .flatMap { configuration ->
-                configuration.dependencies.withType(ProjectDependency::class.java).map { "${project.path}->${it.path}" }
-            }
+        project.configurations.flatMap { configuration ->
+            configuration.dependencies.withType(ProjectDependency::class.java)
+                .filter { it.path != project.path } // AGP wires a module's own test variants to itself.
+                .map { "${project.path}->${it.path}" }
+        }
     }.distinct().sorted()
 
     private companion object {
-        val BOUNDARY_CONFIGURATIONS = setOf("api", "implementation", "compileOnly", "runtimeOnly")
+        val TEXT_EXTENSIONS = listOf("kt", "kts", "java", "xml", "json", "txt", "properties", "pro", "html", "js")
     }
 }

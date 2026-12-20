@@ -135,10 +135,12 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
         val components = extensions.getByType(ApplicationAndroidComponentsExtension::class.java)
         components.onVariants { variant ->
             val variantName = variant.name.replaceFirstChar { it.uppercase() }
-            tasks.register("check${variantName}ManifestHardening", ManifestHardeningTask::class.java) {
+            val check = tasks.register("check${variantName}ManifestHardening", ManifestHardeningTask::class.java) {
                 group = "verification"
                 description = "Asserts the hardened manifest rules on the merged ${variant.name} manifest."
                 mergedManifest.set(variant.artifacts.get(SingleArtifact.MERGED_MANIFEST))
+                // The app's own resource layers for this variant; security XML must resolve here (fail closed).
+                variant.sources.res?.all?.let { layers -> resourceDirectories.from(layers.map { it.flatten() }) }
                 permissionAllowList.set(rootProject.layout.projectDirectory.file("config/manifest/permission-allowlist.txt"))
                 val manifestConfig = rootProject.layout.projectDirectory.dir("config/manifest")
                 exportedAllowLists.from(manifestConfig.file("exported-allowlist.txt"))
@@ -149,10 +151,13 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
                 releaseVariant.set(variant.buildType == "release")
                 report.set(layout.buildDirectory.file("reports/nook/manifest-hardening-${variant.name}.txt"))
             }
+            // Security: every APK or bundle build runs the hardening gate, not only `verify`.
+            tasks.matching { it.name == "assemble$variantName" || it.name == "bundle$variantName" }
+                .configureEach { dependsOn(check) }
         }
         tasks.register("checkForbiddenDependencies", ForbiddenDependencyTask::class.java) {
             group = "verification"
-            description = "Fails when analytics, crash reporting, Firebase or Play Services libraries are present."
+            description = "Fails on any release dependency not allow-listed, and on tracking or Play Services libraries."
             val runtime = configurations.named("releaseRuntimeClasspath")
             // Walk the resolved module graph (coordinates only), which avoids selecting Android artifact variants.
             resolvedComponents.set(
@@ -160,6 +165,7 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
                     configuration.incoming.resolutionResult.rootComponent.map { root -> collectModules(root) }
                 },
             )
+            allowList.set(rootProject.layout.projectDirectory.file("config/dependencies/allowlist.txt"))
             report.set(layout.buildDirectory.file("reports/nook/forbidden-dependencies.txt"))
         }
     }

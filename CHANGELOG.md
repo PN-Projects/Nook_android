@@ -2,6 +2,22 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## M0 security review fixes (2026-12-21)
+
+The independent security review of M0 returned FAIL; all High and Medium findings are fixed:
+- Removed the EmojiCompat initializer, which could fetch an emoji font through Play Services (outside the egress allowlist).
+- Manifest gate now verifies the contents of the network security config and backup rules, closes the permission and exported-value bypasses, checks URI grants, task affinity and declared permissions, and runs on every assemble and bundle.
+- Endpoint scan rewritten (IANA TLD list, IP literals, templates, all shipped source sets and text resources).
+- New checkForbiddenApis gate, because Detekt type resolution is inactive on Kotlin 2.4; narrowed Detekt exclusions.
+- Release dependency allowlist (config/dependencies/allowlist.txt) plus a wider denylist.
+- Release builds end the process on a crash without writing the exception to logcat; R8 strips library log calls.
+- Logger identifiers are validated, and addresses can only be logged as an address kind.
+- EgressPolicy is total, rejects non-ASCII hosts and returns an AuthorizedEndpoint token.
+- Bounded Reconnect retry policy; LRU cache reports replaced values; empty task affinity; secure window applied to every activity through lifecycle callbacks.
+- ADR-032 (dependency signatures before release), ADR-033 (security gates beyond Detekt).
+
+Open from the review (Low): NookError.cause stays available to code (never printed); SafeContext integer values rely on review; Compose dialogs need a secure wrapper, which lands with the first dialog in M1.
+
 ## M0 — Foundation and Decisions (2026-12-21)
 
 ### Added

@@ -5,6 +5,7 @@ import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
+import nook.core.common.log.LogEvent
 import nook.core.common.log.LogField
 import nook.core.common.log.LogLevel
 import nook.core.common.log.LogTag
@@ -17,7 +18,7 @@ import javax.inject.Singleton
 class LogcatLogger @Inject constructor() : NookLogger {
     override fun isEnabled(level: LogLevel): Boolean = true
 
-    override fun log(level: LogLevel, tag: LogTag, event: String, fields: List<LogField>) {
+    override fun log(level: LogLevel, tag: LogTag, event: LogEvent, fields: List<LogField>) {
         val line = formatLogLine(event, fields)
         val name = "Nook/" + tag.name
         when (level) {

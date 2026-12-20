@@ -15,27 +15,40 @@ import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
 
 /**
- * Fails when any forbidden library is on the release runtime classpath (CLAUDE.md rule 1, threat model checklist
- * item 10): analytics, crash reporters, Firebase, Play Services, ads and attribution SDKs.
+ * Release dependency policy (CLAUDE.md rule 1, threat model checklist item 10). Two layers:
+ * 1. Allowlist: every module on the release runtime classpath must be listed (group:module, no version; versions are
+ *    pinned by the catalog and checksums by gradle/verification-metadata.xml) in config/dependencies/allowlist.txt,
+ *    which is reviewed together with ADR-011. A new transitive dependency therefore fails the build until reviewed.
+ * 2. Denylist: tracking, crash-reporting, Play Services and ads groups are rejected even if someone allow-lists them.
  */
 @CacheableTask
 abstract class ForbiddenDependencyTask : DefaultTask() {
     @get:Input
     abstract val resolvedComponents: ListProperty<String>
 
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val allowList: RegularFileProperty
+
     @get:OutputFile
     abstract val report: RegularFileProperty
 
     @TaskAction
     fun check() {
-        val offenders = resolvedComponents.get().filter { component ->
-            FORBIDDEN_PREFIXES.any { component.startsWith(it) }
-        }.distinct().sorted()
+        val allowed = allowList.get().asFile.readLines().map { it.substringBefore('#').trim() }
+            .filter { it.isNotEmpty() }.toSet()
+        val modules = resolvedComponents.get().map { it.substringBeforeLast(':') }.distinct().sorted()
+        val forbidden = modules.filter { module -> FORBIDDEN_PREFIXES.any { module.startsWith(it) } }
+        val unlisted = modules.filterNot { it in allowed }
+        val violations = forbidden.map { "forbidden: $it" } + unlisted.map { "not in allowlist: $it" }
         report.get().asFile.apply { parentFile.mkdirs() }.writeText(
-            if (offenders.isEmpty()) "PASSED\ncomponents=${resolvedComponents.get().size}\n" else "FAILED\n$offenders\n",
+            if (violations.isEmpty()) "PASSED\nmodules=${modules.size}\n" else "FAILED\n" + violations.joinToString("\n"),
         )
-        if (offenders.isNotEmpty()) {
-            throw GradleException("Forbidden dependencies on the release classpath:\n - " + offenders.joinToString("\n - "))
+        if (violations.isNotEmpty()) {
+            throw GradleException(
+                "Release dependency policy failed (config/dependencies/allowlist.txt):\n - " +
+                    violations.joinToString("\n - "),
+            )
         }
     }
 
@@ -64,6 +77,23 @@ abstract class ForbiddenDependencyTask : DefaultTask() {
             "com.applovin",
             "com.unity3d.ads",
             "com.squareup.okhttp3:logging-interceptor",
+            "org.acra",
+            "com.huawei.hms",
+            "com.huawei.agconnect",
+            "io.opentelemetry",
+            "com.newrelic",
+            "com.datadoghq",
+            "com.microsoft.appcenter",
+            "com.google.android.recaptcha",
+            "com.google.android.ump",
+            "com.yandex",
+            "com.flurry",
+            "com.kochava",
+            "io.embrace",
+            "com.heapanalytics",
+            "com.posthog",
+            "com.smartlook",
+            "io.bitdrift",
         )
     }
 }
@@ -102,9 +132,16 @@ abstract class ModuleBoundaryTask : DefaultTask() {
 }
 
 /**
- * Static half of the egress allowlist test (SECURITY_AND_THREAT_MODEL.md section 7): any host name literal in
- * production sources must appear in config/egress/allowlist.txt. The runtime half is the EgressPolicy gate that every
- * network client must pass through, and Detekt's ForbiddenImport rule keeps raw socket and HTTP APIs out of features.
+ * Static half of the egress allowlist test (SECURITY_AND_THREAT_MODEL.md section 7): any host name, IP literal or URL
+ * host in shipped sources must appear in config/egress/allowlist.txt.
+ *
+ * Detection: Kotlin, Java and Gradle files are scanned inside string literals (including the fragments around
+ * templates, so `"${'$'}{x}.evil.com"` is caught); XML and other text resources are scanned whole. A host is any
+ * dotted name whose last label is a real top-level domain from the IANA root zone list (config/egress/iana-tlds.txt),
+ * which also catches hosts after `?`, `#` or `user@`. IPv4 and bracketed IPv6 literals are always violations.
+ *
+ * Residual risk: names assembled at runtime from non-literal parts cannot be found statically; the runtime
+ * EgressPolicy gate and the instrumented zero-egress test cover that case.
  */
 @CacheableTask
 abstract class HardcodedEndpointTask : DefaultTask() {
@@ -116,20 +153,43 @@ abstract class HardcodedEndpointTask : DefaultTask() {
     @get:PathSensitive(PathSensitivity.NONE)
     abstract val allowList: RegularFileProperty
 
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val topLevelDomains: RegularFileProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val nonHostLiterals: RegularFileProperty
+
     @get:OutputFile
     abstract val report: RegularFileProperty
 
     @TaskAction
     fun check() {
-        val allowed = allowList.get().asFile.readLines().map { it.substringBefore('#').trim().lowercase() }
-            .filter { it.isNotEmpty() }.toSet()
+        val allowed = readList(allowList.get().asFile).map { it.lowercase() }.toSet()
+        val ignored = readList(nonHostLiterals.get().asFile).map { it.lowercase() }.toSet()
+        val tlds = readList(topLevelDomains.get().asFile).map { it.lowercase() }.toSet()
+        if (tlds.size < MIN_TLD_COUNT) throw GradleException("TLD list looks truncated: ${tlds.size} entries")
+
         val violations = mutableListOf<String>()
-        sources.files.filter { it.isFile }.forEach { file ->
-            file.readLines().forEachIndexed { index, line ->
-                HOST_IN_STRING.findAll(line).forEach { match ->
-                    val host = match.groupValues[1].lowercase()
-                    if (host !in allowed && IGNORED_HOSTS.none { host.endsWith(it) }) {
-                        violations += "${file.name}:${index + 1}: $host"
+        sources.files.filter { it.isFile }.sortedBy { it.path }.forEach { file ->
+            val text = scannable(file)
+            val regions = if (file.extension in CODE_EXTENSIONS) STRING_LITERAL.findAll(text).map { it.range } else {
+                sequenceOf(text.indices)
+            }
+            regions.forEach { range ->
+                val fragment = text.substring(range)
+                val line = { offset: Int -> text.substring(0, range.first + offset).count { it == '\n' } + 1 }
+                HOST.findAll(fragment).forEach { match ->
+                    val host = match.value.lowercase().trimEnd('.')
+                    val isHost = host.substringAfterLast('.') in tlds
+                    if (isHost && host !in allowed && host !in ignored && !isIgnoredSuffix(host)) {
+                        violations += "${file.name}:${line(match.range.first)}: host $host"
+                    }
+                }
+                (IPV4.findAll(fragment) + IPV6_URL.findAll(fragment)).forEach { match ->
+                    if (match.value.lowercase() !in allowed && match.value !in ignored) {
+                        violations += "${file.name}:${line(match.range.first)}: IP literal ${match.value}"
                     }
                 }
             }
@@ -138,19 +198,144 @@ abstract class HardcodedEndpointTask : DefaultTask() {
             if (violations.isEmpty()) "PASSED\nfiles=${sources.files.size}\n" else "FAILED\n" + violations.joinToString("\n"),
         )
         if (violations.isNotEmpty()) {
-            throw GradleException("Host names not in config/egress/allowlist.txt:\n - " + violations.joinToString("\n - "))
+            throw GradleException(
+                "Host names or IP literals outside config/egress/allowlist.txt " +
+                    "(identifiers go in non-host-literals.txt with a reason):\n - " + violations.joinToString("\n - "),
+            )
         }
     }
 
-    private companion object {
-        /** A quoted string containing something shaped like a host name with a public suffix. */
-        val HOST_IN_STRING = Regex(
-            """["'](?:[a-z][a-z0-9+.-]*://)?((?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|app|cloud|me|co|info|xyz|ai))(?::\d+)?[/"']""",
-            RegexOption.IGNORE_CASE,
-        )
+    /**
+     * The parts of [file] that can carry an endpoint, with everything else blanked (newlines kept, so line numbers
+     * stay right): string templates in code, comments in XML and R8 rules, and keys in properties files.
+     */
+    private fun scannable(file: java.io.File): String {
+        val text = file.readText()
+        val blank = { match: MatchResult -> match.value.map { if (it == '\n') '\n' else ' ' }.joinToString("") }
+        return when (file.extension) {
+            in CODE_EXTENSIONS -> TEMPLATE.replace(text, blank)
+            "xml", "html" -> XML_COMMENT.replace(text, blank)
+            "pro" -> HASH_COMMENT.replace(text, blank)
+            "properties" -> text.lines().joinToString("\n") { line ->
+                val trimmed = line.trimStart()
+                when {
+                    trimmed.startsWith("#") || trimmed.startsWith("!") -> ""
+                    else -> " ".repeat(line.indexOf('=').coerceAtLeast(0)) + line.substringAfter('=', "")
+                }
+            }
+            else -> text
+        }
+    }
 
-        /** XML namespaces and tool schemas are identifiers, never contacted. */
-        val IGNORED_HOSTS = listOf("schemas.android.com", "www.w3.org")
+    private fun isIgnoredSuffix(host: String): Boolean =
+        IGNORED_SUFFIXES.any { host == it || host.endsWith(".$it") }
+
+    private fun readList(file: java.io.File): List<String> =
+        file.readLines().map { it.substringBefore('#').trim() }.filter { it.isNotEmpty() }
+
+    private companion object {
+        const val MIN_TLD_COUNT = 1000
+        val CODE_EXTENSIONS = setOf("kt", "kts", "java")
+        val TEMPLATE = Regex("""\$\{[^}\n]*}""")
+        val XML_COMMENT = Regex("""<!--[\s\S]*?-->""")
+        val HASH_COMMENT = Regex("""#[^\n]*""")
+
+        /** Kotlin raw strings first, then ordinary strings with escapes; char literals cannot hold a host. */
+        val STRING_LITERAL = Regex("\"\"\"[\\s\\S]*?\"\"\"|\"(?:[^\"\\\\\\n]|\\\\.)*\"")
+
+        /** Dotted name; the last label is checked against the IANA list. Underscores are not part of a host. */
+        val HOST = Regex("""(?<![A-Za-z0-9_-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}(?![A-Za-z0-9_-])""")
+        val IPV4 = Regex("""(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9.])""")
+        val IPV6_URL = Regex("""\[[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*]""")
+
+        /** XML namespaces and tool schemas are identifiers, never contacted (matched on a dot boundary). */
+        val IGNORED_SUFFIXES = listOf("schemas.android.com", "www.w3.org")
+    }
+}
+
+/**
+ * Forbidden API gate (CLAUDE.md rules 1 and 2, ENGINEERING_STANDARDS.md). Detekt 1.23 cannot type-resolve Kotlin 2.4
+ * code, so its ForbiddenMethodCall rule is inactive; this syntactic scan enforces the bans instead. Comments and string
+ * literals are blanked first (keeping line numbers), so fully qualified uses such as `java.net.Socket(...)` are found
+ * and documentation that merely mentions an API is not. Cost: O(total source size).
+ */
+@CacheableTask
+abstract class ForbiddenApiTask : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sources: ConfigurableFileCollection
+
+    @get:Input
+    abstract val rootPath: org.gradle.api.provider.Property<String>
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val rules: RegularFileProperty
+
+    @get:OutputFile
+    abstract val report: RegularFileProperty
+
+    @TaskAction
+    fun check() {
+        val parsed = rules.get().asFile.readLines()
+            .filter { it.isNotBlank() && !it.startsWith("#") }
+            .map { line ->
+                val cells = line.split('\t')
+                if (cells.size != RULE_CELLS) throw GradleException("Malformed forbidden API rule: $line")
+                Rule(Regex(cells[0]), cells[1], cells[2].split(',').map { it.trim() }.filter { it != "-" && it.isNotEmpty() })
+            }
+        val root = java.io.File(rootPath.get())
+        val violations = mutableListOf<String>()
+        sources.files.filter { it.isFile }.sortedBy { it.path }.forEach { file ->
+            val relative = file.relativeTo(root).invariantSeparatorsPath
+            val code = blankCommentsAndStrings(file.readText())
+            parsed.filter { rule -> rule.exemptPrefixes.none { relative.startsWith(it) } }.forEach { rule ->
+                rule.pattern.findAll(code).forEach { match ->
+                    val line = code.substring(0, match.range.first).count { it == '\n' } + 1
+                    violations += "$relative:$line: ${match.value.trim()} (${rule.reason})"
+                }
+            }
+        }
+        report.get().asFile.apply { parentFile.mkdirs() }.writeText(
+            if (violations.isEmpty()) "PASSED\nfiles=${sources.files.size}\n" else "FAILED\n" + violations.joinToString("\n"),
+        )
+        if (violations.isNotEmpty()) throw GradleException("Forbidden API use:\n - " + violations.joinToString("\n - "))
+    }
+
+    private data class Rule(val pattern: Regex, val reason: String, val exemptPrefixes: List<String>)
+
+    private companion object {
+        const val RULE_CELLS = 3
+
+        /** Replaces comments and string or char literal contents with spaces, preserving newlines. O(n). */
+        fun blankCommentsAndStrings(text: String): String {
+            val out = StringBuilder(text.length)
+            var i = 0
+            fun blank(until: Int) {
+                while (i < until && i < text.length) {
+                    out.append(if (text[i] == '\n') '\n' else ' ')
+                    i++
+                }
+            }
+            while (i < text.length) {
+                when {
+                    text.startsWith("//", i) -> blank(text.indexOf('\n', i).let { if (it < 0) text.length else it })
+                    text.startsWith("/*", i) -> blank(text.indexOf("*/", i + 2).let { if (it < 0) text.length else it + 2 })
+                    text.startsWith("\"\"\"", i) ->
+                        blank(text.indexOf("\"\"\"", i + 3).let { if (it < 0) text.length else it + 3 })
+                    text[i] == '"' || text[i] == '\'' -> blank(endOfQuoted(text, i))
+                    else -> out.append(text[i++])
+                }
+            }
+            return out.toString()
+        }
+
+        private fun endOfQuoted(text: String, start: Int): Int {
+            val quote = text[start]
+            var j = start + 1
+            while (j < text.length && text[j] != quote && text[j] != '\n') j += if (text[j] == '\\') 2 else 1
+            return minOf(j + 1, text.length)
+        }
     }
 }
 

@@ -7,7 +7,7 @@ package nook.core.common.collections
 
 /**
  * Least-recently-used cache bounded by total weight (for example bytes). O(1) get and put.
- * [onEvict] runs for every entry removed by capacity pressure, so owners can zero or close values.
+ * [onEvict] runs for every entry removed by capacity pressure or replaced by [put], so owners can zero or close values.
  */
 class LruCache<K : Any, V : Any>(
     val maxWeight: Long,
@@ -33,7 +33,11 @@ class LruCache<K : Any, V : Any>(
     fun put(key: K, value: V) {
         val entryWeight = weigher(key, value)
         require(entryWeight >= 0) { "Invariant: weights are non-negative" }
-        map.remove(key)?.let { previous -> weight -= weigher(key, previous) }
+        map.remove(key)?.let { previous ->
+            weight -= weigher(key, previous)
+            // A replaced value leaves the cache too; its owner must get the chance to zero or close it.
+            if (previous !== value) onEvict(key, previous)
+        }
         if (entryWeight > maxWeight) {
             onEvict(key, value)
             return

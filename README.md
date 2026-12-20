@@ -38,7 +38,7 @@ Requirements: JDK 17 or newer (21 recommended; Android Studio's bundled JBR work
 
 | Command | What it does |
 |---------|--------------|
-| `./gradlew verify` | Milestone gate: debug and release (R8) builds, all unit tests, Android lint with warnings as errors, Detekt, manifest hardening (debug and release), forbidden-dependency scan, module boundaries, hard-coded endpoint scan, asset licence check |
+| `./gradlew verify` | Milestone gate: debug and release (R8) builds, all unit tests, Android lint with warnings as errors, Detekt, manifest and security-XML hardening (debug and release), release dependency allowlist, forbidden API scan, module boundaries, hard-coded endpoint scan, asset licence check |
 | `./gradlew :app:assembleDebug` | Debug APK (application id suffix `.debug`) |
 | `./gradlew detekt -Pnook.detektAutoCorrect` | Apply formatting fixes |
 | `./gradlew --write-verification-metadata sha256 verify` | Regenerate dependency checksums after a reviewed dependency change (ADR-011) |

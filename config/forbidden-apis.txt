@@ -1,0 +1,20 @@
+# Forbidden API rules for shipped Kotlin and Java sources, enforced by :checkForbiddenApis (tests are not scanned).
+# Format: regex<TAB>reason<TAB>comma-separated path prefixes where the rule does not apply (or -).
+# Matching runs after comments and string literals are removed, so fully qualified uses are caught as well.
+\bprintln\s*\(	Use the redacting NookLogger; release logs nothing.	-
+\bprint\s*\(	Use the redacting NookLogger; release logs nothing.	-
+\.printStackTrace\s*\(	Stack traces carry messages; use typed errors and NookLogger.	-
+\bThread\.sleep\s*\(	Use coroutine delay with the injected clock.	-
+\bSystemClock\.sleep\s*\(	Use coroutine delay with the injected clock.	-
+\brunBlocking\b	Never block threads; structured concurrency only.	-
+\bandroid\.util\.Log\b	Only the debug logcat sink may use android.util.Log.	app/src/debug/
+\bandroid\.webkit\.	WebViews load remote content.	-
+\bandroid\.net\.http\.	No HTTP clients: there is no backend.	-
+\borg\.chromium\.net\.	No HTTP clients: there is no backend.	-
+\bokhttp3\.	No HTTP clients: there is no backend.	-
+\bretrofit2\.	No HTTP clients: there is no backend.	-
+\bio\.ktor\.	No HTTP clients: there is no backend.	-
+\bjava\.net\.	Raw networking only in network-owning modules behind EgressPolicy.	core/signaling/,core/rtc/
+\bjavax\.net\.	Raw TLS sockets only in network-owning modules behind EgressPolicy.	core/signaling/,core/rtc/
+\bjava\.nio\.channels\.(Server)?(Socket|Datagram)	Raw sockets only in network-owning modules.	core/signaling/,core/rtc/
+\bandroid\.content\.ClipboardManager\b	Clipboard use goes through a reviewed helper (threat model section 5).	-

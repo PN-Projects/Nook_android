@@ -1,0 +1,4 @@
+# Exact source literals that look like host names but are identifiers, never contacted.
+# Each entry needs a reason. Hosts that ARE contacted belong in allowlist.txt instead.
+nook.app	# app module namespace (Kotlin package), not a host
+proguard-rules.pro	# R8 rules file name in app/build.gradle.kts

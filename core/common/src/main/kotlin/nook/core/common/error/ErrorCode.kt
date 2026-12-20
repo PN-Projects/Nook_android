@@ -37,6 +37,12 @@ enum class ErrorCode(val family: ErrorFamily, val stableId: Int, val retryable: 
     SIGNALING_RATE_LIMITED(ErrorFamily.Signaling, 2006, retryable = true),
     SIGNALING_UNKNOWN_SENDER(ErrorFamily.Signaling, 2007, retryable = false),
 
+    /** A frame carried the partner's valid signature but did not decrypt or decode: a security event (ADR-039). */
+    SIGNALING_AUTHENTICATED_FRAME_INVALID(ErrorFamily.Signaling, 2008, retryable = false),
+
+    /** A frame's timestamp is too far from local time to ever be fresh; dropped before any keyed work (ADR-039). */
+    SIGNALING_TIMESTAMP_IMPLAUSIBLE(ErrorFamily.Signaling, 2009, retryable = false),
+
     // Crypto
     CRYPTO_AUTHENTICATION_FAILED(ErrorFamily.Crypto, 3000, retryable = false),
     CRYPTO_KEY_UNAVAILABLE(ErrorFamily.Crypto, 3001, retryable = false),

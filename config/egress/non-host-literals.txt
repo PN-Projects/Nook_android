@@ -5,3 +5,4 @@ proguard-rules.pro	# R8 rules file name in app/build.gradle.kts
 apache.org	# XML parser feature URI (http://apache.org/xml/features/...) in build-logic, never contacted
 com.google.dagger.hilt.android	# Gradle plugin id (reverse-DNS), never contacted
 gradle.properties	# Gradle file name in build-logic
+io.netty.versions.properties	# Netty jar metadata file name excluded from packaging in app/build.gradle.kts, never contacted

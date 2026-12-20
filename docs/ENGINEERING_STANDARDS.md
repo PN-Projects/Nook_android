@@ -45,7 +45,7 @@ A task is done only when all of these hold:
 | Attachment hashing and encryption | Streaming with fixed buffer | O(n) time, O(1) memory |
 | Vault listing | Keyset paging with thumbnails only | Page cost independent of vault size |
 | Expiry sweeper | Ordered index scan in bounded batches | O(k + log n) |
-| Crypto per message | One AEAD operation, no per-message key derivation beyond ratchet step | O(message size) |
+| Crypto per message | One AEAD operation, no per-message key derivation beyond ratchet step (signaling frames excepted: two HKDFs per frame for unlinkability, rate-limited, ADR-039 item 11) | O(message size) |
 
 Additional rules:
 - No quadratic loops over message history, vault, or buffers.

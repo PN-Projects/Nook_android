@@ -8,7 +8,7 @@ Natural-language specification of every message that crosses a boundary between 
 2. Every parser validates length, version, type, and bounds before allocating anything. Maximum sizes are constants defined once in core:protocol.
 3. Unknown message types from a newer minor version are ignored and counted; unknown major version ends the session with a clear error.
 4. Parsers never throw across the module boundary; they return a typed parse result with a stable error code.
-5. Every sealed payload uses an AEAD with associated data covering version, type, channel and counter.
+5. Every sealed payload uses an AEAD with associated data covering version, type, channel and counter. Exception: in signaling and pairing envelopes the type (and, in signaling, the counter) travel inside the sealed plaintext instead, so they are authenticated by the AEAD tag rather than as associated data; the associated data covers the whole header (sections 2.6 and 2.8).
 6. Counters never repeat within a key epoch. New key epoch on every connection.
 
 ## 2. Rendezvous (Signaling) Layer
@@ -18,17 +18,17 @@ Natural-language specification of every message that crosses a boundary between 
 - First-meeting topic: derived from the one-time pairing secret with a domain label "pair".
 - Steady-state topic: derived from the shared relationship secret established during pairing plus both identity hashes, with a domain label "room". Two directional sub-topics (A-to-B, B-to-A) are derived so each phone listens only to the other's channel.
 - Topic strings are long random-looking identifiers; they carry no names, versions or app identifiers.
-- Topic epoch rotates daily using a date-based label so brokers cannot link long-term traffic by topic. Phones subscribe to today's and yesterday's epoch and, near midnight, tomorrow's.
+- Topic epoch rotates daily using a date-based label so brokers cannot link long-term traffic by topic. Phones listen on today's epoch and, within five minutes of midnight UTC, also on the neighbouring day's, each day over its own broker connections (section 2.7, ADR-040).
 
 ### 2.2 Transport Abstraction
 
-The Signaling Transport interface offers: connect, publish a sealed frame to a topic, subscribe to a topic, and health status. Implementations: MQTT over TLS (v1 primary, several brokers in parallel), Manual (two-code exchange, v1.1). The multi-transport fan-out publishes every frame to all healthy transports and de-duplicates on receive by (sender, counter).
+The Signaling Transport interface offers: connect, publish a sealed frame to a topic, subscribe to a topic, and health status. Implementations: MQTT over TLS (v1 primary, several brokers in parallel), Manual (two-code exchange, v1.1). The multi-transport fan-out publishes every frame to all healthy transports. On receive it de-duplicates exact frame bytes before any checks, recording a frame only once it is delivered; after authentication the counter window rejects replays (ADR-039).
 
 ### 2.3 Signaling Message Types
 
 | Type | Purpose |
 |------|---------|
-| Hello | Announces presence and intent to connect, carries session nonce |
+| Hello | Announces presence and intent to connect; opens a session with a fresh session nonce (carried sealed, like every message's) |
 | Offer | Session description plus signed transport fingerprint |
 | Answer | Session description plus signed transport fingerprint |
 | Candidate | One ICE candidate (batched when possible) |
@@ -36,13 +36,92 @@ The Signaling Transport interface offers: connect, publish a sealed frame to a t
 | Bye | Session ended cleanly |
 | Nudge | Optional, content-free wake-up (only via wake-up relay) |
 
-All carry: version, type, sender identity hash, counter, timestamp, sealed payload, signature over everything preceding. Sealed payload keys come from a static-static key agreement between the two pinned identity keys with the session nonce mixed in.
+All carry: version (in the clear), type and counter (both sealed inside the payload, section 2.6), sender identity hash (sent as a per-day sender tag derived from it), timestamp, a random per-frame salt, sealed payload, signature over everything preceding (masked so that only the partner can verify it). Sealed payload keys come from a static-static key agreement between the two pinned identity keys, salted per frame with the frame salt. The session nonce travels inside the sealed payload, never in the clear (ADR-040).
 
-Receiver validation order: size bound, version, signature against the pinned partner key, timestamp window (default plus or minus 120 seconds with a skew allowance learned from past messages), counter strictly greater than the last accepted for that sender in this epoch (with a small reorder window for multi-broker arrival), then decrypt.
+Receiver validation order: see section 2.6. In short, nothing is decrypted before the signature against the pinned partner key verifies and the timestamp is within ±120 seconds (plus a learned skew); the counter must be new within a small reorder window for multi-broker arrival.
 
 ### 2.4 Pairing Messages
 
-PairInit, PairResponse, PairConfirm exchanged on the first-meeting topic, with transcript hashing that feeds the SAS. Both phones must see identical transcript hashes. Any mismatch aborts pairing and shows a security warning.
+PairInit, PairResponse, PairConfirm exchanged on the first-meeting topic, with transcript hashing that feeds the SAS. Both phones must see identical transcript hashes. Any mismatch aborts pairing and shows a security warning. PairAbort tells the other phone that pairing was abandoned, so it can show the same warning (ADR-042). Their byte layouts are in section 2.8.
+
+### 2.6 Signaling Envelope Layout (v1.0, ADR-039)
+
+All integers are big-endian. One envelope is one MQTT payload.
+
+| Offset | Size | Field |
+|--------|------|-------|
+| 0 | 1 | Major version, 1 |
+| 1 | 1 | Minor version, 0 |
+| 2 | 1 | Frame kind: always 1 (signaling). The message type is sealed, see Plaintext |
+| 3 | 16 | Sender tag: the first 16 bytes of HKDF-SHA256(static secret, empty salt, label `nook/v1/signaling/sender-tag`, sender identity hash, UTC day as u32) |
+| 19 | 8 | Timestamp: milliseconds since the Unix epoch, 1 to 2^53 |
+| 27 | 16 | Frame salt: 16 random bytes, fresh for every frame. Salts the seal key and the signature mask |
+| 43 | 2 | Sealed length L: 24 + P + 16, where P is one of the padding buckets 256, 1024, 4096 or 12288 |
+| 45 | L | Sealed: 24-byte XChaCha20-Poly1305 nonce, ciphertext, 16-byte tag |
+| 45 + L | 64 | Masked signature: the sender's Ed25519 signature XOR the signature mask |
+
+- **Static secret:** X25519 between the two pinned identity agreement keys.
+- **Seal key:** HKDF-SHA256(static secret, salt = frame salt, info = label `nook/v1/signaling/seal`, sender identity hash, recipient identity hash). Every frame has its own key. The direction is part of the key, so a frame cannot be reflected back to its sender.
+- **Associated data:** label `nook/v1/signaling/seal`, then header bytes 0 to 44. It covers version, frame kind, sender, timestamp, frame salt and length; the label stands for the channel.
+- **Signature input:** label `nook/v1/signaling/signature`, then bytes 0 to 44 + L.
+- **Signature mask:** the first 64 bytes of HKDF-SHA256(static secret, salt = frame salt, info = label `nook/v1/signaling/signature-mask`, sender identity hash, recipient identity hash, SHA-256 of bytes 0 to 44 + L). Only the two partners can unmask, so nobody else can verify a frame or link it to an identity.
+- **Labels:** each label enters as a 4-byte length followed by the label (`DomainLabel.associatedData`).
+- **Plaintext:** a u16 length B (25 to P - 2), then B bytes: the 16-byte session nonce, the 8-byte counter, the message type (1 Hello, 2 Offer, 3 Answer, 4 Candidate, 5 CandidateEnd, 6 Bye, 7 Nudge), then the body; then zero bytes up to P. Non-zero padding is malformed.
+- **Session nonce:** random per connection attempt (section 3). It travels only inside the sealed plaintext, so a broker cannot link one session's frames across UTC days, topics or networks; the header has nothing constant across frames except the per-day sender tag. The receiver returns it with every verified signal, and the session layer (M4) matches it against the current session.
+- **Size:** a frame is exactly 109 + L bytes; anything else is malformed. The smallest frame is 405 bytes and the largest 12,437.
+- **Counter:** unsigned, 1 to 2^63 - 1, strictly increasing per sender. The sender uses max(previous counter + 1, timestamp in milliseconds × 1024), so it keeps increasing across restarts unless the wall clock moves backwards. It travels sealed: after a backward clock step the counter runs ahead of the clock as a sequence that would link frames across days and networks, so it must never be visible (ADR-039 item 5).
+- **Counter source:** one counter per keyring, shared by everything that seals for that partner.
+- **Receiver order:** size and structure; major version; frame kind; timestamp plausibility (stateless: within 180 seconds of local time, the window plus the largest skew, so no keyed work is done for a frame that can never be fresh); sender tag (must be the partner's tag for the timestamp's UTC day); unmask and verify the signature; timestamp window; decrypt and unpad; counter (read from the plaintext); session nonce, type and body. Each step has its own error code (plausibility: SIGNALING_TIMESTAMP_IMPLAUSIBLE; window: SIGNALING_TIMESTAMP_OUT_OF_WINDOW). Nothing is decrypted or recorded before the signature verifies, and the skew is learned only from accepted frames.
+- **Authenticated but invalid:** if the signature verifies but decryption, unpadding or decoding fails, the result is SIGNALING_AUTHENTICATED_FRAME_INVALID, a security event (ADR-039 item 9). If the counter could be read, it stays consumed, so a replay of the same frame is SIGNALING_REPLAY_REJECTED.
+- **Timestamp window:** ±120 seconds around local time plus a learned skew. The skew is a moving average of accepted messages' offsets, clamped to ±60 seconds.
+- **Counter check:** each sender has a replay window of the 128 most recently accepted counters. A counter already in the window, or below its minimum once the window is full, is a replay.
+- **Version handling:** a different major version is PROTOCOL_UNSUPPORTED_VERSION. An unknown type with a newer minor version is ignored and counted once authenticated. An unknown type at the same or an older minor version is PROTOCOL_UNKNOWN_TYPE.
+
+Body layouts, after the u16 length, the session nonce, the counter and the type byte:
+- **Hello:** intent u8 (1 Connect, 2 Reconnect).
+- **Offer and Answer:**
+  - flags u8 (bit 0: ICE restart; other bits must be zero);
+  - fingerprint algorithm u8 (1: SHA-256);
+  - DTLS certificate fingerprint, 32 bytes;
+  - SDP length u16 (1 to 10,240), then strict UTF-8 SDP.
+- **Candidate:** count u8 (1 to 16), then for each candidate:
+  - mid length u8 (0 to 32) and mid (UTF-8);
+  - m-line index u8;
+  - candidate length u16 (1 to 512) and candidate line (UTF-8).
+- **CandidateEnd and Nudge:** empty body.
+- **Bye:** reason u8 (1 Hangup, 2 Busy, 3 Declined, 4 Failure).
+- **Trailing bytes** after a body are malformed.
+
+### 2.7 Topic Derivation (ADR-040)
+
+- **Topic string:** the first 20 bytes of HKDF-SHA256 output, as lowercase RFC 4648 base32 without padding. That is 32 characters from a to z and 2 to 7, with no separators, wildcards or names.
+- **Room topic** (one per direction and UTC day): HKDF(relationship secret, empty salt, info = label `nook/v1/topic/room`, sender identity hash, recipient identity hash, UTC day as u32). The UTC day is floor(epoch milliseconds / 86,400,000).
+- **Pair topic:** HKDF(pairing secret, empty salt, info = label `nook/v1/topic/pair`). It does not rotate, because an invitation expires sooner than a day.
+- **Rotation:** a phone publishes to the partner's inbound topic for its own current UTC day. It listens on today's inbound topic, also on tomorrow's from 23:55 UTC, and also on yesterday's until 00:05 UTC. UTC is used because partners may be in different time zones.
+- **One connection per day:** each listening day has its own broker connections, which subscribe only to that day's inbound topic and publish only on that day's outbound topic. A connection never changes its topics. The pair topic has its own connections too (ADR-040).
+
+### 2.8 Pairing Envelope and Messages (ADR-042)
+
+| Offset | Size | Field |
+|--------|------|-------|
+| 0 | 1 | Major version, 1 |
+| 1 | 1 | Minor version, 0 |
+| 2 | 1 | Frame kind: always 16 (pairing). The message type is sealed |
+| 3 | 8 | Counter (computed as in section 2.6). In the clear here, unlike signaling: one pairing cipher, with its own counter state, exists per invitation and is never reused, and the pair topic already links all of one invitation's frames, so the counter links nothing more (ADR-042) |
+| 11 | 8 | Timestamp |
+| 19 | 2 | Sealed length: always 296 (24 + 256 + 16) |
+| 21 | 296 | XChaCha20-Poly1305 under the sender's direction key; associated data: label `nook/v1/pair/seal`, then header bytes 0 to 20 |
+
+- **Fixed size:** a pairing frame is always 317 bytes. The plaintext uses the same u16 length and zero padding, with P = 256; the first byte inside is the type: 16 PairInit, 17 PairResponse, 18 PairConfirm, 19 PairAbort.
+- **Direction keys:** HKDF-SHA256(pairing secret, empty salt, info = label `nook/v1/pair/seal`, then the sender's role byte: 1 inviter, 2 invitee), 32 bytes. A frame cannot be reflected back to its sender. The pairing secret is at least 16 bytes.
+- **Authentication:** possession of the pairing secret authenticates the envelope. The identity signatures over the pairing transcript are inside the bodies.
+- **Receiver order:** size and structure; major version; frame kind; timestamp window (as in section 2.6); decrypt; counter (a replay window of 32, recorded only for frames that decrypted); type and body. A frame that decrypts but whose padding or body is invalid is SIGNALING_AUTHENTICATED_FRAME_INVALID, a security event.
+- **Bodies:**
+  - **PairInit** (invitee to inviter): signing public key 32, agreement public key 32, ephemeral X25519 public key 32, nonce 32.
+  - **PairResponse** (inviter to invitee): ephemeral public key 32, nonce 32, signature 64, key confirmation 32.
+  - **PairConfirm** (invitee to inviter): signature 64, key confirmation 32.
+  - **PairAbort** (either side): reason u8 (1 SasMismatch, 2 Expired, 3 Cancelled, 4 Failure).
+- **M3 scope:** the transcript, signature inputs and key-confirmation computation are defined in M3, together with the handshake. M2 fixes only the layouts and bounds.
 
 ### 2.5 Invitation Format
 

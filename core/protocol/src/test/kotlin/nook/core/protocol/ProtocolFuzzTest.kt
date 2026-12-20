@@ -1,0 +1,139 @@
+package nook.core.protocol
+
+import io.kotest.property.RandomSource
+import nook.core.common.error.ErrorFamily
+import nook.core.common.result.Outcome
+import nook.core.protocol.pairing.PairingEnvelope
+import nook.core.protocol.pairing.PairingHeader
+import nook.core.protocol.signaling.SignalingBodies
+import nook.core.protocol.signaling.SignalingEnvelope
+import nook.core.protocol.signaling.SignalingHeader
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.random.Random
+
+/**
+ * Mutation fuzzer for every parser (PROTOCOL.md section 11; TESTING_STRATEGY.md section 1 item 3). Seeds are valid
+ * frames and bodies; mutations flip bits, overwrite bytes with boundary values, truncate, extend, splice and
+ * duplicate ranges. Every result must be a value or a Protocol-family error: an exception or another error family
+ * fails the test, and the per-input time bound catches unbounded loops.
+ *
+ * Budget: `-Pnook.fuzzSeconds=N` (default 3 seconds per target, so the normal gate stays fast; the M2 gate ran one
+ * hour). The seed is printed so any failure reproduces.
+ */
+class ProtocolFuzzTest {
+    private val seconds = System.getProperty("nook.fuzzSeconds")?.toLongOrNull() ?: DEFAULT_SECONDS
+    private val seed = System.getProperty("nook.fuzzSeed")?.toLongOrNull() ?: System.nanoTime()
+
+    @Test
+    fun `signaling envelope parser survives mutation`() = fuzz(
+        "envelope",
+        envelopeSeeds()
+    ) { SignalingEnvelope.parse(it) }
+
+    @Test
+    fun `signaling body decoders survive mutation`() {
+        val corpus = (0 until 64).map { index ->
+            val message = Generators.signaling.sample(RandomSource.seeded(seed + index)).value
+            val nonce = WireBytes.of(ByteArray(SignalingEnvelope.SESSION_NONCE_SIZE) { index.toByte() })
+            (SignalingBodies.encodePlaintext(nonce, index + 1L, message) as Outcome.Success).value
+        }
+        fuzz("plaintexts", corpus) { input -> SignalingBodies.decodePlaintext(input, input.size and 1) }
+    }
+
+    @Test
+    fun `pairing parsers survive mutation`() {
+        val header = PairingEnvelope.encodeHeader(PairingHeader(1, 1))
+        val frames = listOf(PairingEnvelope.assemble(header, ByteArray(PairingEnvelope.SEALED_SIZE)))
+        fuzz("pairing-envelope", frames) { PairingEnvelope.parse(it) }
+        val bodies = (0 until 16).map { index ->
+            val message = Generators.pairing.sample(RandomSource.seeded(seed + index)).value
+            (PairingEnvelope.encodeTyped(message) as Outcome.Success).value
+        }
+        fuzz("pairing-bodies", bodies) { input -> PairingEnvelope.decodeTyped(input) }
+    }
+
+    @Test
+    fun `unpadding survives mutation`() {
+        val seeds = listOf(ByteArray(0), ByteArray(300), ByteArray(4000)).map {
+            (SignalingEnvelope.padding.pad(it) as Outcome.Success).value
+        }
+        fuzz("padding", seeds) { SignalingEnvelope.padding.unpad(it) }
+    }
+
+    private fun envelopeSeeds(): List<ByteArray> = listOf(256, 1024, 4096, 12_288).map { bucket ->
+        val sealed = bucket + SignalingEnvelope.SEAL_OVERHEAD
+        val header = SignalingHeader(WireBytes.of(ByteArray(16)), 1_000, WireBytes.of(ByteArray(16)), sealed)
+        SignalingEnvelope.assemble(SignalingEnvelope.encodeHeader(header), ByteArray(sealed), ByteArray(64))
+    }
+
+    private fun fuzz(name: String, corpus: List<ByteArray>, target: (ByteArray) -> Outcome<*>) {
+        val random = Random(seed xor name.hashCode().toLong())
+        val deadline = System.nanoTime() + seconds * NANOS_PER_SECOND
+        var executions = 0L
+        do {
+            val input = mutate(corpus[random.nextInt(corpus.size)], random)
+            val started = System.nanoTime()
+            val outcome = try {
+                target(input)
+            } catch (thrown: Throwable) {
+                throw AssertionError("$name threw on ${input.size} bytes (seed $seed): $thrown", thrown)
+            }
+            val elapsedMillis = (System.nanoTime() - started) / NANOS_PER_MILLI
+            assertTrue("$name took ${elapsedMillis}ms on one input (seed $seed)", elapsedMillis < MAX_MILLIS_PER_INPUT)
+            if (outcome is Outcome.Failure) {
+                assertTrue(
+                    "$name returned a non-protocol error ${outcome.error} (seed $seed)",
+                    outcome.error.code.family == ErrorFamily.Protocol
+                )
+            }
+            executions++
+        } while (System.nanoTime() < deadline)
+        println("fuzz[$name] seed=$seed executions=$executions")
+    }
+
+    private fun mutate(seedInput: ByteArray, random: Random): ByteArray {
+        var data = seedInput.copyOf()
+        repeat(random.nextInt(1, 6)) {
+            data = when (random.nextInt(7)) {
+                0 -> data.also {
+                    if (it.isNotEmpty()) {
+                        val i = random.nextInt(it.size)
+                        it[i] = (it[i].toInt() xor (1 shl random.nextInt(8))).toByte()
+                    }
+                }
+                1 -> data.also {
+                    if (it.isNotEmpty()) it[random.nextInt(it.size)] = BOUNDARY[random.nextInt(BOUNDARY.size)]
+                }
+                2 -> data.copyOf(random.nextInt(data.size + 1))
+                3 -> data + ByteArray(random.nextInt(1, 64)).also(random::nextBytes)
+                4 -> if (data.size < 2) {
+                    data
+                } else {
+                    val start = random.nextInt(data.size - 1)
+                    val end = random.nextInt(start + 1, data.size)
+                    data + data.copyOfRange(start, end)
+                }
+                5 -> ByteArray(random.nextInt(0, 512)).also(random::nextBytes)
+                else -> data.also {
+                    if (it.size >= 2) {
+                        val at = random.nextInt(it.size - 1)
+                        it[at] = 0xFF.toByte()
+                        it[at + 1] = 0xFF.toByte()
+                    }
+                }
+            }
+            if (data.size > MAX_INPUT) data = data.copyOf(MAX_INPUT)
+        }
+        return data
+    }
+
+    private companion object {
+        const val DEFAULT_SECONDS = 3L
+        const val NANOS_PER_SECOND = 1_000_000_000L
+        const val NANOS_PER_MILLI = 1_000_000L
+        const val MAX_MILLIS_PER_INPUT = 250L
+        const val MAX_INPUT = 16 * 1024
+        val BOUNDARY = byteArrayOf(0, 1, 0x7F, 0x80.toByte(), 0xFF.toByte(), 0xFE.toByte(), 0x10, 0x28)
+    }
+}

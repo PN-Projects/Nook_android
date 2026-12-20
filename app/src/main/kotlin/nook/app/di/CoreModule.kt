@@ -15,6 +15,9 @@ import nook.core.common.platform.JvmSecureRandomSource
 import nook.core.common.platform.NookClock
 import nook.core.common.platform.SecureRandomSource
 import nook.core.common.platform.SystemNookClock
+import nook.core.common.result.getOrElse
+import nook.core.signaling.BrokerFanout
+import nook.core.signaling.Brokers
 import nook.core.storage.StorageSession
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -44,12 +47,24 @@ abstract class CoreBindings {
 @InstallIn(SingletonComponent::class)
 object CoreProviders {
     /**
-     * The runtime egress gate. Empty until Settings and the signaling layer (M2) populate it from the configured
-     * endpoints, so until then every host-name connection attempt is denied.
+     * The runtime egress gate (FR-SEC-8): exactly the configured rendezvous brokers for now. STUN and TURN endpoints
+     * join with the peer session (M4), and user overrides with the settings milestone.
      */
     @Provides
     @Singleton
-    fun egressPolicy(): EgressPolicy = EgressPolicy()
+    fun egressPolicy(): EgressPolicy = EgressPolicy(Brokers.defaults.toSet())
+
+    /**
+     * Multi-broker signaling (ADR-041). Built here, started by the peer session (M4) only while signaling is needed.
+     * Hostname verification is HiveMQ's own on every API level (see HiveMqTransport).
+     */
+    @Provides
+    @Singleton
+    fun brokerFanout(policy: EgressPolicy, clock: NookClock, random: SecureRandomSource): BrokerFanout {
+        val brokers = Brokers.mqttBrokers(Brokers.defaults, policy, random)
+        val allowed = brokers.getOrElse { error("Invariant: default brokers are allowed by the default policy") }
+        return BrokerFanout(allowed, clock, random)
+    }
 
     /** The one storage session: database and vault keys live here between unlock and lock (ADR-036). */
     @Provides

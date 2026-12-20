@@ -203,3 +203,106 @@ Consequences:
 - An instrumented test asserts that the `-wal` file is empty after a shred.
 - Item 1 is not yet enforced in code. `MessageDao.delete` and `AttachmentDao.delete` are still public, and deleting a message cascades to its attachment rows with no checkpoint. Nothing calls them yet. Before message deletion lands (M5: disappearing messages, FR-MEDIA-8), both deletes become `internal` and every message and attachment delete goes through one UnlockedStorage API that shreds, deletes and checkpoints. Until the next lock the exposure is WAL residue, as in the context above (security re-review L3).
 - Flash wear levelling means truncated or overwritten blocks may survive physically. That is why key destruction, not overwriting, is the guarantee. The 30-day database wrapping-key rotation (SECURITY_AND_THREAT_MODEL.md section 6) only re-wraps the key: it does not re-encrypt the database. Re-encrypting with `PRAGMA rekey` after bulk deletes is an M10 option to evaluate.
+
+## ADR-039 — Signaling envelope details
+Status: Accepted (M2, 2026-12-21; revised the same day after the M2 security review, and after its two re-reviews: findings N-M1 and L1).
+
+Context: PROTOCOL.md section 2.3 lists the envelope fields but not their encoding. A literal "sender identity hash" in the clear would be a stable identifier visible to every broker, which defeats the daily topic rotation (SECURITY_AND_THREAT_MODEL.md section 11 item 9). The first M2 design also sent the Ed25519 signature in the clear. Anyone who learns both public identity keys (for example from an intercepted invitation and PairInit) could then test every frame on a public broker against them, linking the couple's signaling across days and holding a transferable proof of who sent what (review finding H1).
+
+Decision: the byte layout is in PROTOCOL.md section 2.6.
+1. **Sender tag.** The sender identity hash is sent as a 16-byte per-day tag, derived with HKDF from the static X25519 secret between the two pinned identities. Only the two phones can compute it. A broker can link frames within one UTC day, as it already can through the topic, but not across days.
+2. **Sealing.** HKDF of the static secret, with a fresh random 16-byte frame salt (header offset 27) as salt and both identity hashes in direction order, gives a seal key for that frame alone. The session nonce is the first 16 plaintext bytes; it never appears in the clear (ADR-040, review finding N-M1). Each frame uses a random 192-bit XChaCha20-Poly1305 nonce, so no nonce state is needed. Signaling is connection setup, not application data, which is why CLAUDE.md rule 19 does not apply here. PROTOCOL.md section 2.3 already prescribes this static-static construction.
+3. **Signature, masked.** An Ed25519 signature covers a domain label plus the header and sealed bytes (encrypt-then-sign). The 64 bytes on the wire are that signature XORed with a mask: HKDF of the static secret, with the frame salt as salt and info = label `nook/v1/signaling/signature-mask`, sender hash, recipient hash and SHA-256 of the signed bytes. Only the two partners can unmask and verify, so a third party holding both public keys can neither verify a frame nor link it to an identity. The receiver still verifies before decrypting.
+4. **Type, session and counter sealed.** Header byte 2 is a constant frame kind (1). The plaintext starts with the session nonce, the counter and the message type, so a broker can neither follow call progress (Offer, Answer, Candidate) from the header nor group frames by session or counter sequence.
+5. **Counters.** Counters are derived from time: max(previous + 1, milliseconds × 1024), so a sender needs no persisted state. The counter lives in the keyring, so every sealer for one partner shares one sequence. The receiver keeps a sliding set of the last 128 accepted counters: O(log 128) per check, bounded memory. The counter is sealed (re-review finding L1). After the sender's clock steps backwards, the counter runs ahead of the clock as prev + 1, prev + 2, …, a sequence unique to that phone that would chain frames across days and networks if it were visible. The receiver therefore checks it after decryption, which is safe because decryption happens only after the signature has verified. A replayed authentic frame costs the receiver one decryption before it is rejected, bounded by the per-broker rate limit.
+6. **Padding.** Plaintext is padded to the buckets 256, 1024, 4096 and 12288 bytes, which reduces size leakage. Frame sizes therefore come from a closed set, and the parser rejects anything else.
+7. **Duplicates.** The fan-out de-duplicates exact frame bytes per subscription before any checks. A digest is recorded only after delivery, so a dropped copy never suppresses another broker's copy. The counter window then rejects replays.
+8. **Unauthenticated input.** Invalid frames from brokers are dropped and counted per transport. They do not close the session: a broker can already deny service, and letting junk close the session would hand it a cheaper way to do so.
+9. **Authenticated but invalid.** A frame whose signature verifies but which does not decrypt, unpad or decode was made by the partner's key, so something is badly wrong. It is reported as SIGNALING_AUTHENTICATED_FRAME_INVALID and counted as a security event. The M4 session tears down and shows a security notice (ENGINEERING_STANDARDS.md rule 2.8). If its counter could be read, the counter stays consumed; if not (decryption or unpadding failed), its signed frame salt is remembered in a bounded set of 32, so a broker cannot replay one partner fault into many security events.
+10. **Plausibility first.** Before any keyed work (tag derivation, HKDF, signature check) the receiver drops a frame whose timestamp is more than the window plus the largest skew (180 seconds) from local time, with its own error code SIGNALING_TIMESTAMP_IMPLAUSIBLE. This check is stateless, so it cannot be poisoned; it stops junk with far-off timestamps from churning the sender-tag cache or costing HKDF and Ed25519 work (review finding N-L2).
+11. **Per-frame key derivation (deviation).** ENGINEERING_STANDARDS.md section 3 budgets one AEAD and no per-message key derivation. Signaling frames instead cost two HKDF-SHA256 calls, one SHA-256 and one Ed25519 operation each. Signaling is rate-limited to 10 frames a second outbound and 20 a second (burst 50) inbound per broker, so this is negligible, and the per-frame salt is what keeps frames unlinkable. The budget row notes this exception.
+12. **Best-effort zeroing.** Plaintext buffers, padding, masks, and the encoder and decoder buffers of SDP and candidate text are zeroed after use. UTF-8 conversion uses one preallocated buffer, zeroed on every path, and unpadding checks the padding before copying the body. The decoded messages hold immutable Strings, so the zeroing cannot be complete on the JVM; it limits copies rather than guaranteeing none.
+
+Consequences:
+- **Residual replay window.** After the receiving phone restarts, its replay window is empty. A frame replayed within the timestamp window (up to 3 minutes) can then be accepted once. The M4 session state machine rejects frames whose session nonce is not current, and persisting the receiver's high-water counter in the encrypted database is an M4 task.
+- **Clock skew.** Clocks more than about 3 minutes apart fail with SIGNALING_TIMESTAMP_OUT_OF_WINDOW. The diagnostics screen shows the error so the user can fix the time.
+- **Accepted residual: clear timestamp.**
+  - The receiver needs it before any keyed work: it selects the sender tag's day and drives the plausibility and freshness checks.
+  - It shows a broker the sender's clock to the millisecond, so the offset from the broker's own clock is a weak device fingerprint that persists across days and networks. This is the only protocol-level cross-day signal left in a frame.
+  - The broker already sees exact publish times, and phone clocks are normally network-synchronised, so we accept this rather than add a header-protection layer (review finding L5).
+- **No forward secrecy for signaling (accepted residual, review finding N-L4).** Signaling keys derive from the static X25519 secret between the two identity keys. Someone who recorded broker traffic and later obtains either phone's identity agreement key can decrypt past signaling: SDP, ICE candidates (network addresses), DTLS fingerprints and session nonces. Call media, chat and transfers are not exposed, because they run under DTLS and the ephemeral application session (SECURITY_AND_THREAT_MODEL.md section 4.3). The identity keys never leave the Keystore-wrapped store. An ephemeral key exchange in Hello and Offer would remove this residual; it is noted for a later protocol minor version. RISKS_AND_LIMITATIONS.md R31.
+- **Vectors.** tools/vectors/signaling_m2.py is an independent Python implementation. It re-derives the tag, seal key, mask and topics, decrypts the frozen frame, checks that the session nonce is inside the plaintext and nowhere in the clear, and verifies the unmasked signature; KnownAnswerTest pins the results.
+
+## ADR-040 — Topic derivation, rotation by UTC day, and one connection per day
+Status: Accepted (M2, 2026-12-21; revised the same day after the M2 security review and again after its re-review, finding N-M1).
+
+Context: PROTOCOL.md section 2.1 requires daily rotation with a date-based label so brokers cannot link long-term traffic by topic. Partners may live in different time zones. The first M2 design changed topics on a live connection, and kept yesterday's and tomorrow's topics for hours. One MQTT connection (one client identifier) then held two days' topics at once, so a broker could chain topics from day to day (review finding M1).
+
+Decision: epochs are UTC days, and no connection ever carries two days' topics.
+- **Topic string:** 160 bits of HKDF output in lowercase base32 (32 characters). It contains no separators, wildcards, names or version.
+- **Per-day connections:** each listening day is its own fan-out subscription, with its own connection (and random client identifier) to every broker.
+  - A day's connection subscribes to that day's inbound topic and publishes on that day's outbound topic, nothing else.
+  - A subscription's topics never change: a new day means new connections.
+  - The pair topic (M3) also gets its own subscription, so it is never linked to room topics either.
+- **Listening:** outside midnight a phone listens on today only. From 23:55 UTC it also opens tomorrow's connections, and until 00:05 UTC it keeps yesterday's.
+  - Five minutes covers the 120-second timestamp window, 60 seconds of learned skew and some margin, so frames are not lost when the two clocks disagree near midnight.
+  - The integration test sends across midnight and loses nothing.
+- **Publishing:** a phone publishes to the partner's inbound topic for its own current day, through that day's connections.
+- **Pair topic:** it does not rotate, because invitations expire within a day.
+- **No linking bytes in frames:** a call that spans midnight must not be linkable through frame contents either. The first revision still sent the session nonce in the clear, so the frames of one call on day d's and day d + 1's connections (or before and after a network change) shared 16 visible bytes (re-review finding N-M1). The session nonce now travels sealed, and each frame carries a fresh random salt instead (ADR-039). Apart from the per-day sender tag, a frame header holds nothing constant: the counter is sealed too (ADR-039 item 5), and the timestamp follows the clock. The residual is the timestamp's offset from true time, a weak clock fingerprint (ADR-039 consequences). A test seals one session's frames on both sides of midnight and checks that no salt repeats and that the nonce never appears in any frame.
+
+Consequences:
+- Around midnight a phone briefly holds two connections per broker (three while pairing); bounded by the fan-out's limit of 4 subscriptions.
+- **Residual:** brokers see the phone's network address. A broker that sees the same address on day d's and day d + 1's connections can still link them. Rotation removes protocol-level linkage (topics, client identifiers, connections), not network-level linkage; the threat model already lists addresses as visible to helpers.
+
+## ADR-041 — MQTT transport configuration
+Status: Accepted (M2, 2026-12-21).
+
+Context: ARCHITECTURE.md section 2 selects MQTT 5 over TLS with the HiveMQ client (version pinned in ADR-011). Public brokers are untrusted.
+
+Decision: each broker connection uses the following settings.
+- **TLS:**
+  - TLS 1.3 or 1.2, each only if the platform supports it (Android 8 and 9 have no TLS 1.3, and an unsupported entry would fail every handshake);
+  - forward-secret AEAD cipher suites only: the TLS 1.3 suites, and ECDHE with AES-GCM or ChaCha20-Poly1305 for TLS 1.2, as NIST SP 800-52 Rev. 2 and the Mozilla "intermediate" profile recommend. No RSA key exchange and no CBC. If nothing acceptable is supported, connecting fails closed;
+  - the platform trust store;
+  - HiveMQ's own hostname verification. No verifier is passed in: with none, HiveMQ 1.4.2 enables HTTPS endpoint identification on the TLS engine, and falls back to the platform's default verifier where the engine ignores it (checked in its sources). Passing a verifier would have turned off the in-handshake check.
+  - Gate rules now forbid HttpURLConnection, URL.openConnection, HostnameVerifier, TrustManager and SSLSocketFactory in shipped code, with no module exemption.
+- **Endpoint:** the host and port must pass `EgressPolicy.authorize(…, Broker)` when the brokers are built and again on every connect, so removing a broker from the policy stops reconnects to it.
+- **Session and identity:**
+  - a random 20-character client identifier per connection, so connections cannot be linked;
+  - clean start, session expiry 0;
+  - no credentials and no will message.
+- **Delivery:**
+  - QoS 1, no retain, message expiry 120 seconds;
+  - subscriptions use no-local, so a phone never receives its own frames on the shared pair topic.
+- **Limits:**
+  - maximum inbound packet size 16 KiB, receive maximum 32;
+  - keep-alive 60 seconds (the M5B Companion Link may tune this);
+  - one Netty thread per client.
+- **Timeouts:** connect 10 seconds, subscribe and publish 5 seconds, each mapped to the error taxonomy.
+- **Reconnection:** HiveMQ's automatic reconnect is off. A supervisor per broker reconnects using RetryPolicy.Reconnect behind a circuit breaker: open after 3 consecutive failures, cool-down 15 seconds doubling to 5 minutes, then one trial attempt.
+- **Fan-out:** every frame is published to every connected broker of its subscription (ADR-040). Inbound frames pass a per-broker token bucket (20 per second, burst 50), a bounded per-connection buffer of 64 frames that drops the oldest, and a per-subscription buffer of 64 in which each broker may hold at most its fair share. A flooding broker therefore cannot crowd out the others.
+- **Logging:** the "io.netty" java.util.logging logger is switched off. HiveMQ logs through SLF4J, which the app does not ship. RxJava's undeliverable errors are counted, never logged.
+
+Consequences:
+- **New dependencies:** Netty 4.1, RxJava 2, reactive-streams, jctools and Dagger 2.42 (HiveMQ's internal injector) join the release classpath and are allow-listed. HiveMQ's optional Netty modules (HTTP codec, proxy, epoll) are excluded.
+- **Not verified:** that every public broker honours message expiry and no-local, which is broker-dependent. De-duplication and the replay checks make the protocol safe either way.
+- **Release build:** until M4 injects the fan-out, R8 removes the whole MQTT stack from the release APK. Release minification of Netty and HiveMQ (keep rules, warnings) is therefore first tested in M4.
+- **Tests:**
+  - Offline tests start a local TLS server with throwaway keytool certificates. The transport must refuse a self-signed certificate, and a trusted certificate for another host name, with NETWORK_TLS_FAILURE. A control with a trusted certificate for the right name passes TLS.
+  - An opt-in live test (`-Pnook.liveBrokers=true`) carries a frame through each default broker over verified TLS.
+  - A public private-CA host was tried as the negative case and dropped: it accepted TCP but never finished the handshake, which gave a timeout instead of a verdict (2026-12-21).
+
+## ADR-042 — Pairing envelope and PairAbort
+Status: Accepted (M2, 2026-12-21; revised the same day after the M2 security review).
+
+Context: PROTOCOL.md section 2.4 names PairInit, PairResponse and PairConfirm. Before pairing, neither phone knows the other's identity key, so the signaling envelope's signature and sender tag cannot apply.
+
+Decision: pairing frames use the fixed 317-byte envelope in PROTOCOL.md section 2.8.
+- **Authentication:** AEAD under keys derived from the pairing secret (at least 128 bits; shorter secrets are refused). Identity signatures over the transcript are inside the bodies, and M3 defines the transcript.
+- **Direction keys:** one key per direction (info = label `nook/v1/pair/seal` plus the sender's role byte: 1 inviter, 2 invitee). A broker cannot reflect a frame back to its sender.
+- **Freshness:** the timestamp must be within the same window as signaling. The counter goes through a replay window of 32, recorded only after the AEAD verifies, so injected junk cannot poison it. A replayed PairAbort is rejected.
+- **Type sealed, fixed size:** header byte 2 is the constant frame kind 16, the message type is the first plaintext byte, and every frame has the same size. A broker cannot tell the message types apart.
+- **PairAbort:** a new type, so a SAS mismatch or cancellation on one phone shows the security warning on both, as the spec requires.
+
+Consequences: M3 implements the handshake over these layouts without changing the wire format. The pairing counter is in the clear, unlike signaling's, which is acceptable only because M3 creates one PairingCipher per invitation and never reuses it, and the pair topic already links that invitation's frames; M3 must keep it that way. A layout change would need a new minor version. KnownAnswerTest opens a pairing frame built by the independent Python implementation.

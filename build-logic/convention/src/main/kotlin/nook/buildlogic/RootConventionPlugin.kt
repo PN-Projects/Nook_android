@@ -36,8 +36,6 @@ class RootConventionPlugin : Plugin<Project> {
                     exclude("**/src/test/**", "**/src/androidTest/**", "**/src/testFixtures/**", "**/build/**")
                     // Bundled licence texts are displayed, never fetched; they cite the licence authors' sites.
                     exclude("**/assets/licenses/**")
-                    // The dependency denylist is data: Maven group ids are reverse-DNS names, never contacted.
-                    exclude("build-logic/convention/src/main/kotlin/nook/buildlogic/PolicyTasks.kt")
                 },
             )
             allowList.set(layout.projectDirectory.file("config/egress/allowlist.txt"))

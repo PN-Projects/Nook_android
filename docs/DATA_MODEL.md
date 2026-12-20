@@ -13,7 +13,7 @@ Wrapped private key blobs, public keys, creation time, key epoch. Private materi
 ### Message
 Identifier (time-sortable, primary key), direction (Outgoing, Incoming), kind (Text, Photo, Video, VoiceNote, File, System), body (text or a caption), reply-to identifier, state (Queued, Sending, Sent, Delivered, Read, Failed), failure code, created time, sent time, delivered time, read time, disappear-after seconds, disappear deadline, view-once flag, view-once consumed flag, edited flag, deleted flag, attachment identifier.
 
-Indexes: primary key; (created time, identifier) for keyset pagination; (state) partial for outbox scanning; (disappear deadline) partial for the expiry sweeper.
+Indexes: primary key; (created time, identifier) for keyset pagination; (state) for outbox scanning; (disappear deadline) for the expiry sweeper (ordinary B-tree indexes, not partial: ADR-035).
 
 ### Attachment
 Identifier, message identifier, kind, file name stored in vault (random), display name, byte size, MIME type, content hash, wrapped per-file key, thumbnail blob (small), width, height, duration, transfer state (Pending, Transferring, Complete, Failed), bytes transferred (for resume), source (Sent, Received), saved-to-vault flag, exported flag.
@@ -22,7 +22,7 @@ Identifier, message identifier, kind, file name stored in vault (random), displa
 Message identifier, author (Me or Partner), emoji, time. Unique on (message identifier, author).
 
 ### Outbox
-Not a separate table: the Message table with state Queued or Sending plus a retry count and next-attempt time is the outbox. A partial index on state makes scanning proportional to the queue length, not to history size.
+Not a separate table: the Message table with state Queued or Sending plus a retry count and next-attempt time is the outbox. An index on state makes scanning proportional to the queue length plus log n, not to history size (ADR-035).
 
 ### WatchProgress
 File fingerprint (primary key), display name, last position, duration, last watched time, preferred audio language, preferred subtitle language.
@@ -101,8 +101,8 @@ A separate encrypted database file and attachment area under the intimacy key ti
 | Load older page | Same index with a cursor | O(page size + log n) |
 | Insert message | Single indexed insert | O(log n) |
 | Duplicate detection on receive | In-memory bounded recent-identifier set, then unique constraint | O(1) expected, O(log n) worst |
-| Outbox scan | Partial index on state | O(q) where q is queue size |
-| Expiry sweep | Partial index on disappear deadline, ordered | O(k + log n) where k is expired items |
+| Outbox scan | Index on state (ADR-035) | O(log n + q) where q is queue size |
+| Expiry sweep | Index on disappear deadline, ordered (ADR-035) | O(k + log n) where k is expired items |
 | Vault grid | Index on (kind, created time) with keyset paging and thumbnail blobs only | O(page size + log n) |
 | Message search (local full-text, P2) | FTS index on body | O(log n + matches) |
 | Resume position lookup | Primary key | O(log n) |
@@ -114,7 +114,7 @@ A separate encrypted database file and attachment area under the intimacy key ti
 | History day digest compare | Index on day | O(days) steady state, O(differences) repair |
 | Restore page read | Keyset on message identifier descending | O(page size + log n) |
 | Game move replay | Ordered log by sequence | O(moves) on repair only |
-| Active location shares | Partial index on state | O(active shares) |
+| Active location shares | Index on state (ADR-035) | O(log n + active shares) |
 | Sealed items due for reveal | Index on reveal instant, ordered scan | O(k + log n) |
 
 ## 3. Retention and Cleanup

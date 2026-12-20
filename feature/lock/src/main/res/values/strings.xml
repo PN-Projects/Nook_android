@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- UX_SPEC.md 3.9 and 6: neutral, no partner name, no content, plain and gentle copy. -->
+<resources>
+    <string name="lock_title">Locked</string>
+    <string name="lock_body">Unlock to continue.</string>
+    <string name="lock_action_unlock">Unlock</string>
+    <string name="lock_prompt_title">Unlock</string>
+    <string name="lock_opening">Opening…</string>
+    <string name="lock_failed_locked_out">Too many attempts. Wait a little, then try again.</string>
+    <string name="lock_failed_storage">Couldn\'t open your things. Try again; if it keeps happening, restart the phone.</string>
+    <string name="lock_failed_error">That didn\'t work. Try again.</string>
+    <string name="lock_insecure_title">Add a screen lock first</string>
+    <string name="lock_insecure_body">Private things stay private only on a phone with a screen lock. Add a PIN, pattern or password in Settings, then come back.</string>
+    <string name="lock_insecure_action">Open Settings</string>
+</resources>

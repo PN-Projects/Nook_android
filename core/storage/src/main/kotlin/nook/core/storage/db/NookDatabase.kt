@@ -1,0 +1,201 @@
+package nook.core.storage.db
+
+import android.content.Context
+import android.database.SQLException
+import android.database.sqlite.SQLiteDoneException
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import net.zetetic.database.sqlcipher.SQLiteConnection
+import net.zetetic.database.sqlcipher.SQLiteDatabaseHook
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
+import nook.core.common.error.ErrorCode
+import nook.core.common.result.Outcome
+import nook.core.common.result.failure
+import nook.core.crypto.SecretBytes
+
+@Database(
+    entities = [
+        LocalIdentityEntity::class,
+        PartnerEntity::class,
+        MessageEntity::class,
+        AttachmentEntity::class,
+        ReactionEntity::class,
+        WatchProgressEntity::class,
+        SubtitleAssetEntity::class,
+        SessionLogEntity::class,
+        SettingEntity::class,
+        CrashRecordEntity::class,
+    ],
+    version = NookDatabase.VERSION,
+    exportSchema = true,
+)
+abstract class NookDatabase : RoomDatabase() {
+    abstract fun identityDao(): IdentityDao
+    abstract fun messageDao(): MessageDao
+    abstract fun attachmentDao(): AttachmentDao
+    abstract fun settingDao(): SettingDao
+    abstract fun logDao(): LogDao
+    abstract fun watchDao(): WatchDao
+
+    companion object {
+        const val VERSION = 1
+        const val FILE_NAME = "nook.db"
+
+        /** Every migration, in order. Destructive fallback is forbidden (DATA_MODEL.md section 4). */
+        val MIGRATIONS = arrayOf<androidx.room.migration.Migration>()
+    }
+}
+
+/**
+ * Opens the SQLCipher database (SECURITY_AND_THREAT_MODEL.md section 4.5).
+ *
+ * Key handling: SQLCipher keeps a reference to the passphrase array for every pooled connection it opens later, so
+ * the [SqlCipherKey] must stay alive while the database is open and is zeroed by the owner only after close.
+ */
+object DatabaseOpener {
+    private var libraryLoaded = false
+
+    fun open(context: Context, key: SqlCipherKey, fileName: String = NookDatabase.FILE_NAME): NookDatabase {
+        loadLibrary()
+        val factory = SupportOpenHelperFactory(key.passphrase, ConnectionGuard(key), true)
+        return Room.databaseBuilder(context, NookDatabase::class.java, fileName)
+            .openHelperFactory(factory)
+            .apply { NookDatabase.MIGRATIONS.forEach { addMigrations(it) } }
+            // No fallbackToDestructiveMigration: a missing migration must fail loudly, never delete history.
+            .build()
+    }
+
+    /**
+     * Opens and forces the first connection, so a wrong key, corrupt file or missing migration is a typed failure at
+     * unlock instead of an exception on the first query. On failure the database is closed; the key stays owned by
+     * the caller.
+     */
+    fun openVerified(
+        context: Context,
+        key: SqlCipherKey,
+        fileName: String = NookDatabase.FILE_NAME
+    ): Outcome<NookDatabase> {
+        val database = try {
+            open(context, key, fileName)
+        } catch (link: UnsatisfiedLinkError) {
+            return failure(ErrorCode.STORAGE_CORRUPT, cause = link)
+        }
+        return try {
+            database.openHelper.writableDatabase.query("SELECT count(*) FROM sqlite_master").use { it.moveToFirst() }
+            Outcome.Success(database)
+        } catch (sql: SQLException) {
+            // "file is not a database": the unwrapped key does not match, which means corruption or tampering.
+            database.close()
+            failure(ErrorCode.STORAGE_CORRUPT, cause = sql)
+        } catch (migration: IllegalStateException) {
+            // Room reports a missing migration or a schema mismatch this way; history is never dropped to recover.
+            database.close()
+            failure(ErrorCode.STORAGE_MIGRATION_FAILED, cause = migration)
+        }
+    }
+
+    @Synchronized
+    private fun loadLibrary() {
+        if (!libraryLoaded) {
+            System.loadLibrary("sqlcipher")
+            libraryLoaded = true
+        }
+    }
+
+    /**
+     * Settings every connection must read back exactly (asserted again by the instrumented tests). A pragma the engine
+     * does not apply is silently a no-op, so the read-back, not the assignment, is the control.
+     */
+    internal val HARDENING_CHECKS = linkedMapOf(
+        // Referential integrity (DATA_MODEL.md section 5); SQLite leaves it off per connection by default.
+        "foreign_keys" to "1",
+        // Deleted content is overwritten inside the database file instead of lingering in free pages.
+        "secure_delete" to "1",
+        // SQLCipher wipes its memory allocations before freeing them.
+        "cipher_memory_security" to "1",
+        // Temporary tables and indexes (sorts, large queries) stay in memory, never in an unencrypted temp file.
+        "temp_store" to "2",
+        // SQLCipher's own native logging is off (CLAUDE.md rule 2); Java-side logging is stripped by R8 in release.
+        "cipher_log_level" to "NONE",
+    )
+
+    /**
+     * Applied to every connection of one session. preKey refuses to open any connection once the session's key is
+     * closed, so a caller still holding the database after lock (Room reopens its helper on demand) fails closed
+     * with IllegalStateException instead of keying with a zeroed passphrase or creating a new, trivially keyed file.
+     */
+    private class ConnectionGuard(private val key: SqlCipherKey) : SQLiteDatabaseHook {
+        override fun preKey(connection: SQLiteConnection) {
+            check(!key.isClosed) { "storage locked" }
+        }
+
+        override fun postKey(connection: SQLiteConnection) {
+            HARDENING_CHECKS.forEach { (pragma, value) -> setPragma(connection, "$pragma = $value") }
+            HARDENING_CHECKS.forEach { (pragma, expected) ->
+                val actual = connection.executeForString("PRAGMA $pragma", null, null)
+                if (!expected.equals(actual, ignoreCase = true)) throw SQLException("connection hardening not applied")
+            }
+        }
+
+        /** Some pragmas echo their new value and some return nothing; the read-back above is what counts. */
+        private fun setPragma(connection: SQLiteConnection, assignment: String) {
+            try {
+                connection.executeForString("PRAGMA $assignment", null, null)
+            } catch (_: SQLiteDoneException) {
+                // No row returned: expected for pragmas that do not echo.
+            }
+        }
+    }
+}
+
+/**
+ * The raw-key form SQLCipher accepts, `x'<64 hex>'`, built byte by byte so no immutable String copy of the key is
+ * ever created. A raw key skips SQLCipher's passphrase KDF, which is unnecessary for a random 256-bit key.
+ */
+class SqlCipherKey private constructor(internal val passphrase: ByteArray) : AutoCloseable {
+    @Volatile
+    var isClosed: Boolean = false
+        private set
+
+    /**
+     * Refuses every new connection from now on without zeroing yet. Lock calls this before closing the database, so
+     * a straggler that makes Room reopen in between cannot open a connection keyed with the still-live passphrase.
+     */
+    fun refuse() {
+        isClosed = true
+    }
+
+    /** Refuses first, so a connection opening concurrently is refused rather than keyed with zeros, then zeroes. */
+    override fun close() {
+        refuse()
+        passphrase.fill(0)
+    }
+
+    override fun toString(): String = "SqlCipherKey(redacted)"
+
+    companion object {
+        const val KEY_SIZE = 32
+        private const val HEX = "0123456789abcdef"
+        private const val NIBBLE_BITS = 4
+        private const val NIBBLE_MASK = 0x0F
+        private const val PREFIX_LENGTH = 2
+        private const val SUFFIX_LENGTH = 1
+
+        fun from(key: SecretBytes): SqlCipherKey {
+            require(key.size == KEY_SIZE) { "Invariant: database key size" }
+            val out = ByteArray(PREFIX_LENGTH + KEY_SIZE * 2 + SUFFIX_LENGTH)
+            out[0] = 'x'.code.toByte()
+            out[1] = '\''.code.toByte()
+            key.read { raw ->
+                raw.forEachIndexed { index, byte ->
+                    val value = byte.toInt()
+                    out[PREFIX_LENGTH + index * 2] = HEX[(value shr NIBBLE_BITS) and NIBBLE_MASK].code.toByte()
+                    out[PREFIX_LENGTH + index * 2 + 1] = HEX[value and NIBBLE_MASK].code.toByte()
+                }
+            }
+            out[out.size - 1] = '\''.code.toByte()
+            return SqlCipherKey(out)
+        }
+    }
+}

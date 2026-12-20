@@ -33,7 +33,7 @@ Status: Accepted. Context: minimize third-party exposure and work on any Android
 Status: Accepted. Decision as in ARCHITECTURE.md. Consequences: strict boundaries and fast incremental builds.
 
 ## ADR-011 — Library versions
-Status: Accepted (M0, 2026-12-21). Context: every dependency must be maintained, compatibly licensed, pinned and checksum-verified. Decision: versions are pinned in gradle/libs.versions.toml and every resolved artifact is pinned by SHA-256 in gradle/verification-metadata.xml (Gradle dependency verification, regenerated only deliberately with `--write-verification-metadata sha256`). Toolchain: Gradle 9.9.4 (wrapper distribution checksum pinned), Android Gradle Plugin 9.5.3 with built-in Kotlin, Kotlin 2.4.21, KSP 2.3.16, Detekt 1.23.8. Kotlin stays on 2.4.x because Hilt 2.61 cannot read Kotlin 2.5 metadata; revisit when Hilt supports it. Libraries: coroutines 1.11.0, Compose BOM 2026.12.00, activity 1.13.1, lifecycle 2.11.1, navigation 2.10.2, core-ktx 1.20.0, Hilt 2.61 with androidx.hilt 1.4.0, Room 2.8.5 with androidx.sqlite 2.7.1, SQLCipher for Android 4.22.0, Tink 1.24.0, BouncyCastle bcprov-jdk18on 1.87 (Argon2id only, see ADR-029), biometric 1.4.0, Media3 1.11.1, HiveMQ MQTT client 1.4.2, Stream WebRTC Android 1.3.10, ZXing core 3.6.0, CameraX 1.7.0, Coil 3.7.0. Test: JUnit 4.13.2, Kotest property 6.3.0, Turbine 1.2.1, Robolectric 4.18.1, AndroidX test runner 1.7.0 and ext-junit 1.3.0. Licenses as understood at selection time (Apache-2.0 for the AndroidX, Google, HiveMQ, Stream WebRTC, ZXing and Coil artifacts; MIT-style Bouncy Castle licence; BSD-style SQLCipher community edition) must be re-confirmed by a human against each artifact's published licence before release. The libsodium binding is not used (ADR-029). Consequences: a dependency change fails the build until verification metadata is regenerated and reviewed; checkForbiddenDependencies rejects tracking, Play Services and crash-reporting groups.
+Status: Accepted (M0, 2026-12-21). Context: every dependency must be maintained, compatibly licensed, pinned and checksum-verified. Decision: versions are pinned in gradle/libs.versions.toml and every resolved artifact is pinned by SHA-256 in gradle/verification-metadata.xml (Gradle dependency verification, regenerated only deliberately with `--write-verification-metadata sha256`). Toolchain: Gradle 9.9.4 (wrapper distribution checksum pinned), Android Gradle Plugin 9.5.3 with built-in Kotlin, Kotlin 2.4.21, KSP 2.3.16, Detekt 1.23.8. Kotlin stays on 2.4.x because Hilt 2.61 cannot read Kotlin 2.5 metadata; revisit when Hilt supports it. Libraries: coroutines 1.11.0, Compose BOM 2026.12.00, activity 1.13.1, lifecycle 2.11.1, navigation 2.10.2, core-ktx 1.20.0, Hilt 2.61 with androidx.hilt 1.4.0, Room 2.8.5 with androidx.sqlite 2.7.1, SQLCipher for Android 4.22.0, Tink 1.24.0, BouncyCastle bcprov-jdk18on 1.87 (Argon2id only, see ADR-029), biometric 1.4.0 with fragment 1.9.2 (pinned above biometric's transitive 1.5.4), Media3 1.11.1, HiveMQ MQTT client 1.4.2, Stream WebRTC Android 1.3.10, ZXing core 3.6.0, CameraX 1.7.0, Coil 3.7.0. Test: JUnit 4.13.2, Kotest property 6.3.0, Turbine 1.2.1, Robolectric 4.18.1, AndroidX test runner 1.7.0 and ext-junit 1.3.0. Licenses as understood at selection time (Apache-2.0 for the AndroidX, Google, HiveMQ, Stream WebRTC, ZXing and Coil artifacts; MIT-style Bouncy Castle licence; BSD-style SQLCipher community edition) must be re-confirmed by a human against each artifact's published licence before release. The libsodium binding is not used (ADR-029). Consequences: a dependency change fails the build until verification metadata is regenerated and reviewed; checkForbiddenDependencies rejects tracking, Play Services and crash-reporting groups.
 
 ## ADR-012 — Default public endpoints
 Status: Accepted (M0, 2026-12-21). Context: STUN servers and MQTT brokers are untrusted helpers that only see encrypted bytes and addresses. Decision: default STUN servers stun.cloudflare.com:3478, stun.l.google.com:19302 and stun.nextcloud.com:443; default MQTT brokers over TLS with system CAs only: broker.hivemq.com:8883, broker.emqx.io:8883 and test.mosquitto.org:8886 (port 8886 presents a publicly trusted certificate; its 8883 port uses a private CA and is rejected). All three brokers verified to complete a TLS handshake against public CAs on 2026-12-20. These are public test brokers with no availability promise and terms that discourage production use; this is acceptable only because every message is signed, sealed, replay-protected and multi-published, and it is listed in RISKS_AND_LIMITATIONS.md. Hosts live in config/egress/allowlist.txt; checkHardcodedEndpoints fails the build for any host literal not on it, and EgressPolicy rejects unlisted hosts at runtime. Settings offers an override (M2). Consequences: an outage of any one broker is tolerated; the owner may substitute self-chosen brokers through Settings.
@@ -104,3 +104,102 @@ Status: Accepted (M0 security review, 2026-12-21). Context: Detekt 1.23.8 cannot
 ## ADR-034 — Residual crash logging in release builds
 Status: Accepted (M0 security re-review, 2026-12-21). Context: release builds must not log content (CLAUDE.md rule 2). Since Android 8.0 the runtime's own pre-handler logs "FATAL EXCEPTION" with the exception class and message to logcat before any application handler runs; no public API disables it. This weakens the "release logs nothing" control for crashes. Decision: (1) the release uncaught-exception handler ends the process without delegating, so no crash dialog or DropBox report is produced; (2) exception messages never contain content, keys, file names or addresses (review checklist item; NookError keeps context in typed SafeContext, not in messages); (3) failures are converted to typed NookErrors at coroutine scope and component boundaries so they rarely reach the thread; (4) a redacted local CrashRecord (error family and stack signature) replaces any need for logcat. Consequences: logcat on the device may still show the class and message of an unexpected crash, readable only with adb or by apps holding READ_LOGS (system or rooted); this is listed for the external review.
 
+
+## ADR-035 — Ordinary indexes where DATA_MODEL.md named partial indexes
+Status: Accepted (M1, 2026-12-21).
+
+Context: DATA_MODEL.md section 2 asks for partial indexes on the message state (outbox scan) and the disappear deadline (expiry sweep). Room's `@Index` cannot declare a `WHERE` clause. A partial index created by hand in a callback or migration also breaks Room's schema validation, which compares the indexes it finds against the declared ones.
+
+Decision: use ordinary B-tree indexes on `state` and on `disappear_deadline`.
+
+- The outbox query `state IN ('Queued','Sending')` and the expiry query `disappear_deadline <= now` are index range scans, O(log n + k), where k is the queue length or the number of expired items.
+- That meets the complexity targets in DATA_MODEL.md section 6.
+- The cost is index size: O(n) entries instead of O(k). That is a few bytes per message, inside the encrypted database.
+
+Consequences:
+- DATA_MODEL.md now says "index" instead of "partial index", with a reference to this ADR.
+- Later tables listed with partial indexes (for example active location shares) follow the same rule.
+- If a profile of the 500,000-message fixture (M5) shows the index size matters, revisit with a Room-compatible approach, such as a separate outbox table.
+
+## ADR-036 — Keystore wrapping-key policy
+Status: Accepted (M1 crypto security review, 2026-12-21).
+
+Context: the M1 review found four problems in key wrapping:
+- A wrapping key created under one policy was silently reused when a stricter policy was later requested.
+- The hardware security level was not visible.
+- Two instances could race to create the same key.
+- An authentication-bound key with a 0-second validity window could never be used, because it would need a CryptoObject per use.
+
+Decision:
+
+1. **The policy is part of the Keystore alias**: `nook.<purpose>.v1.<auth<seconds>|noauth>[.unlocked]`, for example `nook.vault.v1.noauth.unlocked`.
+   - Changing a policy always creates a new key.
+   - Moving existing data to it is an explicit re-wrap: unwrap with the old wrapper, wrap with the new one, then destroy the old.
+   - A key can never keep a weaker policy than the caller asked for.
+2. **The blob version byte is bound into the AES-GCM associated data**, so a blob cannot be reinterpreted under a future format.
+3. **Key creation is serialized per alias** across all instances in the process.
+4. **Authentication-bound keys need a validity window of at least 1 second.**
+   - On API 30 and later they accept a strong biometric or the device credential.
+   - A new biometric enrollment invalidates them.
+5. **`unlockedDeviceRequired` (API 28 and later) is a policy flag.**
+   - The vault key uses it.
+   - The database key does not, so the M5B Companion Link can persist incoming items while the phone is locked.
+   - The app lock (FR-SEC-1) still closes the database and zeroes both keys in memory.
+6. **StrongBox is tried first, then the TEE.** `securityLevel()` reports StrongBox, TrustedEnvironment or Software, so that FR-MEDIA-13 (environment integrity warnings, M10) can tell the user when keys are not in hardware. On API 26 to 30, "in secure hardware" is reported as TrustedEnvironment.
+
+Consequences:
+- The optional "require biometrics to unwrap keys" setting (SECURITY_AND_THREAT_MODEL.md section 4.5) is a re-wrap to an auth-bound alias. It is built with the settings screen.
+- Wrapping-key rotation after 30 days (section 6) is a re-wrap to a new alias generation. It lands with the settings work in M10 and is tracked in CHANGELOG open items.
+- Residual risk: on devices without StrongBox or a TEE, Keystore keys are software-backed, and someone with root can extract them. The environment warning is the mitigation; there is no technical fix on such devices.
+- **Weaker on API 26 and 27:** `unlockedDeviceRequired` does not exist there, so the vault key is usable while the phone is locked. The alias keeps the requested `.unlocked` tag on purpose: an alias that changed after an OS upgrade would orphan the key and the vault. A key created on API 26 or 27 keeps the weaker policy after an upgrade, until the 30-day wrapping-key rotation re-wraps it under a fresh alias created on the newer version.
+- **Residual in-memory copies:** Tink copies each per-file key into its cipher object, and that copy cannot be zeroed from outside. Lock revokes every open vault stream and channel and drops the reference, so the copy becomes unreachable, but it is not overwritten until garbage collection reuses the memory (M1 security re-review, M-2).
+- **Database-only unlock (M5B):** today unlock opens the database and the vault together, so the database cannot open while the phone is locked. The Companion Link must add a database-only session step. The vault key's `unlockedDeviceRequired` policy must not be relaxed to make background work possible (M1 security re-review, L7).
+
+## ADR-037 — App lock policy
+Status: Accepted (M1, 2026-12-21).
+
+Context: FR-SEC-1 asks for an app lock with biometrics and the device credential, and for locking on background after a configurable delay. FR-MEDIA-10 asks the app to refuse to unlock the vault on a phone without a secure lock screen. UX_SPEC.md 3.9 asks for a neutral lock screen.
+
+Decision:
+
+1. **The process starts locked.**
+   - Content is composed only while unlocked.
+   - Locking switches the UI state first, then closes the database and zeroes the database and vault keys (StorageSession).
+2. **Lock delay.** The choices are Immediately, 30 seconds, 1 minute and 5 minutes.
+   - The default is Immediately, the most private choice.
+   - An unknown stored value falls back to the default.
+   - Background time is measured on the boot-elapsed clock and checked synchronously on return, so a timer delayed by deep sleep can never leave content on screen.
+3. **No secure lock screen means no app**, not just no vault. This is stricter than FR-MEDIA-10: chat history is as private as the vault. The screen explains why and links to the system security settings.
+4. **Authenticators.**
+   - API 30 and later: a strong biometric or the device credential.
+   - API 28 and 29: the platform cannot combine a strong biometric with the credential, so the prompt accepts the platform's biometric class plus the credential. **This is a weaker control on those versions:** a class 2 (weak) biometric, such as some face unlock implementations, can open the app.
+     - The storage keys are not bound to that authentication (ADR-036), so this gates the UI, not the keys.
+     - The optional "require biometrics to unwrap keys" setting moves the gate onto the keys.
+   - Below API 28, androidx.biometric shows its own fingerprint dialog (an app window that shows no private content) and falls back to keyguard confirmation.
+5. **Background transitions are ignored while the system prompt is showing**, because device credential screens are separate activities.
+6. **Panic lock (FR-SEC-6, M10) and wipe use `lockNow()`.**
+
+Consequences:
+- The lock delay setting UI lands with the settings screen.
+- The authentication flow itself (prompt, credential entry) is verified manually on the emulator. Its policy is covered by JVM tests of AppLockController.
+- Background work that needs the database while the UI is locked (M5B Companion Link) must reopen it through StorageSession under the database key's no-user-presence policy (ADR-036), never by keeping the UI session open.
+
+## ADR-038 — Crypto-shredding with a write-ahead-logged database
+Status: Accepted (M1 security re-review, 2026-12-21).
+
+Context: deleting an attachment row (which holds the wrapped per-file key and the thumbnail) is what crypto-shreds a vault file (INTIMATE_MEDIA_PROTECTION.md leak path 16, checklist item 14). The database runs in WAL mode. Older page images that still contain the deleted row can remain:
+- in the `-wal` file until it is overwritten or truncated;
+- in the main file until the next checkpoint.
+
+`secure_delete` zeroes only the new version of a page. Those images are encrypted with the database key, so the exposure is to someone who later obtains both the database file and that key.
+
+Decision:
+1. Attachments are deleted only through `UnlockedStorage.shredAttachment`. It deletes the row, shreds the vault file, then runs `PRAGMA wal_checkpoint(TRUNCATE)`, with up to four attempts and linear backoff if a reader keeps it busy.
+2. It reports success only after all three steps. A busy checkpoint returns STORAGE_IO (retryable). The checkpoint runs even when the file shred fails. The first failure is the one reported, and the startup sweeper removes a leftover file.
+3. Closing the last connection at lock also checkpoints and removes the WAL.
+4. WAL mode stays, because it gives concurrent reads during writes, which the chat and vault paging need.
+
+Consequences:
+- An instrumented test asserts that the `-wal` file is empty after a shred.
+- Item 1 is not yet enforced in code. `MessageDao.delete` and `AttachmentDao.delete` are still public, and deleting a message cascades to its attachment rows with no checkpoint. Nothing calls them yet. Before message deletion lands (M5: disappearing messages, FR-MEDIA-8), both deletes become `internal` and every message and attachment delete goes through one UnlockedStorage API that shreds, deletes and checkpoints. Until the next lock the exposure is WAL residue, as in the context above (security re-review L3).
+- Flash wear levelling means truncated or overwritten blocks may survive physically. That is why key destruction, not overwriting, is the guarantee. The 30-day database wrapping-key rotation (SECURITY_AND_THREAT_MODEL.md section 6) only re-wraps the key: it does not re-encrypt the database. Re-encrypting with `PRAGMA rekey` after bulk deletes is an M10 option to evaluate.

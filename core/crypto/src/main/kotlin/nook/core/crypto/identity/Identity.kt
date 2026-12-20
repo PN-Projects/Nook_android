@@ -28,12 +28,12 @@ class IdentityFingerprint private constructor(private val bytes: ByteArray) {
 
     override fun hashCode(): Int = bytes.contentHashCode()
 
-    override fun toString(): String = "IdentityFingerprint(${toHex().take(SHORT_HEX)}…)"
+    /** Fully redacted: even a prefix of a stable identity hash is a correlatable identifier. */
+    override fun toString(): String = "IdentityFingerprint(redacted)"
 
     companion object {
         private const val HEX_FORMAT = "%02x"
         private const val BYTE_MASK = 0xFF
-        private const val SHORT_HEX = 8
 
         fun of(signingPublicKey: ByteArray, agreementPublicKey: ByteArray): IdentityFingerprint {
             require(signingPublicKey.size == Ed25519.PUBLIC_KEY_SIZE && agreementPublicKey.size == X25519.KEY_SIZE) {
@@ -67,7 +67,7 @@ class WrappedIdentity(
 
     val fingerprint: IdentityFingerprint get() = IdentityFingerprint.of(signingPublic, agreementPublic)
 
-    override fun toString(): String = "WrappedIdentity($fingerprint, epoch=$keyEpoch)"
+    override fun toString(): String = "WrappedIdentity(epoch=$keyEpoch)"
 }
 
 /** Unwrapped identity keys, held in memory only while the app is unlocked. Closing zeroes both private keys. */
@@ -82,7 +82,7 @@ class LocalIdentityKeys internal constructor(
         agreement.close()
     }
 
-    override fun toString(): String = "LocalIdentityKeys($fingerprint)"
+    override fun toString(): String = "LocalIdentityKeys(redacted)"
 }
 
 /** Creates and unlocks the long-term identity (secure-crypto-storage skill, procedure step 1). */

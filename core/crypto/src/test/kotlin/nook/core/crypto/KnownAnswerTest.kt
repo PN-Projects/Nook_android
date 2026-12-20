@@ -2,10 +2,12 @@ package nook.core.crypto
 
 import nook.core.common.result.Outcome
 import nook.core.common.result.getOrNull
+import nook.core.crypto.identity.IdentityFingerprint
 import nook.core.crypto.primitive.Argon2id
 import nook.core.crypto.primitive.Ed25519
 import nook.core.crypto.primitive.Hkdf
 import nook.core.crypto.primitive.Sha256
+import nook.core.crypto.primitive.StreamingFileCipher
 import nook.core.crypto.primitive.X25519
 import nook.core.crypto.primitive.XChaCha20Poly1305
 import org.junit.Assert.assertArrayEquals
@@ -13,6 +15,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
 
 /** Published test vectors for every primitive (TESTING_STRATEGY.md section 1 item 4). */
 class KnownAnswerTest {
@@ -85,11 +88,61 @@ class KnownAnswerTest {
             salt = "000102030405060708090a0b0c".unhex(),
             info = "f0f1f2f3f4f5f6f7f8f9".unhex(),
             length = 42,
-        )
+        ).orFail()
         assertEquals(
             "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865",
             okm.read { it.hex() },
         )
+    }
+
+    @Test
+    fun `hkdf RFC 5869 test case 3 empty salt and info`() {
+        val okm = Hkdf.sha256(SecretBytes.copyOf(ByteArray(22) { 0x0b }), ByteArray(0), ByteArray(0), 42).orFail()
+        assertEquals(
+            "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8",
+            okm.read { it.hex() },
+        )
+    }
+
+    /** Frozen on-disk formats: a change here is a format break that needs a migration and an ADR. */
+    @Test
+    fun `domain label associated data and identity fingerprint are frozen`() {
+        assertEquals(
+            "000000166e6f6f6b2f76312f7661756c742f66696c652d6b65790102",
+            DomainLabel.VaultFileKey.associatedData(byteArrayOf(1, 2)).hex(),
+        )
+        // RFC 8032 test 1 public key and RFC 7748 Alice public key, hashed by an independent implementation.
+        val fingerprint = IdentityFingerprint.of(
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".unhex(),
+            "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a".unhex(),
+        )
+        assertEquals("c422f07b84aa670298a75bb620d139bf294b6b582dba8cd780104f151e60f6c1", fingerprint.toHex())
+    }
+
+    /**
+     * Vectors produced by an independent encoder of Tink's documented AES-GCM-HKDF streaming format (Python
+     * `cryptography`, fixed salt and nonce prefix), so a library upgrade that changes the format fails here.
+     */
+    @Test
+    fun `streaming vault format decrypts frozen ciphertexts`() {
+        val key = SecretBytes.copyOf(ByteArray(32) { it.toByte() })
+        val ad = DomainLabel.VaultFileContent.associatedData("vector".toByteArray())
+        val small = (
+            "28404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f" +
+                "a0a1a2a3a4a5a6a4b5402a1c30ae44e39b8359f88547acafdb876d"
+            ).unhex()
+        val opened = StreamingFileCipher.decryptingStream(key, ByteArrayInputStream(small), ad).orFail()
+        assertEquals("nook", opened.use { String(it.readBytes()) })
+
+        val large = requireNotNull(javaClass.getResourceAsStream("/vectors/streaming-aes-gcm-hkdf-v1.bin")).use {
+            it.readBytes()
+        }
+        assertEquals("0fc77f30c0226e86f159d96103daf265aef6a0f37e185bb31526e2049cdaaf39", Sha256.digest(large).hex())
+        val plain = StreamingFileCipher.decryptingStream(key, ByteArrayInputStream(large), ad).orFail()
+            .use { it.readBytes() }
+        assertEquals(StreamingFileCipher.SEGMENT_SIZE + 1000, plain.size)
+        assertEquals("1fdbbd35359335cf83e95c5171dd6c4ca4af6463a5c71a8a99eb1a5dfa4b625c", Sha256.digest(plain).hex())
+        assertEquals(large.size.toLong(), StreamingFileCipher.ciphertextSize(key, plain.size.toLong()).orFail())
     }
 
     @Test
@@ -106,7 +159,7 @@ class KnownAnswerTest {
                 "ae64c6708c54c216cb96b72e1213b4522f8c9ba40db5d945b11b69b982c1bb9e3f3fac2bc369488f76b2383565d3ff" +
                 "f921f9664c97637da9768812f615c68b13b52e"
         val expectedTag = "c0875924c1c7987947deafd8780acf49"
-        val sealed = XChaCha20Poly1305.sealWithNonce(key, nonce, plaintext, aad)
+        val sealed = XChaCha20Poly1305.sealWithNonce(key, nonce, plaintext, aad).orFail()
         assertEquals(expectedCiphertext + expectedTag, sealed.hex())
         assertArrayEquals(plaintext, XChaCha20Poly1305.openWithNonce(key, nonce, sealed, aad).getOrNull())
         // The random-nonce envelope is nonce || ciphertext || tag and opens the same vector.

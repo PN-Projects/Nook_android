@@ -38,18 +38,19 @@ object Ed25519 {
 
     fun publicKeyFromSeed(seed: SecretBytes): Outcome<ByteArray> {
         if (seed.size != SEED_SIZE) return failure(ErrorCode.CRYPTO_INVALID_KEY_MATERIAL)
-        return catching<GeneralSecurityException, ByteArray>(ErrorCode.CRYPTO_INVALID_KEY_MATERIAL) {
-            val pair = seed.read { Ed25519Sign.KeyPair.newKeyPairFromSeed(it) }
-            pair.privateKey.fill(0)
-            pair.publicKey
-        }
+        return catching<GeneralSecurityException, ByteArray?>(ErrorCode.CRYPTO_INVALID_KEY_MATERIAL) {
+            seed.readIfOpen { Ed25519Sign.KeyPair.newKeyPairFromSeed(it) }?.let { pair ->
+                pair.privateKey.fill(0)
+                pair.publicKey
+            }
+        }.orUnavailable()
     }
 
     fun sign(seed: SecretBytes, message: ByteArray): Outcome<ByteArray> {
         if (seed.size != SEED_SIZE) return failure(ErrorCode.CRYPTO_INVALID_KEY_MATERIAL)
-        return catching<GeneralSecurityException, ByteArray>(ErrorCode.CRYPTO_INVALID_KEY_MATERIAL) {
-            seed.read { Ed25519Sign(it) }.sign(message)
-        }
+        return catching<GeneralSecurityException, ByteArray?>(ErrorCode.CRYPTO_INVALID_KEY_MATERIAL) {
+            seed.readIfOpen { Ed25519Sign(it) }?.sign(message)
+        }.orUnavailable()
     }
 
     /** Fails closed: any malformed key or signature is an authentication failure, never an exception. */
@@ -83,9 +84,9 @@ object X25519 {
 
     fun publicKeyFromPrivate(privateKey: SecretBytes): Outcome<ByteArray> {
         if (privateKey.size != KEY_SIZE) return failure(ErrorCode.CRYPTO_INVALID_KEY_MATERIAL)
-        return catching<InvalidKeyException, ByteArray>(ErrorCode.CRYPTO_INVALID_KEY_MATERIAL) {
-            privateKey.read { TinkX25519.publicFromPrivate(it) }
-        }
+        return catching<InvalidKeyException, ByteArray?>(ErrorCode.CRYPTO_INVALID_KEY_MATERIAL) {
+            privateKey.readIfOpen { TinkX25519.publicFromPrivate(it) }
+        }.orUnavailable()
     }
 
     /**
@@ -96,9 +97,9 @@ object X25519 {
         if (privateKey.size != KEY_SIZE || peerPublicKey.size != KEY_SIZE) {
             return failure(ErrorCode.CRYPTO_INVALID_KEY_MATERIAL)
         }
-        return catching<InvalidKeyException, ByteArray>(ErrorCode.CRYPTO_INVALID_KEY_MATERIAL) {
-            privateKey.read { TinkX25519.computeSharedSecret(it, peerPublicKey) }
-        }.flatMapSecret()
+        return catching<InvalidKeyException, ByteArray?>(ErrorCode.CRYPTO_INVALID_KEY_MATERIAL) {
+            privateKey.readIfOpen { TinkX25519.computeSharedSecret(it, peerPublicKey) }
+        }.orUnavailable().flatMapSecret()
     }
 
     private fun Outcome<ByteArray>.flatMapSecret(): Outcome<SecretBytes> = when (this) {
@@ -109,4 +110,10 @@ object X25519 {
             Outcome.Success(SecretBytes.adopt(value))
         }
     }
+}
+
+/** A closed key (for example after app lock) is a typed failure, never an exception. */
+private fun <T : Any> Outcome<T?>.orUnavailable(): Outcome<T> = when (this) {
+    is Outcome.Failure -> this
+    is Outcome.Success -> value?.let { Outcome.Success(it) } ?: failure(ErrorCode.CRYPTO_KEY_UNAVAILABLE)
 }

@@ -5,14 +5,22 @@ import android.app.Application
 import android.os.Bundle
 import dagger.hilt.android.HiltAndroidApp
 import nook.core.designsystem.secure.SecureWindow
+import nook.feature.lock.AppLockController
+import nook.feature.lock.AppLockLifecycle
+import javax.inject.Inject
 
 /** Application root. Holds no state of its own; the dependency graph is assembled by Hilt. */
 @HiltAndroidApp
 class NookApplication : Application() {
+    @Inject
+    lateinit var lockController: AppLockController
+
     override fun onCreate() {
         CrashPolicy.install()
         super.onCreate()
         registerActivityLifecycleCallbacks(SecureEveryActivity)
+        // FR-SEC-1: lock on background after the configured delay (feature:lock).
+        AppLockLifecycle.install(lockController)
     }
 
     /**
@@ -22,9 +30,8 @@ class NookApplication : Application() {
      * Activities still apply the policy explicitly first, which covers older versions before any content exists.
      */
     private object SecureEveryActivity : ActivityLifecycleCallbacks {
-        override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) = SecureWindow.apply(
-            activity
-        )
+        override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) =
+            SecureWindow.applyFlags(activity)
 
         override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = SecureWindow.apply(activity)
 

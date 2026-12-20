@@ -1,0 +1,191 @@
+package nook.feature.lock
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import nook.core.common.platform.DispatcherProvider
+import nook.core.common.platform.NookClock
+import nook.core.common.result.Outcome
+
+/** Whether the phone has a secure lock screen (PIN, pattern, password or biometric with one of those). */
+fun interface DeviceSecurity {
+    fun isDeviceSecure(): Boolean
+}
+
+/** What the controller needs from storage; StorageSession in production, a fake in tests. */
+interface LockableStorage {
+    suspend fun unlock(): Outcome<Unit>
+
+    suspend fun lock()
+
+    /** Runs once per process after the first unlock (startup sweeper, FR-MEDIA-18). Failures do not block unlock. */
+    suspend fun afterFirstUnlock()
+
+    /** The stored lock delay, read while unlocked; null when unset or unreadable. */
+    suspend fun storedLockDelay(): String?
+}
+
+/**
+ * App lock policy (FR-SEC-1, FR-MEDIA-10; SECURITY_AND_THREAT_MODEL.md sections 4.5 and 5; ADR-037).
+ *
+ * - The process starts locked. Content exists only in [LockState.Unlocked].
+ * - Locking switches the state first (so the UI removes content), then closes storage and zeroes keys.
+ * - Background time is measured with the boot-elapsed clock, which keeps counting in deep sleep, and is checked again
+ *   on return, synchronously, so no frame of content is drawn after the delay has passed even if the timer was late.
+ * - While the system prompt is showing (device credential screens are separate activities), background transitions
+ *   are ignored, so authenticating cannot lock the app again.
+ * - A phone without a secure lock screen never unlocks.
+ *
+ * Process events are started undispatched on the caller's thread and serialized by a fair (FIFO) mutex, so they take
+ * effect in the order they happened. Thread-safe.
+ */
+class AppLockController(
+    private val storage: LockableStorage,
+    private val deviceSecurity: DeviceSecurity,
+    private val clock: NookClock,
+    dispatchers: DispatcherProvider,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + dispatchers.default)
+    private val transitions = Mutex()
+    private val mutableState = MutableStateFlow(initialState())
+
+    @Volatile
+    private var lockDelay = LockDelay.DEFAULT
+
+    @Volatile
+    private var backgroundedAt: Long? = null
+
+    private var pendingLock: Job? = null
+    private var sweptThisProcess = false
+
+    val state: StateFlow<LockState> = mutableState.asStateFlow()
+
+    /** ProcessLifecycleOwner ON_STOP (main thread). */
+    fun processStopped() {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { transitions.withLock { onBackgroundLocked() } }
+    }
+
+    /** ProcessLifecycleOwner ON_START (main thread, before the first frame of the returning activity). */
+    fun processStarted() {
+        // Synchronous part: hide content now if the delay has passed; keys are zeroed in order just below.
+        if (mutableState.value == LockState.Unlocked && delayElapsed()) mutableState.value = LockState.Locked
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { transitions.withLock { onForegroundLocked() } }
+    }
+
+    /** Called by the lock screen before it shows the system prompt; false means the prompt must not be shown. */
+    suspend fun beginAuthentication(): Boolean = transitions.withLock {
+        if (!deviceSecurity.isDeviceSecure()) {
+            mutableState.value = LockState.DeviceNotSecure
+            return@withLock false
+        }
+        when (mutableState.value) {
+            LockState.Locked, is LockState.Failed, LockState.DeviceNotSecure -> {
+                mutableState.value = LockState.Authenticating
+                true
+            }
+            else -> false
+        }
+    }
+
+    /**
+     * Entry point for the system prompt's callback. Runs in the controller's own scope, never in an activity scope,
+     * so a configuration change cannot cancel the result half-way and leave the lock stuck in Opening.
+     */
+    fun authenticationFinished(result: AuthenticationResult) {
+        scope.launch { onAuthenticationResult(result) }
+    }
+
+    /** The system prompt finished. Only a success opens storage. */
+    suspend fun onAuthenticationResult(result: AuthenticationResult) = transitions.withLock {
+        if (mutableState.value != LockState.Authenticating) return@withLock
+        when (result) {
+            AuthenticationResult.Success -> open()
+            AuthenticationResult.Cancelled -> mutableState.value = LockState.Locked
+            AuthenticationResult.LockedOut -> mutableState.value = LockState.Failed(FailureReason.LockedOut)
+            AuthenticationResult.Error -> mutableState.value = LockState.Failed(FailureReason.AuthenticationError)
+        }
+    }
+
+    /** Immediate lock (panic lock FR-SEC-6, wipe, an explicit "Lock now"). */
+    suspend fun lockNow() = transitions.withLock {
+        cancelPendingLock()
+        lockLocked()
+    }
+
+    private suspend fun onBackgroundLocked() {
+        if (mutableState.value != LockState.Unlocked) return
+        backgroundedAt = clock.bootElapsedMillis()
+        cancelPendingLock()
+        if (lockDelay.millis == 0L) {
+            lockLocked()
+            return
+        }
+        pendingLock = scope.launch {
+            delay(lockDelay.millis)
+            transitions.withLock {
+                // Detach first: once locking starts, nothing may cancel this job half-way.
+                pendingLock = null
+                lockLocked()
+            }
+        }
+    }
+
+    private suspend fun onForegroundLocked() {
+        cancelPendingLock()
+        val expired = delayElapsed()
+        backgroundedAt = null
+        when {
+            !deviceSecurity.isDeviceSecure() -> {
+                // The screen lock was removed while away: lock and refuse to reopen.
+                lockLocked()
+                mutableState.value = LockState.DeviceNotSecure
+            }
+            expired -> lockLocked()
+            mutableState.value == LockState.DeviceNotSecure -> mutableState.value = LockState.Locked
+        }
+    }
+
+    private suspend fun open() {
+        mutableState.value = LockState.Opening
+        when (val opened = storage.unlock()) {
+            is Outcome.Failure -> mutableState.value = LockState.Failed(FailureReason.of(opened.error.code))
+            is Outcome.Success -> {
+                if (!sweptThisProcess) {
+                    sweptThisProcess = true
+                    storage.afterFirstUnlock()
+                }
+                lockDelay = LockDelay.parse(storage.storedLockDelay())
+                mutableState.value = LockState.Unlocked
+            }
+        }
+    }
+
+    /** Caller holds [transitions]. State changes first so content leaves the screen before keys are zeroed. */
+    private suspend fun lockLocked() {
+        if (mutableState.value != LockState.DeviceNotSecure) mutableState.value = LockState.Locked
+        storage.lock()
+    }
+
+    private fun cancelPendingLock() {
+        pendingLock?.cancel()
+        pendingLock = null
+    }
+
+    private fun delayElapsed(): Boolean {
+        val since = backgroundedAt ?: return false
+        return clock.bootElapsedMillis() - since >= lockDelay.millis
+    }
+
+    private fun initialState(): LockState =
+        if (deviceSecurity.isDeviceSecure()) LockState.Locked else LockState.DeviceNotSecure
+}
+
+enum class AuthenticationResult { Success, Cancelled, LockedOut, Error }

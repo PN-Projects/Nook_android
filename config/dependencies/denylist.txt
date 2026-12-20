@@ -1,0 +1,43 @@
+# Maven group or coordinate prefixes that must never be on the release classpath (CLAUDE.md rule 1):
+# analytics, crash reporting, Firebase, Play Services, ads, attribution and telemetry SDKs.
+# Enforced by :app:checkForbiddenDependencies even if a module is added to allowlist.txt.
+com.google.firebase
+com.google.android.gms
+com.google.android.play
+com.google.android.datatransport
+com.google.mlkit
+com.crashlytics
+io.fabric
+io.sentry
+com.bugsnag
+com.instabug
+com.facebook
+com.appsflyer
+com.adjust
+com.branch
+io.branch
+com.mixpanel
+com.amplitude
+com.segment
+com.onesignal
+com.google.ads
+com.applovin
+com.unity3d.ads
+com.squareup.okhttp3:logging-interceptor
+org.acra
+com.huawei.hms
+com.huawei.agconnect
+io.opentelemetry
+com.newrelic
+com.datadoghq
+com.microsoft.appcenter
+com.google.android.recaptcha
+com.google.android.ump
+com.yandex
+com.flurry
+com.kochava
+io.embrace
+com.heapanalytics
+com.posthog
+com.smartlook
+io.bitdrift

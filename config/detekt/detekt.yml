@@ -1,0 +1,115 @@
+# Nook Detekt configuration. Builds upon the default rule set; only deviations are listed, each with a reason.
+build:
+  maxIssues: 0
+
+complexity:
+  LongParameterList:
+    # Composables take state plus callbacks by design (UX layering rule); domain code keeps the default.
+    functionThreshold: 8
+    constructorThreshold: 9
+    ignoreDefaultParameters: true
+    ignoreAnnotated: ['Composable']
+  TooManyFunctions:
+    thresholdInFiles: 25
+    thresholdInClasses: 20
+    thresholdInInterfaces: 20
+    thresholdInObjects: 20
+    ignorePrivate: true
+  LongMethod:
+    threshold: 80
+    ignoreAnnotated: ['Composable']
+  CyclomaticComplexMethod:
+    threshold: 18
+    ignoreSimpleWhenEntries: true
+  NestedBlockDepth:
+    threshold: 5
+
+style:
+  MagicNumber:
+    ignorePropertyDeclaration: true
+    ignoreCompanionObjectPropertyDeclaration: true
+    ignoreAnnotation: true
+    ignoreEnums: true
+    ignoreNamedArgument: true
+    excludes: ['**/test/**', '**/androidTest/**', '**/designsystem/**/theme/**']
+  ReturnCount:
+    # Total parsers validate field by field and return typed errors early.
+    max: 6
+    excludeGuardClauses: true
+  ThrowsCount:
+    max: 3
+  MaxLineLength:
+    maxLineLength: 120
+  WildcardImport:
+    active: true
+  ForbiddenComment:
+    active: false
+  # Egress allowlist, static half (SECURITY_AND_THREAT_MODEL.md section 7): raw sockets, HTTP clients and DNS are only
+  # allowed in the modules that own a network client behind the EgressPolicy gate.
+  ForbiddenImport:
+    active: true
+    imports:
+      - value: 'java.net.Socket'
+        reason: 'Network egress only through core:signaling or core:rtc behind EgressPolicy.'
+      - value: 'java.net.URL'
+        reason: 'Network egress only through core:signaling or core:rtc behind EgressPolicy.'
+      - value: 'java.net.HttpURLConnection'
+        reason: 'No HTTP clients: the app has no backend.'
+      - value: 'javax.net.ssl.HttpsURLConnection'
+        reason: 'No HTTP clients: the app has no backend.'
+      - value: 'java.net.InetAddress'
+        reason: 'DNS resolution only inside network-owning modules.'
+      - value: 'okhttp3.*'
+        reason: 'No HTTP clients: the app has no backend.'
+      - value: 'android.util.Log'
+        reason: 'Use the redacting NookLogger; release builds log nothing.'
+      - value: 'android.webkit.*'
+        reason: 'WebViews load remote content and are forbidden.'
+    # The debug-only logcat sink (app/src/debug) is the single place allowed to touch android.util.Log.
+    excludes: ['**/core/signaling/**', '**/core/rtc/**', '**/test/**', '**/androidTest/**', '**/app/src/debug/**']
+  ForbiddenMethodCall:
+    active: true
+    methods:
+      - value: 'kotlin.io.println'
+        reason: 'Use the redacting NookLogger.'
+      - value: 'kotlin.io.print'
+        reason: 'Use the redacting NookLogger.'
+      - value: 'java.lang.Thread.sleep'
+        reason: 'Use coroutine delay with the injected clock.'
+      - value: 'kotlinx.coroutines.runBlocking'
+        reason: 'Never block threads; structured concurrency only.'
+    excludes: ['**/test/**', '**/androidTest/**']
+  UnusedPrivateMember:
+    ignoreAnnotated: ['Preview']
+
+naming:
+  FunctionNaming:
+    ignoreAnnotated: ['Composable']
+  TopLevelPropertyNaming:
+    constantPattern: '[A-Z][A-Za-z0-9_]*'
+  MatchingDeclarationName:
+    active: false
+
+exceptions:
+  TooGenericExceptionCaught:
+    active: true
+  SwallowedException:
+    active: true
+  TooGenericExceptionThrown:
+    active: true
+
+coroutines:
+  GlobalCoroutineUsage:
+    active: true
+  InjectDispatcher:
+    active: true
+
+formatting:
+  MaximumLineLength:
+    maxLineLength: 120
+  FunctionName:
+    active: false
+  TrailingCommaOnCallSite:
+    active: false
+  TrailingCommaOnDeclarationSite:
+    active: false

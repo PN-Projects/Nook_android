@@ -25,7 +25,7 @@ All four are abstracted behind interfaces so that any one can be replaced withou
 | Real-time transport | WebRTC native library (a maintained Android build such as the Stream or webrtc-sdk distributions; pin one, record it in DECISIONS.md) |
 | Media playback | AndroidX Media3 ExoPlayer with a custom data source |
 | Signaling | MQTT 5 over TLS using a maintained client library (HiveMQ MQTT client), behind a Signaling Transport interface |
-| Crypto | libsodium bindings for Ed25519, X25519, HKDF-style derivation, and XChaCha20-Poly1305; Google Tink where Keystore-wrapped AEAD is more natural; Argon2id for passphrase derivation |
+| Crypto | Google Tink for Ed25519, X25519, HKDF, XChaCha20-Poly1305, streaming AEAD and Keystore-wrapped keysets; BouncyCastle for Argon2id passphrase derivation; JDK SHA-256 and HMAC (ADR-029) |
 | Database | Room on top of SQLCipher |
 | Attachment files | Tink streaming AEAD per file with a per-file key stored in the encrypted database |
 | QR | CameraX plus ZXing core, fully offline, no Play Services |

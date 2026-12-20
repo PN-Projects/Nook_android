@@ -1,0 +1,3 @@
+# Components that may be exported. Everything else must declare android:exported="false".
+# The launcher activity (and, from M10, the discreet-mode launcher alias).
+nook.app.MainActivity

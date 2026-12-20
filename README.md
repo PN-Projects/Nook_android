@@ -32,6 +32,21 @@ This pack contains everything Claude Code needs to build an Android app for two 
 | .claude/agents/ | Three review and test subagents |
 | .claude/commands/ | Three slash commands |
 
+## Building
+
+Requirements: JDK 17 or newer (21 recommended; Android Studio's bundled JBR works), the Android SDK with platform 37.1, and `sdk.dir` in a git-ignored `local.properties` (or `ANDROID_HOME`). Gradle itself is fetched by the wrapper and checked against the SHA-256 pinned in gradle/wrapper/gradle-wrapper.properties.
+
+| Command | What it does |
+|---------|--------------|
+| `./gradlew verify` | Milestone gate: debug and release (R8) builds, all unit tests, Android lint with warnings as errors, Detekt, manifest hardening (debug and release), forbidden-dependency scan, module boundaries, hard-coded endpoint scan, asset licence check |
+| `./gradlew :app:assembleDebug` | Debug APK (application id suffix `.debug`) |
+| `./gradlew detekt -Pnook.detektAutoCorrect` | Apply formatting fixes |
+| `./gradlew --write-verification-metadata sha256 verify` | Regenerate dependency checksums after a reviewed dependency change (ADR-011) |
+
+Every resolved dependency is checked against gradle/verification-metadata.xml; an unknown artifact or changed checksum fails the build. Release signing keys are never committed: signing configuration is read from environment variables or a git-ignored keystore.properties (added with the release plan in M11).
+
+On Windows, keeping the project inside a OneDrive folder can lock build or cache files mid-build (`AccessDeniedException`); pause syncing or move the project outside OneDrive if that happens.
+
 ## How to Use
 
 1. Create an empty project folder and extract this zip into it so that CLAUDE.md sits at the root and the .claude folder is preserved (hidden folders must be included).

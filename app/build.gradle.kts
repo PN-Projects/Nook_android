@@ -1,0 +1,67 @@
+plugins {
+    alias(libs.plugins.nook.android.application)
+    alias(libs.plugins.nook.android.compose)
+    alias(libs.plugins.nook.android.hilt)
+}
+
+// Build identity comes from gradle.properties only (ARCHITECTURE.md section 11). The discreet-mode label
+// (nook.discreetLabel) is wired with the launcher alias in M10.
+val identityApplicationId = providers.gradleProperty("nook.applicationId").get()
+val identityDisplayName = providers.gradleProperty("nook.displayName").get()
+
+android {
+    namespace = "nook.app"
+
+    defaultConfig {
+        applicationId = identityApplicationId
+        versionCode = providers.gradleProperty("nook.versionCode").get().toInt()
+        versionName = providers.gradleProperty("nook.versionName").get()
+        resValue("string", "app_name", identityDisplayName)
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            resValue("string", "app_name", "$identityDisplayName Debug")
+        }
+        release {
+            // R8 shrinking and obfuscation; release logging is compiled out (NookLogger is a no-op in release).
+            isMinifyEnabled = true
+            isShrinkResources = true
+            isDebuggable = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // Signing: configured from an untracked keystore.properties on the owner's machine (never committed).
+        }
+    }
+
+    buildFeatures {
+        buildConfig = true
+        resValues = true
+    }
+
+    packaging {
+        resources.excludes += setOf("META-INF/*.kotlin_module", "META-INF/AL2.0", "META-INF/LGPL2.1", "DebugProbesKt.bin")
+    }
+
+    dependenciesInfo {
+        // Do not embed the dependency metadata block (it is only useful to app stores).
+        includeInApk = false
+        includeInBundle = false
+    }
+}
+
+dependencies {
+    implementation(project(":core:common"))
+    implementation(project(":core:designsystem"))
+
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.lifecycle.process)
+    implementation(libs.kotlinx.coroutines.android)
+
+    testImplementation(project(":core:testing"))
+
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+}

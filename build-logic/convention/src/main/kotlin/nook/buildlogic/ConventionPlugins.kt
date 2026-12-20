@@ -1,0 +1,180 @@
+package nook.buildlogic
+
+import com.android.build.api.artifact.SingleArtifact
+import com.android.build.api.dsl.ApplicationExtension
+import com.android.build.api.variant.ApplicationAndroidComponentsExtension
+import com.android.build.api.dsl.LibraryExtension
+import org.gradle.api.Plugin
+import org.gradle.api.Project
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.result.ResolvedComponentResult
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
+import org.gradle.api.plugins.JavaPluginExtension
+import org.gradle.kotlin.dsl.configure
+import org.gradle.kotlin.dsl.dependencies
+
+/** Pure Kotlin modules (core:common, core:protocol): fastest tests, no Android types allowed. */
+class JvmLibraryConventionPlugin : Plugin<Project> {
+    override fun apply(target: Project): Unit = with(target) {
+        pluginManager.apply("org.jetbrains.kotlin.jvm")
+        extensions.configure<JavaPluginExtension> {
+            sourceCompatibility = org.gradle.api.JavaVersion.VERSION_17
+            targetCompatibility = org.gradle.api.JavaVersion.VERSION_17
+        }
+        configureKotlinCompilerStrictness()
+        configureDetekt()
+        addUnitTestDependencies()
+        registerModuleVerify("test")
+    }
+}
+
+/** Android library modules (most core modules and every feature). */
+class AndroidLibraryConventionPlugin : Plugin<Project> {
+    override fun apply(target: Project): Unit = with(target) {
+        pluginManager.apply("com.android.library")
+        extensions.configure<LibraryExtension> {
+            namespace = nookNamespace()
+            configureAndroidCommon(this)
+            defaultConfig.testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        }
+        configureDetekt()
+        addUnitTestDependencies()
+        dependencies {
+            add("androidTestImplementation", libs.lib("androidx-test-runner"))
+            add("androidTestImplementation", libs.lib("androidx-test-ext-junit"))
+        }
+        registerModuleVerify("testDebugUnitTest", "lintDebug")
+    }
+}
+
+/** Adds Jetpack Compose to an Android module (library or application). */
+class AndroidComposeConventionPlugin : Plugin<Project> {
+    override fun apply(target: Project): Unit = with(target) {
+        pluginManager.apply("org.jetbrains.kotlin.plugin.compose")
+        pluginManager.withPlugin("com.android.library") {
+            extensions.configure<LibraryExtension> { buildFeatures.compose = true }
+        }
+        pluginManager.withPlugin("com.android.application") {
+            extensions.configure<ApplicationExtension> { buildFeatures.compose = true }
+        }
+        dependencies {
+            val bom = platform(libs.lib("androidx-compose-bom"))
+            add("implementation", bom)
+            add("androidTestImplementation", bom)
+            add("implementation", libs.lib("androidx-compose-ui"))
+            add("implementation", libs.lib("androidx-compose-ui-graphics"))
+            add("implementation", libs.lib("androidx-compose-foundation"))
+            add("implementation", libs.lib("androidx-compose-material3"))
+            add("implementation", libs.lib("androidx-compose-ui-tooling-preview"))
+            add("debugImplementation", libs.lib("androidx-compose-ui-tooling"))
+            add("debugImplementation", libs.lib("androidx-compose-ui-test-manifest"))
+            add("androidTestImplementation", libs.lib("androidx-compose-ui-test-junit4"))
+        }
+    }
+}
+
+/** Hilt dependency injection with KSP. */
+class AndroidHiltConventionPlugin : Plugin<Project> {
+    override fun apply(target: Project): Unit = with(target) {
+        pluginManager.apply("com.google.devtools.ksp")
+        pluginManager.apply("com.google.dagger.hilt.android")
+        dependencies {
+            add("implementation", libs.lib("hilt-android"))
+            add("ksp", libs.lib("hilt-compiler"))
+        }
+    }
+}
+
+/**
+ * Feature modules: presentation, domain and data layers for one area. Features depend on core modules only and
+ * never on another feature (ARCHITECTURE.md section 3); the root build enforces that rule.
+ */
+class AndroidFeatureConventionPlugin : Plugin<Project> {
+    override fun apply(target: Project): Unit = with(target) {
+        pluginManager.apply("nook.android.library")
+        pluginManager.apply("nook.android.compose")
+        pluginManager.apply("nook.android.hilt")
+        dependencies {
+            add("implementation", project(":core:common"))
+            add("implementation", project(":core:designsystem"))
+            add("implementation", libs.lib("androidx-lifecycle-runtime-compose"))
+            add("implementation", libs.lib("androidx-lifecycle-viewmodel-compose"))
+            add("implementation", libs.lib("androidx-hilt-navigation-compose"))
+            add("implementation", libs.lib("androidx-navigation-compose"))
+            add("testImplementation", project(":core:testing"))
+        }
+    }
+}
+
+/** The single application module: build identity, manifest, dependency graph assembly. */
+class AndroidApplicationConventionPlugin : Plugin<Project> {
+    override fun apply(target: Project): Unit = with(target) {
+        pluginManager.apply("com.android.application")
+        extensions.configure<ApplicationExtension> {
+            configureAndroidCommon(this)
+            defaultConfig.targetSdk = NookSdk.TARGET
+            defaultConfig.testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        }
+        configureDetekt()
+        addUnitTestDependencies()
+        dependencies {
+            add("androidTestImplementation", libs.lib("androidx-test-runner"))
+            add("androidTestImplementation", libs.lib("androidx-test-ext-junit"))
+        }
+        registerHardeningChecks()
+        registerModuleVerify(
+            "testDebugUnitTest",
+            "lintDebug",
+            "checkReleaseManifestHardening",
+            "checkDebugManifestHardening",
+            "checkForbiddenDependencies",
+        )
+    }
+
+    private fun Project.registerHardeningChecks() {
+        val components = extensions.getByType(ApplicationAndroidComponentsExtension::class.java)
+        components.onVariants { variant ->
+            val variantName = variant.name.replaceFirstChar { it.uppercase() }
+            tasks.register("check${variantName}ManifestHardening", ManifestHardeningTask::class.java) {
+                group = "verification"
+                description = "Asserts the hardened manifest rules on the merged ${variant.name} manifest."
+                mergedManifest.set(variant.artifacts.get(SingleArtifact.MERGED_MANIFEST))
+                permissionAllowList.set(rootProject.layout.projectDirectory.file("config/manifest/permission-allowlist.txt"))
+                val manifestConfig = rootProject.layout.projectDirectory.dir("config/manifest")
+                exportedAllowLists.from(manifestConfig.file("exported-allowlist.txt"))
+                if (variant.buildType != "release") {
+                    exportedAllowLists.from(manifestConfig.file("exported-allowlist-debug.txt"))
+                }
+                applicationId.set(variant.applicationId)
+                releaseVariant.set(variant.buildType == "release")
+                report.set(layout.buildDirectory.file("reports/nook/manifest-hardening-${variant.name}.txt"))
+            }
+        }
+        tasks.register("checkForbiddenDependencies", ForbiddenDependencyTask::class.java) {
+            group = "verification"
+            description = "Fails when analytics, crash reporting, Firebase or Play Services libraries are present."
+            val runtime = configurations.named("releaseRuntimeClasspath")
+            // Walk the resolved module graph (coordinates only), which avoids selecting Android artifact variants.
+            resolvedComponents.set(
+                runtime.flatMap { configuration ->
+                    configuration.incoming.resolutionResult.rootComponent.map { root -> collectModules(root) }
+                },
+            )
+            report.set(layout.buildDirectory.file("reports/nook/forbidden-dependencies.txt"))
+        }
+    }
+}
+
+/** Breadth-first walk of the resolved graph, returning "group:name:version" for every external module. */
+private fun collectModules(root: ResolvedComponentResult): List<String> {
+    val seen = HashSet<ResolvedComponentResult>()
+    val queue = ArrayDeque(listOf(root))
+    val modules = ArrayList<String>()
+    while (queue.isNotEmpty()) {
+        val component = queue.removeFirst()
+        if (!seen.add(component)) continue
+        (component.id as? ModuleComponentIdentifier)?.let { modules += "${it.group}:${it.module}:${it.version}" }
+        component.dependencies.filterIsInstance<ResolvedDependencyResult>().forEach { queue.addLast(it.selected) }
+    }
+    return modules.sorted()
+}

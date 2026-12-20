@@ -6,7 +6,7 @@ Read this before promising anything to yourself or your partner. These are the h
 
 **R1. Carrier-grade NAT and symmetric NAT.** Many mobile networks, including large Indian carriers, put users behind NAT that blocks direct connections. With STUN only, some pairs of networks will simply fail to connect. Mitigations: IPv6 direct paths where available, optional TURN relay (strongly recommended on at least one phone), clear failure messages that explain the cause and the fix, Diagnostics showing candidate types. Residual risk: medium until a TURN server is configured.
 
-**R2. Public broker availability.** Free brokers can throttle, disconnect or disappear. Mitigation: several brokers in parallel, health checks, user-editable list, manual signaling fallback in v1.1.
+**R2. Public broker availability.** Free brokers can throttle, disconnect or disappear. The defaults (ADR-012) are public test brokers whose terms discourage production use and promise no availability. Mitigation: several brokers in parallel, health checks, user-editable list, manual signaling fallback in v1.1.
 
 **R3. No push notifications.** Without a server, the app cannot ring a closed app instantly. Mitigation: Companion Link always-listening mode (LOCATION_SHARING.md section 9) enables ringing and alerts at a battery cost, plus optional content-free wake-up relay in v1.1.
 

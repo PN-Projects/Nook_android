@@ -1,0 +1,6 @@
+# Debug-only additions. These come from debugImplementation tooling and never ship: the release manifest is checked
+# against exported-allowlist.txt alone.
+# Compose @Preview deployment host (androidx.compose.ui:ui-tooling).
+androidx.compose.ui.tooling.PreviewActivity
+# Host activity for Compose UI tests (androidx.compose.ui:ui-test-manifest).
+androidx.activity.ComponentActivity

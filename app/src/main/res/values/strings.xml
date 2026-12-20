@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- app_name and app_discreet_label come from the build identity (gradle.properties). -->
+    <string name="m0_room_title">Our room</string>
+    <string name="m0_room_body">This is where the two of you will meet. It is being built one careful step at a time.</string>
+    <string name="m0_us_description">Two circles, one for each of you</string>
+</resources>

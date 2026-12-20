@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Original Nook artwork. Monochrome themed-icon variant of the "Us" motif. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#FFFFFFFF" android:pathData="M54,40.144A16,16 0,0 1,54 67.856A16,16 0,0 1,54 40.144Z" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2.4" android:fillColor="#00000000"
+        android:pathData="M46,54m-16,0a16,16 0,1 1,32 0a16,16 0,1 1,-32 0" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2.4" android:fillColor="#00000000"
+        android:pathData="M62,54m-16,0a16,16 0,1 1,32 0a16,16 0,1 1,-32 0" />
+</vector>

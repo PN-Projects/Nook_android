@@ -8,14 +8,17 @@ import java.util.logging.Logger
 /**
  * Process-wide settings the MQTT stack needs, applied once:
  * - Netty logs through java.util.logging, which reaches logcat on Android, and its messages can carry addresses.
- *   The "io.netty" logger is switched off (CLAUDE.md rule 2); the reference is held so the level setting cannot be
+ *   The **root** java.util.logging logger is switched off (CLAUDE.md rule 2), not "io.netty": in the release build
+ *   R8 renames Netty's classes, so its loggers (named after their classes) no longer sit under "io.netty" and the
+ *   narrower switch missed them (found by the release end-to-end run). Nothing in Nook logs through
+ *   java.util.logging, so silencing the root costs nothing. The reference is held so the level setting cannot be
  *   garbage collected. HiveMQ itself logs through SLF4J when present, which this app does not ship, so it is silent.
  * - RxJava reports errors that arrive after a subscriber is gone to the global handler, which by default crashes
  *   the process. Every MQTT operation already has a typed result, so these are only counted in
  *   [undeliverableErrors] (for the diagnostics screen), never logged: they can carry addresses.
  */
 internal object HiveMqRuntime {
-    private val netty: Logger = Logger.getLogger("io.netty")
+    private val root: Logger = Logger.getLogger("")
     private val undeliverable = AtomicLong()
 
     @Volatile
@@ -26,7 +29,7 @@ internal object HiveMqRuntime {
     @Synchronized
     fun install() {
         if (installed) return
-        netty.level = Level.OFF
+        root.level = Level.OFF
         RxJavaPlugins.setErrorHandler { undeliverable.incrementAndGet() }
         installed = true
     }

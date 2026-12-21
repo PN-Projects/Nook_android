@@ -1,0 +1,236 @@
+# Reusable (ADR-056, ADR-057): verify and build the official APK for a version, sign it, then publish the tag and
+# GitHub Release with the update manifest (nook-update.txt) that the in-app updater reads.
+# Called by release.yml (automatic, every merge to main) and major-release.yml (manual).
+#
+# SECURITY (review this file with the same care as signing code)
+# * Three jobs, least privilege each:
+#     build   – read-only token, NO secrets. Runs the full `verify` gate (tests, lint, Detekt, policy checks) on the
+#               exact commit, then builds the official APK unsigned.
+#     sign    – runs in the `release` GitHub Environment, the only place the signing secrets exist. The environment's
+#               deployment-branch policy admits `main` only, so a workflow pushed on any other branch, or a pull
+#               request, cannot read the key. No checkout: no repository code, Gradle plugin or dependency runs while
+#               the key is present; only the runner's Android SDK zipalign and apksigner.
+#     publish – the only job with `contents: write`; never sees the key.
+# * The key is decoded into the runner's temp dir with umask 077 and removed in an always() step.
+# * Clean-room build: no shared Gradle cache (cache poisoning is a known CI supply-chain risk); dependency checksums
+#   are verified (gradle/verification-metadata.xml).
+# * Signature, package, version code and version name are checked before publishing; devices check size, SHA-256,
+#   package, version and signer again before installing (core/update), and Android checks the signer at install.
+name: Release pipeline
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: MAJOR.MINOR.PATCH to publish
+        required: true
+        type: string
+      major:
+        description: true for a manual major release
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Verify and build (unsigned)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      version-code: ${{ steps.code.outputs.code }}
+      expected-cert: ${{ steps.cert.outputs.cert }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2 (last MIT-licensed major; v6+ bundles a proprietary caching component)
+        with:
+          # Clean-room release builds: never restore or save the shared Gradle cache.
+          cache-disabled: true
+      - name: Expected signing certificate (pinned in the repository)
+        id: cert
+        run: |
+          cert=$(grep -v '^#' config/release/signing-cert-sha256.txt | tr -d ' \r\n')
+          [[ "$cert" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::config/release/signing-cert-sha256.txt is not set"; exit 1; }
+          # Users verify first installs against SECURITY.md, so a release never ships while it shows another value.
+          grep -qxF "Release signing certificate SHA-256: \`$cert\`" SECURITY.md \
+            || { echo "::error::SECURITY.md must show the pinned certificate SHA-256 ($cert)"; exit 1; }
+          echo "cert=$cert" >> "$GITHUB_OUTPUT"
+      - name: Version code
+        id: code
+        env:
+          VERSION: ${{ inputs.version }}
+        run: echo "code=$(python3 tools/versioning/version.py code "$VERSION")" >> "$GITHUB_OUTPUT"
+      # The whole milestone gate runs again on the commit being released (a ruleset bypass cannot skip it), and its
+      # release build is the official one: -PnookOfficialBuild=true turns the in-app updater on (ADR-057).
+      - name: Verify and build the official release (unsigned)
+        env:
+          VERSION: ${{ inputs.version }}
+        run: >-
+          bash tools/ci/gradlew-retry.sh --stacktrace --continue
+          verify "-PnookVersionName=$VERSION" -PnookOfficialBuild=true
+      - name: Check the unsigned output before it is signed
+        env:
+          VERSION: ${{ inputs.version }}
+          CODE: ${{ steps.code.outputs.code }}
+        run: |
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          test -f "$apk" || { echo "::error::Expected an unsigned release APK (are signing variables set?)"; exit 1; }
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          badging=$("$bt/aapt2" dump badging "$apk" | head -1)
+          echo "$badging"
+          grep -q "name='app.nook.together'" <<<"$badging" || { echo "::error::Unexpected package"; exit 1; }
+          grep -q "versionCode='$CODE'" <<<"$badging" || { echo "::error::versionCode is not $CODE"; exit 1; }
+          grep -q "versionName='$VERSION'" <<<"$badging" || { echo "::error::versionName is not $VERSION"; exit 1; }
+          mkdir -p out && cp "$apk" out/unsigned.apk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apk-unsigned
+          path: out/unsigned.apk
+          retention-days: 1
+
+  sign:
+    name: Sign
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # The signing secrets are environment secrets of `release`; its branch policy admits main only (ADR-056).
+    environment: release
+    outputs:
+      cert-sha256: ${{ steps.check.outputs.cert }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apk-unsigned
+          path: in
+      - name: Decode signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.NOOK_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error title=Signing::The release environment's secrets are not configured (tools/release/upload-signing-secrets.ps1)."
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/nook-release.p12"
+      - name: Align and sign (apksigner only)
+        env:
+          NOOK_KS: ${{ runner.temp }}/nook-release.p12
+          NOOK_KS_PASS: ${{ secrets.NOOK_KEYSTORE_PASSWORD }}
+          NOOK_KEY_PASS: ${{ secrets.NOOK_KEY_PASSWORD }}
+        run: |
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          # 4-byte alignment, and 16 KiB page alignment for uncompressed native libraries (Android 15+ devices).
+          "$bt/zipalign" -f -P 16 4 in/unsigned.apk "$RUNNER_TEMP/aligned.apk"
+          # Passwords are passed by environment-variable name, never on the command line. v1 is off (minSdk 26).
+          # The alias "nook" is not secret; as a secret it would be masked in every log line containing "nook".
+          "$bt/apksigner" sign --ks "$NOOK_KS" --ks-type PKCS12 --ks-key-alias nook \
+            --ks-pass env:NOOK_KS_PASS --key-pass env:NOOK_KEY_PASS \
+            --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false \
+            --out "$RUNNER_TEMP/signed.apk" "$RUNNER_TEMP/aligned.apk"
+      - name: Remove signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/nook-release.p12"
+      - name: Verify signature, identity and version; name the artifact
+        id: check
+        env:
+          VERSION: ${{ inputs.version }}
+          CODE: ${{ needs.build.outputs.version-code }}
+          EXPECTED_CERT: ${{ needs.build.outputs.expected-cert }}
+        run: |
+          apk="$RUNNER_TEMP/signed.apk"
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$bt/zipalign" -c -P 16 4 "$apk"
+          "$bt/apksigner" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/sig.txt"
+          grep -E "Verified using v2 scheme .*: true" "$RUNNER_TEMP/sig.txt"
+          grep -E "Verified using v3 scheme .*: true" "$RUNNER_TEMP/sig.txt"
+          grep -qx "Number of signers: 1" "$RUNNER_TEMP/sig.txt" || { echo "::error::Expected exactly one signer"; exit 1; }
+          cert=$(sed -n 's/^Signer #1 certificate SHA-256 digest: \([0-9a-f]\{64\}\)$/\1/p' "$RUNNER_TEMP/sig.txt")
+          [ -n "$cert" ] || { echo "::error::No signer certificate digest"; exit 1; }
+          # Pinned: a key swapped in the environment's secrets must not become the signer of a release.
+          [ "$cert" = "$EXPECTED_CERT" ] || { echo "::error::Signed by an unexpected certificate ($cert)"; exit 1; }
+          echo "Signing certificate SHA-256: $cert"
+          echo "cert=$cert" >> "$GITHUB_OUTPUT"
+          badging=$("$bt/aapt2" dump badging "$apk" | head -1)
+          echo "$badging"
+          grep -q "name='app.nook.together'" <<<"$badging" || { echo "::error::Unexpected package"; exit 1; }
+          grep -q "versionCode='$CODE'" <<<"$badging" || { echo "::error::versionCode is not $CODE"; exit 1; }
+          grep -q "versionName='$VERSION'" <<<"$badging" || { echo "::error::versionName is not $VERSION"; exit 1; }
+          mkdir -p out
+          cp "$apk" "out/Nook-$VERSION-universal.apk"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apk-universal
+          path: out/*.apk
+          retention-days: 14
+
+  publish:
+    name: Publish v${{ inputs.version }}
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the tag and release; nothing else
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apk-universal
+          path: dist
+      - name: Release notes and update manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          SHA: ${{ github.sha }}
+        run: |
+          # Notes are generated from merged pull request titles (Conventional Commits).
+          gh api "repos/$REPO/releases/generate-notes" -f tag_name="v$VERSION" -f target_commitish="$SHA" \
+            --jq .body > "$RUNNER_TEMP/generated.md"
+          python3 tools/release/make_manifest.py build --version "$VERSION" --dist dist --notes "$RUNNER_TEMP/generated.md"
+          python3 tools/release/make_manifest.py check dist/nook-update.txt
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum *.apk nook-update.txt > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Create tag and GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          MAJOR: ${{ inputs.major }}
+          SHA: ${{ github.sha }}
+          CERT: ${{ needs.sign.outputs.cert-sha256 }}
+        run: |
+          kind="Release"; [ "$MAJOR" = "true" ] && kind="Major release"
+          {
+            echo "## Nook v$VERSION"
+            echo
+            echo "$kind built, verified and signed by CI from \`${SHA:0:7}\`. Nook is early and has not had an"
+            echo "independent security audit yet: see what works today in the README before relying on it."
+            echo
+            echo "| File | For |"
+            echo "|---|---|"
+            echo "| \`Nook-$VERSION-universal.apk\` | Android 8.0+ phones (arm64, arm, x86_64, x86) |"
+            echo "| \`nook-update.txt\` | Update manifest read by the in-app updater |"
+            echo "| \`SHA256SUMS.txt\` | Checksums of the files above |"
+            echo
+            echo "**Signing certificate SHA-256:** \`$CERT\`"
+            echo
+            echo "Check it with \`apksigner verify --print-certs Nook-$VERSION-universal.apk\` and compare it with the"
+            echo "fingerprint in SECURITY.md. Installed copies are offered this update in the app; you always confirm."
+            echo
+            cat "$RUNNER_TEMP/generated.md"
+          } > notes.md
+          # Assets are uploaded before the release is published, so the "latest" manifest and APK appear together.
+          gh release create "v$VERSION" dist/*.apk dist/nook-update.txt dist/SHA256SUMS.txt \
+            --target "$SHA" --title "Nook v$VERSION" --notes-file notes.md --latest

@@ -76,6 +76,13 @@ class RootConventionPlugin : Plugin<Project> {
 
         registerCoverageSummary()
 
+        // CI's "Unit tests" check (ADR-056): every module's JVM unit tests, without lint or the release build.
+        tasks.register("unitTest") {
+            group = "verification"
+            description = "Runs the JVM unit tests of every module."
+            dependsOn(subprojects.filter { it.buildFile.exists() }.map { "${it.path}:nookUnitTest" })
+        }
+
         tasks.register("verify") {
             group = "verification"
             description = "The milestone gate: every build, test, lint, static analysis and policy check."

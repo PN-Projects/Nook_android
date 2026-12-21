@@ -33,7 +33,7 @@ This is test tooling. It is never shipped and has no part in the app build.
 
 3. Environment variables:
    - `NOOK_E2E_PIN`: the emulators' screen-lock PIN. It is required, and the run reads it only from the environment.
-   - For a release run, either the `NOOK_RELEASE_*` signing variables when building (README, ADR-052), or
+   - For a release run, either the `NOOK_RELEASE_*` signing variables when building (CONTRIBUTING.md, ADR-052), or
      `NOOK_TEST_KS_PASS` set to the password of your local `~/.android/debug.keystore`. With the second, the run
      test-signs a temporary copy of the unsigned release APK. The password is passed to apksigner by variable name and
      never appears on a command line. apksigner runs with `JAVA_HOME`'s JDK: set it to the JDK that created the keystore

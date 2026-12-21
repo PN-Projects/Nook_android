@@ -42,7 +42,12 @@ enum class PartnerSummary { None, Unverified, Verified }
  * choice and returns true when the partner was removed.
  */
 @Composable
-fun SettingsScreen(partner: PartnerSummary, revokePartner: suspend (block: Boolean) -> Boolean, onBack: () -> Unit) {
+fun SettingsScreen(
+    partner: PartnerSummary,
+    revokePartner: suspend (block: Boolean) -> Boolean,
+    updates: UpdateSettings,
+    onBack: () -> Unit,
+) {
     BackHandler(onBack = onBack)
     var confirming by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -108,6 +113,8 @@ fun SettingsScreen(partner: PartnerSummary, revokePartner: suspend (block: Boole
                     )
                 }
             }
+            Spacer(Modifier.height(Nook.spacing.md))
+            UpdatesSection(updates)
             Spacer(Modifier.height(Nook.spacing.xl))
             NookQuietButton(text = stringResource(R.string.settings_back), onClick = onBack)
         }

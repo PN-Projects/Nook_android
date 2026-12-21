@@ -57,6 +57,7 @@ A multi-module Gradle project enforces boundaries. Arrows show allowed dependenc
 - **core:location** — platform location manager wrapper, adaptive sampling, precision fuzzing, geofences, offline map data access; no UI.
 - **core:history** — history mirror, daily digests, repair, restore source and requester state machines, buddy backup, encrypted export and import.
 - **core:games** — game registry, reducer contract, move log on top of core:shared, commit-reveal primitive, deck schema and loaders.
+- **core:update** — in-app updates for official builds (ADR-057): update manifest parser, the HTTPS fetcher restricted to GitHub release hosts, APK verification (size, SHA-256, package, version, signer), the PackageInstaller session and the update state machine. Depends on core:common only; the app wires it and draws its card.
 - **feature:location** (share, request, find each other, safe walk, SOS, places), **feature:restore** (restore and backup screens), **feature:play** (expanded to the full Play hub), **feature:intimacy** (separate section with its own navigation graph, lock and key tier), **feature:qualitylab** (call diagnostics).
 - **Companion Link service** (in app): a foreground service owning the low-power mailbox subscription; it never owns the PeerConnection, only wakes the Peer Session Manager through a narrow interface.
 - **feature:onboarding**, **feature:pairing**, **feature:room**, **feature:call**, **feature:chat**, **feature:vault**, **feature:watch**, **feature:settings**, **feature:lock** — screens, view models, and use cases for each area.
@@ -165,7 +166,7 @@ Reactions and on-screen text are tiny envelopes on the overlay channel, rendered
 
 ## 11. Build Identity
 
-Application id, display name, launcher icon and the discreet-mode alias are driven from a single build configuration so the product can be renamed without touching code. Release builds are signed with a key the owner keeps offline. The APK signature fingerprint is shown in Settings so partners can confirm they installed the same build.
+Application id, display name, launcher icon and the discreet-mode alias are driven from a single build configuration so the product can be renamed without touching code. Official releases are built, verified and signed by CI with a key held in the `release` environment's secrets and an offline backup (ADR-056); local builds use a separate local key. The APK signature fingerprint is shown in Settings so partners can confirm they installed the same build.
 
 ## 12. Observability Without Telemetry
 

@@ -19,12 +19,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import nook.app.update.UpdateCardHost
+import nook.app.update.UpdateViewModel
 import nook.core.common.result.Outcome
 import nook.core.designsystem.theme.Nook
 import nook.core.storage.StorageSession
 import nook.core.storage.partner.IdentityStore
 import nook.core.storage.partner.PartnerStatus
 import nook.core.storage.partner.PartnerTrust
+import nook.core.update.UpdateState
 import nook.feature.onboarding.OnboardingRoute
 import nook.feature.pairing.PairingCoordinator
 import nook.feature.pairing.PairingPhase
@@ -32,6 +35,8 @@ import nook.feature.pairing.ui.PairingRoute
 import nook.feature.room.RoomScreen
 import nook.feature.settings.PartnerSummary
 import nook.feature.settings.SettingsScreen
+import nook.feature.settings.UpdateSettings
+import nook.feature.settings.UpdateStatus
 import javax.inject.Inject
 
 /** Whether onboarding made the identity; null while storage is locked or not read yet. */
@@ -75,7 +80,16 @@ class AppRootViewModel @Inject constructor(
  * exists; otherwise the room, with settings on top. Everything here sits behind the lock gate.
  */
 @Composable
-fun AppRoot(viewModel: AppRootViewModel = hiltViewModel()) {
+fun AppRoot(viewModel: AppRootViewModel = hiltViewModel(), updates: UpdateViewModel = hiltViewModel()) {
+    Box(Modifier.fillMaxSize()) {
+        Screens(viewModel, updates)
+        // ADR-057: the update card sits over every unlocked screen, inside the same secure window.
+        UpdateCardHost(updates)
+    }
+}
+
+@Composable
+private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel) {
     val hasIdentity by viewModel.hasIdentity.collectAsStateWithLifecycle()
     val partner by viewModel.partner.collectAsStateWithLifecycle()
     val pairing by viewModel.pairing.collectAsStateWithLifecycle()
@@ -96,6 +110,7 @@ fun AppRoot(viewModel: AppRootViewModel = hiltViewModel()) {
                 SettingsScreen(
                     partner = if (verified) PartnerSummary.Verified else PartnerSummary.Unverified,
                     revokePartner = viewModel::revokePartner,
+                    updates = updateSettings(updates),
                     onBack = { settings = false },
                 )
             } else {
@@ -105,6 +120,27 @@ fun AppRoot(viewModel: AppRootViewModel = hiltViewModel()) {
         partner is PartnerStatus.None -> PairingRoute()
         else -> Blank()
     }
+}
+
+/** The Settings "App updates" section, as plain values: feature:settings does not depend on core:update. */
+@Composable
+private fun updateSettings(updates: UpdateViewModel): UpdateSettings {
+    val state by updates.state.collectAsStateWithLifecycle()
+    val autoCheck by updates.autoCheck.collectAsStateWithLifecycle()
+    return UpdateSettings(
+        currentVersion = updates.currentVersion,
+        enabled = updates.enabled,
+        autoCheck = autoCheck,
+        status = when (state) {
+            UpdateState.Checking -> UpdateStatus.Checking
+            is UpdateState.UpToDate -> UpdateStatus.UpToDate
+            is UpdateState.Failed -> UpdateStatus.Failed
+            UpdateState.Disabled, UpdateState.Idle -> UpdateStatus.None
+            else -> UpdateStatus.Available
+        },
+        onAutoCheckChange = updates::setAutoCheck,
+        onCheckNow = updates::checkNow,
+    )
 }
 
 @Composable

@@ -73,7 +73,7 @@ def prepare_apk(build: str, apk: str | None, workdir: str) -> str:
     if signed:
         return apk
     if "NOOK_TEST_KS_PASS" not in os.environ:
-        sys.exit("The release APK is unsigned. Set NOOK_RELEASE_* for a real signature (README), or set "
+        sys.exit("The release APK is unsigned. Set NOOK_RELEASE_* for a real signature (CONTRIBUTING.md), or set "
                  "NOOK_TEST_KS_PASS to the local debug keystore password to test-sign a copy.")
     out = os.path.join(workdir, "app-release-testsigned.apk")
     keystore = os.path.join(os.path.expanduser("~"), ".android", "debug.keystore")

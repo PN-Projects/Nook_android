@@ -1,0 +1,5 @@
+# SHA-256 of the official release signing certificate (ADR-056), as `apksigner verify --print-certs` prints it.
+# The release pipeline refuses to publish an APK signed by any other certificate, so swapping the `release`
+# environment's secrets cannot silently change who signs Nook. CI's Version guard and the release build check that
+# SECURITY.md shows the same value. Changing it is a key rotation: it needs a reviewed pull request and an ADR.
+c5616f5d3a5c439e240c8272617f5f591fe64e010c58cc18db4127e074d8313d

@@ -1,80 +1,109 @@
-# Nook Spec Pack — Build a Private Couples App with Claude Code
+<div align="center">
 
-This pack contains everything Claude Code needs to build an Android app for two people: private calls, chat, encrypted media sharing, and synchronized movie watching from local files, with no backend and no server costs.
+# Nook
 
-## Contents
+### A private space for just the two of you.
 
-| Path | Purpose |
-|------|---------|
-| CLAUDE.md | Project memory loaded automatically by Claude Code |
-| docs/PRD.md | Product requirements with identifiers and acceptance criteria |
-| docs/ARCHITECTURE.md | Modules, peer session, data channels, watch architecture |
-| docs/SECURITY_AND_THREAT_MODEL.md | Threat model, crypto design, hardening, release checklist |
-| docs/INTIMATE_MEDIA_PROTECTION.md | Highest-priority rules for private photos, videos and chat: leak paths, controls, tests |
-| docs/STICKERS.md | Static and animated stickers, packs, editor, conversion pipeline, privacy |
-| docs/COUPLE_FEATURES.md | Long-distance couple features: time zones, sealed deliveries, shared spaces, games, date modes |
-| docs/COUPLE_UI_AND_ASSETS.md | Couple identity system, themes, components, full asset catalog and generation pipeline |
-| docs/CALL_QUALITY.md | Audio and video quality targets, tuning, adaptation, Quality Lab, verification |
-| docs/LOCATION_SHARING.md | Live location, find each other, safe walk, SOS, Companion Link |
-| docs/HISTORY_AND_RESTORE.md | Full local history, partner-assisted restore, buddy backup, encrypted export |
-| docs/FUN_ACTIVITIES.md | Game engine, games, virtual dates, challenges |
-| docs/INTIMACY_MODE.md | Separate optional intimacy section with consent tools and its own key tier |
-| docs/PROTOCOL.md | Signaling, channel and range-streaming wire specification |
-| docs/DATA_MODEL.md | Encrypted storage entities and complexity targets |
-| docs/UX_SPEC.md | Design language, screens, interaction details, copy tone |
-| docs/ENGINEERING_STANDARDS.md | Robustness, Big-O, error handling, modularity rules |
-| docs/TESTING_STRATEGY.md | Test pyramid, fakes, chaos matrix, release plan |
-| docs/ROADMAP.md | Milestones M0 to M11 with acceptance criteria |
-| docs/DECISIONS.md | ADRs and pending decisions |
-| docs/RISKS_AND_LIMITATIONS.md | Honest limits (NAT, uplink, privacy edges) |
-| docs/KICKOFF_PROMPTS.md | Ready-to-paste prompts for each stage |
-| .claude/skills/ | Sixteen reusable playbooks Claude Code loads on demand |
-| .claude/agents/ | Three review and test subagents |
-| .claude/commands/ | Three slash commands |
+Calls, chat, a private photo vault and movie nights, shared between two phones and no one else.
 
-## Building
+[![Latest release](https://img.shields.io/github/v/release/PN-Projects/Nook_android?label=download&color=c2185b)](https://github.com/PN-Projects/Nook_android/releases/latest)
+![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3ddc84)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
+![Free, no ads](https://img.shields.io/badge/free-no%20ads-success)
 
-Requirements: JDK 17 or newer (21 recommended; Android Studio's bundled JBR works), the Android SDK with platform 37.1, and `sdk.dir` in a git-ignored `local.properties` (or `ANDROID_HOME`). Gradle itself is fetched by the wrapper and checked against the SHA-256 pinned in gradle/wrapper/gradle-wrapper.properties.
+*Made with ♥ by **PN-Projects***
 
-| Command | What it does |
-|---------|--------------|
-| `./gradlew verify` | Milestone gate: debug and release (R8) builds, all unit tests, Android lint with warnings as errors, Detekt, manifest and security-XML hardening (debug and release), release dependency allowlist, forbidden API scan, module boundaries, hard-coded endpoint scan, asset licence check |
-| `./gradlew :app:assembleDebug` | Debug APK (application id suffix `.debug`) |
-| `./gradlew detekt -Pnook.detektAutoCorrect` | Apply formatting fixes |
-| `./gradlew --write-verification-metadata sha256 verify` | Regenerate dependency checksums after a reviewed dependency change (ADR-011) |
+</div>
 
-Every resolved dependency is checked against gradle/verification-metadata.xml; an unknown artifact or changed checksum fails the build. Release signing keys are never committed. The release build is signed only when all four of `NOOK_RELEASE_KEYSTORE` (path to the keystore), `NOOK_RELEASE_KEYSTORE_PASSWORD`, `NOOK_RELEASE_KEY_ALIAS` and `NOOK_RELEASE_KEY_PASSWORD` are set in the environment (in CI, inject them from a secret store such as AWS Secrets Manager); otherwise the release APK is left unsigned and cannot be installed (ADR-052). Keep the keystore outside the repository.
+---
 
-On Windows, keeping the project inside a OneDrive folder can lock build or cache files mid-build (`AccessDeniedException`); pause syncing or move the project outside OneDrive if that happens.
+## 💞 What is Nook?
 
-## How to Use
+Nook is a free app for couples. You install it on your phone, your partner installs it on theirs, and you pair
+the two phones once. After that, Nook connects only those two phones.
 
-1. Create an empty project folder and extract this zip into it so that CLAUDE.md sits at the root and the .claude folder is preserved (hidden folders must be included).
-2. Initialize a git repository and commit the pack as the first commit.
-3. Open Claude Code in that folder.
-4. Paste the first prompt from docs/KICKOFF_PROMPTS.md (Stage 0), let Claude resolve the pending decisions in docs/DECISIONS.md (library versions, default brokers and STUN servers), and review its choices.
-5. Run /implement-milestone M0, then M1, and so on. Commit after each milestone and review the verification summary.
-6. After any change that touches crypto, signaling, storage, manifest or logging, run the security-reviewer subagent.
-7. Before sharing the APK with your partner, run /security-audit and complete the release plan.
+- **No accounts.** No phone number, no email, no sign-up.
+- **No company in the middle.** Your phones talk to each other directly. Nothing you share is stored on a server.
+- **No ads and no tracking.** Nook doesn't collect analytics or usage data, and it never shows ads.
 
-## New in This Revision
-Stickers (including image to sticker, GIF to animated sticker, packs, collaborative packs), a long-distance couple feature set, and a couple visual identity with a complete asset plan. Roadmap gained milestones M5A, M6A and M9A to M9D.
+## 🚧 What works today
 
-## Latest Revision
-Live location with safety features, a call-quality engineering plan with measurable targets, a layered encryption stack with a Double Ratchet, a complete local history mirror with partner-assisted restore, a game and activity engine, and a separate optional Intimacy Mode. Roadmap added M4A, M5B, M6B, M9E, M9F and M9G.
+Nook is **early and still being built**. This version has the foundation:
 
-## Decisions to Make Early (owner)
-1. ADR-020: the preferred ratchet library has a copyleft license; decide whether you are comfortable sharing the source with your partner (or publishing it), or prefer a custom ratchet plus a paid external review.
-2. Keep Companion Link enabled on both phones if you want call ringing and safety alerts; it costs some battery.
-3. Plan an independent security review before relying on the app for the most sensitive content.
+| | |
+|---|---|
+| 🔐 **App lock** | Nook opens only after your PIN or fingerprint. |
+| 🤝 **Pairing** | Pair your phone with your partner's using an invitation. |
+| 🗣️ **Safety words** | You both check four matching words, so you know you're really connected to each other. |
+| 🗄️ **Encrypted storage** | Everything Nook keeps on your phone is encrypted. |
+| 🔄 **Updates** | Nook can tell you when a new version is out and install it for you. |
 
-## Four Things To Decide Before You Start
+**Coming next:** voice and video calls, chat, a private vault for photos and videos, watching movies together,
+and more. Each one will arrive in a normal update.
 
-1. **A TURN relay.** Without one, some network pairs will not connect (common on mobile carriers). Plan to configure a small relay on at least one phone; see ADR-007 and R1.
-2. **Which films mode.** Large high-bitrate films work best in Sync mode (both phones have the file). Stream mode needs the host's upload speed to exceed the film's bitrate.
-3. **Minimum Android version.** Raising the minimum to Android 9 simplifies animated stickers (ADR-013). Check both phones.
-4. **The name.** "Nook" is a placeholder; change it in the build identity configuration during M0.
+> [!IMPORTANT]
+> Nook hasn't had an independent security audit yet. Please don't rely on it for anything sensitive until
+> version 1.0.
 
-## Honest Summary of Privacy
+## 📥 Install
 
-Nobody running a server can read your messages, photos, calls or films, and nothing is stored anywhere but your two phones. Helpers on the network can see that two IP addresses are talking, and either of you could still capture the other's screen with a separate device. The app is designed so that it never claims more than that.
+1. On your phone, open the [**latest release**](https://github.com/PN-Projects/Nook_android/releases/latest).
+2. Download the file whose name ends in `-universal.apk`.
+3. Open it. Android asks once whether your browser or file manager may install apps: allow it.
+4. Your partner does the same on their phone. You both need **Android 8.0 or newer**.
+
+Nook isn't on the Play Store. Download it only from this page. Want to make sure your copy is genuine? See
+[how to check a download](SECURITY.md#check-that-a-download-is-genuine).
+
+## 🔄 Updates
+
+Nook can check for new versions once a day. The first time, it asks whether you want that, and you can change
+your mind any time in **Settings → Updates**.
+
+When an update is ready, Nook shows it inside the app and downloads it only when you tap **Update**. Before
+anything is installed, Nook checks that the update really comes from us, and Android asks you to confirm. If
+something doesn't match, Nook refuses the update and tells you.
+
+The check goes to GitHub, where Nook is published. GitHub can see your internet address and which version of
+Nook you have, but nothing you share in Nook.
+
+## 🔒 Your privacy, in plain words
+
+- Only your partner's phone can read what you share. Anything that helps the two phones find each other only
+  passes along scrambled data.
+- Nook keeps no copy of your things anywhere else: no cloud, no backups, no gallery.
+- Private screens can't be captured by screenshots or screen recording.
+- Nook connects only to a short, fixed list of internet services. Every new version is checked to make sure it
+  stays that way.
+
+**What Nook can't do.** It can't protect a phone that already has spyware on it. It can't stop someone from
+filming the screen with another device. It also can't hide from your internet provider that your two phones
+are connected. The full details are in our [security notes](docs/SECURITY_AND_THREAT_MODEL.md).
+
+## ❓ Questions
+
+**Is Nook really free?** Yes. No ads, no subscriptions and no in-app purchases. It's open source, so anyone can
+check what it does.
+
+**Can I use it with more than one person?** No. Nook is built for exactly two people.
+
+**What if I lose my phone?** Nook is locked with your PIN or fingerprint. Restoring your history from your
+partner's phone is planned for a later version.
+
+**Does it work on iPhone?** Not at the moment. Nook is Android only.
+
+## 💬 Help and feedback
+
+- Found a bug or have an idea? [Open an issue](https://github.com/PN-Projects/Nook_android/issues/new/choose).
+  Please don't include real messages, photos or invitation text.
+- Found a security problem? Please [report it privately](SECURITY.md) instead.
+
+## 🛠️ For developers
+
+Nook is open source, and contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md). The full
+specification is in [docs/](docs), and how releases are built and signed is in
+[docs/RELEASING.md](docs/RELEASING.md).
+
+## 📄 License
+
+Nook is free software under the [GNU Affero General Public License v3.0 or later](LICENSE).

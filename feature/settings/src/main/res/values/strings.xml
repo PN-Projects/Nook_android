@@ -13,4 +13,15 @@
     <string name="settings_revoke_keep">Keep</string>
     <string name="settings_revoke_failed">Your partner could not be removed. Try again in a moment.</string>
     <string name="settings_back">Back</string>
+    <!-- In-app updates (ADR-057) -->
+    <string name="settings_updates_section">App updates</string>
+    <string name="settings_updates_version">You have Nook %1$s.</string>
+    <string name="settings_updates_off_in_build">This copy doesn\'t update itself. Official releases do.</string>
+    <string name="settings_updates_auto">Check for updates once a day</string>
+    <string name="settings_updates_privacy">Nook asks its GitHub releases page whether a new version exists. GitHub sees your phone\'s internet address, when it asked and the version number, but nothing you share in Nook. Nothing installs without your OK.</string>
+    <string name="settings_updates_check">Check now</string>
+    <string name="settings_updates_checking">Checking…</string>
+    <string name="settings_updates_up_to_date">You have the latest version.</string>
+    <string name="settings_updates_available">A new version is ready.</string>
+    <string name="settings_updates_failed">Couldn\'t check right now. Try again later.</string>
 </resources>

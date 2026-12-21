@@ -12,8 +12,10 @@ import java.util.concurrent.atomic.AtomicReference
  * Runtime half of the network egress allowlist (SECURITY_AND_THREAT_MODEL.md section 7, FR-SEC-8).
  *
  * Every component that opens a connection by host name (MQTT brokers, STUN and TURN configuration, the optional
- * wake-up relay, the user-started map region download) must call [authorize] and connect using the returned
- * [AuthorizedEndpoint] only, so the endpoint that was checked is the endpoint that is contacted. Peer-to-peer
+ * wake-up relay, the user-started map region download, the updater of official builds (ADR-057)) must call
+ * [authorize] and connect using the returned [AuthorizedEndpoint] only, so the endpoint that was checked is the
+ * endpoint that is contacted. The updater, whose platform client takes a URL, authorises each hop's host and port
+ * immediately before opening it. Peer-to-peer
  * addresses learned through ICE are not host names and are governed by the verified session instead.
  *
  * [authorize] is total: any input yields a value or a typed error. Hosts must be ASCII (IDN names are expected in
@@ -54,7 +56,7 @@ class EgressPolicy(initialAllowed: Set<EgressEndpoint> = emptySet()) {
 }
 
 /** Why a connection is made; an endpoint allowed for one purpose is not allowed for another. */
-enum class EgressPurpose { Stun, Turn, Broker, WakeRelay, MapDownload }
+enum class EgressPurpose { Stun, Turn, Broker, WakeRelay, MapDownload, Update }
 
 /** Configuration entry. Construction validates the port; use [EgressPolicy.authorize] for untrusted input. */
 data class EgressEndpoint(val host: String, val port: Int, val purpose: EgressPurpose) {

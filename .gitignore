@@ -13,7 +13,12 @@ local.properties
 keystore.properties
 *.jks
 *.keystore
+*.p12
+*.dpapi
 signing/
+
+# Local release output (tools/release/build-release.ps1)
+dist/
 
 # IDE
 .idea/
@@ -23,6 +28,7 @@ signing/
 
 # Claude local settings
 .claude/settings.local.json
+.claude/scheduled_tasks.lock
 
 # Logs and crash dumps
 *.log

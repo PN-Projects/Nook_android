@@ -136,4 +136,10 @@ internal fun Project.registerModuleVerify(vararg taskNames: String) {
         description = "Runs every quality gate for this module (tests, lint, static analysis)."
         dependsOn(taskNames.toList() + "detekt")
     }
+    // The first gate is always the module's JVM unit-test task; the root "unitTest" task aggregates it for CI.
+    tasks.register("nookUnitTest") {
+        group = "verification"
+        description = "Runs this module's JVM unit tests."
+        dependsOn(taskNames.first())
+    }
 }

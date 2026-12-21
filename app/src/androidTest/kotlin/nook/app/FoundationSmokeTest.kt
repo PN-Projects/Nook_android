@@ -80,6 +80,8 @@ class FoundationSmokeTest {
             Manifest.permission.ACCESS_NETWORK_STATE,
             Manifest.permission.USE_BIOMETRIC,
             @Suppress("DEPRECATION") Manifest.permission.USE_FINGERPRINT,
+            // In-app updates (ADR-057); a special-access permission the person grants in system settings.
+            Manifest.permission.REQUEST_INSTALL_PACKAGES,
             "${context.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
         )
         assertEquals(expected, info.requestedPermissions.orEmpty().toSet())

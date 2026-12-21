@@ -10,3 +10,10 @@ stun.nextcloud.com
 broker.hivemq.com
 broker.emqx.io
 test.mosquitto.org
+
+# In-app updates (ADR-057), official CI builds only: HTTPS to github.com, which redirects release downloads to
+# GitHub's release-asset CDN. Exact names, no subdomains: ReleaseHosts and the runtime EgressPolicy (purpose Update)
+# check every redirect hop.
+github.com
+release-assets.githubusercontent.com
+objects.githubusercontent.com

@@ -2,6 +2,54 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Open source, releases and in-app updates (2026-12-21)
+
+From now on, each release's notes are on GitHub Releases, generated from merged pull request titles. This file keeps the milestone history.
+
+### Added
+- **Open-source repository** (ADR-056): PN-Projects/Nook_android, licensed under AGPL-3.0-or-later, with a README, SECURITY.md, CONTRIBUTING.md, code owners, issue and pull request templates, and Dependabot.
+- **Versioning** (ADR-056):
+  - version.properties holds the major line (0 while pre-1.0); every merge to `main` publishes the next patch, or minor with `semver:minor`.
+  - The version code is 10000·major + 100·minor + patch.
+  - tools/versioning/version.py implements the policy, the Version guard and its self-tests.
+- **CI**: PR title, Version guard, Unit tests (the new root `unitTest` task), Verify, and Integration tests on an API 34 emulator. These are the required checks of the "Protect main" ruleset.
+- **Release pipeline**:
+  - a clean-room signed build that refuses to run unsigned;
+  - apksigner and aapt2 checks;
+  - publishes `Nook-<v>-universal.apk`, `nook-update.txt` and `SHA256SUMS.txt` as the latest release;
+  - a manual major-release workflow;
+  - immutable `v*` tags;
+  - local scripts to create the key (DPAPI-protected) and upload the signing secrets.
+- **In-app updates** (ADR-057, core:update), in official builds only:
+  - at most one manifest check a day, after a one-time notice, with a switch in Settings and "Check now";
+  - HTTPS to three exact GitHub release hosts, with every redirect hop checked and authorised by EgressPolicy (new purpose `Update`);
+  - overall deadlines and a free-space check;
+  - the APK is verified by size, SHA-256, package, version and signer before install;
+  - a signer mismatch is shown as a security event;
+  - the system installer asks the person to confirm;
+  - the update card stays inside the secure window, after unlock.
+- **Release signing** (ADR-056):
+  - the key is held only in the `release` environment (main only) and an offline backup;
+  - CI runs `verify` and builds unsigned, then a separate job runs only zipalign and apksigner;
+  - the certificate fingerprint is published with each release and in the README;
+  - local builds use a separate local key.
+- **Error codes**: PLATFORM_UPDATE_CHECK_FAILED (9004), _NO_APK (9005), _VERIFICATION_FAILED (9006), _SIGNER_MISMATCH (9007) and _INSTALL_FAILED (9008).
+
+### Changed
+- **Egress allowlist**: `github.com` and `githubusercontent.com` were added, for the updater only. The HTTP-client ban now exempts only core/update's HttpsFetcher.
+- **Permission allowlist**: REQUEST_INSTALL_PACKAGES was added.
+- **Versions** are no longer set in gradle.properties. Local builds are `0.0.0-local`.
+- **.gitattributes** keeps LF in the repository.
+
+### Verification
+- 50 unit tests in core:update:
+  - the manifest parser, with property tests and a mutation fuzz target;
+  - the redirect and host policy;
+  - APK verification;
+  - the fetcher's network path against scripted connections (redirects, egress, statuses, resume, deadlines, free space);
+  - the state machine, including the first-run notice.
+- Self-tests of version.py (9) and make_manifest.py (4).
+
 ## M3 — Pairing and Verification (2026-12-21)
 
 ### Added

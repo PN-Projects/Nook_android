@@ -9,6 +9,35 @@ plugins {
 val identityApplicationId = providers.gradleProperty("nook.applicationId").get()
 val identityDisplayName = providers.gradleProperty("nook.displayName").get()
 
+// Versioning (ADR-056). Inputs: version.properties (the major line, required) and -PnookVersionName=X.Y.Z, which CI
+// computes from the release tags. Nothing is hard-coded: CI's version guard fails a build file that writes a literal
+// version. The version code is 10000 * major + 100 * minor + patch, with minor and patch 0..99.
+val majorLine: Int = rootProject.file("version.properties").let { file ->
+    check(file.exists()) { "version.properties is missing (required by the versioning policy, ADR-056)" }
+    file.readLines().map { it.trim() }.filterNot { it.isEmpty() || it.startsWith("#") }
+        .singleOrNull { it.startsWith("major") }?.substringAfter("=")?.trim()?.toIntOrNull()?.takeIf { it >= 0 }
+        ?: error("version.properties: exactly one 'major=<integer >= 0>' is required")
+}
+val nookVersionName: String = providers.gradleProperty("nookVersionName").orNull?.trim() ?: "$majorLine.0.0-local"
+val nookVersionCode: Int = run {
+    val match = Regex("""(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.]+)?""").matchEntire(nookVersionName)
+        ?: error("nookVersionName must be MAJOR.MINOR.PATCH[-suffix], got '$nookVersionName'")
+    val (major, minor, patch) = match.destructured.toList().take(3).map { it.toInt() }
+    check(major == majorLine) { "Version $nookVersionName is not in major line $majorLine (version.properties)" }
+    check(minor in 0..99 && patch in 0..99) { "minor and patch must be 0..99, got $nookVersionName" }
+    // Android needs a positive code; local builds of line 0 (0.0.0-local) get 1, below every release.
+    maxOf(1, major * 10_000 + minor * 100 + patch)
+}
+
+// In-app updates (ADR-057) are on only in official builds: CI's release pipeline passes -PnookOfficialBuild=true
+// together with a released version. Debug, local and forked builds never make an update request.
+val officialBuild = providers.gradleProperty("nookOfficialBuild").orNull == "true"
+check(!officialBuild || providers.gradleProperty("nookVersionName").isPresent) {
+    "nookOfficialBuild requires nookVersionName (ADR-056)"
+}
+val releasesRepo = providers.gradleProperty("nook.releasesRepo").get()
+val releaseArtifact = providers.gradleProperty("nook.releaseArtifact").get()
+
 // Release signing (ADR-052). Secrets come only from the environment, e.g. injected by CI from a secret store such as
 // AWS Secrets Manager; nothing is read from a file in the repository and nothing is printed. With any variable
 // missing the release APK stays unsigned (it cannot be installed), so a build never falls back to a debug key.
@@ -24,6 +53,9 @@ val releaseSigningSet = releaseSigning.values.count { !it.isNullOrBlank() }
 check(releaseSigningSet == 0 || releaseSigningSet == releaseSigning.size) {
     "Release signing: set all of ${releaseSigning.keys} or none (ADR-052)."
 }
+// Official builds are built UNSIGNED by CI and signed afterwards in a separate job that runs only apksigner, so the
+// release key is never present while Gradle, its plugins or annotation processors run (ADR-056 item 5). An unsigned
+// APK cannot be installed, so an unsigned official build is harmless.
 
 android {
     namespace = "nook.app"
@@ -50,15 +82,19 @@ android {
 
     defaultConfig {
         applicationId = identityApplicationId
-        versionCode = providers.gradleProperty("nook.versionCode").get().toInt()
-        versionName = providers.gradleProperty("nook.versionName").get()
+        versionCode = nookVersionCode
+        versionName = nookVersionName
         resValue("string", "app_name", identityDisplayName)
+        // Public repository and asset prefix of the release channel (not secrets; ADR-057).
+        buildConfigField("String", "RELEASES_REPO", "\"$releasesRepo\"")
+        buildConfigField("String", "RELEASE_ARTIFACT", "\"$releaseArtifact\"")
     }
 
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
             resValue("string", "app_name", "$identityDisplayName Debug")
+            buildConfigField("boolean", "UPDATES_ENABLED", "false")
         }
         release {
             // R8 shrinking and obfuscation; release logging is compiled out (NookLogger is a no-op in release).
@@ -68,6 +104,7 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // Signing (ADR-052): from the environment only; unsigned when the variables are absent.
             signingConfig = signingConfigs.findByName("release")
+            buildConfigField("boolean", "UPDATES_ENABLED", officialBuild.toString())
         }
     }
 
@@ -94,6 +131,7 @@ dependencies {
     implementation(project(":core:designsystem"))
     implementation(project(":core:storage"))
     implementation(project(":core:signaling"))
+    implementation(project(":core:update"))
     implementation(project(":feature:lock"))
     implementation(project(":feature:onboarding"))
     implementation(project(":feature:pairing"))

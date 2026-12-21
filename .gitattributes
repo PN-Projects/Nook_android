@@ -1,0 +1,24 @@
+# Line endings: LF in the repository for everything (CI runs on Linux and shell scripts need LF), CRLF only where
+# Windows tools require it. This prevents whole-file diffs and conflicts between Windows and Linux contributors.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Kept byte for byte: Gradle writes dependency-verification metadata with the platform's line endings, and the
+# bundled font licence is the upstream text, shipped verbatim.
+gradle/verification-metadata.xml -text
+core/assets/src/main/assets/licenses/*.txt -text
+
+# Binaries: never touched by line-ending conversion or textual diff and merge.
+*.png binary
+*.jpg binary
+*.webp binary
+*.ttf binary
+*.otf binary
+*.jar binary
+*.so binary
+*.p12 binary
+*.jks binary
+*.keystore binary
+*.bin binary

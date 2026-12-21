@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- In-app updates (ADR-057). Merged into the app manifest and asserted there by checkReleaseManifestHardening. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+      Security: lets Nook hand its own verified update to Android's package installer. Granting it is the person's
+      choice in system settings ("Install unknown apps"), and Android still asks them to confirm every install
+      (the session requires user action). Android itself refuses an update signed with a different key.
+    -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <application>
+        <!--
+          Security: not exported and without an intent filter. The only way in is Nook's own explicit, package-scoped
+          PendingIntent handed to PackageInstaller, which reports the install result through it.
+        -->
+        <receiver
+            android:name="nook.core.update.internal.UpdateInstallReceiver"
+            android:exported="false" />
+    </application>
+</manifest>

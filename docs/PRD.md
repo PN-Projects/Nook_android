@@ -36,7 +36,7 @@ The couple currently does many things together over general-purpose video-call a
 - iOS, web, desktop, tablets-as-first-class, wearables.
 - More than two people, group rooms, or multiple partners.
 - Multi-device per person (one phone per person in v1).
-- Public distribution through app stores (sideloaded signed APK is the assumed channel; Play Store compliance is out of scope).
+- Public distribution through app stores (the channel is the signed APK on the project's GitHub Releases, with in-app updates, ADR-056 and ADR-057; Play Store compliance is out of scope).
 - Server-side offline message storage, push through Google or Apple infrastructure, cloud backup.
 - DRM-protected streaming services capture. Only user-owned local files.
 - Preventing a partner from capturing content with another device. This is impossible and is stated honestly in the product (see SECURITY_AND_THREAT_MODEL.md).
@@ -222,7 +222,7 @@ A separate, optional, settings-enabled section with its own lock and key tier, c
 
 ## 11. Assumptions and Constraints
 
-- Both partners will sideload a signed APK built by the product owner.
+- Both partners will sideload the signed APK that CI publishes on GitHub Releases (ADR-056), and later updates arrive through the in-app updater (ADR-057).
 - Public STUN servers and public rendezvous brokers are available but unreliable; the design assumes any of them can vanish at any time.
 - A TURN relay is optional, user-configured, and the single biggest factor in connection reliability on carrier-NAT networks (see RISKS_AND_LIMITATIONS.md).
 - Mobile uplink limits what can be streamed; Sync mode is the recommended path for large or high-bitrate films.

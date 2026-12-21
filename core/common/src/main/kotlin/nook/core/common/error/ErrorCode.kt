@@ -127,6 +127,22 @@ enum class ErrorCode(val family: ErrorFamily, val stableId: Int, val retryable: 
     PLATFORM_SERVICE_START_FAILED(ErrorFamily.Platform, 9001, retryable = true),
     PLATFORM_INTERNAL(ErrorFamily.Platform, 9002, retryable = false),
     PLATFORM_RESOURCE_EXHAUSTED(ErrorFamily.Platform, 9003, retryable = true),
+
+    // In-app updates (ADR-057)
+    /** GitHub answered, but not with a usable update manifest (HTTP error, malformed, unexpected redirect). */
+    PLATFORM_UPDATE_CHECK_FAILED(ErrorFamily.Platform, 9004, retryable = true),
+
+    /** The release ships no APK this phone can run. */
+    PLATFORM_UPDATE_NO_APK(ErrorFamily.Platform, 9005, retryable = false),
+
+    /** The download does not match the published size or SHA-256, or is not the expected package and version. */
+    PLATFORM_UPDATE_VERIFICATION_FAILED(ErrorFamily.Platform, 9006, retryable = true),
+
+    /** The update is signed with a different key than the installed app: this copy is not an official build. */
+    PLATFORM_UPDATE_SIGNER_MISMATCH(ErrorFamily.Platform, 9007, retryable = false),
+
+    /** Android's package installer refused or failed the install. */
+    PLATFORM_UPDATE_INSTALL_FAILED(ErrorFamily.Platform, 9008, retryable = true),
     ;
 
     /** Short, stable, content-free identifier suitable for diagnostics and crash records, for example "E3003". */

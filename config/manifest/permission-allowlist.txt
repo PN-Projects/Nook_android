@@ -16,3 +16,7 @@ android.permission.INTERNET
 # M3 hardening (ADR-051): the default-network callback that reconnects signaling on a new network and tells the UI
 # the phone is offline. Normal protection level; no location or Wi-Fi scan access.
 android.permission.ACCESS_NETWORK_STATE
+
+# In-app updates (ADR-057): hand Nook's own verified update to Android's package installer. The person grants it in
+# system settings ("Install unknown apps") and confirms every install; Android refuses an update with another key.
+android.permission.REQUEST_INSTALL_PACKAGES

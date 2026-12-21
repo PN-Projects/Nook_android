@@ -8,6 +8,7 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import nook.app.BuildConfig
 import nook.app.network.AndroidNetworkMonitor
 import nook.core.common.egress.EgressPolicy
 import nook.core.common.platform.DefaultDispatcherProvider
@@ -26,6 +27,10 @@ import nook.core.storage.partner.IdentityStore
 import nook.core.storage.partner.PartnerRecords
 import nook.core.storage.partner.PartnerTrust
 import nook.core.storage.partner.RoomPartnerRecords
+import nook.core.update.AppUpdates
+import nook.core.update.AppUpdatesFactory
+import nook.core.update.ReleaseHosts
+import nook.core.update.UpdateConfig
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -58,12 +63,17 @@ abstract class CoreBindings {
 @InstallIn(SingletonComponent::class)
 object CoreProviders {
     /**
-     * The runtime egress gate (FR-SEC-8): exactly the configured rendezvous brokers for now. STUN and TURN endpoints
-     * join with the peer session (M4), and user overrides with the settings milestone.
+     * The runtime egress gate (FR-SEC-8): exactly the configured rendezvous brokers and, in official builds, the
+     * GitHub release hosts (ADR-057). STUN and TURN endpoints join with the peer session (M4), and user overrides
+     * with the settings milestone; EgressPolicy.update replaces the whole set, so those must keep the release hosts.
      */
     @Provides
     @Singleton
-    fun egressPolicy(): EgressPolicy = EgressPolicy(Brokers.defaults.toSet())
+    fun egressPolicy(): EgressPolicy = EgressPolicy(
+        Brokers.defaults.toSet() +
+            // GitHub release hosts only in official builds, where the updater is on (ADR-057).
+            if (BuildConfig.UPDATES_ENABLED) ReleaseHosts.egressEndpoints else emptySet(),
+    )
 
     /**
      * Multi-broker signaling (ADR-041). Built here, started by the peer session (M4) only while signaling is needed.
@@ -76,6 +86,31 @@ object CoreProviders {
         val allowed = brokers.getOrElse { error("Invariant: default brokers are allowed by the default policy") }
         return BrokerFanout(allowed, clock, random)
     }
+
+    /**
+     * In-app updates (ADR-057): on only in official CI release builds (BuildConfig.UPDATES_ENABLED); every other
+     * build gets the disabled updater, which makes no request at all.
+     */
+    @Provides
+    @Singleton
+    fun updateConfig(): UpdateConfig = UpdateConfig(
+        enabled = BuildConfig.UPDATES_ENABLED,
+        versionName = BuildConfig.VERSION_NAME,
+        versionCode = BuildConfig.VERSION_CODE,
+        applicationId = BuildConfig.APPLICATION_ID,
+        releasesRepo = BuildConfig.RELEASES_REPO,
+        artifactName = BuildConfig.RELEASE_ARTIFACT,
+    )
+
+    @Provides
+    @Singleton
+    fun appUpdates(
+        @ApplicationContext context: Context,
+        config: UpdateConfig,
+        egress: EgressPolicy,
+        dispatchers: DispatcherProvider,
+        clock: NookClock,
+    ): AppUpdates = AppUpdatesFactory.create(context, config, egress, dispatchers, clock)
 
     /** The one storage session: database and vault keys live here between unlock and lock (ADR-036). */
     @Provides

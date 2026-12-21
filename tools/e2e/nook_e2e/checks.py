@@ -14,6 +14,8 @@ EXPECTED_PERMISSIONS = {
     "android.permission.ACCESS_NETWORK_STATE",
     "android.permission.USE_BIOMETRIC",
     "android.permission.USE_FINGERPRINT",
+    # In-app updates (ADR-057): an app-op the person grants in system settings; never granted by installation.
+    "android.permission.REQUEST_INSTALL_PACKAGES",
 }
 IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 HEX_TOKEN = re.compile(r"(?<![\w:.])[0-9a-f:]{2,39}(?![\w:.])", re.IGNORECASE)

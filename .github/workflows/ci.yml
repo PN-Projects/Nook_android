@@ -1,0 +1,168 @@
+# Pull-request checks (ADR-056). Every job here is a REQUIRED status check on `main` (the "Protect main" ruleset,
+# README "Versioning and releases"), so nothing merges unless all of them pass.
+#
+# Security (GitHub Docs, "Security hardening for GitHub Actions"):
+#  * `pull_request`, never `pull_request_target`: code from forks runs without secrets and with a read-only token.
+#  * The token is read-only for the whole workflow; checkouts do not persist credentials.
+#  * Third-party actions are pinned to full commit SHAs (the tag is in the comment); Dependabot bumps them.
+#  * Untrusted input (the PR title) reaches scripts only through env, never by ${{ }} interpolation into code.
+#  * No job here can sign or publish: the signing key is only available to release-pipeline.yml on `main`.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pr-title:
+    name: PR title
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Conventional Commits title
+        if: github.event_name == 'pull_request'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          re='^(feat|fix|perf|refactor|docs|test|build|ci|chore|revert|style|release|security)(\([a-z0-9._/-]+\))?!?: .{3,}$'
+          if [[ "$TITLE" =~ $re ]]; then
+            echo "Title OK: $TITLE"
+          else
+            echo "::error title=PR title::The title must follow Conventional Commits, e.g. 'feat(chat): reply to a message' or 'fix: pairing timeout'."
+            exit 1
+          fi
+
+  version-guard:
+    name: Version guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # all history and release tags
+          persist-credentials: false
+      - name: Versioning and update-manifest self-tests
+        run: |
+          python3 tools/versioning/version.py selftest
+          python3 tools/release/make_manifest.py selftest
+      - name: Pinned signing certificate is set and published in the README
+        run: |
+          cert=$(grep -v '^#' config/release/signing-cert-sha256.txt | tr -d ' \r\n')
+          [[ "$cert" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::config/release/signing-cert-sha256.txt must hold the release certificate SHA-256"; exit 1; }
+          grep -qF "$cert" README.md || { echo "::error::README.md must show the pinned certificate SHA-256 ($cert)"; exit 1; }
+      - name: Validate version.properties against released tags
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "$BASE_SHA" ]; then
+            git diff --name-only "$BASE_SHA" HEAD > "$RUNNER_TEMP/changed.txt"
+            python3 tools/versioning/version.py validate --changed-files "$RUNNER_TEMP/changed.txt"
+          else
+            python3 tools/versioning/version.py validate
+          fi
+
+  unit-tests:
+    name: Unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2 (last MIT-licensed major; v6+ bundles a proprietary caching component)
+      - name: JVM unit, property and fuzz tests (every module)
+        run: bash tools/ci/gradlew-retry.sh unitTest --stacktrace
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-test-reports
+          path: "**/build/reports/tests/"
+          retention-days: 7
+
+  verify:
+    name: Verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2 (last MIT-licensed major; v6+ bundles a proprietary caching component)
+      # The milestone gate: debug and (unsigned) release builds, lint, Detekt, manifest hardening, forbidden
+      # dependencies and APIs, module boundaries, hard-coded endpoints (egress allowlist) and asset licences.
+      # Dependency checksums are verified on every resolution (gradle/verification-metadata.xml).
+      - name: ./gradlew verify
+        run: bash tools/ci/gradlew-retry.sh verify --continue --stacktrace
+      - name: Upload reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verify-reports
+          path: |
+            build/reports/nook/
+            **/build/reports/lint-results-*.html
+            **/build/reports/detekt/
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Nook-debug-pr${{ github.event.pull_request.number || 'manual' }}
+          path: app/build/outputs/apk/debug/*.apk
+          retention-days: 7
+
+  integration-tests:
+    name: Integration tests (emulator)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2 (last MIT-licensed major; v6+ bundles a proprietary caching component)
+      - name: Enable KVM (hardware-accelerated emulator)
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Build app and test APKs
+        run: >-
+          bash tools/ci/gradlew-retry.sh --stacktrace
+          :app:assembleDebug :app:assembleDebugAndroidTest
+          :core:crypto:assembleDebugAndroidTest :core:storage:assembleDebugAndroidTest
+          :core:designsystem:assembleDebugAndroidTest
+      - name: Run instrumented tests on an emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: ./gradlew --stacktrace :core:crypto:connectedDebugAndroidTest :core:storage:connectedDebugAndroidTest :core:designsystem:connectedDebugAndroidTest :app:connectedDebugAndroidTest
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integration-test-reports
+          path: "**/build/reports/androidTests/"
+          retention-days: 7

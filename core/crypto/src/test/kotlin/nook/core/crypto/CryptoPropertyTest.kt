@@ -82,6 +82,37 @@ class CryptoPropertyTest {
     }
 
     @Test
+    fun `public key decode check accepts real keys and refuses non-points`() {
+        repeat(200) {
+            assertTrue(Ed25519.isValidPublicKey(Ed25519.generate(random).getOrNull()!!.publicKey))
+        }
+        // Small-order points (re-review L7): the identity, its "-0" twin, order 2, and both order-8 encodings that
+        // libsodium also refuses.
+        val identity = ByteArray(32).also { it[0] = 1 }
+        listOf(
+            identity,
+            identity.copyOf().also { it[31] = 0x80.toByte() },
+            ByteArray(32) { 0xFF.toByte() }.also {
+                it[0] = 0xEC.toByte()
+                it[31] = 0x7F
+            },
+            "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05".hexBytes(),
+            "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a".hexBytes(),
+        ).forEach { assertFalse(Ed25519.isValidPublicKey(it)) }
+        // y = p is a non-canonical encoding (RFC 8032 section 5.1.3 step 1).
+        val fieldP = ByteArray(32) { 0xFF.toByte() }.also {
+            it[0] = 0xED.toByte()
+            it[31] = 0x7F
+        }
+        assertFalse(Ed25519.isValidPublicKey(fieldP))
+        assertFalse(Ed25519.isValidPublicKey(ByteArray(31)))
+        assertFalse(Ed25519.isValidPublicKey(ByteArray(33)))
+        // Roughly half of all y values have no x: random bytes must hit both outcomes.
+        val outcomes = (1..256).map { Ed25519.isValidPublicKey(random.nextBytes(32)) }.toSet()
+        assertEquals(setOf(true, false), outcomes)
+    }
+
+    @Test
     fun `key agreement is symmetric`() {
         repeat(50) {
             val a = X25519.generate(random).getOrNull()!!
@@ -382,3 +413,5 @@ internal fun <T> Outcome<T>.orFail(): T = when (this) {
     is Outcome.Success -> value
     is Outcome.Failure -> throw AssertionError("expected success, got ${error.code}")
 }
+
+private fun String.hexBytes(): ByteArray = chunked(2).map { it.toInt(16).toByte() }.toByteArray()

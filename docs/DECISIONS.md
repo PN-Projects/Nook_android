@@ -301,8 +301,184 @@ Context: PROTOCOL.md section 2.4 names PairInit, PairResponse and PairConfirm. B
 Decision: pairing frames use the fixed 317-byte envelope in PROTOCOL.md section 2.8.
 - **Authentication:** AEAD under keys derived from the pairing secret (at least 128 bits; shorter secrets are refused). Identity signatures over the transcript are inside the bodies, and M3 defines the transcript.
 - **Direction keys:** one key per direction (info = label `nook/v1/pair/seal` plus the sender's role byte: 1 inviter, 2 invitee). A broker cannot reflect a frame back to its sender.
-- **Freshness:** the timestamp must be within the same window as signaling. The counter goes through a replay window of 32, recorded only after the AEAD verifies, so injected junk cannot poison it. A replayed PairAbort is rejected.
+- **Freshness:** the timestamp must be within the same window as signaling. The counter goes through a replay check recorded only after the AEAD verifies, so injected junk cannot poison it, and a byte-exact replay of a PairAbort is rejected. A holder of the invitation can still re-seal an abort they saw, which is why every handler is idempotent and checked against the stored state. M3 replaced the original window of 32 with a time-aged duplicate set, because holders of the invitation can seal frames too (ADR-047 item 5).
 - **Type sealed, fixed size:** header byte 2 is the constant frame kind 16, the message type is the first plaintext byte, and every frame has the same size. A broker cannot tell the message types apart.
 - **PairAbort:** a new type, so a SAS mismatch or cancellation on one phone shows the security warning on both, as the spec requires.
 
-Consequences: M3 implements the handshake over these layouts without changing the wire format. The pairing counter is in the clear, unlike signaling's, which is acceptable only because M3 creates one PairingCipher per invitation and never reuses it, and the pair topic already links that invitation's frames; M3 must keep it that way. A layout change would need a new minor version. KnownAnswerTest opens a pairing frame built by the independent Python implementation.
+Consequences: M3 implements the handshake over these layouts; it amended the bodies once, before any release (ADR-043). The pairing counter is in the clear, unlike signaling's, which is acceptable only because M3 creates one PairingCipher per invitation and never reuses it, and the pair topic already links that invitation's frames; M3 must keep it that way. A layout change would need a new minor version. KnownAnswerTest opens a pairing frame built by the independent Python implementation.
+
+## ADR-043 — Pairing handshake: commitment, transcript, key schedule, SAS and mutual verification
+Status: Accepted (M3, 2026-12-21).
+
+Context: SECURITY_AND_THREAT_MODEL.md section 4.2 asks for an authenticated key exchange in which each side proves possession of the pairing secret and signs the transcript, then a Short Authentication String compared aloud. ADR-042 fixed the envelope and left the transcript to M3. The invitation travels through a messenger the couple do not control, so an attacker who can rewrite it can sit in the middle of two separate handshakes. A 32-bit SAS protects only if neither handshake's transcript can be chosen after the other's is known; otherwise the attacker grinds keys until both SAS values match (about 2^32 work).
+
+Decision:
+1. **Commit before reveal.** The invitee (who speaks first) sends a commitment to a random 32-byte nonce in PairInit and reveals the nonce only in PairConfirm, after the inviter's random contribution is fixed. Every SAS input is fixed by one side before the other side's random value is known, so a man in the middle matches both SAS values with probability 2^-32 per invitation.
+2. **Messages** (PROTOCOL.md section 2.8, amended):
+   - PairInit (invitee): signing key, agreement key, ephemeral key, commitment.
+   - PairResponse (inviter): ephemeral key, nonce, signature over TH1, key confirmation.
+   - PairConfirm (invitee): the revealed nonce, signature over TH2, key confirmation.
+   - PairVerified (either side, new type 20): a 32-byte token, sent when that person taps "It matches".
+   - PairAbort (either side): reason, and while comparing a 32-byte proof (ADR-047).
+3. **Transcript.** TH1 is SHA-256 over the transcript label, the protocol version, the invitation's expiry and inviter keys, every PairInit field and the inviter's ephemeral key and nonce. TH2 is SHA-256 over a second label, TH1 and the revealed nonce. All fields have fixed sizes, so the concatenation is unambiguous.
+4. **Key schedule.**
+   - Handshake secret hs = HKDF-SHA256(ikm = DH(ephemeral, ephemeral) ‖ DH(agreement, agreement) ‖ pairing secret, salt = TH1).
+   - Every token is HKDF(hs, label, transcript), 32 bytes: the two key confirmations (over TH1 and TH2), the two verified tokens and the relationship secret (over TH2).
+   - The static DH proves possession of both agreement keys. The ephemeral DH gives the relationship secret forward secrecy against a later leak of the invitation. X25519 rejects low-order points.
+5. **Signatures.** Ed25519 over a role-labelled TH1 (inviter) and TH2 (invitee).
+6. **SAS.** The first four bytes of SHA-256(SAS label ‖ TH2), each an index into an original, bundled list of 256 distinct, easy-to-say English words: four words, 32 bits. Both phones show the same four words in the same order.
+7. **Mutual verification.** A phone becomes Verified only when its own person tapped "It matches" and the partner's verified token arrived and matched (FR-PAIR-5: "until both confirm"). "It does not match" sends PairAbort(SasMismatch); both phones then discard the pairing and show the security warning.
+8. **Single use.** The inviter commits to the first PairInit that passes every check. A byte-identical duplicate is answered with the cached PairResponse; any other PairInit is ignored.
+9. **Retransmission.** Brokers drop frames, so senders repeat on a capped back-off with jitter:
+   - PairInit every 2, 4, 8 then 15 seconds until a valid PairResponse arrives or the invitation expires;
+   - PairConfirm and PairVerified every 2, 4, 8 then 10 seconds until the partner's verified token arrives;
+   - PairAbort three times, one second apart.
+   A Verified phone lingers 60 seconds answering the partner's repeats with its own token. Replies to inbound frames are rate-limited to one per second (burst 3).
+10. **Timeouts.** The invitation expires after 30 minutes. Verification must finish within 30 minutes of the handshake, or both phones discard the unverified pairing. A Verified pairing is never undone by a timeout, nor by a PairAbort, except a proven one from the partner during the 60-second linger (ADR-047 item 10).
+11. **Persistence.** The default lock delay is Immediately (ADR-037), and the inviter must leave the app to send the invitation. Pending pairing state is therefore kept as one row in the encrypted database:
+    - the row holds one blob, wrapped under the identity Keystore key with its own label, and the deadline in the clear for clean-up;
+    - the blob holds the invitation, the invitee's ephemeral key and nonce, the handshake secret, the transcript, the confirmation flags and the bodies to repeat;
+    - the pairing listener runs only while the app is unlocked and resumes from the row after unlock;
+    - the row is deleted when pairing ends: verified (after the linger, which ADR-047 also stores), aborted, expired or cancelled. This is deletion, not crypto-shredding: the identity key that wraps the blob outlives the row. Deleted pages are overwritten by `secure_delete`, and the WAL is truncated at lock (ADR-038); any residue is ciphertext under both the database key and the identity key.
+
+Consequences:
+- The M2 pairing layouts are amended inside version 1.0: PairInit's nonce field becomes the commitment, PairConfirm gains the nonce, and type 20 is added. No build that speaks pairing has ever been released and no peer exists, so no version bump is needed. ADR-042's rule (a layout change needs a new minor version) applies from the first release on.
+- **Two-generals residue.** If every repeat of a verified token is lost for longer than the linger, one phone can end Verified and the other unverified. The unverified phone discards its pairing at the deadline; the Verified phone removes the partner without blocking (ADR-045 item 4) and the couple pair again. M4's application handshake will carry the verification state so this can be healed in-session.
+- **Denial of service.** Anyone holding the pairing secret (for example the messenger operator) can forge PairAbort or race the real invitee. That denies the pairing but is never silent: before the comparison an abort ends the pairing (Expired or Cancelled as "pairing stopped", the others with the security warning); during it, aborts need a proof (ADR-047); a raced invitee never sees a SAS, so the comparison fails.
+- **Test vectors.** An independent Python implementation (tools/vectors/pairing_m3.py) reproduces the transcript, every token, the relationship secret and the SAS words from fixed inputs.
+
+## ADR-044 — Invitation format and text code
+Status: Accepted (M3, 2026-12-21).
+
+Context: PROTOCOL.md section 2.5 sketches a compact, checksummed invitation with broker hints that may include custom host names. FR-PAIR-2 asks for a QR code and a copyable text link that can travel through any messenger.
+
+Decision:
+1. **Binary, 112 bytes:** version (2), expiry (8, epoch milliseconds), inviter signing key (32), inviter agreement key (32), pairing secret (32, the full 256 bits), broker hint bitmask (2), checksum (4: the first bytes of SHA-256 over a label and the preceding 108 bytes). The checksum catches typing and transcription errors; security comes from the handshake and the SAS.
+2. **Text form:** `NOOK1:` followed by 180 characters of upper-case RFC 4648 base32 without padding. The QR code encodes the same text, which fits QR alphanumeric mode.
+   - It is deliberately not a URL. A link would make messengers fetch previews and offer to open it in a browser, and an intent filter would add an entry point.
+   - Parsing is lenient about what surrounds the code and strict about the code itself. Input over 2,048 characters is refused. The prefix is found case-insensitively; spaces, line breaks and hyphens inside the code are skipped; exactly 180 base32 characters must follow, with zero trailing bits, then the checksum, version and fields are checked.
+3. **Validity:**
+   - the expiry must be in the future and no more than 32 minutes away (30 plus a skew allowance), so a modified client cannot mint long-lived invitations;
+   - at least one known broker bit must be set, and unknown bits are ignored (forward compatible);
+   - the inviter keys must not be the invitee's own, and must not be revoked.
+4. **Hints:** indices into the built-in broker list only. Custom host names are left out, because accepting host names from an invitation would let it widen the egress allowlist; they return with the broker settings screen, through EgressPolicy.
+5. **Single use, invitee side:** the pair topic of each invitation the invitee committed to (a one-way derivation of the pairing secret, never the secret itself) is kept, at most 16, pruned by expiry, so a reused invitation gets a precise error. It is recorded in the same transaction that starts the pairing (ADR-047 item 1).
+
+Consequences: PROTOCOL.md section 2.5 now gives the exact layout. A 180-character code is long to type, but pasting and image import are the intended paths. The invitation carries the pairing secret, so anyone who sees it can attempt the handshake; ADR-043 makes that attempt fail the SAS comparison.
+
+## ADR-045 — Partner trust, gating, identity change, revoke and re-pair
+Status: Accepted (M3, 2026-12-21).
+
+Context: FR-PAIR-5 to FR-PAIR-7, and SECURITY_AND_THREAT_MODEL.md sections 4.2, 7 and 8.
+
+Decision:
+1. **One partner.** There is exactly one partner row. Inviting or joining while a partner exists is refused (PEER_ALREADY_PAIRED). Re-pairing means removing the partner (item 4), a destructive action confirmed in a danger-styled dialog, followed by a fresh pairing and a fresh SAS.
+2. **Gating** is one policy in core:storage (PartnerTrust), checked by every feature before acting:
+   - no partner: everything is PEER_NO_PARTNER;
+   - Unverified: text chat only (shown with the amber banner); calls, media, vault, Watch Together, location and sharing are PEER_UNVERIFIED (FR-PAIR-5 names calls, media and the vault; the rest carry the same or higher sensitivity);
+   - Verified: everything.
+3. **Identity change (FR-PAIR-7).** Keys are pinned, so a changed key can never authenticate a frame and its traffic is blocked by construction. Two cases are visible:
+   - an invitation from a different identity while paired: a loud warning (CRYPTO_IDENTITY_CHANGED) explains the two possible causes, a reinstalled phone or an impersonator. The existing pairing is untouched unless the person chooses "Replace partner", which removes the current partner (without blocking, ADR-047 item 7), then pairs and requires a new SAS. Opening an invitation never changes trust by itself, so an attacker's invitation cannot cause a denial of service;
+   - an invitation or PairInit from a revoked identity: refused (PEER_REVOKED).
+4. **Remove, or remove and block.** Removing deletes the partner row, its wrapped relationship secret and any pending pairing in one transaction. Settings offers two choices (ADR-047 item 7): "Remove", after which the same phone can pair again (the recovery path for a half-done verification); and "Remove and block", which also records the old identity hash among at most 16 revoked hashes (oldest dropped first; 16 replacements is far beyond any real couple's history). Replacing a partner after an identity change removes without blocking (ADR-047 item 7). Chat history and the vault stay on the phone; wiping is a separate action.
+5. **Local identity** is created in onboarding, wrapped by a third Keystore key, "identity". That key needs no user presence, because M5B handles signaling while the UI is locked. It is never regenerated silently: a missing identity next to an existing partner is STORAGE_CORRUPT.
+
+Consequences: features in later milestones call PartnerTrust.check(capability) and get a typed error. Healing a verification left half-done (ADR-043, two-generals residue) waits for M4.
+
+## ADR-046 — Pairing UI: image import instead of live camera scanning; reviewed clipboard helper
+Status: Accepted (M3, 2026-12-21).
+
+Context: UX_SPEC.md section 3.2 lists scan from camera, import from an image, and paste. FR-PAIR-4 asks only for scanning the QR from a photo or screenshot, or pasting the link, because the partners are not together. Camera access means a dangerous permission and a live preview surface. The threat model allows the clipboard only on an explicit copy, cleared after a short time and marked sensitive.
+
+Decision:
+1. **No live camera scan in M3.** This is a deviation from UX_SPEC.md 3.2, recorded here. The QR arrives as an image in a messenger, so import from an image (the system photo picker, which needs no storage permission) and paste cover FR-PAIR-4 without a camera permission. A CameraX scanner can be added later without protocol changes.
+2. **QR handling** uses ZXing core 3.6.0 (already pinned in ADR-011): encoding for display, and decoding of the picked image. Decoding is bounded: images over 16,384 pixels on a side are refused from their header, the rest are subsampled to at most 1,600 pixels on the longer side before pixels are read, only one decode runs at a time, and it runs off the main thread with a 5-second timeout (a slow decode is abandoned, not waited for).
+3. **Clipboard.** "Copy" uses one reviewed helper (core:designsystem SensitiveClipboard), the only file exempt from the clipboard rule in config/forbidden-apis.txt. It:
+   - marks the clip sensitive on API 33 and later;
+   - clears it after 60 seconds when the clip is still ours. When Android does not let the app check (a backgrounded app cannot read the clipboard on API 29 and later), it clears the clipboard anyway, because wiping an unrelated clip does less harm than leaving a live secret;
+   - clears it when pairing ends.
+   Paste uses the text field's own system paste, so the app never reads the clipboard by itself.
+4. **Share** uses the system share sheet with plain text only, and no URI grants.
+5. **The invite screen keeps the secure window flag** (FR-SEC-2): it shows a secret, and lifting the flag would weaken a control. The QR therefore cannot be screenshotted on the inviter's phone, and sharing it as an image would need a file URI grant, which the manifest gate forbids.
+   - Partners who are apart use Share or Copy for the text.
+   - The QR serves a partner who can see the screen (in person, or through another device's video call) and photographs it with any camera, then imports the photo.
+
+Consequences: UX_SPEC.md 3.2 is updated to say "import from an image and paste (camera scanning later)". The join screen explains how to save the QR from the messenger.
+
+## ADR-047 — Pairing hardening after the M3 reviews
+Status: Accepted (M3, 2026-12-21; revised four times the same day after the security and protocol re-reviews).
+
+Context: the M3 security and protocol reviews, and their re-reviews, found ways for someone who holds the invitation (for example the messenger operator) to end, stall or split an honest comparison. They also found ordering gaps that could leave the two phones disagreeing, or keep stale state after a crash or a lock. ADR-043 to ADR-045 stand except where amended here.
+
+Decision:
+1. **Join commits once, after every check.**
+   - The invitee runs every check first: parse, expiry, not its own keys, not blocked, not used, identity change confirmed.
+   - One transaction (`beginJoin`) then removes a replaced partner, records the invitation as used and saves the pairing state.
+   - A pairing already running on this phone is stopped only after that commit succeeds. Nothing changes if any step fails, and partner trust is refreshed on every exit.
+2. **Authenticated aborts.**
+   - PairAbort carries a 32-byte proof K(`nook/v1/pair/abort/<sender role>`, transcript ‖ reason byte) once the sender has the handshake secret. The body is exactly 1 or 33 bytes (PROTOCOL.md section 2.8).
+   - The transcript is TH2 while comparing, and TH1 for an inviter still waiting for the PairConfirm. The invitee may already be comparing, and accepts either.
+   - Binding the reason stops a captured proof from being re-sealed with another reason, for example to turn "cancelled" into the security warning or the reverse.
+   - A phone that is comparing drops an abort with a missing or wrong proof and counts a security event.
+   - Before the comparison no proof is possible, so an abort there is taken as is:
+     - Expired or Cancelled shows "pairing stopped" (StoppedBeforeComparing);
+     - SasMismatch or Failure shows the security warning, since no honest phone sends them before the words exist.
+3. **Order of the final steps.**
+   - A phone that completes on the partner's token sends its own token only after the completion is stored.
+   - A phone that taps "It matches" first sends its token after saving that confirmation. If its later completion fails to store, the partner can be Verified alone. That is part of the two-generals residue in item 10 and R32.
+   - User actions are ignored while the phone is aborting or lingering.
+   - A completion that updates no row is STORAGE_CORRUPT.
+   - After "It matches" the screen offers Cancel, not "It does not match".
+4. **The linger is stored.** The completion transaction keeps the pairing row as the linger row: both flags set, deadline = end of the linger. After a lock the phone resumes the linger quietly and deletes the row when it ends. An expired linger row found on resume is just deleted.
+5. **Replay and counters.** Anyone with the invitation can seal frames with any counter, so nothing may depend on the largest counter seen (re-review H1: 33 forged far-future counters used to lock the honest sender out).
+   - A counter must agree with its own authenticated timestamp within one freshness window (|counter / 1024 − timestamp| ≤ 120 s), or the frame is a security event. A sender whose clock stepped back restarts its counter from the clock.
+   - The receiver refuses exact duplicates: the same counter and the same SHA-256 of the whole 317-byte frame. A different frame that reuses a counter is not a replay; it is checked like any other frame. The counter is in the clear, so keying on it alone let someone with the invitation race a forged frame ahead of an honest one and have the honest frame dropped silently as a replay (fourth review, H-A). The AEAD tag is not a safe identity either: every holder of the invitation can derive the direction keys and so the Poly1305 key, and can make a different frame with the same tag that still decrypts (fifth review, H-1; a test builds such a forgery).
+   - Accepted entries age out by the **local** clock once they can no longer be fresh (2 × 120 s + 60 s). The floor comes only from this phone's clock.
+   - At most 256 live entries (counter plus frame hash, about 100 bytes each), and a full guard never evicts. While it is full, the counter is not recorded and the frame is accepted only when the handshake secret authenticates it: a verified token, or an abort carrying a proof, checked as usual. Only the true partner can make those, and they are idempotent. Every other frame then counts as a security event. A flood therefore reaches the poison threshold where people can see it, and cannot block the frames that decide verification (third review, H-1).
+   - The guard resets when the pairing resumes after a lock. That is accepted: every message is idempotent and checked against the stored state.
+6. **Resume.**
+   - If the identity key cannot be unlocked, or the Keystore cannot unwrap the row for a passing reason (anything but failed authentication or a key that is gone), that is treated as transient: the row is kept and the phase is Idle. Once the row's clear-text deadline has passed it is discarded anyway, with any Unverified partner, so a broken Keystore cannot keep a partner pinned past the window.
+   - A row that fails authentication, whose key is gone (CRYPTO_KEY_UNAVAILABLE), or that does not decode ends the pairing as a storage failure and removes any Unverified partner it may have pinned.
+   - Starting an invitation stops if the discard of the pairing it replaces fails, so a later retry cannot delete the new row.
+   - A failed discard (after a mismatch, a cancel or a timeout) is remembered and retried before any resume, invitation or join. A rejected comparison therefore never comes back after unlock. The memory is in-process only; a process death at the same moment is a documented residual (R34).
+7. **Remove, or remove and block** (ADR-045 items 3 and 4 amended).
+   - `revokePartner(block)`; Settings offers both.
+   - "Replace partner" removes without blocking: the new invitation is not yet authenticated, so it must not trigger an irreversible change. The replace dialog points to "Remove and block" in Settings for a lost or stolen phone.
+   - Plain removal is also the recovery for the two-generals residue (R32), which blocking would make impossible.
+8. **Security events instead of aborts.** The following are dropped and counted, never acted on:
+   - a frame that decrypts but does not decode, or whose counter disagrees with its timestamp;
+   - a full replay guard;
+   - a message type that the partner's role never sends (the invitee receiving PairInit or PairConfirm, the inviter receiving PairResponse);
+   - a PairInit the inviter refuses, or a different PairInit after it committed (answered or comparing);
+   - a wrong PairVerified token;
+   - an abort without a valid proof while comparing or lingering.
+
+   A PairResponse or PairConfirm that fails its checks still aborts with the security warning. Anyone with the invitation can forge one, so this is the pre-comparison denial of service ADR-043 accepts, and it is never silent.
+
+   At PAIRING_POISON_THRESHOLD = 8 events the phone ends the pairing with the security warning. A pairing that fails after any security event says that someone else may have tried to interfere. A local failure (storage, Keystore) sends PairAbort(Cancelled), so the partner does not see a security warning for an ordinary fault.
+
+   An unknown message type from a newer minor version is dropped without counting (PROTOCOL.md section 1.3), except while the replay guard is full, when it counts like every other frame (fourth review, L-a).
+9. **Key checks.** The inviter refuses a PairInit signing key that does not decode as an Ed25519 point (RFC 8032 section 5.1.3), or that is one of the 8 small-order points (the encodings libsodium also refuses), with CRYPTO_INVALID_KEY_MATERIAL before it pins anything.
+10. **Aborts are repeated, and a proven abort can roll back the linger** (ADR-043 items 9 and 10 amended).
+    - Every abort goes out three times, one second apart. The first copy is sent at once. A cancel, or a lock during the repeats, seals the remaining copies before the run's secrets are dropped and publishes them in the background (at most 10 seconds) before closing the connections.
+    - While a Verified phone lingers (60 seconds), a PairAbort with a valid TH2 proof from the partner of this handshake rolls the verification back. Only the partner with this handshake's identity hash is removed, never blocked, and the result is shown. A rollback that fails to store is retried before anything resumes, like a discard (item 6). The early TH1 proof is not accepted here: a lingering phone's partner was already past that point.
+      - This covers a partner who cancels after "It matches" before the token arrives, a partner whose verification window ended a round trip earlier, and a partner who hits the poison threshold. Without it, the two phones would end in different states with no frame lost.
+      - Only the true partner can make the proof, so this can only undo, never create, a verification.
+    - After the linger a Verified pairing is final, as before.
+11. **Clipboard and input.**
+    - A clip placed by an earlier process is cleared the first time the app has window focus, because the 60-second timer does not survive a process death.
+    - The join field is masked, which also removes Compose's Copy and Cut for the secret.
+
+Consequences:
+- No layout is released yet, so the PairAbort body change stays inside version 1.0, as in ADR-043.
+- The Python vectors (tools/vectors/pairing_m3.py) reproduce the reason-bound abort proofs, including the inviter's TH1 proof.
+- Someone holding the invitation can still:
+  - stop a pairing before the words appear;
+  - keep a comparison busy until the threshold;
+  - pull the learned clock skew by up to 60 seconds with fresh forged frames, which can push a partner whose clock is badly off out of the window.
+
+  All of these are visible and leave nothing saved (R33).
+- Verification and linger deadlines use the wall clock. Changing the clock can stretch or shorten them; the partner stays gated to chat while Unverified (R34).
+- The invitation text lives in immutable strings (the phase, the share text, Compose state) until garbage collection. This is accepted next to ADR-046 (R34).
+- The share sheet's own Copy action is outside Nook's control (R34).
+- The saved-state decoder had a bug found by the linger-resume test: it read the role byte inside a lookup, once per candidate role, so an invitee's state could never resume. It is fixed. The decoder now also zeroes every secret it built when a blob is truncated. Regression tests cover both.

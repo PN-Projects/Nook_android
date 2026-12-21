@@ -2,6 +2,7 @@
 # Each entry needs a reason. Hosts that ARE contacted belong in allowlist.txt instead.
 nook.app	# app module namespace (Kotlin package), not a host
 proguard-rules.pro	# R8 rules file name in app/build.gradle.kts
+consumer-rules.pro	# R8 consumer rules file name in core/signaling/build.gradle.kts
 apache.org	# XML parser feature URI (http://apache.org/xml/features/...) in build-logic, never contacted
 com.google.dagger.hilt.android	# Gradle plugin id (reverse-DNS), never contacted
 gradle.properties	# Gradle file name in build-logic

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Onboarding (UX_SPEC.md 3.1). Honest about limits: SECURITY_AND_THREAT_MODEL.md section 13 wording only. -->
+    <string name="onb_private_title">A room for the two of you</string>
+    <string name="onb_private_body">Nook connects your phone directly to your partner\'s. There are no accounts and no Nook servers. Messages, calls and photos are encrypted between your two phones.</string>
+    <string name="onb_limits_title">What Nook cannot hide</string>
+    <string name="onb_limits_ip">Public helper servers that introduce the phones see your network address, but not what you send.</string>
+    <string name="onb_limits_partner">Your partner can see your network address too, as with any direct call.</string>
+    <string name="onb_limits_screenshot">Nook blocks screenshots on this phone, but nothing can stop someone photographing a screen with another camera.</string>
+    <string name="onb_limits_new">Nook is new and has not been independently audited yet.</string>
+    <string name="onb_next">Continue</string>
+    <string name="onb_identity_title">Make your keys</string>
+    <string name="onb_identity_body">Nook makes a pair of keys that only this phone holds. Your partner\'s phone will remember them, so it can tell if anyone ever tries to pretend to be you.</string>
+    <string name="onb_identity_action">Make my keys</string>
+    <string name="onb_identity_failed">The keys could not be made on this phone. Try again in a moment.</string>
+    <string name="onb_lock_title">Locked when you leave</string>
+    <string name="onb_lock_body">Nook locks with your phone\'s own screen lock as soon as you leave it, and hides its screens from the recent apps view.</string>
+    <string name="onb_done">Start</string>
+</resources>

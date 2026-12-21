@@ -19,7 +19,8 @@
 \bjava\.net\.	Raw networking only in network-owning modules behind EgressPolicy.	core/signaling/,core/rtc/
 \bjavax\.net\.	Raw TLS sockets only in network-owning modules behind EgressPolicy.	core/signaling/,core/rtc/
 \bjava\.nio\.channels\.(Server)?(Socket|Datagram)	Raw sockets only in network-owning modules.	core/signaling/,core/rtc/
-\bandroid\.content\.ClipboardManager\b	Clipboard use goes through a reviewed helper (threat model section 5).	-
+# Exemption: the reviewed helper itself (ADR-046 item 3): explicit copy only, sensitive flag, timed clear.
+\bandroid\.content\.ClipboardManager\b	Clipboard use goes through a reviewed helper (threat model section 5).	core/designsystem/src/main/kotlin/nook/core/designsystem/secure/SensitiveClipboard.kt
 # Exemption: HiveMqRuntime only switches the "io.netty" java.util.logging logger OFF (ADR-041).
 \bjava\.util\.logging\b	java.util.logging reaches logcat on Android; use NookLogger.	core/signaling/src/main/kotlin/nook/core/signaling/mqtt/HiveMqRuntime.kt
 \bSystem\.(out|err)\b	Standard streams reach logcat on Android; use NookLogger.	-

@@ -150,6 +150,12 @@ class BrokerFanout(
         kicks.update { it + 1 }
     }
 
+    /** Starts the fan-out unless it already runs; several owners (pairing, the peer session) may each need it. */
+    @Synchronized
+    fun ensureStarted(scope: CoroutineScope) {
+        if (root == null && !stopped) start(scope)
+    }
+
     /**
      * A new consumer listening on [topics] over its own connections. At most [FanoutConfig.maxSubscriptions], each
      * with 1 to [FanoutConfig.maxTopicsPerSubscription] topics.

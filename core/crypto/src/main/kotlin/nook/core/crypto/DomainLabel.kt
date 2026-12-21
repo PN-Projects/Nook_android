@@ -22,6 +22,26 @@ enum class DomainLabel(val value: String) {
     TopicRoom("nook/v1/topic/room"),
     TopicPair("nook/v1/topic/pair"),
     PairingSeal("nook/v1/pair/seal"),
+
+    // Pairing handshake (PROTOCOL.md section 2.8.1, ADR-043).
+    PairCommit("nook/v1/pair/commit"),
+    PairTranscript("nook/v1/pair/transcript"),
+    PairTranscriptFinal("nook/v1/pair/transcript-final"),
+    PairHandshake("nook/v1/pair/handshake"),
+    PairSignInviter("nook/v1/pair/sign/inviter"),
+    PairSignInvitee("nook/v1/pair/sign/invitee"),
+    PairConfirmInviter("nook/v1/pair/confirm/inviter"),
+    PairConfirmInvitee("nook/v1/pair/confirm/invitee"),
+    PairVerifiedInviter("nook/v1/pair/verified/inviter"),
+    PairVerifiedInvitee("nook/v1/pair/verified/invitee"),
+    PairAbortInviter("nook/v1/pair/abort/inviter"),
+    PairAbortInvitee("nook/v1/pair/abort/invitee"),
+    PairRelationship("nook/v1/pair/relationship"),
+    PairSas("nook/v1/pair/sas"),
+
+    // Keystore-wrapped pairing material at rest (ADR-043 item 11, ADR-045).
+    WrapPairingState("nook/v1/wrap/pairing-state"),
+    WrapRelationshipSecret("nook/v1/wrap/relationship-secret"),
     ;
 
     val bytes: ByteArray get() = value.toByteArray(Charsets.UTF_8)

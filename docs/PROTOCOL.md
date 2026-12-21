@@ -42,7 +42,7 @@ Receiver validation order: see section 2.6. In short, nothing is decrypted befor
 
 ### 2.4 Pairing Messages
 
-PairInit, PairResponse, PairConfirm exchanged on the first-meeting topic, with transcript hashing that feeds the SAS. Both phones must see identical transcript hashes. Any mismatch aborts pairing and shows a security warning. PairAbort tells the other phone that pairing was abandoned, so it can show the same warning (ADR-042). Their byte layouts are in section 2.8.
+PairInit, PairResponse, PairConfirm and PairVerified exchanged on the first-meeting topic, with transcript hashing that feeds the SAS. Both phones must see identical transcript hashes. Any mismatch aborts pairing and shows a security warning. PairAbort tells the other phone that pairing was abandoned, so it can show the same warning (ADR-042). Their byte layouts are in section 2.8.
 
 ### 2.6 Signaling Envelope Layout (v1.0, ADR-039)
 
@@ -112,20 +112,87 @@ Body layouts, after the u16 length, the session nonce, the counter and the type 
 | 19 | 2 | Sealed length: always 296 (24 + 256 + 16) |
 | 21 | 296 | XChaCha20-Poly1305 under the sender's direction key; associated data: label `nook/v1/pair/seal`, then header bytes 0 to 20 |
 
-- **Fixed size:** a pairing frame is always 317 bytes. The plaintext uses the same u16 length and zero padding, with P = 256; the first byte inside is the type: 16 PairInit, 17 PairResponse, 18 PairConfirm, 19 PairAbort.
+- **Fixed size:** a pairing frame is always 317 bytes. The plaintext uses the same u16 length and zero padding, with P = 256; the first byte inside is the type: 16 PairInit, 17 PairResponse, 18 PairConfirm, 19 PairAbort, 20 PairVerified.
 - **Direction keys:** HKDF-SHA256(pairing secret, empty salt, info = label `nook/v1/pair/seal`, then the sender's role byte: 1 inviter, 2 invitee), 32 bytes. A frame cannot be reflected back to its sender. The pairing secret is at least 16 bytes.
 - **Authentication:** possession of the pairing secret authenticates the envelope. The identity signatures over the pairing transcript are inside the bodies.
-- **Receiver order:** size and structure; major version; frame kind; timestamp window (as in section 2.6); decrypt; counter (a replay window of 32, recorded only for frames that decrypted); type and body. A frame that decrypts but whose padding or body is invalid is SIGNALING_AUTHENTICATED_FRAME_INVALID, a security event.
-- **Bodies:**
-  - **PairInit** (invitee to inviter): signing public key 32, agreement public key 32, ephemeral X25519 public key 32, nonce 32.
-  - **PairResponse** (inviter to invitee): ephemeral public key 32, nonce 32, signature 64, key confirmation 32.
-  - **PairConfirm** (invitee to inviter): signature 64, key confirmation 32.
-  - **PairAbort** (either side): reason u8 (1 SasMismatch, 2 Expired, 3 Cancelled, 4 Failure).
-- **M3 scope:** the transcript, signature inputs and key-confirmation computation are defined in M3, together with the handshake. M2 fixes only the layouts and bounds.
+- **Receiver order:** size and structure; major version; frame kind; timestamp window (as in section 2.6); decrypt; counter; type and body.
+- **Counter rule (ADR-047 item 5):** anyone holding the invitation can seal a frame, so nothing depends on the largest counter seen.
+  - The counter must agree with the frame's own timestamp: |counter / 1024 − timestamp| ≤ 120 s. A sender whose clock stepped back restarts its counter from the clock.
+  - The receiver refuses exact duplicates: the same counter and the same SHA-256 of the whole frame. A different frame that reuses a counter is checked like any other, so a forged frame cannot use up an honest frame's counter. The AEAD tag is not used as the identity, because holders of the invitation know the Poly1305 key and can make a different frame with the same tag. Entries are forgotten, by the receiver's own clock, once they can no longer be fresh (2 × 120 s + 60 s), and older counters are refused.
+  - At most 256 entries are held, and none is evicted to make room. While the set is full, only a PairVerified or a PairAbort carrying a proof is processed (each is checked against the handshake secret as usual); any other frame is a security event.
+  - Entries are recorded only for frames that decrypted.
+- **Security events:** a frame that decrypts but whose padding or body is invalid, or whose counter disagrees with its timestamp, is SIGNALING_AUTHENTICATED_FRAME_INVALID, a security event (section 2.8.1). So is any other frame arriving while the counter set is full. An unknown type in a frame whose minor version is newer than the receiver's is dropped without counting (section 1.3), unless the counter set is full.
+- **Bodies** (amended in M3 before any release, ADR-043):
+  - **PairInit** (16, invitee to inviter): signing public key 32, agreement public key 32, ephemeral X25519 public key 32, commitment 32.
+  - **PairResponse** (17, inviter to invitee): ephemeral public key 32, nonce 32, signature 64, key confirmation 32.
+  - **PairConfirm** (18, invitee to inviter): revealed nonce 32, signature 64, key confirmation 32.
+  - **PairAbort** (19, either side): reason u8 (1 SasMismatch, 2 Expired, 3 Cancelled, 4 Failure), then, once the sender has the handshake secret, a 32-byte abort proof bound to that reason (section 2.8.1). The body is exactly 1 or 33 bytes (ADR-047). It is sent three times, one second apart.
+  - **PairVerified** (20, either side): verified token 32, sent when that person taps "It matches".
 
-### 2.5 Invitation Format
+#### 2.8.1 Handshake computations (ADR-043)
 
-A compact binary blob, base32 or base64url encoded for text and QR: version, expiry, inviter identity public keys, pairing secret, broker hint list (short indices into a built-in list plus optional custom host names), checksum. Parsing is strictly validated; expired or malformed invitations produce a precise error and never partial state.
+Notation: `L(label, x)` is the label's length (4 bytes, big-endian), the label's UTF-8 bytes, then x. `K(label, x)` is HKDF-SHA256(ikm = hs, salt = empty, info = L(label, x)), 32 bytes. I is the inviter, E the invitee; `inv.*` are invitation fields (section 2.5).
+
+| Value | Definition |
+|-------|------------|
+| Commitment | SHA-256(L(`nook/v1/pair/commit`, nE)), nE the invitee's 32-byte random nonce |
+| TH1 | SHA-256(L(`nook/v1/pair/transcript`, major ‖ minor ‖ inv.expiry (8) ‖ inv.signing ‖ inv.agreement ‖ E.signing ‖ E.agreement ‖ E.ephemeral ‖ commitment ‖ I.ephemeral ‖ nI)) |
+| TH2 | SHA-256(L(`nook/v1/pair/transcript-final`, TH1 ‖ nE)) |
+| hs | HKDF-SHA256(ikm = X25519(E.ephemeral, I.ephemeral) ‖ X25519(E.agreement, I.agreement) ‖ pairing secret, salt = TH1, info = L(`nook/v1/pair/handshake`, empty)), 32 bytes |
+| Inviter signature | Ed25519(I.signing, L(`nook/v1/pair/sign/inviter`, TH1)) |
+| Invitee signature | Ed25519(E.signing, L(`nook/v1/pair/sign/invitee`, TH2)) |
+| Inviter key confirmation | K(`nook/v1/pair/confirm/inviter`, TH1) |
+| Invitee key confirmation | K(`nook/v1/pair/confirm/invitee`, TH2) |
+| Verified tokens | K(`nook/v1/pair/verified/inviter`, TH2) and K(`nook/v1/pair/verified/invitee`, TH2) |
+| Relationship secret | K(`nook/v1/pair/relationship`, TH2) |
+| Abort proofs | K(`nook/v1/pair/abort/<sender role>`, T ‖ reason u8), the sender role being `inviter` or `invitee`. T is TH2, or TH1 for an inviter that has not yet received PairConfirm (ADR-047) |
+| SAS | bytes 0 to 3 of SHA-256(L(`nook/v1/pair/sas`, TH2)), each an index into the 256-word list (core:crypto SasWords), shown in order |
+
+Receiver checks, each failing closed:
+- **Inviter, on PairInit:** keys are not its own and not revoked; the Ed25519 key decodes as a curve point (RFC 8032 section 5.1.3); both DH results are non-zero.
+- **Invitee, on PairResponse:** the signature verifies under the invitation's signing key; the key confirmation matches.
+- **Inviter, on PairConfirm:** the nonce matches the commitment; the signature verifies under PairInit's signing key; the key confirmation matches.
+- **Either side, on PairVerified:** the token matches the partner role's token.
+- **Either side, on PairAbort while comparing or lingering:** the proof matches the partner role's abort proof for the stated reason, over TH2 (an invitee also accepts the inviter's TH1 proof). A proven abort during the 60-second linger rolls the verification back (ADR-047 item 10). Before the safety words exist the receiver cannot check a proof, so an abort is taken as is: Expired or Cancelled means "pairing stopped", SasMismatch or Failure the security warning.
+
+Every comparison is constant-time. What a failed check does depends on who could have sent the frame (ADR-047):
+- a PairResponse or PairConfirm that fails a check aborts the handshake with PairAbort(Failure) and the security warning. Anyone holding the invitation can forge one; that is the denial of service before the comparison which ADR-043 accepts, and it is never silent;
+- the following are **dropped and counted** as security events:
+  - a PairInit that is refused (blocked, own keys, bad or small-order key, any respond failure), or a different PairInit after the inviter committed;
+  - a message type the partner's role never sends;
+  - a wrong PairVerified token;
+  - an abort without a valid proof while comparing or lingering;
+  - the envelope events above, and frames arriving while the counter set is full.
+
+  They come from someone holding the invitation, and acting on them would let that person end an honest comparison;
+- at 8 security events in one pairing the phone stops with the security warning (PairAbort(Failure) to the partner). Any pairing that ends after at least one security event tells the person that someone else may have tried to interfere.
+
+A phone that fails locally (storage, Keystore) sends PairAbort(Cancelled), not Failure, so the partner does not see a security warning for an ordinary fault. Repeats, timeouts and the single-use rule are in ADR-043.
+
+### 2.5 Invitation Format (ADR-044)
+
+| Offset | Size | Field |
+|--------|------|-------|
+| 0 | 1 | Major version, 1 |
+| 1 | 1 | Minor version, 0 |
+| 2 | 8 | Expiry, epoch milliseconds (1 to 2^53) |
+| 10 | 32 | Inviter Ed25519 signing public key |
+| 42 | 32 | Inviter X25519 agreement public key |
+| 74 | 32 | Pairing secret (256 random bits) |
+| 106 | 2 | Broker hints: bit i set means built-in broker i+1 (Brokers.defaults order); unknown bits ignored, at least one known bit required |
+| 108 | 4 | Checksum: bytes 0 to 3 of SHA-256(L(`nook/v1/pair/invitation`, bytes 0 to 107)) |
+
+- **Text and QR:** `NOOK1:` followed by the 112 bytes as 180 characters of upper-case RFC 4648 base32, no padding. Not a URL (ADR-044). The QR code holds the same text, in alphanumeric mode.
+- **Parsing:**
+  - input longer than 2,048 characters is refused;
+  - the prefix is found case-insensitively anywhere in the input;
+  - after it, spaces, line breaks and hyphens are skipped, and exactly 180 base32 characters must follow;
+  - trailing bits must be zero, then the checksum is verified, then the version and every field.
+- **Validity:**
+  - the invitation is rejected once expired, or when its expiry is more than 32 minutes ahead (30 plus skew);
+  - it is rejected when it names the invitee's own identity or a revoked identity;
+  - expired or malformed invitations produce a precise error and never partial state.
+- **Custom broker host names** are not carried in this version (ADR-044).
 
 ## 3. Session Establishment
 

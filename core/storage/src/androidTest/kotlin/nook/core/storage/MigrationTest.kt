@@ -40,7 +40,7 @@ class MigrationTest {
         SupportOpenHelperFactory(key.passphrase, null, false),
     )
 
-    private val historicVersions = listOf(1)
+    private val historicVersions = listOf(1) // 1 -> 2 adds the M3 pairing tables
 
     @After
     fun tearDown() {

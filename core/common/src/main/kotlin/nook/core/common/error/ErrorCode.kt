@@ -43,6 +43,20 @@ enum class ErrorCode(val family: ErrorFamily, val stableId: Int, val retryable: 
     /** A frame's timestamp is too far from local time to ever be fresh; dropped before any keyed work (ADR-039). */
     SIGNALING_TIMESTAMP_IMPLAUSIBLE(ErrorFamily.Signaling, 2009, retryable = false),
 
+    // Invitations and pairing (PROTOCOL.md sections 2.5 and 2.8, ADR-043, ADR-044)
+    /** The text or image holds no well-formed invitation: prefix, length, alphabet, checksum or a field is wrong. */
+    SIGNALING_INVITATION_INVALID(ErrorFamily.Signaling, 2010, retryable = false),
+    SIGNALING_INVITATION_EXPIRED(ErrorFamily.Signaling, 2011, retryable = false),
+
+    /** This phone already used this invitation (single use, ADR-044). */
+    SIGNALING_INVITATION_USED(ErrorFamily.Signaling, 2012, retryable = false),
+
+    /** The invitation was created by this phone's own identity. */
+    SIGNALING_INVITATION_SELF(ErrorFamily.Signaling, 2013, retryable = false),
+
+    /** The partner's phone abandoned pairing (PairAbort); the reason is shown separately. */
+    SIGNALING_PAIRING_ABORTED(ErrorFamily.Signaling, 2014, retryable = false),
+
     // Crypto
     CRYPTO_AUTHENTICATION_FAILED(ErrorFamily.Crypto, 3000, retryable = false),
     CRYPTO_KEY_UNAVAILABLE(ErrorFamily.Crypto, 3001, retryable = false),
@@ -54,6 +68,9 @@ enum class ErrorCode(val family: ErrorFamily, val stableId: Int, val retryable: 
     CRYPTO_HANDSHAKE_FAILED(ErrorFamily.Crypto, 3007, retryable = false),
     CRYPTO_USER_AUTHENTICATION_REQUIRED(ErrorFamily.Crypto, 3008, retryable = false),
     CRYPTO_INVALID_KEY_MATERIAL(ErrorFamily.Crypto, 3009, retryable = false),
+
+    /** A person said the safety words differ: the pairing is treated as attacked (ADR-043). */
+    CRYPTO_SAS_MISMATCH(ErrorFamily.Crypto, 3010, retryable = false),
 
     // Storage
     STORAGE_IO(ErrorFamily.Storage, 4000, retryable = true),
@@ -87,6 +104,9 @@ enum class ErrorCode(val family: ErrorFamily, val stableId: Int, val retryable: 
     PEER_CLOSED(ErrorFamily.Peer, 6006, retryable = false),
     PEER_INCOMPATIBLE_VERSION(ErrorFamily.Peer, 6007, retryable = false),
     PEER_NO_PARTNER(ErrorFamily.Peer, 6008, retryable = false),
+
+    /** A partner is already paired; re-pairing needs an explicit revoke first (FR-PAIR-6, ADR-045). */
+    PEER_ALREADY_PAIRED(ErrorFamily.Peer, 6009, retryable = false),
 
     // Media and watch
     MEDIA_FILE_UNAVAILABLE(ErrorFamily.Media, 7000, retryable = false),

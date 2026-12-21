@@ -59,15 +59,18 @@ class StorageLayout(
 }
 
 /**
- * The two wrapping keys (ADR-036). The database key needs no user presence, so the M5B Companion Link can persist
- * incoming items while the UI is locked; the vault key requires an unlocked device, so private media keys cannot be
- * unwrapped while the phone itself is locked.
+ * The wrapping keys (ADR-036, ADR-045 item 5). The database key needs no user presence, so the M5B Companion Link can
+ * persist incoming items while the UI is locked; the vault key requires an unlocked device, so private media keys
+ * cannot be unwrapped while the phone itself is locked. The identity key wraps the identity private keys, the
+ * relationship secret and pending pairing state; like the database key it needs no user presence, because signaling
+ * keeps working while the UI is locked (M5B).
  */
-class StorageWrappers(val database: KeyWrapper, val vault: KeyWrapper) {
+class StorageWrappers(val database: KeyWrapper, val vault: KeyWrapper, val identity: KeyWrapper) {
     companion object {
         fun keystore(): StorageWrappers = StorageWrappers(
             database = AndroidKeystoreKeyWrapper("database", WrappingPolicy()),
             vault = AndroidKeystoreKeyWrapper("vault", WrappingPolicy(unlockedDeviceRequired = true)),
+            identity = AndroidKeystoreKeyWrapper("identity", WrappingPolicy()),
         )
     }
 }
@@ -198,6 +201,9 @@ class StorageSession(
 
     @Volatile
     private var wiped = false
+
+    /** Wraps identity keys, the relationship secret and pairing state (ADR-045 item 5). */
+    val identityWrapper: KeyWrapper get() = wrappers.identity
 
     /** True while unlocked. Observed by the lock screen and by features that must hide content when locked. */
     val isUnlocked: StateFlow<Boolean> = stateFlow.asStateFlow()

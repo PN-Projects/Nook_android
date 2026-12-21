@@ -5,6 +5,7 @@ import nook.core.crypto.DomainLabel
 import nook.core.crypto.SecretBytes
 import nook.core.crypto.primitive.Hkdf
 import nook.core.crypto.primitive.XChaCha20Poly1305
+import nook.core.protocol.ProtocolVersion
 import nook.core.protocol.WireBytes
 import nook.core.protocol.pairing.PairAbortReason
 import nook.core.protocol.pairing.PairingEnvelope
@@ -79,7 +80,8 @@ class TopicsAndPairingTest {
         val messages = listOf(
             PairingMessage.PairInit(blob(32), blob(32), blob(32), blob(32)),
             PairingMessage.PairResponse(blob(32), blob(32), blob(64), blob(32)),
-            PairingMessage.PairConfirm(blob(64), blob(32)),
+            PairingMessage.PairConfirm(blob(32), blob(64), blob(32)),
+            PairingMessage.PairVerified(blob(32)),
             PairingMessage.PairAbort(PairAbortReason.SasMismatch),
         )
         messages.forEach { message ->
@@ -125,18 +127,126 @@ class TopicsAndPairingTest {
         val clock = clockAt()
         val invitee = PairingCipher.create(secret, PairingRole.Invitee, clock, SeededRandomSource(22)).value()
         // Built the way PROTOCOL.md section 2.8 specifies, with an unknown type id inside the sealed part.
+        val now = clock.nowEpochMillis()
+        val opened = invitee.open(forge(secret, PairingHeader(now * 1024, now), byteArrayOf(99)))
+        assertEquals(ErrorCode.SIGNALING_AUTHENTICATED_FRAME_INVALID, opened.code())
+        // The same unknown type from a newer minor version is only dropped (PROTOCOL.md section 1.3).
+        val newer = PairingHeader(now * 1024 + 1, now, minor = ProtocolVersion.MINOR + 1)
+        assertEquals(ErrorCode.PROTOCOL_UNKNOWN_TYPE, invitee.open(forge(secret, newer, byteArrayOf(99))).code())
+    }
+
+    @Test
+    fun `forged far-future counters cannot lock out the honest sender`() {
+        // Re-review H1: 33 authentic frames with counters near Long.MAX_VALUE used to lift the floor above honest
+        // traffic.
+        val secret = SecretBytes.random(32, SeededRandomSource(31))
+        val clock = clockAt()
+        val now = clock.nowEpochMillis()
+        val invitee = PairingCipher.create(secret, PairingRole.Invitee, clock, SeededRandomSource(32)).value()
+        val inviter = PairingCipher.create(secret, PairingRole.Inviter, clock, SeededRandomSource(33)).value()
+        val body = PairingEnvelope.encodeTyped(PairingMessage.PairVerified(blob(32))).value()
+        repeat(40) {
+            val forged = forge(secret, PairingHeader(Long.MAX_VALUE - it, now), body)
+            assertEquals(ErrorCode.SIGNALING_AUTHENTICATED_FRAME_INVALID, invitee.open(forged).code())
+        }
+        val honest = PairingMessage.PairVerified(blob(32))
+        assertEquals(honest, invitee.open(inviter.seal(honest).value()).value().message)
+    }
+
+    @Test
+    fun `a full guard evicts nothing and hands later frames to the caller to judge`() {
+        val secret = SecretBytes.random(32, SeededRandomSource(41))
+        val clock = clockAt()
+        val now = clock.nowEpochMillis()
+        val invitee = PairingCipher.create(secret, PairingRole.Invitee, clock, SeededRandomSource(42)).value()
+        val body = PairingEnvelope.encodeTyped(PairingMessage.PairVerified(blob(32))).value()
+        repeat(PairingReplayGuard.DEFAULT_CAPACITY) {
+            assertTrue(invitee.open(forge(secret, PairingHeader(now * 1024 + it, now), body)).isSuccess)
+        }
+        // Re-review 3 H-1: the frame is decoded and flagged, so a verified token or proven abort still gets through.
+        val overflow = forge(secret, PairingHeader(now * 1024 + 100_000, now), body)
+        val opened = invitee.open(overflow).value()
+        assertTrue(opened.guardFull)
+        assertEquals(PairingMessage.PairVerified(blob(32)), opened.message)
+        // Nothing was evicted: an early counter is still a replay.
+        val early = forge(secret, PairingHeader(now * 1024, now), body)
+        assertEquals(ErrorCode.SIGNALING_REPLAY_REJECTED, invitee.open(early).code())
+    }
+
+    @Test
+    fun `a forged frame that races ahead with an honest frame's counter cannot use it up`() {
+        // Re-review 4 H-A: the counter is in the clear; an attacker who wins the race with the same counter, even
+        // with a newer-minor unknown type that is dropped silently, must not get the honest frame refused.
+        val secret = SecretBytes.random(32, SeededRandomSource(51))
+        val clock = clockAt()
+        val inviter = PairingCipher.create(secret, PairingRole.Inviter, clock, SeededRandomSource(52)).value()
+        val invitee = PairingCipher.create(secret, PairingRole.Invitee, clock, SeededRandomSource(53)).value()
+        val honest = PairingMessage.PairAbort(PairAbortReason.Cancelled, blob(32))
+        val frame = inviter.seal(honest).value()
+        val header = PairingEnvelope.parse(frame).value().header
+        val racing = PairingHeader(header.counter, header.timestampMillis, minor = ProtocolVersion.MINOR + 1)
+        assertEquals(ErrorCode.PROTOCOL_UNKNOWN_TYPE, invitee.open(forge(secret, racing, byteArrayOf(99))).code())
+        assertEquals(honest, invitee.open(frame).value().message)
+        assertEquals(
+            "the honest frame itself is still single use",
+            ErrorCode.SIGNALING_REPLAY_REJECTED,
+            invitee.open(frame).code()
+        )
+    }
+
+    @Test
+    fun `a forgery with the honest frame's counter and tag cannot use them up`() {
+        // Re-review 5 H-1: a holder of the invitation knows the Poly1305 key, so after seeing an honest frame they can
+        // make a different frame with the same counter and the same tag that still passes AEAD, and race it ahead.
+        val secret = SecretBytes.random(32, SeededRandomSource(61))
+        val clock = clockAt()
+        val inviter = PairingCipher.create(secret, PairingRole.Inviter, clock, SeededRandomSource(62)).value()
+        val invitee = PairingCipher.create(secret, PairingRole.Invitee, clock, SeededRandomSource(63)).value()
+        val honest = PairingMessage.PairVerified(blob(32))
+        val frame = inviter.seal(honest).value()
+        val parsed = PairingEnvelope.parse(frame).value()
+        val header = parsed.headerBytes()
+        val sealed = parsed.sealed()
+        val info = DomainLabel.PairingSeal.associatedData(byteArrayOf(PairingRole.Inviter.id.toByte()))
+        val key = Hkdf.sha256(secret, ByteArray(0), info, 32).value().read { it.copyOf() }
+
+        val flipped = sealed.copyOf().also {
+            it[XChaCha20Poly1305.NONCE_SIZE + 200] = (it[XChaCha20Poly1305.NONCE_SIZE + 200].toInt() xor 1).toByte()
+        }
+        val tampered = invitee.open(PairingEnvelope.assemble(header, flipped))
+        assertEquals(
+            "a plain bit flip fails AEAD and records nothing",
+            ErrorCode.CRYPTO_AUTHENTICATION_FAILED,
+            tampered.code()
+        )
+
+        val forged = Poly1305Forgery.sameTag(key, sealed, DomainLabel.PairingSeal.associatedData(header), 14, 15)
+        val tagOf = { b: ByteArray -> b.copyOfRange(b.size - XChaCha20Poly1305.TAG_SIZE, b.size) }
+        assertFalse(forged.contentEquals(sealed))
+        assertTrue("same tag", tagOf(forged).contentEquals(tagOf(sealed)))
+        val raced = invitee.open(PairingEnvelope.assemble(header, forged))
+        assertNotEquals("the forgery passes AEAD", ErrorCode.CRYPTO_AUTHENTICATION_FAILED, raced.code())
+
+        assertEquals(honest, invitee.open(frame).value().message)
+        assertEquals(
+            "the honest frame itself is still single use",
+            ErrorCode.SIGNALING_REPLAY_REJECTED,
+            invitee.open(frame).code()
+        )
+    }
+
+    private fun forge(secret: SecretBytes, header: PairingHeader, typed: ByteArray): ByteArray {
         val info = DomainLabel.PairingSeal.associatedData(byteArrayOf(PairingRole.Inviter.id.toByte()))
         val key = Hkdf.sha256(secret, ByteArray(0), info, 32).value()
-        val header = PairingEnvelope.encodeHeader(PairingHeader(clock.nowEpochMillis() * 1024, clock.nowEpochMillis()))
-        val padded = PairingEnvelope.padding.pad(byteArrayOf(99)).value()
+        val encoded = PairingEnvelope.encodeHeader(header)
+        val padded = PairingEnvelope.padding.pad(typed).value()
         val sealed = XChaCha20Poly1305.seal(
             key,
             padded,
-            DomainLabel.PairingSeal.associatedData(header),
-            SeededRandomSource(23),
+            DomainLabel.PairingSeal.associatedData(encoded),
+            SeededRandomSource(header.counter),
         ).value()
-        val opened = invitee.open(PairingEnvelope.assemble(header, sealed))
-        assertEquals(ErrorCode.SIGNALING_AUTHENTICATED_FRAME_INVALID, opened.code())
+        return PairingEnvelope.assemble(encoded, sealed)
     }
 
     @Test

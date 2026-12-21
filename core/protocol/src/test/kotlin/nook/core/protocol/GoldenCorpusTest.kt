@@ -17,6 +17,7 @@ import nook.core.protocol.signaling.SignalingHeader
 import nook.core.protocol.signaling.SignalingMessage
 import nook.core.protocol.signaling.SignalingPlaintext
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -96,6 +97,24 @@ class GoldenCorpusTest {
         assertEquals(init, PairingEnvelope.decodeBody(16, expected.fromHex()).success())
         assertEquals("10$expected", PairingEnvelope.encodeTyped(init).success().toHex())
         assertEquals(init, PairingEnvelope.decodeTyped("10$expected".fromHex()).success())
+        // M3 layouts (ADR-043): PairConfirm reveals the nonce first; PairVerified is type 20 with one token.
+        val confirm = PairingMessage.PairConfirm(blob(0x01, 32), blob(0x02, 64), blob(0x03, 32))
+        val confirmHex = "01".repeat(32) + "02".repeat(64) + "03".repeat(32)
+        assertEquals("12$confirmHex", PairingEnvelope.encodeTyped(confirm).success().toHex())
+        assertEquals(confirm, PairingEnvelope.decodeTyped("12$confirmHex".fromHex()).success())
+        val verified = PairingMessage.PairVerified(blob(0x5A, 32))
+        assertEquals("14" + "5a".repeat(32), PairingEnvelope.encodeTyped(verified).success().toHex())
+        assertEquals(verified, PairingEnvelope.decodeTyped(("14" + "5a".repeat(32)).fromHex()).success())
+        // ADR-047: an abort while comparing carries a 32-byte proof after the reason; 1 or 33 bytes, nothing else.
+        val proved = PairingMessage.PairAbort(PairAbortReason.Cancelled, blob(0x6B, 32))
+        val provedHex = "1303" + "6b".repeat(32)
+        assertEquals(provedHex, PairingEnvelope.encodeTyped(proved).success().toHex())
+        assertEquals(proved, PairingEnvelope.decodeTyped(provedHex.fromHex()).success())
+        listOf("1303" + "6b".repeat(31), "1303" + "6b".repeat(33), "130300").forEach { bad ->
+            assertTrue(PairingEnvelope.decodeTyped(bad.fromHex()) is Outcome.Failure)
+        }
+        val shortProof = PairingMessage.PairAbort(PairAbortReason.Cancelled, blob(0x6B, 31))
+        assertTrue(PairingEnvelope.encodeBody(shortProof) is Outcome.Failure)
     }
 
     private fun blob(value: Int, size: Int) = WireBytes.of(ByteArray(size) { value.toByte() })

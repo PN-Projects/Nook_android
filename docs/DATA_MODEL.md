@@ -10,6 +10,15 @@ Identity hash, display nickname (local only), partner public signing key, partne
 ### LocalIdentity (exactly one row)
 Wrapped private key blobs, public keys, creation time, key epoch. Private material never leaves this table in plaintext.
 
+### PairingSession (at most one row, M3)
+The unfinished pairing on this phone (ADR-043 item 11): the pairing state, wrapped by the Keystore "identity" key with the pairing-state label as associated data, and its deadline. Written on every state change, deleted when pairing ends. Never holds plaintext secrets.
+
+### RevokedIdentity (at most 16 rows, M3)
+Identity hash of a revoked partner and the revocation time (ADR-045 item 4). Indexed on revocation time; when a 17th is added, the oldest is dropped in the same transaction. Joining an invitation from a listed identity is refused (PEER_REVOKED).
+
+### UsedInvitation (at most 16 rows, M3)
+Pair topic of an invitation this phone has joined, and the invitation's expiry (ADR-044 item 4). Indexed on expiry; expired rows are pruned and the oldest dropped beyond 16, in the insert transaction. Rejoining a listed invitation is refused (SIGNALING_INVITATION_USED).
+
 ### Message
 Identifier (time-sortable, primary key), direction (Outgoing, Incoming), kind (Text, Photo, Video, VoiceNote, File, System), body (text or a caption), reply-to identifier, state (Queued, Sending, Sent, Delivered, Read, Failed), failure code, created time, sent time, delivered time, read time, disappear-after seconds, disappear deadline, view-once flag, view-once consumed flag, edited flag, deleted flag, attachment identifier.
 
@@ -116,6 +125,8 @@ A separate encrypted database file and attachment area under the intimacy key ti
 | Game move replay | Ordered log by sequence | O(moves) on repair only |
 | Active location shares | Index on state (ADR-035) | O(log n + active shares) |
 | Sealed items due for reveal | Index on reveal instant, ordered scan | O(k + log n) |
+| Pairing gate checks (revoked identity, used invitation) | Primary key on a table capped at 16 rows | O(1) |
+| Partner trust check before any feature acts | In-memory status refreshed on unlock and after pairing changes (ADR-045 item 2) | O(1) |
 
 ## 3. Retention and Cleanup
 

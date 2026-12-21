@@ -8,3 +8,7 @@ ${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
 # system biometric and fingerprint prompts; no data access. USE_FINGERPRINT serves API 26 and 27.
 android.permission.USE_BIOMETRIC
 android.permission.USE_FINGERPRINT
+
+# M3 pairing (and M2 signaling) reach the rendezvous brokers over TLS (ADR-039, ADR-048). Normal protection level.
+# Without it every socket fails with EACCES and the phones never meet; found by the two-emulator end-to-end run.
+android.permission.INTERNET

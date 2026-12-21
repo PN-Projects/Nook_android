@@ -84,6 +84,11 @@ All notable changes, one section per milestone (docs/ROADMAP.md). Generated code
   - a test builds a real same-tag forgery (HChaCha20 and Poly1305 algebra, test-only) and shows the honest frame still opens. It fails with the tag-keyed guard. A second test shows a plain bit flip fails AEAD and records nothing (L-1);
   - wall-clock steps that re-admit an exact replay are recorded in R34 (L-2), and the "replayed PairAbort is rejected" wording now says byte-exact (L-3).
 
+### Fixed by the end-to-end test campaign
+- **The app had no INTERNET permission** (ADR-048). Pairing could never reach a broker on a phone; only the JVM tests passed. Found by the two-emulator run, fixed, and guarded by an instrumented test of the exact permission set. Details in TEST_REPORT.md.
+- **The release build died on its first broker connection** (ADR-049). R8 renamed Netty members that Netty finds by reflection; a static initializer failed and the app was killed. Fixed with HiveMQ's documented keep rules in core:signaling's consumer rules; verified by pairing two emulators on the minified release build.
+- **Netty still logged in release builds.** HiveMqRuntime switched off only the "io.netty" java.util.logging logger, but R8 renames Netty's classes, so their loggers escaped it. Two lines reached logcat in release (a platform notice and a random channel-id seed; no address or secret). The root logger is now switched off.
+
 ### Known limitations
 - No live camera scanning (ADR-046). The inviter's screen keeps the secure flag, so the QR cannot be screenshotted on that phone.
 - The two-generals residue (R32) is healed by hand (remove without blocking and pair again) until M4.

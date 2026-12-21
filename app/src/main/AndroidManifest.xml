@@ -11,6 +11,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!--
+      Security (ADR-048): sockets to the egress allowlist only (config/egress/allowlist.txt: MQTT brokers over TLS from
+      M2, STUN from M4). EgressPolicy refuses any other host at runtime and network_security_config forbids cleartext.
+      Normal protection level; no location, contacts or storage access comes with it.
+    -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <application
         android:name=".NookApplication"
         android:allowBackup="false"

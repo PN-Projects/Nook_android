@@ -16,9 +16,14 @@ import nook.core.common.platform.NookClock
 import nook.core.common.platform.SecureRandomSource
 import nook.core.common.platform.SystemNookClock
 import nook.core.common.result.getOrElse
+import nook.core.crypto.identity.IdentityKeyManager
 import nook.core.signaling.BrokerFanout
 import nook.core.signaling.Brokers
 import nook.core.storage.StorageSession
+import nook.core.storage.partner.IdentityStore
+import nook.core.storage.partner.PartnerRecords
+import nook.core.storage.partner.PartnerTrust
+import nook.core.storage.partner.RoomPartnerRecords
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -74,4 +79,24 @@ object CoreProviders {
         random: SecureRandomSource,
         dispatchers: DispatcherProvider,
     ): StorageSession = StorageSession(context, random, dispatchers)
+
+    /** Partner, identity and pairing rows in the encrypted database (ADR-045). */
+    @Provides
+    @Singleton
+    fun partnerRecords(session: StorageSession): PartnerRecords = RoomPartnerRecords(session)
+
+    /** The one trust policy every feature checks (ADR-045 item 2). */
+    @Provides
+    @Singleton
+    fun partnerTrust(records: PartnerRecords): PartnerTrust = PartnerTrust(records)
+
+    /** The long-term identity, wrapped by the Keystore "identity" key (ADR-045 item 5). */
+    @Provides
+    @Singleton
+    fun identityStore(
+        records: PartnerRecords,
+        session: StorageSession,
+        random: SecureRandomSource,
+        clock: NookClock,
+    ): IdentityStore = IdentityStore(records, IdentityKeyManager(session.identityWrapper, random, clock))
 }

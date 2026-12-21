@@ -26,6 +26,9 @@ import nook.core.crypto.SecretBytes
         SessionLogEntity::class,
         SettingEntity::class,
         CrashRecordEntity::class,
+        PairingSessionEntity::class,
+        RevokedIdentityEntity::class,
+        UsedInvitationEntity::class,
     ],
     version = NookDatabase.VERSION,
     exportSchema = true,
@@ -37,13 +40,38 @@ abstract class NookDatabase : RoomDatabase() {
     abstract fun settingDao(): SettingDao
     abstract fun logDao(): LogDao
     abstract fun watchDao(): WatchDao
+    abstract fun pairingDao(): PairingDao
 
     companion object {
-        const val VERSION = 1
+        const val VERSION = 2
         const val FILE_NAME = "nook.db"
 
         /** Every migration, in order. Destructive fallback is forbidden (DATA_MODEL.md section 4). */
-        val MIGRATIONS = arrayOf<androidx.room.migration.Migration>()
+        val MIGRATIONS = arrayOf<androidx.room.migration.Migration>(Migration1To2)
+    }
+}
+
+/** M3 (ADR-043 to ADR-045): pending pairing, revoked identities and used invitations. Adds tables only. */
+object Migration1To2 : androidx.room.migration.Migration(1, 2) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `pairing_session` (`id` INTEGER NOT NULL, `wrapped_state` BLOB NOT NULL, " +
+                "`deadline` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `revoked_identity` (`identity_hash` TEXT NOT NULL, " +
+                "`revoked_at` INTEGER NOT NULL, PRIMARY KEY(`identity_hash`))",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_revoked_identity_at` ON `revoked_identity` (`revoked_at`)",
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `used_invitation` (`topic` TEXT NOT NULL, `expires_at` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`topic`))",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_used_invitation_expires` ON `used_invitation` (`expires_at`)",
+        )
     }
 }
 

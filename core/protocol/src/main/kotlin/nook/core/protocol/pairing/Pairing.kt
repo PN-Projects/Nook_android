@@ -17,6 +17,7 @@ enum class PairingType(val id: Int) {
     PairResponse(17),
     PairConfirm(18),
     PairAbort(19),
+    PairVerified(20),
     ;
 
     companion object {
@@ -26,7 +27,7 @@ enum class PairingType(val id: Int) {
 
 enum class PairAbortReason(val id: Int) { SasMismatch(1), Expired(2), Cancelled(3), Failure(4) }
 
-/** Pairing bodies: fixed-size fields only. The handshake computations over them are defined in M3. */
+/** Pairing bodies: fixed-size fields only (PROTOCOL.md section 2.8; computations in section 2.8.1, ADR-043). */
 sealed interface PairingMessage {
     val type: PairingType
 
@@ -34,7 +35,8 @@ sealed interface PairingMessage {
         val signingPublicKey: WireBytes,
         val agreementPublicKey: WireBytes,
         val ephemeralPublicKey: WireBytes,
-        val nonce: WireBytes,
+        /** SHA-256 commitment to the invitee's nonce, revealed in [PairConfirm] (ADR-043 item 1). */
+        val commitment: WireBytes,
     ) : PairingMessage {
         override val type get() = PairingType.PairInit
     }
@@ -48,12 +50,22 @@ sealed interface PairingMessage {
         override val type get() = PairingType.PairResponse
     }
 
-    data class PairConfirm(val signature: WireBytes, val confirmation: WireBytes) : PairingMessage {
+    data class PairConfirm(val nonce: WireBytes, val signature: WireBytes, val confirmation: WireBytes) :
+        PairingMessage {
         override val type get() = PairingType.PairConfirm
     }
 
-    data class PairAbort(val reason: PairAbortReason) : PairingMessage {
+    /**
+     * [proof] is present only when the sender reached the safety-word comparison: K(abort label of the sender's role,
+     * TH2), so a phone that is comparing accepts an abort only from its partner (ADR-047 item 2).
+     */
+    data class PairAbort(val reason: PairAbortReason, val proof: WireBytes? = null) : PairingMessage {
         override val type get() = PairingType.PairAbort
+    }
+
+    /** Sent when this phone's person tapped "It matches"; [token] proves the handshake secret (ADR-043 item 7). */
+    data class PairVerified(val token: WireBytes) : PairingMessage {
+        override val type get() = PairingType.PairVerified
     }
 }
 
@@ -133,7 +145,7 @@ object PairingEnvelope {
             message.signingPublicKey to KEY_SIZE,
             message.agreementPublicKey to KEY_SIZE,
             message.ephemeralPublicKey to KEY_SIZE,
-            message.nonce to NONCE_SIZE,
+            message.commitment to NONCE_SIZE,
         )
         is PairingMessage.PairResponse -> fixed(
             message.ephemeralPublicKey to KEY_SIZE,
@@ -142,10 +154,19 @@ object PairingEnvelope {
             message.confirmation to CONFIRMATION_SIZE,
         )
         is PairingMessage.PairConfirm -> fixed(
+            message.nonce to NONCE_SIZE,
             message.signature to SIGNATURE_SIZE,
             message.confirmation to CONFIRMATION_SIZE,
         )
-        is PairingMessage.PairAbort -> Outcome.Success(byteArrayOf(message.reason.id.toByte()))
+        is PairingMessage.PairAbort -> {
+            val proof = message.proof
+            when {
+                proof == null -> Outcome.Success(byteArrayOf(message.reason.id.toByte()))
+                proof.size != CONFIRMATION_SIZE -> failure(ErrorCode.PROTOCOL_INVALID_FIELD)
+                else -> Outcome.Success(byteArrayOf(message.reason.id.toByte()) + proof.raw())
+            }
+        }
+        is PairingMessage.PairVerified -> fixed(message.token to CONFIRMATION_SIZE)
     }
 
     /** The sealed plaintext body: the type id, then the fixed fields. */
@@ -187,15 +208,18 @@ object PairingEnvelope {
                     reader.blob(CONFIRMATION_SIZE),
                 )
                 PairingType.PairConfirm -> PairingMessage.PairConfirm(
+                    reader.blob(NONCE_SIZE),
                     reader.blob(SIGNATURE_SIZE),
-                    reader.blob(CONFIRMATION_SIZE)
+                    reader.blob(CONFIRMATION_SIZE),
                 )
+                PairingType.PairVerified -> PairingMessage.PairVerified(reader.blob(CONFIRMATION_SIZE))
                 PairingType.PairAbort -> {
                     val reasonId = reader.u8()
-                    PairingMessage.PairAbort(
-                        PairAbortReason.entries.firstOrNull { it.id == reasonId }
-                            ?: throw WireException(ErrorCode.PROTOCOL_INVALID_FIELD),
-                    )
+                    val reason = PairAbortReason.entries.firstOrNull { it.id == reasonId }
+                        ?: throw WireException(ErrorCode.PROTOCOL_INVALID_FIELD)
+                    // Exactly 1 byte (no proof) or 33 (with proof); anything else fails expectEnd or the fixed read.
+                    val proof = if (reader.remaining > 0) reader.blob(CONFIRMATION_SIZE) else null
+                    PairingMessage.PairAbort(reason, proof)
                 }
             }
         }

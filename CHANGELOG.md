@@ -2,6 +2,94 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## M3 — Pairing and Verification (2026-12-21)
+
+### Added
+- **Invitations** (ADR-044, PROTOCOL.md section 2.5): a 112-byte checksummed invitation and its `NOOK1:` text form (180 base32 characters). Parsing is lenient about surrounding text and strict about the code. Invitations expire after 30 minutes, work once, and are refused when minted too far ahead, made by this phone, or from a blocked identity.
+- **Pairing handshake** (ADR-043, PROTOCOL.md section 2.8.1): the invitee commits before it reveals; transcripts TH1 and TH2; a handshake secret from ephemeral and static X25519 plus the pairing secret; Ed25519 signatures; key confirmations; verified tokens; the relationship secret.
+- **Safety words:** four words from an original, bundled 256-word list (32 bits), the same on both phones.
+- **Mutual verification:** a phone is Verified only when its person tapped "It matches" and the partner's verified token arrived.
+- **Retransmission and timeouts:** capped back-off with jitter, a 60-second linger, a 30-minute verification window, and reply rate limits.
+- **Pairing state survives the app lock:** one wrapped row in the encrypted database, resumed after unlock, including the linger (ADR-047).
+- **Trust and gating** (ADR-045):
+  - exactly one partner;
+  - PartnerTrust: an Unverified partner gets text chat only, behind the amber banner;
+  - identity-change warning, with "Replace partner";
+  - "Remove" and "Remove and block" in Settings;
+  - at most 16 blocked identities and 16 used invitations.
+- **Hardening after review** (ADR-047):
+  - join commits atomically, after every check, and stops an earlier pairing only after the commit;
+  - aborts carry a proof bound to the sender's role and the reason, over TH2, or TH1 for an inviter still waiting for the PairConfirm;
+  - a proven abort during the linger rolls the verification back, so both phones agree;
+  - invitation-holder noise is dropped and counted: forged counters, a flooded replay guard, messages the partner's role never sends, and a second PairInit. 8 events end the pairing with an interference notice;
+  - the verified token is sent only after the completion is stored;
+  - a time-aged duplicate guard whose floor comes from the local clock, and counters that must match their timestamps;
+  - a failed discard is retried before anything resumes;
+  - aborts are repeated three times, including on cancel and lock;
+  - Ed25519 point validation, refusing the 8 small-order points;
+  - "Replace partner" no longer blocks the old identity;
+  - a newer minor version's unknown types are ignored.
+- **UI** (UX_SPEC.md section 3.2, ADR-046):
+  - Onboarding: private, identity and lock steps.
+  - Pairing screens: invite (QR and text, Share, Copy), join (paste or import an image), compare, verified, failed.
+  - Room placeholder with the unverified banner, and Settings.
+  - Design-system buttons, the unverified banner, a secure confirm dialog, and SensitiveClipboard (marked sensitive, cleared after 60 seconds and when pairing ends).
+  - The app root routes between onboarding, pairing, room and settings.
+- **QR:** ZXing core encode and bounded decode (header size check, subsampling, single-flight, 5-second timeout). No camera permission: live scanning is deferred (ADR-046).
+- **Storage:** database version 2 adds pairing_session, revoked_identity and used_invitation, with a migration from version 1 (DATA_MODEL.md).
+- **Vectors:** tools/vectors/pairing_m3.py independently reproduces TH2, both verified tokens, both abort proofs, the relationship secret, the safety words and the invitation text.
+- **Build:** core:signaling ships R8 consumer rules for the MQTT client's optional dependencies; navigation-compose is aligned to 2.10.2.
+
+### Fixed
+- The saved pairing-state decoder read the role byte once per candidate role, so an invitee's comparison could not resume after a lock. Found by the linger-resume test; a regression test covers it.
+
+### Security and protocol reviews
+- **First M3 security and protocol reviews:** their findings are fixed and recorded in ADR-047:
+  - an invitation holder could end an honest comparison with a forged abort;
+  - join changed state before every check had passed;
+  - the verified token could be sent before the completion was stored;
+  - the linger was lost on lock;
+  - a high counter could poison the replay window;
+  - remove-only was missing, so the two-generals residue could not be recovered without blocking;
+  - local faults showed a security warning;
+  - assorted documentation drift.
+- **Re-reviews (security and protocol): FAIL, on one High.** Holding the invitation, 33 forged far-future counters raised the replay floor above the honest sender, which silently cut one direction and could leave one phone Verified alone. Medium findings and fixes:
+  - abort proofs were not bound to the reason (now bound);
+  - an inviter's proof-less abort was a "forgery" to a comparing invitee (now a TH1 proof);
+  - a different PairInit while comparing was not counted (now counted);
+  - "Replace partner" blocked the old partner before the new pairing was authenticated (it now only removes);
+  - discard failures were ignored (now retried before resume);
+  - a cancel after "It matches" could split the phones (proven aborts now roll back the linger);
+  - join cancelled the old pairing before its commit (now after).
+
+- **Third review (security): FAIL, on one High (H-1).** Someone holding the invitation could fill a phone's replay guard and leave one phone Verified while the other failed. Fixes:
+  - verified tokens and proven aborts pass a full guard; everything else arriving then is counted;
+  - the linger rollback is bound to this handshake's partner, accepts only TH2 proofs, and is retried before anything resumes if it fails;
+  - CRYPTO_KEY_UNAVAILABLE is treated as corruption, and an expired row that cannot be read is discarded anyway;
+  - a failed discard can no longer delete a newer invitation's row.
+
+  Regression tests cover a flooded guard (checked to fail without the fix) and a failed rollback.
+
+  The cheaper Lows were fixed too: the first abort goes at once and the rest survive a lock; small-order keys are refused; transient unwrap failures keep the row; a pre-comparison discard touches only the row; the state codec zeroes its secrets on every failure; leftover clips are cleared at start; the join field is masked; doc wording. The rest are recorded in R34.
+
+- **Fourth review (security): FAIL, on one High (H-A).** The replay guard keyed on the counter alone, and the counter is in the clear. Someone holding the invitation could race a forged frame with an honest frame's counter, and the honest PairVerified or proven abort was then dropped silently as a replay. Fixes:
+  - the guard keys on the counter plus the frame's identity, so only the same frame is a replay (ADR-047 item 5, PROTOCOL.md section 2.8). The first version used the AEAD tag as the identity; the fifth review showed that was unsafe (below);
+  - a newer-minor unknown type counts as a security event while the guard is full (L-a);
+  - skew pulling that splits a verification and a failed rollback are recorded in R34 (L-b, L-c).
+
+  A cipher-level test races a forged frame with the honest counter ahead of the honest one. The interference test now sends fewer forged aborts than the poison threshold, because forged frames no longer hide behind used counters and every one is counted.
+
+- **Fifth review (security, narrow, on the H-A fix): FAIL, on one High (H-1).** Every holder of the invitation knows the Poly1305 key, so after seeing an honest frame they could make a different frame with the same counter and the same tag that still decrypts, race it ahead, and burn the honest frame's entry. Fixes:
+  - the guard identifies a frame by the SHA-256 of all 317 bytes (ADR-047 item 5);
+  - a test builds a real same-tag forgery (HChaCha20 and Poly1305 algebra, test-only) and shows the honest frame still opens. It fails with the tag-keyed guard. A second test shows a plain bit flip fails AEAD and records nothing (L-1);
+  - wall-clock steps that re-admit an exact replay are recorded in R34 (L-2), and the "replayed PairAbort is rejected" wording now says byte-exact (L-3).
+
+### Known limitations
+- No live camera scanning (ADR-046). The inviter's screen keeps the secure flag, so the QR cannot be screenshotted on that phone.
+- The two-generals residue (R32) is healed by hand (remove without blocking and pair again) until M4.
+- Anyone holding the invitation can stop a pairing before the words appear (R33).
+- The manual acceptance test on two emulators over the real public brokers needs a second emulator or two phones; only the automated hub test and the opt-in LivePairingTest exist.
+
 ## M2 — Protocol Core and Signaling (2026-12-21)
 
 ### Added

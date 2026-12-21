@@ -1,0 +1,113 @@
+package nook.app.root
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import nook.core.common.result.Outcome
+import nook.core.designsystem.theme.Nook
+import nook.core.storage.StorageSession
+import nook.core.storage.partner.IdentityStore
+import nook.core.storage.partner.PartnerStatus
+import nook.core.storage.partner.PartnerTrust
+import nook.feature.onboarding.OnboardingRoute
+import nook.feature.pairing.PairingCoordinator
+import nook.feature.pairing.PairingPhase
+import nook.feature.pairing.ui.PairingRoute
+import nook.feature.room.RoomScreen
+import nook.feature.settings.PartnerSummary
+import nook.feature.settings.SettingsScreen
+import javax.inject.Inject
+
+/** Whether onboarding made the identity; null while storage is locked or not read yet. */
+@HiltViewModel
+class AppRootViewModel @Inject constructor(
+    private val session: StorageSession,
+    private val identities: IdentityStore,
+    private val coordinator: PairingCoordinator,
+    trust: PartnerTrust,
+) : ViewModel() {
+    private val identity = MutableStateFlow<Boolean?>(null)
+
+    val hasIdentity: StateFlow<Boolean?> = identity.asStateFlow()
+    val partner: StateFlow<PartnerStatus> = trust.status
+    val pairing: StateFlow<PairingPhase> = coordinator.phase
+
+    init {
+        viewModelScope.launch {
+            session.isUnlocked.collect { unlocked ->
+                identity.value = if (unlocked) (identities.exists() as? Outcome.Success)?.value else null
+            }
+        }
+    }
+
+    /** Onboarding step 2. True once the identity exists (made now, or earlier). */
+    suspend fun createIdentity(): Boolean {
+        val created = identities.create()
+        if (created is Outcome.Success) created.value.close()
+        return (identities.exists() as? Outcome.Success)?.value == true
+    }
+
+    fun onboardingDone() {
+        viewModelScope.launch { identity.value = (identities.exists() as? Outcome.Success)?.value }
+    }
+
+    suspend fun revokePartner(block: Boolean): Boolean = coordinator.revokePartner(block) is Outcome.Success
+}
+
+/**
+ * What the unlocked app shows: onboarding until the identity exists; the pairing flow while one runs or no partner
+ * exists; otherwise the room, with settings on top. Everything here sits behind the lock gate.
+ */
+@Composable
+fun AppRoot(viewModel: AppRootViewModel = hiltViewModel()) {
+    val hasIdentity by viewModel.hasIdentity.collectAsStateWithLifecycle()
+    val partner by viewModel.partner.collectAsStateWithLifecycle()
+    val pairing by viewModel.pairing.collectAsStateWithLifecycle()
+    var settings by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(partner) { if (partner !is PartnerStatus.Paired) settings = false }
+    val pairingActive = pairing !is PairingPhase.Idle && pairing !is PairingPhase.Locked
+    when {
+        // The flag stays false through the last onboarding step: onboardingDone re-reads it.
+        hasIdentity == false -> OnboardingRoute(
+            createIdentity = viewModel::createIdentity,
+            onDone = viewModel::onboardingDone,
+        )
+        hasIdentity == null -> Blank()
+        pairingActive -> PairingRoute()
+        partner is PartnerStatus.Paired -> {
+            val verified = (partner as PartnerStatus.Paired).verified
+            if (settings) {
+                SettingsScreen(
+                    partner = if (verified) PartnerSummary.Verified else PartnerSummary.Unverified,
+                    revokePartner = viewModel::revokePartner,
+                    onBack = { settings = false },
+                )
+            } else {
+                RoomScreen(verified = verified, onOpenSettings = { settings = true })
+            }
+        }
+        partner is PartnerStatus.None -> PairingRoute()
+        else -> Blank()
+    }
+}
+
+@Composable
+private fun Blank() {
+    Box(Modifier.fillMaxSize().background(Nook.colors.background))
+}

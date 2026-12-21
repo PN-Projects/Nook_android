@@ -181,3 +181,154 @@ interface WatchDao {
     @Query("SELECT * FROM subtitle_asset WHERE video_fingerprint = :fingerprint")
     suspend fun subtitles(fingerprint: String): List<SubtitleAssetEntity>
 }
+
+/**
+ * Partner trust and pairing state (ADR-043 to ADR-045). Single-row tables; the capped tables are pruned in the same
+ * transaction as every insert, so they never exceed their caps. Every query is O(log n) on at most a few rows.
+ * One DAO on purpose: the multi-table transactions (beginJoin, completeVerification, revoke) need every query here.
+ */
+@Suppress("TooManyFunctions")
+@Dao
+interface PairingDao {
+    @Query("SELECT * FROM pairing_session WHERE id = 1")
+    suspend fun pairingSession(): PairingSessionEntity?
+
+    @Upsert
+    suspend fun upsertPairingSession(session: PairingSessionEntity)
+
+    @Query("DELETE FROM pairing_session")
+    suspend fun deletePairingSession()
+
+    @Upsert
+    suspend fun upsertPartner(partner: PartnerEntity)
+
+    @Query("DELETE FROM partner")
+    suspend fun deletePartner()
+
+    @Query(
+        """
+        UPDATE partner SET verification_state = 'Verified'
+        WHERE identity_hash = :identityHash AND verification_state = 'Unverified'
+        """,
+    )
+    suspend fun markVerified(identityHash: String): Int
+
+    @Query("DELETE FROM partner WHERE identity_hash = :identityHash AND verification_state = 'Unverified'")
+    suspend fun deleteUnverified(identityHash: String): Int
+
+    @Query("DELETE FROM partner WHERE verification_state = 'Unverified'")
+    suspend fun deleteAnyUnverified(): Int
+
+    @Query("DELETE FROM partner WHERE identity_hash = :identityHash")
+    suspend fun deletePartnerWithHash(identityHash: String): Int
+
+    @Query("SELECT EXISTS(SELECT 1 FROM revoked_identity WHERE identity_hash = :identityHash)")
+    suspend fun isRevoked(identityHash: String): Boolean
+
+    @Upsert
+    suspend fun upsertRevoked(entry: RevokedIdentityEntity)
+
+    @Query(
+        """
+        DELETE FROM revoked_identity WHERE identity_hash NOT IN
+        (SELECT identity_hash FROM revoked_identity ORDER BY revoked_at DESC, identity_hash LIMIT :cap)
+        """,
+    )
+    suspend fun pruneRevoked(cap: Int = REVOKED_IDENTITY_CAP)
+
+    @Query("SELECT EXISTS(SELECT 1 FROM used_invitation WHERE topic = :topic)")
+    suspend fun isInvitationUsed(topic: String): Boolean
+
+    @Upsert
+    suspend fun upsertUsedInvitation(entry: UsedInvitationEntity)
+
+    @Query("DELETE FROM used_invitation WHERE expires_at <= :now")
+    suspend fun pruneExpiredInvitations(now: Long)
+
+    @Query(
+        """
+        DELETE FROM used_invitation WHERE topic NOT IN
+        (SELECT topic FROM used_invitation ORDER BY expires_at DESC, topic LIMIT :cap)
+        """,
+    )
+    suspend fun pruneUsedInvitations(cap: Int = USED_INVITATION_CAP)
+
+    /** Pins a partner as Unverified together with the pairing state that will verify it (ADR-043 item 11). */
+    @Transaction
+    suspend fun pinPartner(partner: PartnerEntity, session: PairingSessionEntity) {
+        upsertPartner(partner)
+        upsertPairingSession(session)
+    }
+
+    /**
+     * Both confirmed: the partner becomes Verified and the pairing row becomes the linger row in one transaction
+     * (ADR-047 item 4). Returns the number of partner rows updated; 0 leaves everything unchanged.
+     */
+    @Transaction
+    suspend fun completeVerification(identityHash: String, linger: PairingSessionEntity): Int {
+        val updated = markVerified(identityHash)
+        if (updated > 0) upsertPairingSession(linger)
+        return updated
+    }
+
+    /**
+     * Abort, mismatch or timeout before verification: never touches a Verified partner (ADR-043 item 10). A null
+     * hash means the pairing state could not be read: any Unverified partner goes, since one exists only while a
+     * pairing is being compared (ADR-047 item 6).
+     */
+    @Transaction
+    suspend fun discardUnverified(identityHash: String?) {
+        if (identityHash != null) deleteUnverified(identityHash) else deleteAnyUnverified()
+        deletePairingSession()
+    }
+
+    /**
+     * Rolls back a verification during the linger (ADR-047 item 10): removes only the partner with [identityHash],
+     * whatever its state, never blocks, and deletes the linger row. Idempotent.
+     */
+    @Transaction
+    suspend fun rollBackVerification(identityHash: String) {
+        deletePartnerWithHash(identityHash)
+        deletePairingSession()
+    }
+
+    /**
+     * Removes the partner (ADR-045 item 4, ADR-047 item 7): partner, its relationship secret and pending pairing go.
+     * With [block] the hash is remembered so that identity can never pair again.
+     */
+    @Transaction
+    suspend fun revoke(identityHash: String, now: Long, block: Boolean) {
+        deletePartner()
+        deletePairingSession()
+        if (block) {
+            upsertRevoked(RevokedIdentityEntity(identityHash, now))
+            pruneRevoked()
+        }
+    }
+
+    /**
+     * The commit step of joining (ADR-047 item 1), after every check passed: removes the partner being replaced (when
+     * [replacedHash] is set), records the invitation as used and saves the pairing state, all or nothing. Replacing
+     * never blocks: the new invitation is not yet authenticated, so it must not trigger an irreversible change
+     * (ADR-047 item 7).
+     */
+    @Transaction
+    suspend fun beginJoin(
+        replacedHash: String?,
+        now: Long,
+        topic: String,
+        invitationExpiry: Long,
+        session: PairingSessionEntity,
+    ) {
+        if (replacedHash != null) revoke(replacedHash, now, block = false)
+        markInvitationUsed(topic, invitationExpiry, now)
+        upsertPairingSession(session)
+    }
+
+    @Transaction
+    suspend fun markInvitationUsed(topic: String, expiresAt: Long, now: Long) {
+        pruneExpiredInvitations(now)
+        upsertUsedInvitation(UsedInvitationEntity(topic, expiresAt))
+        pruneUsedInvitations()
+    }
+}

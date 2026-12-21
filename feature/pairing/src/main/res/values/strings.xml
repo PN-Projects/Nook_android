@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Pairing (UX_SPEC.md 3.2). Plain, gentle, direct; honest about limits (UX_SPEC.md 6). -->
+    <string name="pair_home_title">Bring your partner in</string>
+    <string name="pair_home_body">Nook connects exactly two phones. One of you makes an invitation, the other opens it. You will both need Nook open at the same time to finish.</string>
+    <string name="pair_home_invite">Invite my partner</string>
+    <string name="pair_home_join">I have an invitation</string>
+
+    <string name="pair_invite_title">Your invitation</string>
+    <string name="pair_invite_body">Send this to your partner through any messenger you already use. It works once, for the next %1$s.</string>
+    <string name="pair_invite_keep_open">Keep Nook open on this screen until your partner joins. If Nook locks, the invitation waits and continues when you unlock.</string>
+    <string name="pair_invite_qr_hint">If your partner can see this screen, they can photograph the code and pick the photo in Nook.</string>
+    <string name="pair_invite_qr_description">QR code of your invitation</string>
+    <string name="pair_invite_share">Share</string>
+    <string name="pair_invite_copy">Copy</string>
+    <string name="pair_invite_copied">Copied. Nook clears it from the clipboard after a minute when the phone allows it.</string>
+    <string name="pair_invite_connecting">Your partner\'s phone is connecting.</string>
+    <string name="pair_invite_share_text">Open Nook and choose \"I have an invitation\", then paste this message. It works once and expires in 30 minutes.\n\n%1$s</string>
+    <string name="pair_cancel">Cancel</string>
+
+    <string name="pair_join_title">Open an invitation</string>
+    <string name="pair_join_body">Paste the invitation your partner sent, or pick a photo of their invitation code.</string>
+    <string name="pair_join_field">Invitation</string>
+    <string name="pair_join_continue">Continue</string>
+    <string name="pair_join_pick_image">Pick a photo</string>
+    <string name="pair_back">Back</string>
+
+    <string name="pair_problem_invalid">That does not look like a whole invitation. Ask your partner to send it again, and paste all of it.</string>
+    <string name="pair_problem_expired">This invitation has expired. Ask your partner for a new one.</string>
+    <string name="pair_problem_used">This invitation was already used on this phone. Ask your partner for a new one.</string>
+    <string name="pair_problem_own">This is your own invitation. Your partner opens it on their phone.</string>
+    <string name="pair_problem_newer">This invitation comes from a newer version of Nook. Update Nook, then try again.</string>
+    <string name="pair_problem_revoked">You blocked this phone earlier. Nook will not pair with it again.</string>
+    <string name="pair_problem_already">You are already paired with this phone.</string>
+    <string name="pair_problem_image">That picture could not be read. Try another photo or paste the invitation instead.</string>
+    <string name="pair_problem_no_code">No invitation code was found in that picture. Try a sharper photo or paste the invitation.</string>
+    <string name="pair_problem_unexpected">Something went wrong on this phone. Try again in a moment.</string>
+
+    <string name="pair_replace_title">A different partner</string>
+    <string name="pair_replace_body">This invitation comes from someone other than your current partner. Nook holds one partner at a time. Replacing removes your current partner from this phone. If their phone was lost or someone else has it, remove and block them in Settings first.</string>
+    <string name="pair_replace_confirm">Replace my partner</string>
+    <string name="pair_replace_keep">Keep my partner</string>
+
+    <string name="pair_joining_title">Reaching your partner</string>
+    <string name="pair_joining_body">Waiting for your partner\'s phone. They need Nook open on their invitation screen. This invitation works for another %1$s.</string>
+
+    <string name="pair_compare_title">Compare your safety words</string>
+    <string name="pair_compare_body">Read these words aloud to each other, on a call or in person. They must be exactly the same on both phones.</string>
+    <string name="pair_compare_no_words_hint">If your partner sees no words, or different ones, tap \"It does not match\".</string>
+    <string name="pair_compare_after_confirm">If you change your mind, cancel. Your partner\'s phone may already have finished; if so, remove the partner there too.</string>
+    <string name="pair_compare_words_description">Safety words: %1$s</string>
+    <string name="pair_compare_match">It matches</string>
+    <string name="pair_compare_no_match">It does not match</string>
+    <string name="pair_compare_waiting_partner">Waiting for your partner to confirm.</string>
+    <string name="pair_compare_partner_done">Your partner confirmed. Check the words and confirm too.</string>
+    <string name="pair_compare_deadline">Confirm within %1$s.</string>
+
+    <string name="pair_verified_title">You are paired</string>
+    <string name="pair_verified_body">Your phones now know each other. Nook will refuse a different phone that claims to be your partner.</string>
+    <string name="pair_continue">Continue</string>
+
+    <string name="pair_failed_title">Pairing stopped</string>
+    <string name="pair_failed_security_title">Pairing stopped for your safety</string>
+    <string name="pair_failed_words">You said the words did not match. Someone else may have seen the invitation. Nothing was saved. Make a new invitation and send it a different way if you can.</string>
+    <string name="pair_failed_partner_words">Your partner said the words did not match. Someone else may have seen the invitation. Nothing was saved. Make a new invitation and send it a different way if you can.</string>
+    <string name="pair_failed_partner_cancelled">Your partner cancelled, or their invitation ran out. Nothing was saved.</string>
+    <string name="pair_failed_stopped">The pairing was stopped from the other side before the safety words appeared. Usually your partner cancelled, but anyone who saw the invitation could do this too. Nothing was saved. Make a new invitation.</string>
+    <string name="pair_failed_interference">Nook also received messages from a phone that was not your partner\'s. Someone else may have the invitation; send the next one a different way if you can.</string>
+    <string name="pair_failed_security">A security check failed, so Nook stopped. Someone else may have the invitation. Nothing was saved. Make a new invitation.</string>
+    <string name="pair_failed_expired">The invitation expired before the phones met. Make a new one and keep Nook open on both phones.</string>
+    <string name="pair_failed_timeout">The words were not confirmed on both phones in time. Nothing was saved. You can start again.</string>
+    <string name="pair_failed_storage">Pairing could not be saved on this phone. Nothing was kept. Try again.</string>
+    <string name="pair_start_again">Start again</string>
+
+    <plurals name="pair_minutes">
+        <item quantity="one">%1$d minute</item>
+        <item quantity="other">%1$d minutes</item>
+    </plurals>
+    <string name="pair_under_a_minute">less than a minute</string>
+</resources>

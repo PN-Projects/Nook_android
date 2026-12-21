@@ -3,6 +3,11 @@ plugins {
 }
 
 // Signaling Transport, MQTT transport, broker fan-out, topic derivation, signed sealed envelopes (PROTOCOL.md 2).
+android {
+    // R8 rules for the optional HiveMQ and Netty classes Nook never loads (see the file for each reason).
+    defaultConfig.consumerProguardFiles("consumer-rules.pro")
+}
+
 dependencies {
     api(project(":core:common"))
     api(project(":core:protocol"))

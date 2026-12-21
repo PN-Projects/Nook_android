@@ -58,11 +58,19 @@ dependencies {
     implementation(project(":core:storage"))
     implementation(project(":core:signaling"))
     implementation(project(":feature:lock"))
+    implementation(project(":feature:onboarding"))
+    implementation(project(":feature:pairing"))
+    implementation(project(":feature:room"))
+    implementation(project(":feature:settings"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.process)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.androidx.hilt.navigation.compose)
+    // Not used directly: aligns the navigation version hilt-navigation-compose brings with the verified 2.10.2.
+    implementation(libs.androidx.navigation.compose)
     implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(project(":core:testing"))

@@ -229,6 +229,49 @@ data class CrashRecordEntity(
     override fun toString(): String = "CrashRecordEntity(code=$code)"
 }
 
+/**
+ * The pairing in progress, at most one row (ADR-043 item 11). Everything but the deadline is inside [wrappedState],
+ * wrapped under the identity Keystore key. Deleting the row is plain deletion, not crypto-shredding (the identity key
+ * outlives it): secure_delete overwrites the pages and the WAL is truncated at lock (ADR-038, ADR-043 item 11).
+ */
+@Entity(tableName = "pairing_session")
+data class PairingSessionEntity(
+    @PrimaryKey val id: Int = SINGLE_ROW_ID,
+    @ColumnInfo(name = "wrapped_state") val wrappedState: ByteArray,
+    /** Epoch milliseconds after which the row is discarded (invitation expiry or verification deadline). */
+    val deadline: Long,
+) {
+    override fun equals(other: Any?): Boolean = other is PairingSessionEntity && other.id == id
+    override fun hashCode(): Int = id
+    override fun toString(): String = "PairingSessionEntity(redacted)"
+}
+
+/** Identity hashes that may never pair or connect again (ADR-045 item 4). Capped at [REVOKED_IDENTITY_CAP]. */
+@Entity(tableName = "revoked_identity", indices = [Index(value = ["revoked_at"], name = "index_revoked_identity_at")])
+data class RevokedIdentityEntity(
+    @PrimaryKey @ColumnInfo(name = "identity_hash") val identityHash: String,
+    @ColumnInfo(name = "revoked_at") val revokedAt: Long,
+) {
+    override fun toString(): String = "RevokedIdentityEntity(redacted)"
+}
+
+/**
+ * Invitations this phone has used as invitee, keyed by their first-meeting topic (ADR-044 item 5). Capped at
+ * [USED_INVITATION_CAP] and pruned by expiry.
+ */
+@Entity(
+    tableName = "used_invitation",
+    indices = [Index(value = ["expires_at"], name = "index_used_invitation_expires")]
+)
+data class UsedInvitationEntity(
+    @PrimaryKey val topic: String,
+    @ColumnInfo(name = "expires_at") val expiresAt: Long,
+) {
+    override fun toString(): String = "UsedInvitationEntity(redacted)"
+}
+
 const val SINGLE_ROW_ID = 1
+const val REVOKED_IDENTITY_CAP = 16
+const val USED_INVITATION_CAP = 16
 const val SESSION_LOG_CAP = 200
 const val CRASH_RECORD_CAP = 50

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_title">Settings</string>
+    <string name="settings_partner_section">Partner</string>
+    <string name="settings_partner_verified">Paired and verified with your safety words.</string>
+    <string name="settings_partner_unverified">Paired, but not verified yet.</string>
+    <string name="settings_partner_none">Not paired.</string>
+    <string name="settings_revoke">Remove partner</string>
+    <string name="settings_revoke_title">Remove your partner?</string>
+    <string name="settings_revoke_body">This phone forgets your partner\'s keys. Your history on this phone stays until you delete it.\n\nRemove: you can pair with the same phone again later, for example to fix a pairing that did not finish on both phones.\n\nRemove and block: this phone will refuse that phone for good, for example if it was lost or someone else has it. Blocking cannot be undone.</string>
+    <string name="settings_revoke_confirm">Remove</string>
+    <string name="settings_revoke_block">Remove and block</string>
+    <string name="settings_revoke_keep">Keep</string>
+    <string name="settings_revoke_failed">Your partner could not be removed. Try again in a moment.</string>
+    <string name="settings_back">Back</string>
+</resources>

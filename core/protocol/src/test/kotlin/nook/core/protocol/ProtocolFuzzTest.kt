@@ -3,6 +3,8 @@ package nook.core.protocol
 import io.kotest.property.RandomSource
 import nook.core.common.error.ErrorFamily
 import nook.core.common.result.Outcome
+import nook.core.protocol.pairing.Invitation
+import nook.core.protocol.pairing.InvitationCodec
 import nook.core.protocol.pairing.PairingEnvelope
 import nook.core.protocol.pairing.PairingHeader
 import nook.core.protocol.signaling.SignalingBodies
@@ -54,6 +56,30 @@ class ProtocolFuzzTest {
     }
 
     @Test
+    fun `invitation parsers survive mutation`() {
+        val invitations = (0 until 8).map { index ->
+            val random = Random(seed + index)
+            val invitation = (
+                Invitation.create(
+                    expiryMillis = 1_767_225_600_000L + index,
+                    inviterSigningKey = random.nextBytes(32),
+                    inviterAgreementKey = random.nextBytes(32),
+                    pairingSecret = random.nextBytes(32),
+                    brokerHints = 7,
+                ) as Outcome.Success
+                ).value
+            InvitationCodec.encode(invitation)
+        }
+        val invitationFamilies = setOf(ErrorFamily.Protocol, ErrorFamily.Signaling)
+        fuzz("invitation-bytes", invitations, invitationFamilies) { InvitationCodec.decode(it, 3) }
+        // Text: mutated bytes read as Latin-1 characters, so separators, case and stray symbols all occur.
+        val texts = invitations.map { InvitationCodec.toText(it).toByteArray(Charsets.ISO_8859_1) }
+        fuzz("invitation-text", texts, invitationFamilies) { input ->
+            InvitationCodec.parseText(String(input, Charsets.ISO_8859_1), 3)
+        }
+    }
+
+    @Test
     fun `unpadding survives mutation`() {
         val seeds = listOf(ByteArray(0), ByteArray(300), ByteArray(4000)).map {
             (SignalingEnvelope.padding.pad(it) as Outcome.Success).value
@@ -67,7 +93,12 @@ class ProtocolFuzzTest {
         SignalingEnvelope.assemble(SignalingEnvelope.encodeHeader(header), ByteArray(sealed), ByteArray(64))
     }
 
-    private fun fuzz(name: String, corpus: List<ByteArray>, target: (ByteArray) -> Outcome<*>) {
+    private fun fuzz(
+        name: String,
+        corpus: List<ByteArray>,
+        families: Set<ErrorFamily> = setOf(ErrorFamily.Protocol),
+        target: (ByteArray) -> Outcome<*>,
+    ) {
         val random = Random(seed xor name.hashCode().toLong())
         val deadline = System.nanoTime() + seconds * NANOS_PER_SECOND
         var executions = 0L
@@ -84,7 +115,7 @@ class ProtocolFuzzTest {
             if (outcome is Outcome.Failure) {
                 assertTrue(
                     "$name returned a non-protocol error ${outcome.error} (seed $seed)",
-                    outcome.error.code.family == ErrorFamily.Protocol
+                    outcome.error.code.family in families
                 )
             }
             executions++

@@ -45,6 +45,13 @@ Each phone creates a long-term **signing identity** and a long-term **key-agreem
 - A rendezvous topic for the first meeting is derived from the pairing secret using a domain-separated key derivation. Both phones then run an authenticated key exchange in which each side proves possession of the pairing secret and signs the transcript with its identity key.
 - After the exchange, both phones derive a **Short Authentication String** from the transcript hash and display it as several words from a fixed list or a short emoji sequence. The partners compare aloud over a live channel. If it matches, both tap "It matches"; the relationship moves from Unverified to Verified.
 - The pairing secret is destroyed after first use or at expiry. A fresh session key schedule uses only identity keys from then on.
+- **As implemented (M3, ADR-043 to ADR-045, PROTOCOL.md 2.5 and 2.8.1):**
+  - The invitee commits to its nonce before it sees the inviter's response, so neither side can grind the safety words.
+  - Both transcripts bind every public key, nonce and the invitation itself. The handshake secret mixes the ephemeral and static X25519 results with the pairing secret.
+  - The safety words are four words from a 256-word list (32 bits), so an attacker in the middle succeeds with probability 2^-32 per attempt, and every attempt is a visible failure.
+  - Verification is mutual: a phone becomes Verified only after its own person confirmed and the partner's verified token arrived.
+  - Until then the partner is Unverified, which allows text chat only (ADR-045). Exactly one partner exists; replacing one removes it first (never blocking it, ADR-047 item 7). A changed identity for the current partner is refused with CRYPTO_IDENTITY_CHANGED.
+  - Someone holding the invitation cannot end or split an honest comparison: aborts need a reason-bound proof from the handshake, counters must match their timestamps, and forged frames are counted until a visible warning ends the pairing (ADR-047).
 
 ### 4.3 Per-Session Handshake and Forward Secrecy
 
@@ -105,7 +112,7 @@ Generation at first run; rotation of the database wrapping key on each successfu
 
 ## 9. Incident Response (personal scale)
 
-If a phone is lost or compromised: the other partner uses "Revoke partner device" which deletes the pairing locally and refuses any session from the old identity. Re-pair on a clean install with a fresh identity and fresh SAS.
+If a phone is lost or compromised: the other partner uses "Remove and block" in Settings, which deletes the pairing locally and refuses the old identity for good (ADR-047 item 7). Re-pair on a clean install with a fresh identity and fresh SAS.
 
 ## 10. Pre-Release Security Checklist (must be fully ticked)
 

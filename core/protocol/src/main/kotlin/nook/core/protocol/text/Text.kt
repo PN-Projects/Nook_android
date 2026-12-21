@@ -76,4 +76,39 @@ object Base32 {
     }
 
     fun isEncoded(text: String): Boolean = text.all { it in ALPHABET }
+
+    /** The alphabet value of [char], case-insensitive, or -1 outside the alphabet. */
+    fun valueOf(char: Char): Int = when (char) {
+        in 'a'..'z' -> char - 'a'
+        in 'A'..'Z' -> char - 'A'
+        in '2'..'7' -> char - '2' + LETTERS
+        else -> -1
+    }
+
+    /**
+     * Strict, case-insensitive inverse of [encode]: null for a character outside the alphabet, a length [encode] never
+     * produces, or non-zero trailing bits, so every byte string has exactly one accepted text form. O(n).
+     */
+    fun decode(text: CharSequence): ByteArray? {
+        val totalBits = text.length.toLong() * BITS_PER_CHAR
+        if (totalBits % BYTE_BITS >= BITS_PER_CHAR) return null
+        val out = ByteArray((totalBits / BYTE_BITS).toInt())
+        var buffer = 0
+        var bits = 0
+        var index = 0
+        for (char in text) {
+            val value = valueOf(char)
+            if (value < 0) return null
+            buffer = (buffer shl BITS_PER_CHAR) or value
+            bits += BITS_PER_CHAR
+            if (bits >= BYTE_BITS) {
+                out[index++] = ((buffer ushr (bits - BYTE_BITS)) and BYTE_MASK).toByte()
+                bits -= BYTE_BITS
+            }
+            buffer = buffer and ((1 shl bits) - 1)
+        }
+        return if (buffer == 0) out else null
+    }
+
+    private const val LETTERS = 26
 }

@@ -63,8 +63,10 @@ object Generators {
     val pairing: Arb<PairingMessage> = Arb.choice(
         Arb.bind(bytes(32), bytes(32), bytes(32), bytes(32)) { a, b, c, d -> PairingMessage.PairInit(a, b, c, d) },
         Arb.bind(bytes(32), bytes(32), bytes(64), bytes(32)) { a, b, c, d -> PairingMessage.PairResponse(a, b, c, d) },
-        Arb.bind(bytes(64), bytes(32)) { a, b -> PairingMessage.PairConfirm(a, b) },
+        Arb.bind(bytes(32), bytes(64), bytes(32)) { a, b, c -> PairingMessage.PairConfirm(a, b, c) },
+        bytes(32).map { PairingMessage.PairVerified(it) },
         Arb.enum<PairAbortReason>().map { PairingMessage.PairAbort(it) },
+        Arb.bind(Arb.enum<PairAbortReason>(), bytes(32)) { r, p -> PairingMessage.PairAbort(r, p) },
     )
 
     val counter: Arb<Long> = Arb.long(1L..Long.MAX_VALUE)

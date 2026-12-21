@@ -60,6 +60,7 @@ class StorageInstrumentedTest {
         wrappers = StorageWrappers(
             AndroidKeystoreKeyWrapper("test.$run.database", WrappingPolicy()),
             AndroidKeystoreKeyWrapper("test.$run.vault", WrappingPolicy(unlockedDeviceRequired = true)),
+            AndroidKeystoreKeyWrapper("test.$run.identity", WrappingPolicy()),
         )
     }
 
@@ -67,6 +68,7 @@ class StorageInstrumentedTest {
     fun tearDown() {
         wrappers.database.destroy()
         wrappers.vault.destroy()
+        wrappers.identity.destroy()
         context.deleteDatabase(layout.databaseName)
         File(context.noBackupFilesDir, "test-$run").deleteRecursively()
     }

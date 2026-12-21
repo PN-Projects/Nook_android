@@ -24,6 +24,7 @@ class JvmLibraryConventionPlugin : Plugin<Project> {
         configureKotlinCompilerStrictness()
         configureDetekt()
         addUnitTestDependencies()
+        configureJvmCoverage()
         registerModuleVerify("test")
     }
 }
@@ -35,6 +36,7 @@ class AndroidLibraryConventionPlugin : Plugin<Project> {
         extensions.configure<LibraryExtension> {
             namespace = nookNamespace()
             configureAndroidCommon(this)
+            configureAndroidCoverage(this)
             defaultConfig.testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         }
         configureDetekt()
@@ -112,6 +114,7 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
         pluginManager.apply("com.android.application")
         extensions.configure<ApplicationExtension> {
             configureAndroidCommon(this)
+            configureAndroidCoverage(this)
             defaultConfig.targetSdk = NookSdk.TARGET
             defaultConfig.testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         }

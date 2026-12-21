@@ -1,5 +1,6 @@
 package nook.core.signaling
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -253,19 +254,36 @@ class BrokerFanout(
                 while (currentCoroutineContext().isActive) {
                     val slot = slots[link.index]
                     val now = clock.monotonicNanos()
-                    if (!slot.breaker.tryAcquire(now)) {
+                    // Taken before the attempt, so a reconnectNow during a connect is not lost (security review L1).
+                    val generation = kicks.value
+                    val permit = slot.breaker.acquire(now)
+                    if (permit == CircuitBreaker.Permit.Refused) {
                         setState(link, BrokerState.CircuitOpen)
-                        pause(maxOf(slot.breaker.remainingCooldownNanos(now) / NANOS_PER_MILLI, minBackoffMillis))
+                        val cooldown = maxOf(
+                            slot.breaker.remainingCooldownNanos(now) / NANOS_PER_MILLI,
+                            minBackoffMillis
+                        )
+                        if (pause(cooldown, generation)) failures = 0
                         continue
                     }
-                    val error = connectAndHold(link)
+                    var reported = false
+                    val error = try {
+                        connectAndHold(link) { reported = true }
+                    } catch (cancelled: CancellationException) {
+                        // Cancelled mid-connect (this subscription closed): a trial without an outcome is handed back,
+                        // or the broker would stay refused for every other subscription. The permit names the trial,
+                        // so a stale one cannot release another subscription's (security review M1).
+                        if (permit is CircuitBreaker.Permit.Trial && !reported) slot.breaker.abandonTrial(permit)
+                        throw cancelled
+                    }
                     // A lost connection counts once towards the breaker, so a flapping broker is eventually cooled.
                     failures = if (error == null) 1 else failures + 1
                     slot.breaker.onFailure(clock.monotonicNanos())
                     val code = error ?: ErrorCode.SIGNALING_BROKER_UNREACHABLE
                     setState(link, BrokerState.Backoff)
                     edit(link.index) { it.copy(consecutiveFailures = failures, lastError = code) }
-                    pause(backoff(failures))
+                    // A kick means a new network: back-off earned on the old one no longer applies (review M3).
+                    if (pause(backoff(failures), generation)) failures = 0
                 }
             } finally {
                 withContext(NonCancellable) { link.transport.disconnect() }
@@ -273,7 +291,7 @@ class BrokerFanout(
         }
 
         /** Connects, subscribes and holds. Returns the failure code, or null once a held connection drops. */
-        private suspend fun connectAndHold(link: Link): ErrorCode? {
+        private suspend fun connectAndHold(link: Link, onReported: () -> Unit): ErrorCode? {
             setState(link, BrokerState.Connecting)
             val connected = link.transport.connect().flatMap { link.transport.subscribe(topics) }
             if (connected is Outcome.Failure) {
@@ -281,6 +299,7 @@ class BrokerFanout(
                 return connected.error.code
             }
             slots[link.index].breaker.onSuccess()
+            onReported()
             edit(link.index) { it.copy(consecutiveFailures = 0) }
             setState(link, BrokerState.Connected)
             link.transport.connected.first { !it }
@@ -336,10 +355,13 @@ class BrokerFanout(
         edit(index) { if (it.state == BrokerState.Stopped) it else it.copy(state = best) }
     }
 
-    /** Waits [millis] or until [reconnectNow] is called, whichever comes first. */
-    private suspend fun pause(millis: Long) {
-        val seen = kicks.value
-        withTimeoutOrNull(millis) { kicks.first { it != seen } }
+    /**
+     * Waits [millis] or until [reconnectNow] has been called since [seen] was read, whichever comes first. Returns
+     * true when woken by a reconnect request (including one that arrived before the wait started).
+     */
+    private suspend fun pause(millis: Long, seen: Long): Boolean {
+        if (kicks.value != seen) return true
+        return withTimeoutOrNull(millis) { kicks.first { it != seen } } != null
     }
 
     private fun backoff(failures: Int): Long {

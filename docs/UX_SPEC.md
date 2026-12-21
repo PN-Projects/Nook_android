@@ -47,6 +47,13 @@ Short, three steps: what stays private and what does not (plain language includi
 ### 3.2 Pair
 Two paths: "Invite my partner" and "I have an invitation". The invite screen shows the QR, a copy-link action, an expiry countdown and a plain explanation to send it through any messenger. The join screen offers import from an image (the QR saved from the messenger) and paste; scanning with the camera is deferred (ADR-046). After connecting, the verification screen shows the Short Authentication String in large type with the instruction to read it aloud and confirm; the buttons are "It matches" and "It does not match" (the latter aborts and explains what to do). Unverified state is visible everywhere as an amber banner.
 
+**Connection notice (ADR-051).** While the invite, joining and comparison screens wait on the network, one notice card explains a long wait:
+- "Offline. Pairing continues when your phone is back online." appears at once when the phone has no network.
+- "Can't reach Nook's connection helpers yet. Nook keeps trying. If this lasts, try Wi-Fi instead of mobile data, or the other way round." appears after 20 seconds online without any helper connection.
+- The notice is announced politely to screen readers and disappears as soon as the cause does. It never ends the pairing.
+
+**Secret fields (ADR-050).** The invitation field, and every future field that holds a secret, comes from the design system. It is masked at once and kept from autofill services: it never starts an autofill session, and its text menu offers only Paste. It asks the keyboard not to learn what is typed.
+
 ### 3.3 Room (Home)
 A calm hero area: partner nickname, presence line (Offline, Online, In a call, Watching), connection quality, and one dominant Connect button that becomes Join when the partner is already waiting. Beneath: quick actions Start Call, Watch Together, Send Something. A small banner shows queued outgoing messages count. A diagnostics entry lives in Settings, not here.
 

@@ -1,0 +1,428 @@
+"""Two-phone end-to-end run for Nook over the real public brokers, and the release egress gate (ADR-054).
+
+    python tools/e2e/run.py --build debug
+    python tools/e2e/run.py --build release --scenarios install,pair,logs
+
+Needs two booted emulators (default emulator-5554 and emulator-5556) with a screen-lock PIN, and the environment
+variable NOOK_E2E_PIN holding that PIN. See tools/e2e/README.md. Exit status 0 only if every check passed and the
+egress monitor saw no endpoint outside config/egress/allowlist.txt.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from contextlib import ExitStack
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from nook_e2e import checks, flows  # noqa: E402
+from nook_e2e.adb import SECRETS, Device, redact, sdk_root  # noqa: E402
+from nook_e2e.egress import EgressMonitor, broker_endpoints, wait_for_samples  # noqa: E402
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+ALLOWLIST = os.path.join(ROOT, "config", "egress", "allowlist.txt")
+BROKERS_KT = os.path.join(ROOT, "core", "signaling", "src", "main", "kotlin", "nook", "core", "signaling", "Brokers.kt")
+STALE_DNS = "unresolvable.invalid"
+# Scenarios that connect to the brokers: after any of them the gate must have seen a broker (positive control).
+CONNECTING = {"pair", "negatives", "offline", "unreachable", "block"}
+SCENARIOS = ["install", "pair", "logs", "negatives", "offline", "unreachable", "block"]
+
+
+class Results:
+    def __init__(self) -> None:
+        self.rows: list[tuple[str, bool, str]] = []
+
+    def check(self, name: str, ok: bool, detail: str = "") -> bool:
+        self.rows.append((name, bool(ok), detail))
+        print(f"[{'PASS' if ok else 'FAIL'}] {name} {detail}".rstrip(), flush=True)
+        return bool(ok)
+
+    @property
+    def failed(self) -> list[tuple[str, bool, str]]:
+        return [r for r in self.rows if not r[1]]
+
+
+def application_id(build: str) -> str:
+    with open(os.path.join(ROOT, "gradle.properties"), encoding="utf-8") as f:
+        app_id = next(line.split("=", 1)[1].strip() for line in f if line.startswith("nook.applicationId="))
+    return app_id + (".debug" if build == "debug" else "")
+
+
+def apksigner() -> list[str]:
+    tools = os.path.join(sdk_root(), "build-tools")
+    latest = sorted(os.listdir(tools), key=lambda v: [int(x) if x.isdigit() else 0 for x in v.split(".")])[-1]
+    path = os.path.join(tools, latest, "apksigner.bat" if os.name == "nt" else "apksigner")
+    return ["cmd", "/c", path] if os.name == "nt" else [path]
+
+
+def prepare_apk(build: str, apk: str | None, workdir: str) -> str:
+    """The APK to install. An unsigned release APK is test-signed with the local debug keystore (ADR-052)."""
+    if apk is None:
+        name = "app-debug.apk" if build == "debug" else "app-release.apk"
+        apk = os.path.join(ROOT, "app", "build", "outputs", "apk", build, name)
+        if build == "release" and not os.path.exists(apk):
+            apk = os.path.join(ROOT, "app", "build", "outputs", "apk", "release", "app-release-unsigned.apk")
+    if not os.path.exists(apk):
+        sys.exit(f"APK not found: {apk}. Build it first (./gradlew :app:assemble{build.capitalize()}).")
+    signed = subprocess.run(apksigner() + ["verify", apk], capture_output=True).returncode == 0
+    if signed:
+        return apk
+    if "NOOK_TEST_KS_PASS" not in os.environ:
+        sys.exit("The release APK is unsigned. Set NOOK_RELEASE_* for a real signature (README), or set "
+                 "NOOK_TEST_KS_PASS to the local debug keystore password to test-sign a copy.")
+    out = os.path.join(workdir, "app-release-testsigned.apk")
+    keystore = os.path.join(os.path.expanduser("~"), ".android", "debug.keystore")
+    # The password is passed by environment-variable name, never on the command line.
+    env = os.environ.copy()
+    java_home = env.get("JAVA_HOME")
+    if java_home:
+        # Use the build's JDK: a keystore written by a newer JDK (Android Studio's) is unreadable by an older one.
+        env["PATH"] = os.path.join(java_home, "bin") + os.pathsep + env.get("PATH", "")
+    signed = subprocess.run(apksigner() + ["sign", "--ks", keystore, "--ks-pass", "env:NOOK_TEST_KS_PASS",
+                                           "--out", out, apk], env=env, capture_output=True, text=True)
+    if signed.returncode != 0:
+        # apksigner's first error line names the cause (for example the keystore format); it never echoes the password.
+        first = next((line for line in signed.stderr.splitlines() if line.strip()), "no output")
+        raise SystemExit(f"test-signing failed: {first}. Set JAVA_HOME to the JDK that created the keystore.")
+    return out
+
+
+class Run:
+    def __init__(self, args: argparse.Namespace, apk: str):
+        pin = os.environ.get("NOOK_E2E_PIN")
+        if not pin:
+            sys.exit("Set NOOK_E2E_PIN to the test devices' screen-lock PIN.")
+        self.build = args.build
+        self.apk = apk
+        self.app = flows.App(application_id(args.build), pin)
+        self.a, self.b = Device(args.serials[0]), Device(args.serials[1])
+        self.r = Results()
+        self.secrets: list[str] = []  # Invitations and words seen in this run: checked against logs, never printed.
+
+    # --- scenarios -----------------------------------------------------------------------------------------------
+    def install_apks(self) -> None:
+        """Installation only, so the egress gate can start before the app's first launch (review M2)."""
+        for d in (self.a, self.b):
+            self.app.install(d, self.apk)
+
+    def install(self) -> None:
+        for d in (self.a, self.b):
+            perms = checks.requested_permissions(d, self.app.package)
+            self.r.check(f"{d.serial} requests exactly the allow-listed permissions",
+                         perms == checks.EXPECTED_PERMISSIONS,
+                         f"extra={sorted(perms - checks.EXPECTED_PERMISSIONS)} "
+                         f"missing={sorted(checks.EXPECTED_PERMISSIONS - perms)}")
+            for p in ("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"):
+                self.r.check(f"{d.serial} {p.rsplit('.', 1)[1]} granted", checks.granted(d, self.app.package, p))
+            flags = checks.private_flags(d, self.app.package)
+            self.r.check(f"{d.serial} audio playback capture refused (F4)", "ALLOW_AUDIO_PLAYBACK_CAPTURE" not in flags)
+            t = time.time()
+            self.app.onboard(d)
+            self.r.check(f"{d.serial} onboarding reaches the pairing home", True, f"{time.time() - t:.1f}s")
+
+    def pair(self) -> None:
+        a, b = self.a, self.b
+        self.a11y(a, "pairing home")
+        code = flows.start_invitation(self.app, a)
+        self.secrets.append(code)
+        self.a11y(a, "invite")
+        self.r.check("invitation QR decodes to NOOK1 text", code.startswith("NOOK1:"), f"length={len(code)}")
+        with checks.autofill_watch(b, self.app.package) as autofill:
+            flows.enter_invitation(b, code)
+            self.a11y(b, "join")
+        self.r.check("no autofill session for the invitation field (F1)", autofill["sessions"] == 0,
+                     f"sessions={autofill['sessions']}")
+        t0 = time.time()
+        b.tap_text("Continue")
+        seen = flows.wait_compare([a, b], t0)
+        self.r.check("both phones reach the safety-word comparison", len(seen) == 2,
+                     " ".join(f"{k}={v:.1f}s" for k, v in seen.items()))
+        if len(seen) < 2:
+            return
+        self.a11y(a, "compare")
+        wa, wb = flows.safety_words(a), flows.safety_words(b)
+        if wa:
+            self.secrets.append(wa)
+        self.r.check("safety words identical on both phones", wa is not None and wa == wb)
+        self.confirm_both()
+        for d in (a, b):
+            d.tap_text("Continue")
+            room = d.wait(text="Our room", timeout=20) is not None
+            self.r.check(f"{d.serial} room shows a verified partner",
+                         room and d.find(text="Not verified yet") is None)
+        self.a11y(a, "room")
+        a.tap_text("Settings")
+        self.a11y(a, "settings")
+        a.tap_text("Back")
+
+    def logs(self) -> None:
+        for d in (self.a, self.b):
+            # Every invitation and every single safety word, not only whole phrases.
+            secrets = sorted(set(self.secrets) | SECRETS)
+            leaks = checks.log_leaks(d, self.app.package, secrets, release=self.build == "release")
+            self.r.check(f"{d.serial} app log has no addresses, secrets or transport lines (D3, F9)", not leaks,
+                         f"found={leaks}")
+
+    def negatives(self) -> None:
+        a, b = self.a, self.b
+        self.r.check("B removes the partner and returns to pairing home", flows.remove_partner(self.app, b))
+        used = self.secrets[0] if self.secrets else ""
+        self.join_expect(b, used, "already used on this phone", "a used invitation is refused")
+        self.join_expect(b, "NOOK1:ABCDEFGH", "does not look like a whole invitation", "a truncated invitation is refused")
+        self.join_expect(b, "hello partner", "does not look like a whole invitation", "text that is no invitation is refused")
+        self.r.check("A removes the partner", flows.remove_partner(self.app, a))
+        own = flows.start_invitation(self.app, a)
+        self.secrets.append(own)
+        a.tap_text("Cancel")
+        self.app.home(a)
+        self.join_expect(a, own, "your own invitation", "the phone's own invitation is refused")
+        # "It does not match" over the real brokers.
+        self.app.home(a)
+        self.app.home(b)
+        code = flows.start_invitation(self.app, a)
+        self.secrets.append(code)
+        flows.enter_invitation(b, code)
+        t0 = time.time()
+        b.tap_text("Continue")
+        if self.r.check("mismatch run reaches the comparison", len(flows.wait_compare([a, b], t0)) == 2):
+            b.tap_text("It does not match")
+            got_a = a.wait(text="Your partner said the words did not match", contains=True, timeout=60)
+            got_b = b.wait(text="You said the words did not match", contains=True, timeout=10)
+            self.r.check("'It does not match' stops both phones with the right message", bool(got_a is not None and
+                                                                                             got_b is not None))
+        for d in (a, b):
+            self.r.check(f"{d.serial} nothing saved after the mismatch", self.app.home(d))
+
+    def offline(self) -> None:
+        """F2 and F3: the joiner goes offline mid-join, is told so, and recovers quickly once back online."""
+        a, b = self.a, self.b
+        for d in (a, b):
+            flows.remove_partner(self.app, d)
+            self.app.home(d)
+        code = flows.start_invitation(self.app, a)
+        self.secrets.append(code)
+        flows.enter_invitation(b, code)
+        radios = self.radio_state(b)
+        try:
+            b.sh("svc wifi disable; svc data disable")
+            t0 = time.time()
+            b.tap_text("Continue")
+            notice = self.wait_text(b, flows.OFFLINE_NOTICE, 15)
+            self.r.check("offline joiner is told it is offline (F2)", notice is not None,
+                         f"after {time.time() - t0:.1f}s" if notice is not None else f"screen={redact(b.texts())[:4]}")
+            time.sleep(20)
+            self.r.check("no false failure during a 20 s outage", b.find(text=flows.JOINING_TITLE) is not None)
+        finally:
+            self.restore_radios(b, radios)
+        t1 = time.time()
+        seen = flows.wait_compare([a, b], t1)
+        slowest = max(seen.values()) if len(seen) == 2 else None
+        self.r.check("both phones reach the comparison after the network returns", len(seen) == 2,
+                     f"{slowest:.1f}s after recovery" if slowest is not None else "")
+        if slowest is not None:
+            # Before ADR-051 this took 29 to 32 s (TEST_REPORT F3); a new network now reconnects at once.
+            self.r.check("recovery after the outage is under 20 s (F3)", slowest < 20, f"{slowest:.1f}s")
+            self.confirm_both()
+            for d in (a, b):
+                d.tap_text("Continue")
+
+    def unreachable(self) -> None:
+        """F2: online, but no broker can be reached (DNS broken by an unresolvable private DNS host)."""
+        a, b = self.a, self.b
+        for d in (a, b):
+            flows.remove_partner(self.app, d)
+            self.app.home(d)
+        code = flows.start_invitation(self.app, a)
+        self.secrets.append(code)
+        flows.enter_invitation(b, code)
+        mode = b.sh("settings get global private_dns_mode", check=False).strip()
+        spec = b.sh("settings get global private_dns_specifier", check=False).strip()
+        radios = self.radio_state(b)
+        try:
+            b.sh(f"settings put global private_dns_specifier {STALE_DNS}; "
+                 "settings put global private_dns_mode hostname; svc wifi disable; svc data disable")
+            time.sleep(2)
+            b.sh("svc wifi enable; svc data enable")
+            time.sleep(3)
+            t0 = time.time()
+            b.tap_text("Continue")
+            notice = self.wait_text(b, flows.HELPERS_NOTICE, 45)
+            self.r.check("joiner is told the helpers cannot be reached (F2)", notice is not None,
+                         f"after {time.time() - t0:.1f}s" if notice is not None else f"screen={redact(b.texts())[:4]}")
+        finally:
+            restore_mode = mode if mode in ("off", "opportunistic", "hostname") else "opportunistic"
+            restore_spec = spec if spec and spec != "null" else ""
+            b.sh(f"settings put global private_dns_mode {restore_mode}; "
+                 + (f"settings put global private_dns_specifier {restore_spec}" if restore_spec
+                    else "settings delete global private_dns_specifier"), check=False)
+            # A network change, as when the person switches networks: reconnects at once (ADR-051).
+            b.sh("svc wifi disable; svc data disable; sleep 2", check=False)
+            self.restore_radios(b, radios)
+        seen = flows.wait_compare([a, b], time.time())
+        self.r.check("pairing continues once DNS works again", len(seen) == 2)
+        cleared = b.find(text=flows.HELPERS_NOTICE, contains=True) is None
+        self.r.check("the notice clears once a helper is reached", cleared)
+        if len(seen) == 2:
+            # End this comparison so the next scenario starts from the pairing home.
+            b.tap_text("It does not match")
+            a.wait(text="Your partner said the words did not match", contains=True, timeout=60)
+        for d in (a, b):
+            self.app.home(d)
+
+    def block(self) -> None:
+        a, b = self.a, self.b
+        for d in (a, b):
+            self.app.home(d)
+        code = flows.start_invitation(self.app, a)
+        self.secrets.append(code)
+        flows.enter_invitation(b, code)
+        t0 = time.time()
+        b.tap_text("Continue")
+        if not self.r.check("pair again for the block test", len(flows.wait_compare([a, b], t0)) == 2):
+            return
+        self.confirm_both()
+        for d in (a, b):
+            d.tap_text("Continue")
+        self.r.check("B removes and blocks A", flows.remove_partner(self.app, b, block=True))
+        self.r.check("A removes B", flows.remove_partner(self.app, a))
+        code = flows.start_invitation(self.app, a)
+        self.secrets.append(code)
+        self.join_expect(b, code, "You blocked this phone earlier", "a blocked phone's new invitation is refused")
+        self.app.home(a)
+
+    # --- helpers -------------------------------------------------------------------------------------------------
+    @staticmethod
+    def radio_state(d: Device) -> dict[str, bool]:
+        """Wi-Fi and mobile data as they were, so a scenario restores them instead of forcing them on (review L7)."""
+        get = lambda key: d.sh(f"settings get global {key}", check=False).strip()  # noqa: E731
+        return {"wifi": get("wifi_on") != "0", "data": get("mobile_data") != "0"}
+
+    @staticmethod
+    def restore_radios(d: Device, state: dict[str, bool]) -> None:
+        d.sh(f"svc wifi {'enable' if state['wifi'] else 'disable'}; "
+             f"svc data {'enable' if state['data'] else 'disable'}", check=False)
+
+    def heal_device_settings(self) -> None:
+        """Undo a private-DNS change left by an interrupted earlier run."""
+        for d in (self.a, self.b):
+            if d.sh("settings get global private_dns_specifier", check=False).strip() == STALE_DNS:
+                d.sh("settings put global private_dns_mode opportunistic; "
+                     "settings delete global private_dns_specifier", check=False)
+                print(f"{d.serial}: restored private DNS left changed by an interrupted run")
+
+    def confirm_both(self) -> None:
+        self.a.tap_text("It matches")
+        self.b.tap_text("It matches")
+        t = time.time()
+        ok = self.a.wait(text="You are paired", timeout=90) is not None and \
+            self.b.wait(text="You are paired", timeout=90) is not None
+        self.r.check("both phones show 'You are paired'", ok, f"{time.time() - t:.1f}s after both confirmed")
+
+    def join_expect(self, d: Device, text: str, expect: str, label: str) -> None:
+        flows.enter_invitation(d, text)
+        d.tap_text("Continue")
+        found = self.wait_text(d, expect, 20)
+        self.r.check(label, found is not None, "" if found is not None else f"screen={redact(d.texts())[:6]}")
+        self.app.home(d)
+
+    @staticmethod
+    def wait_text(d: Device, text: str, timeout: float):
+        try:
+            return d.wait(text=text, contains=True, timeout=timeout)
+        except TimeoutError:
+            return None
+
+    def a11y(self, d: Device, screen: str) -> None:
+        count, unlabeled, small = checks.accessibility(d)
+        unlabeled, small = redact(unlabeled), redact(small)
+        self.r.check(f"a11y {screen}: {count} controls labelled and at least 48 dp", not unlabeled and not small,
+                     f"unlabeled={unlabeled} small={small}" if unlabeled or small else "")
+
+
+def broker_connections(d: Device, package: str) -> int:
+    """How many established TCP connections the app holds right now (diagnostics for a failed scenario)."""
+    uid = d.uid_of(package)
+    count = 0
+    for f in ("/proc/net/tcp", "/proc/net/tcp6"):
+        for line in d.sh(f"cat {f}", check=False).splitlines()[1:]:
+            parts = line.split()
+            if len(parts) > 7 and parts[7] == uid and parts[3] == "01":
+                count += 1
+    return count
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--build", choices=["debug", "release"], default="debug")
+    parser.add_argument("--apk", help="APK to install (default: the Gradle output for --build)")
+    parser.add_argument("--serials", nargs=2, default=["emulator-5554", "emulator-5556"], metavar=("A", "B"))
+    parser.add_argument("--scenarios", default=",".join(SCENARIOS),
+                        help=f"comma-separated, in order; any of {','.join(SCENARIOS)}")
+    args = parser.parse_args()
+    chosen = [s.strip() for s in args.scenarios.split(",") if s.strip()]
+    unknown = [s for s in chosen if s not in SCENARIOS]
+    if unknown:
+        parser.error(f"unknown scenarios: {unknown}")
+
+    endpoints = broker_endpoints(BROKERS_KT, ALLOWLIST)
+    with tempfile.TemporaryDirectory(prefix="nook-e2e-apk-") as workdir:
+        run = Run(args, prepare_apk(args.build, args.apk, workdir))
+        run.heal_device_settings()
+        if "install" in chosen:
+            run.install_apks()
+        monitors: list[EgressMonitor] = []
+        with ExitStack() as stack:
+            # The gate watches from before the app's first launch, on both phones, until the run ends.
+            for d in (run.a, run.b):
+                monitors.append(stack.enter_context(EgressMonitor(d, run.app.package, endpoints)))
+            for m in monitors:
+                wait_for_samples(m, 2)
+            for scenario in chosen:
+                print(f"--- {scenario} ---", flush=True)
+                try:
+                    getattr(run, scenario)()
+                except Exception as error:  # noqa: BLE001 - one scenario's failure must not hide the others
+                    run.r.check(f"scenario '{scenario}' completed", False, f"{type(error).__name__}: {redact([str(error)])}")
+                    for d in (run.a, run.b):
+                        print(f"  diagnostics {d.serial}: {broker_connections(d, run.app.package)} established "
+                              "broker connections now", flush=True)
+                    traceback.print_exc(limit=2)
+                    for d in (run.a, run.b):
+                        try:
+                            run.app.home(d)
+                        except Exception:  # noqa: BLE001
+                            pass
+        connected = bool(CONNECTING & set(chosen))
+        for m in monitors:
+            report = m.report
+            # Fail closed: a gate that could not read /proc/net, stopped early, or (after pairing) never saw a broker
+            # has not shown anything (security review H1).
+            saw_brokers = bool(report.allowed) or not connected
+            run.r.check(f"{m.device.serial} egress: only allowed broker endpoints, gate healthy (F8)",
+                        not report.violations and m.healthy() and saw_brokers, report.summary())
+        r = run.r
+        print(f"SUMMARY {len(r.rows) - len(r.failed)}/{len(r.rows)} passed ({args.build})")
+        write_report(args, r)
+        return 0 if not r.failed else 1
+
+
+def write_report(args: argparse.Namespace, r: Results) -> None:
+    out_dir = os.path.join(ROOT, "build", "e2e")
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, f"report-{args.build}.md")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(f"# Nook end-to-end run ({args.build}, {time.strftime('%Y-%m-%d %H:%M')})\n\n")
+        f.write(f"Devices: {args.serials[0]} (A), {args.serials[1]} (B). Scenarios: {args.scenarios}.\n\n")
+        f.write("| Result | Check | Detail |\n|---|---|---|\n")
+        for name, ok, detail in r.rows:
+            f.write(f"| {'PASS' if ok else 'FAIL'} | {name} | {detail.replace('|', '/')} |\n")
+    print(f"report: {path}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

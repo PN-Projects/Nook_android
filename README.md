@@ -43,7 +43,7 @@ Requirements: JDK 17 or newer (21 recommended; Android Studio's bundled JBR work
 | `./gradlew detekt -Pnook.detektAutoCorrect` | Apply formatting fixes |
 | `./gradlew --write-verification-metadata sha256 verify` | Regenerate dependency checksums after a reviewed dependency change (ADR-011) |
 
-Every resolved dependency is checked against gradle/verification-metadata.xml; an unknown artifact or changed checksum fails the build. Release signing keys are never committed: signing configuration is read from environment variables or a git-ignored keystore.properties (added with the release plan in M11).
+Every resolved dependency is checked against gradle/verification-metadata.xml; an unknown artifact or changed checksum fails the build. Release signing keys are never committed. The release build is signed only when all four of `NOOK_RELEASE_KEYSTORE` (path to the keystore), `NOOK_RELEASE_KEYSTORE_PASSWORD`, `NOOK_RELEASE_KEY_ALIAS` and `NOOK_RELEASE_KEY_PASSWORD` are set in the environment (in CI, inject them from a secret store such as AWS Secrets Manager); otherwise the release APK is left unsigned and cannot be installed (ADR-052). Keep the keystore outside the repository.
 
 On Windows, keeping the project inside a OneDrive folder can lock build or cache files mid-build (`AccessDeniedException`); pause syncing or move the project outside OneDrive if that happens.
 

@@ -2,9 +2,15 @@ package nook.app
 
 import android.app.Activity
 import android.app.Application
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
 import dagger.hilt.android.HiltAndroidApp
+import nook.app.network.AndroidNetworkMonitor
 import nook.core.designsystem.secure.SecureWindow
+import nook.core.signaling.SignalingRuntime
 import nook.feature.lock.AppLockController
 import nook.feature.lock.AppLockLifecycle
 import javax.inject.Inject
@@ -15,12 +21,30 @@ class NookApplication : Application() {
     @Inject
     lateinit var lockController: AppLockController
 
+    @Inject
+    lateinit var networkMonitor: AndroidNetworkMonitor
+
+    override fun attachBaseContext(base: Context) {
+        // F9: logging and Netty's leak detector off before content providers or any Netty class can load, so no
+        // address reaches logcat.
+        SignalingRuntime.install()
+        super.attachBaseContext(base)
+    }
+
     override fun onCreate() {
         CrashPolicy.install()
         super.onCreate()
         registerActivityLifecycleCallbacks(SecureEveryActivity)
+        // ADR-055 (F4): only system components may capture Nook's playback, as the manifest's
+        // allowAudioPlaybackCapture="false" already says; set at runtime too, as defence in depth.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            getSystemService(AudioManager::class.java)?.allowedCapturePolicy = AudioAttributes.ALLOW_CAPTURE_BY_SYSTEM
+        }
         // FR-SEC-1: lock on background after the configured delay (feature:lock).
         AppLockLifecycle.install(lockController)
+        // ADR-051: reconnect signaling on a new network and tell the UI whether the phone is online. Opens no
+        // connection itself.
+        networkMonitor.start()
     }
 
     /**

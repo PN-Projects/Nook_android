@@ -26,11 +26,22 @@ class CircuitBreaker(
 
     enum class State { Closed, Open, HalfOpen }
 
+    /** What [acquire] granted: nothing, an ordinary call, or the single half-open trial. */
+    sealed interface Permit {
+        data object Refused : Permit
+
+        data object Call : Permit
+
+        /** The half-open trial; [epoch] identifies it, so only its holder can abandon it. */
+        class Trial internal constructor(internal val epoch: Long) : Permit
+    }
+
     private var state = State.Closed
     private var consecutiveFailures = 0
     private var openings = 0
     private var openUntilNanos = 0L
     private var trialInFlight = false
+    private var trialEpoch = 0L
 
     @Synchronized
     fun state(nowNanos: Long): State {
@@ -39,12 +50,34 @@ class CircuitBreaker(
     }
 
     /** True when a call may proceed now. In half-open state exactly one trial is let through until it reports. */
+    fun tryAcquire(nowNanos: Long): Boolean = acquire(nowNanos) != Permit.Refused
+
+    /**
+     * Like [tryAcquire], but says whether the caller holds the half-open trial. A trial must end in [onSuccess],
+     * [onFailure] or, when its call was cancelled without an outcome, [abandonTrial].
+     */
     @Synchronized
-    fun tryAcquire(nowNanos: Long): Boolean = when (state(nowNanos)) {
-        State.Closed -> true
-        State.Open -> false
-        // One trial at a time; it must report through onSuccess or onFailure.
-        State.HalfOpen -> !trialInFlight.also { trialInFlight = true }
+    fun acquire(nowNanos: Long): Permit = when (state(nowNanos)) {
+        State.Closed -> Permit.Call
+        State.Open -> Permit.Refused
+        State.HalfOpen -> if (trialInFlight) {
+            Permit.Refused
+        } else {
+            trialInFlight = true
+            Permit.Trial(++trialEpoch)
+        }
+    }
+
+    /**
+     * The holder of the half-open [trial] was cancelled before it had an outcome. The trial is released, without
+     * counting a failure, so the next caller may try. Without this a cancelled trial would block every later call
+     * for good (E2E finding: a closed subscription left its broker unusable for the others). A stale permit (the
+     * trial already reported, or the breaker was reset and granted a newer trial) changes nothing, so there is never
+     * more than one trial in flight.
+     */
+    @Synchronized
+    fun abandonTrial(trial: Permit.Trial) {
+        if (state == State.HalfOpen && trialInFlight && trial.epoch == trialEpoch) trialInFlight = false
     }
 
     /** Nanoseconds until a call may be attempted; zero when one may proceed now. */

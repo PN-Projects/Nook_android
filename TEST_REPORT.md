@@ -1,18 +1,86 @@
-# Nook — Test Report (M3, end-to-end campaign)
+# Nook — Test Report (M3: end-to-end campaign and hardening round)
 
 | | |
 |---|---|
 | **Date** | 2026-12-21 |
-| **Build under test** | `e09f895` (M3: pairing and verification), plus the fixes listed in section 3 |
+| **Build under test** | `e09f895` (M3) with the campaign fixes (`09d32ea`), then the hardening round committed with this update |
 | **Version** | 0.1.0-m0, versionCode 1 |
 | **Scope** | Everything implemented through M3: identity, crypto, encrypted storage, app lock, protocol and signaling, pairing and verification, and the pairing UI |
-| **Verdict** | **PASS, after three defects were found and fixed.** Nine findings stay open: three Medium (F1, F2, F8), the rest Low, Info or gaps (section 4). |
+| **Verdict** | **PASS on emulators.** The campaign found and fixed three defects (D1 to D3). The hardening round fixed F1 to F6, F8 and F9 and part of F7, and its new end-to-end harness found and fixed three more bugs (D4 to D6). **One Medium finding is open (F10)**, plus the items in section 6. |
 
-> This report covers automated and emulator testing only. No physical phone was used. Generated code and configuration need human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
+> This report covers automated and emulator testing only. No physical phone was used. The code and configuration were generated and need human review. **Nothing here is production-ready.** That needs, at least:
+> - the release plan in SECURITY_AND_THREAT_MODEL.md;
+> - the Release Test Plan on two physical phones (TESTING_STRATEGY section 7);
+> - real release keys held in a secret store;
+> - an independent security audit;
+> - closing F10.
 
 ---
 
-## 1. Summary
+## 0. Latest results: hardening round (findings F1 to F9)
+
+This round fixed the open findings of the campaign below and added a repeatable two-emulator harness, `tools/e2e/run.py`. Every number comes from the final code, except the debug E2E run. That run used an APK built just before the last review fixes (the breaker's trial token and the handler timeout), and the release run below covers both.
+
+| Gate | Result |
+|---|---|
+| `./gradlew verify` (lint, detekt, module boundaries, endpoint, forbidden-API and license checks, manifest hardening, dependency verification, debug and release builds) | **PASS** |
+| JVM unit, property, known-answer and integration tests | **PASS**: 231 tests in 31 classes, 0 failed, 2 opt-in live tests skipped |
+| Instrumented tests, both emulators | **PASS**, per device: app 5/5, core:crypto 6/6, core:designsystem 1/1, core:storage 17/17 (+1 benchmark skipped by design) |
+| **E2E, debug build**, all seven scenarios (install, pair, logs, negatives, offline, unreachable, block) | **PASS: 50/50** |
+| **E2E, release build (R8)**, all seven scenarios | **PASS: 50/50**. Comparison in 7.1 s and 10.1 s; recovery after the outage 14.3 s; helpers notice after 24.1 s; 0 autofill sessions; clean logs |
+| Egress gate (every E2E run, from installation to the end) | **PASS**: only the three brokers' TLS ports and DNS to the device's own resolver; 0 violations; gate healthy |
+| Independent security reviews | Three rounds. Round 1 failed (one High, three Medium), and all were fixed. Round 2 found no Critical or High. Round 3, on D4 to D6, found one Medium (fixed) and three Lows (two fixed, one accepted; ADR-051) |
+
+**Scenario results (debug run; the same checks run on release)**
+
+| Check | Result |
+|---|---|
+| Exact permission set (INTERNET, ACCESS_NETWORK_STATE, USE_BIOMETRIC, USE_FINGERPRINT, the AndroidX receiver permission) | PASS on both phones |
+| Other apps cannot capture playback (F4) | PASS (`ALLOW_CAPTURE_BY_SYSTEM`) |
+| No autofill session for the invitation field (F1) | PASS: 0 sessions |
+| Comparison reached | 7.1 s (joiner) and 10.1 s (inviter); "You are paired" 4.1 s after both confirmed |
+| App logs free of addresses, invitation text, safety words and transport lines (D3, F9) | PASS on both phones |
+| Reused, truncated, non-invitation and own invitation refused | PASS |
+| "It does not match" ends both phones with the right message, nothing saved | PASS (it failed before D4 was fixed) |
+| Offline notice (F2) | shown 5.1 s after the joiner went offline |
+| Recovery after a 20 s outage (F3, target under 20 s) | 12.3 s (it was 29 to 32 s) |
+| "Can't reach Nook's connection helpers" notice (F2), with DNS broken | shown after 24.0 s (20 s grace); clears and pairing continues once DNS works |
+| Remove and block, then the blocked phone's new invitation | refused |
+| Accessibility: every control labelled and at least 48 dp | PASS on 6 screens (pairing home, invite, join, compare, room, settings) |
+
+**Coverage (JaCoCo 0.8.16, line coverage of the JVM unit tests, `./gradlew coverageReport -Pnook.coverage`)**
+
+| Module | Lines | Branches |
+|---|---|---|
+| :core:common | 80.7 % (464/575) | 67.3 % (239/355) |
+| :core:crypto | 60.3 % (371/615) | 49.0 % (141/288) |
+| :core:designsystem | 27.5 % (141/512) | 9.0 % (15/166) |
+| :core:protocol | 94.9 % (577/608) | 77.3 % (347/449) |
+| :core:signaling | 87.6 % (839/958) | 66.6 % (299/449) |
+| :core:storage | 8.6 % (252/2921) | 10.4 % (79/760) |
+| :feature:lock | 40.3 % (96/238) | 41.3 % (43/104) |
+| :feature:pairing | 55.6 % (809/1456) | 49.2 % (449/913) |
+
+No JVM unit tests: `:app`, `:feature:onboarding`, `:feature:room` and `:feature:settings`, whose M0 to M3 code is exercised only by the instrumented and E2E runs; and the modules of later milestones, which have no source code yet.
+
+Device-tested code (storage, Keystore, Compose UI) shows low JVM coverage by design: its tests are instrumented, and JaCoCo does not count them here. TESTING_STRATEGY section 6 targets 85 % for core and 70 % for features; core:crypto, core:designsystem, core:storage and both features are below it on this measure. Mutation testing has not been run.
+
+### Defects found by the new harness (all fixed, with regression tests)
+
+| ID | Severity | Defect | Fix and guard |
+|---|---|---|---|
+| D4 | **High** (correctness) | **"It does not match" never reached the inviter.** The abort handler ran inside the pairing run's coroutine and stopped that run, which cancelled itself. Its next storage call then threw before the failure screen was published. The inviter stayed on the comparison, with its broker connections closed, until the 30-minute deadline. The JVM suites missed it because their in-memory store never suspends, while Room always does. | Frame and tick handlers finish under the coordinator's lock as non-cancellable, bounded by a 30 s timeout that fails closed. The in-memory store now suspends like Room; 8 JVM tests failed with that change before the fix and pass after it. Device check: the E2E mismatch scenario. |
+| D5 | Medium (robustness) | **A broker could stay refused for every subscription.** When a subscription closed while holding the circuit breaker's single half-open trial, the trial was never returned. | `CircuitBreaker.abandonTrial(permit)`, with a permit that names the trial so that a stale one releases nothing (security review round 3, M1). `BrokerFanoutTest` reproduces the case; it failed with the release disabled. |
+| D6 | Medium (robustness) | **A network change could be ignored.** After a burst of network callbacks, the reconnect limiter dropped requests instead of deferring them. | Requests are deferred to the next refill, still at most 3 at once and then one per 20 s (ADR-051). Covered by `ReconnectLimiterTest`. |
+
+### Test-tooling fixes found on the way (no app change)
+
+- The egress gate first flagged UDP to `10.0.2.3:53`. Android charges the DNS resolver's sockets to the app's UID. The gate now allows DNS only to the resolvers the device reports, and anything else on port 53 or 853 fails the run (ADR-054).
+- The release run's test-signing failed because the JDK on PATH (17) could not read the debug keystore written by Android Studio's JDK 21. `run.py` now signs with `JAVA_HOME`'s JDK and reports apksigner's error.
+
+---
+
+## 1. Summary of the original campaign (before the hardening round)
 
 | Area | Result |
 |---|---|
@@ -101,7 +169,24 @@ A first attempt to boot phone B with 2 GB RAM and software rendering thrashed (l
 
 ---
 
-## 4. Open findings (not fixed in this campaign)
+## 4. Findings and their status
+
+**Status after the hardening round**
+
+| ID | Status | Evidence |
+|---|---|---|
+| F1 | **Fixed** (ADR-050) | NookSecretTextField: autofill opt-out per node, text menu limited to Paste, masked at once, no keyboard learning. A forbidden-API rule bans other text inputs and autofill opt-ins. Checked by an instrumented semantics test and by the E2E autofill check (0 sessions). **Not verified:** the Paste-only menu filter. The menu with an Autofill item never appeared on the emulator, before or after the fix. |
+| F2 | **Fixed** (ADR-051) | The invite, joining and comparison screens show "Offline" at once and "Can't reach Nook's connection helpers yet" after 20 s online without a broker. The E2E run measured 5.1 s and 24.0 s. UX_SPEC section 3.2 updated. |
+| F3 | **Fixed** (ADR-051) | A default-network monitor (ACCESS_NETWORK_STATE, normal protection level) triggers a paced reconnect that clears outage back-off. Recovery measured at 12.3 s. |
+| F4 | **Fixed** (ADR-055) | `allowAudioPlaybackCapture="false"`, plus the runtime capture policy. Enforced by the manifest hardening task and checked by an instrumented test and the E2E run. |
+| F5 | **Fixed** (ADR-050) | Secret fields mask every character at once. |
+| F6 | **Fixed** (ADR-054) | Automated egress gate in `tools/e2e`, instead of the recording proxy, which would need a user CA that the network security config refuses. |
+| F7 | **Partly fixed** (ADR-053) | Coverage is measured (section 0) and is below target in several modules. Mutation testing is still not done. |
+| F8 | **Fixed for the emulator gate** (ADR-054) | Every E2E run samples the app's sockets about 5 times a second, from installation to the end. It fails on any other endpoint, any listening socket, other UDP, DNS to another server, or a gate that could not watch. Limits: a connection shorter than one sampling interval can be missed, and it sees addresses, not names. |
+| F9 | **Fixed** (ADR-055) | Logging is silenced in `attachBaseContext`, before content providers; Netty leak detection is disabled. The E2E log check passes on the release build. |
+| **F10** | **Open, Medium** (privacy) | **Accessibility services can read the invitation field's text.** uiautomator, like any accessibility service, reads the real text through the accessibility tree, although the field is marked as a password. A malicious accessibility service could read a pasted invitation. Options: keep the text out of the node, or warn when an untrusted accessibility service is enabled. Needs a decision and its own security review (ADR-050). |
+
+The original findings, as recorded by the campaign:
 
 | ID | Severity | Finding | Recommendation |
 |---|---|---|---|
@@ -322,9 +407,12 @@ No string or doc claims "unhackable", "more secure than", "military-grade" or si
 | Live camera QR scanning | Not implemented (ADR-046); image import exists but the photo picker was not driven in E2E |
 | Calls, chat, transfer, vault UI, watch together, stickers, couple features, location, history and restore, ratchets, games, Intimacy Mode | Not built yet (M4 onward). Their TESTING_STRATEGY suites do not apply |
 | Chaos matrix rows for TURN, symmetric NAT, ICE restart, bitrate caps | Need the M4 peer session |
-| Coverage and mutation testing | Not configured (F7) |
+| Mutation testing | Not run (F7); coverage is now measured |
+| Paste-only text menu of the secret field | The Autofill menu item could not be made to appear on the emulator (F1) |
+| Accessibility-service exposure of secret fields | Open (F10) |
+| Hash-pinned Python dependencies for `tools/e2e` | Versions are pinned in `requirements.txt`, hashes are not. The harness is test tooling and never ships |
 | Soak, battery and macrobenchmarks (cold start, 500,000-message fixture) | Need later milestones and physical devices |
-| Recording-proxy egress test | Not implemented (F6); egress checked manually instead |
+| Release signing with real keys | Keys are out of scope; release runs are test-signed with the local debug key |
 
 ---
 
@@ -341,7 +429,9 @@ No string or doc claims "unhackable", "more secure than", "military-grade" or si
 | `docs/DECISIONS.md` | ADR-048 (INTERNET) and ADR-049 (R8 keep rules) |
 | `CHANGELOG.md` | M3 "Fixed by the end-to-end test campaign" |
 
-Test-only setup outside the repo: the AVD `Nook_Phone_B` (`%USERPROFILE%\.android\avd\Nook_Phone_B.avd`), a `zxing-cpp` virtual environment and the Python E2E driver scripts, all in the session scratchpad.
+Test-only setup outside the repo: the AVD `Nook_Phone_B` (`%USERPROFILE%\.android\avd\Nook_Phone_B.avd`) and the Python virtual environment. The E2E driver is now in the repository (`tools/e2e`).
+
+The hardening round's changes are listed in CHANGELOG.md (M3, "Hardening after the test campaign") and ADR-050 to ADR-055.
 
 ---
 
@@ -367,4 +457,13 @@ adb shell am instrument -w -r -e nook.benchmark true -e class nook.core.storage.
 adb -s <serial> emu network delay edge ; adb -s <serial> emu network speed edge
 ```
 
-The two-emulator E2E driver (onboarding, QR capture and decode, join, compare, confirm, negative cases, outage, accessibility) currently lives outside the repo. Committing it under `tools/e2e/` would make section 5.6 repeatable in one command.
+```text
+# Coverage (JaCoCo, opt-in)
+./gradlew coverageReport -Pnook.coverage          # writes build/reports/nook/coverage.md
+
+# Two-emulator end-to-end run with the egress gate (see tools/e2e/README.md)
+NOOK_E2E_PIN=<pin> python tools/e2e/run.py --build debug
+NOOK_E2E_PIN=<pin> NOOK_TEST_KS_PASS=<debug keystore password> python tools/e2e/run.py --build release
+```
+
+The instrumented command above also needs `:core:designsystem:connectedDebugAndroidTest` (SecretTextFieldTest).

@@ -1,5 +1,6 @@
 package nook.feature.pairing
 
+import kotlinx.coroutines.yield
 import nook.core.common.error.ErrorCode
 import nook.core.common.result.Outcome
 import nook.core.common.result.failure
@@ -36,8 +37,10 @@ class InMemoryPartnerRecords : PartnerRecords {
     val revoked = LinkedHashMap<String, Long>()
     val used = LinkedHashMap<String, Long>()
 
-    private inline fun <T> open(block: () -> T): Outcome<T> =
+    // Room always suspends (it hops to its query dispatcher); so does the fake, so cancellation bugs show on the JVM.
+    private suspend inline fun <T> open(block: () -> T): Outcome<T> = yield().let {
         if (locked) failure(ErrorCode.STORAGE_LOCKED) else synchronized(this) { Outcome.Success(block()) }
+    }
 
     override suspend fun localIdentity(): Outcome<WrappedIdentity?> = open { identity }
 
@@ -194,8 +197,11 @@ class InMemoryPartnerRecords : PartnerRecords {
     override suspend fun markInvitationUsed(topic: String, expiresAt: Long, nowMillis: Long): Outcome<Unit> =
         open { markUsed(topic, expiresAt, nowMillis) }
 
-    private inline fun <T> flatten(block: () -> Outcome<Outcome<T>>): Outcome<T> = when (val outer = block()) {
-        is Outcome.Failure -> outer
-        is Outcome.Success -> outer.value
+    private suspend inline fun <T> flatten(block: () -> Outcome<Outcome<T>>): Outcome<T> {
+        yield()
+        return when (val outer = block()) {
+            is Outcome.Failure -> outer
+            is Outcome.Success -> outer.value
+        }
     }
 }

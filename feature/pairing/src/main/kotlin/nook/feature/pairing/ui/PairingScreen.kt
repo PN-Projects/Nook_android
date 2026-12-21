@@ -19,15 +19,10 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.maxLengthTrim
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.OutlinedSecureTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -47,8 +42,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -58,8 +51,10 @@ import nook.core.designsystem.component.NookConfirmDialog
 import nook.core.designsystem.component.NookDangerButton
 import nook.core.designsystem.component.NookPrimaryButton
 import nook.core.designsystem.component.NookQuietButton
+import nook.core.designsystem.component.NookSecretTextField
 import nook.core.designsystem.theme.Nook
 import nook.core.protocol.pairing.InvitationCodec
+import nook.feature.pairing.ConnectionNotice
 import nook.feature.pairing.PairingFailure
 import nook.feature.pairing.PairingPhase
 import nook.feature.pairing.PairingProblem
@@ -72,13 +67,14 @@ import nook.feature.pairing.R
 fun PairingRoute(viewModel: PairingViewModel = hiltViewModel()) {
     val phase by viewModel.phase.collectAsStateWithLifecycle()
     val ui by viewModel.state.collectAsStateWithLifecycle()
+    val notice by viewModel.notice.collectAsStateWithLifecycle()
     when (val current = phase) {
         // The lock gate covers this; nothing private is composed.
         PairingPhase.Locked -> Unit
         PairingPhase.Idle -> IdlePage(ui, viewModel)
-        is PairingPhase.Inviting -> InvitePage(current, viewModel)
-        is PairingPhase.Joining -> JoiningPage(current, viewModel)
-        is PairingPhase.Comparing -> ComparePage(current, ui, viewModel)
+        is PairingPhase.Inviting -> InvitePage(current, notice, viewModel)
+        is PairingPhase.Joining -> JoiningPage(current, notice, viewModel)
+        is PairingPhase.Comparing -> ComparePage(current, ui, notice, viewModel)
         PairingPhase.Verified -> VerifiedPage(onContinue = viewModel::dismiss)
         is PairingPhase.Failed -> FailedPage(current.failure, current.interference, onStartAgain = viewModel::dismiss)
     }
@@ -151,29 +147,12 @@ private fun JoinPage(ui: PairingUiState, viewModel: PairingViewModel, onBack: ()
         Title(stringResource(R.string.pair_join_title))
         Body(stringResource(R.string.pair_join_body))
         Spacer(Modifier.height(Nook.spacing.lg))
-        // A secure field (re-review L10): masked, and Compose offers no Copy or Cut, so the secret cannot reach the
-        // clipboard unprotected from here. Password keyboards also turn off suggestions and keyboard learning.
-        OutlinedSecureTextField(
+        // The design system's secret field (re-review L10, ADR-050): masked, never shown, no Copy or Cut, password
+        // keyboard, and never offered to autofill. Bounded: the parser refuses longer input anyway (ADR-044 item 2).
+        NookSecretTextField(
             state = field,
-            // Bounded: the parser refuses longer input anyway (ADR-044 item 2).
-            inputTransformation = InputTransformation.maxLengthTrim(InvitationCodec.MAX_INPUT_LENGTH),
-            label = { Text(stringResource(R.string.pair_join_field), style = Nook.type.label) },
-            textStyle = Nook.type.body,
-            keyboardOptions = KeyboardOptions(
-                autoCorrectEnabled = false,
-                keyboardType = KeyboardType.Password,
-                imeAction = ImeAction.Done,
-            ),
-            shape = Nook.shapes.input,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedTextColor = Nook.colors.textPrimary,
-                unfocusedTextColor = Nook.colors.textPrimary,
-                focusedBorderColor = Nook.colors.textPrimary,
-                unfocusedBorderColor = Nook.colors.hairline,
-                focusedLabelColor = Nook.colors.textPrimary,
-                unfocusedLabelColor = Nook.colors.textSecondary,
-                cursorColor = Nook.colors.textPrimary,
-            ),
+            label = stringResource(R.string.pair_join_field),
+            maxLength = InvitationCodec.MAX_INPUT_LENGTH,
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(Nook.spacing.lg))
@@ -203,7 +182,7 @@ private fun JoinPage(ui: PairingUiState, viewModel: PairingViewModel, onBack: ()
 }
 
 @Composable
-private fun InvitePage(phase: PairingPhase.Inviting, viewModel: PairingViewModel) {
+private fun InvitePage(phase: PairingPhase.Inviting, notice: ConnectionNotice, viewModel: PairingViewModel) {
     val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
     val remaining = rememberRemaining(phase.expiresAtMillis, viewModel::nowMillis)
@@ -211,6 +190,7 @@ private fun InvitePage(phase: PairingPhase.Inviting, viewModel: PairingViewModel
     Page {
         Title(stringResource(R.string.pair_invite_title))
         Body(stringResource(R.string.pair_invite_body, durationText(remaining)))
+        Notice(notice)
         Spacer(Modifier.height(Nook.spacing.lg))
         QrImage(
             text = phase.code,
@@ -256,13 +236,14 @@ private fun InvitePage(phase: PairingPhase.Inviting, viewModel: PairingViewModel
 }
 
 @Composable
-private fun JoiningPage(phase: PairingPhase.Joining, viewModel: PairingViewModel) {
+private fun JoiningPage(phase: PairingPhase.Joining, notice: ConnectionNotice, viewModel: PairingViewModel) {
     val remaining = rememberRemaining(phase.expiresAtMillis, viewModel::nowMillis)
     Page {
         CircularProgressIndicator(color = Nook.colors.textSecondary, modifier = Modifier.size(PROGRESS_SIZE))
         Spacer(Modifier.height(Nook.spacing.lg))
         Title(stringResource(R.string.pair_joining_title))
         Body(stringResource(R.string.pair_joining_body, durationText(remaining)))
+        Notice(notice)
         Spacer(Modifier.height(Nook.spacing.xl))
         NookQuietButton(
             text = stringResource(R.string.pair_cancel),
@@ -273,7 +254,12 @@ private fun JoiningPage(phase: PairingPhase.Joining, viewModel: PairingViewModel
 }
 
 @Composable
-private fun ComparePage(phase: PairingPhase.Comparing, ui: PairingUiState, viewModel: PairingViewModel) {
+private fun ComparePage(
+    phase: PairingPhase.Comparing,
+    ui: PairingUiState,
+    notice: ConnectionNotice,
+    viewModel: PairingViewModel,
+) {
     val remaining = rememberRemaining(phase.deadlineMillis, viewModel::nowMillis)
     val spoken = stringResource(R.string.pair_compare_words_description, phase.words.joinToString(" "))
     Page {
@@ -301,6 +287,7 @@ private fun ComparePage(phase: PairingPhase.Comparing, ui: PairingUiState, viewM
             else -> Unit
         }
         Caption(stringResource(R.string.pair_compare_deadline, durationText(remaining)))
+        Notice(notice)
         Spacer(Modifier.height(Nook.spacing.lg))
         if (phase.ownConfirmed) {
             // The verified token is already out, so "It does not match" would be a promise Nook cannot keep: the
@@ -448,6 +435,28 @@ private fun StatusLine(text: String) {
         color = Nook.colors.textPrimary,
         textAlign = TextAlign.Center,
         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+    )
+}
+
+/** The connection notice (ADR-051): announced politely, never blocking, gone as soon as the cause is. */
+@Composable
+private fun Notice(notice: ConnectionNotice) {
+    val text = when (notice) {
+        ConnectionNotice.None -> return
+        ConnectionNotice.Offline -> R.string.pair_notice_offline
+        ConnectionNotice.HelpersUnreachable -> R.string.pair_notice_helpers
+    }
+    Spacer(Modifier.height(Nook.spacing.md))
+    Text(
+        text = stringResource(text),
+        style = Nook.type.body,
+        color = Nook.colors.textPrimary,
+        textAlign = TextAlign.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Nook.colors.surfaceRaised, Nook.shapes.card)
+            .padding(Nook.spacing.md)
+            .semantics { liveRegion = LiveRegionMode.Polite },
     )
 }
 

@@ -2,6 +2,7 @@
 <!--
   Hardened manifest (SECURITY_AND_THREAT_MODEL.md section 5). Asserted on every build by checkReleaseManifestHardening:
   - no cloud backup or device transfer (allowBackup, fullBackupContent and dataExtractionRules exclude everything)
+  - other apps may not capture Nook's audio playback (allowAudioPlaybackCapture; calls and private media, F4)
   - no cleartext traffic; user-installed CAs are not trusted (network_security_config)
   - only the launcher activity is exported; no URL schemes or app links; empty task affinity (no task hijacking)
   - no library initializer that can reach the network (emoji2 would ask the system font provider, which on phones
@@ -18,8 +19,16 @@
     -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!--
+      Security (ADR-051): the default-network callback only, to reconnect signaling on a new network and to show
+      "You're offline". Normal protection level; it grants no location and no Wi-Fi scan results, and Nook reads only
+      the internet and validated capabilities. No ACCESS_WIFI_STATE or ACCESS_FINE_LOCATION comes with it.
+    -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
     <application
         android:name=".NookApplication"
+        android:allowAudioPlaybackCapture="false"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:enableOnBackInvokedCallback="true"

@@ -9,8 +9,44 @@ plugins {
 val identityApplicationId = providers.gradleProperty("nook.applicationId").get()
 val identityDisplayName = providers.gradleProperty("nook.displayName").get()
 
+// Release signing (ADR-052). Secrets come only from the environment, e.g. injected by CI from a secret store such as
+// AWS Secrets Manager; nothing is read from a file in the repository and nothing is printed. With any variable
+// missing the release APK stays unsigned (it cannot be installed), so a build never falls back to a debug key.
+val releaseSigning = listOf(
+    "NOOK_RELEASE_KEYSTORE",
+    "NOOK_RELEASE_KEYSTORE_PASSWORD",
+    "NOOK_RELEASE_KEY_ALIAS",
+    "NOOK_RELEASE_KEY_PASSWORD",
+).associateWith { providers.environmentVariable(it).orNull }
+
+val releaseSigningSet = releaseSigning.values.count { !it.isNullOrBlank() }
+// Fail closed on a half-configured environment instead of silently producing an unsigned APK.
+check(releaseSigningSet == 0 || releaseSigningSet == releaseSigning.size) {
+    "Release signing: set all of ${releaseSigning.keys} or none (ADR-052)."
+}
+
 android {
     namespace = "nook.app"
+
+    if (releaseSigningSet == releaseSigning.size) {
+        signingConfigs {
+            create("release") {
+                val keystore = File(releaseSigning.getValue("NOOK_RELEASE_KEYSTORE")!!)
+                // The keystore must live outside the repository, so it can never be committed by accident.
+                check(keystore.isAbsolute && !keystore.canonicalPath.startsWith(rootDir.canonicalPath)) {
+                    "NOOK_RELEASE_KEYSTORE must be an absolute path outside the repository (ADR-052)."
+                }
+                storeFile = keystore
+                storePassword = releaseSigning.getValue("NOOK_RELEASE_KEYSTORE_PASSWORD")
+                keyAlias = releaseSigning.getValue("NOOK_RELEASE_KEY_ALIAS")
+                keyPassword = releaseSigning.getValue("NOOK_RELEASE_KEY_PASSWORD")
+                // APK signature schemes v2+ cover the whole file; v1 (JAR) is only for API < 24, below minSdk.
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
 
     defaultConfig {
         applicationId = identityApplicationId
@@ -30,7 +66,8 @@ android {
             isShrinkResources = true
             isDebuggable = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Signing: configured from an untracked keystore.properties on the owner's machine (never committed).
+            // Signing (ADR-052): from the environment only; unsigned when the variables are absent.
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 

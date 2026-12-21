@@ -8,11 +8,15 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import nook.core.common.error.ErrorCode
 import nook.core.common.platform.DispatcherProvider
+import nook.core.common.platform.NetworkStatus
 import nook.core.common.platform.NookClock
 import nook.core.common.result.Outcome
 import nook.core.designsystem.secure.SensitiveClipboard
@@ -56,6 +60,7 @@ class PairingViewModel @Inject constructor(
     private val coordinator: PairingCoordinator,
     private val clock: NookClock,
     private val dispatchers: DispatcherProvider,
+    network: NetworkStatus,
     @ApplicationContext private val context: Context,
 ) : ViewModel() {
     private val ui = MutableStateFlow(PairingUiState())
@@ -63,6 +68,13 @@ class PairingViewModel @Inject constructor(
 
     val phase: StateFlow<PairingPhase> = coordinator.phase
     val state: StateFlow<PairingUiState> = ui.asStateFlow()
+
+    /** "You're offline" or "can't reach the helpers" while a phase waits on the network (ADR-051). */
+    val notice: StateFlow<ConnectionNotice> = connectionNotices(
+        waiting = coordinator.phase.map { it.waitsOnHelpers() },
+        online = network.online,
+        helpersConnected = coordinator.helpersConnected,
+    ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(NOTICE_STOP_MILLIS), ConnectionNotice.None)
 
     init {
         // ADR-046 item 3: the copied invitation is cleared once it can no longer be used. Locking is not the end of
@@ -171,6 +183,8 @@ class PairingViewModel @Inject constructor(
     }
 
     companion object {
+        private const val NOTICE_STOP_MILLIS = 5_000L
+
         /** Error code to the sentence the person sees. Total over every code. */
         fun problemFor(code: ErrorCode): PairingProblem = when (code) {
             ErrorCode.SIGNALING_INVITATION_INVALID -> PairingProblem.Invalid

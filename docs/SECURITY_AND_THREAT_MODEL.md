@@ -104,7 +104,13 @@ What a broker sees is narrower than that list (PROTOCOL.md section 2.6, ADR-039,
 
 ## 7. Network Egress Allowlist
 
-The only destinations the app may contact: the configured STUN servers; the configured rendezvous brokers; the configured TURN server; the optional wake-up relay; the partner (peer-to-peer). Anything else is a defect. One user-initiated exception exists: downloading optional detailed map regions from a host the user chooses (LOCATION_SHARING.md), never active during location sharing and off by default. A CI test runs the app in an instrumented environment with a recording proxy and fails if any other host name is resolved or contacted.
+The only destinations the app may contact: the configured STUN servers; the configured rendezvous brokers; the configured TURN server; the optional wake-up relay; the partner (peer-to-peer). Anything else is a defect. One user-initiated exception exists: downloading optional detailed map regions from a host the user chooses (LOCATION_SHARING.md), never active during location sharing and off by default. The egress gate (ADR-054, tools/e2e) runs the app on two emulators from installation through pairing.
+
+- It samples every socket of the app's UID about five times a second.
+- It fails on any TCP endpoint other than the configured brokers' (host, port) pairs, any listening socket and any UDP socket (until STUN arrives in M4).
+- It also fails if it could not watch the app.
+
+It sees where the app connects, including DNS queries, which it allows only to the device's own resolvers; it does not see which names are looked up. It can miss a connection shorter than one sampling interval. The runtime EgressPolicy, the endpoint scan and the idle-traffic smoke test are the other layers. A recording proxy is not used: it would need a user CA, which the network security config refuses.
 
 ## 8. Key Management Lifecycle
 

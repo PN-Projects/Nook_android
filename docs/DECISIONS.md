@@ -33,7 +33,7 @@ Status: Accepted. Context: minimize third-party exposure and work on any Android
 Status: Accepted. Decision as in ARCHITECTURE.md. Consequences: strict boundaries and fast incremental builds.
 
 ## ADR-011 — Library versions
-Status: Accepted (M0, 2026-12-21). Context: every dependency must be maintained, compatibly licensed, pinned and checksum-verified. Decision: versions are pinned in gradle/libs.versions.toml and every resolved artifact is pinned by SHA-256 in gradle/verification-metadata.xml (Gradle dependency verification, regenerated only deliberately with `--write-verification-metadata sha256`). Toolchain: Gradle 9.9.4 (wrapper distribution checksum pinned), Android Gradle Plugin 9.5.3 with built-in Kotlin, Kotlin 2.4.21, KSP 2.3.16, Detekt 1.23.8. Kotlin stays on 2.4.x because Hilt 2.61 cannot read Kotlin 2.5 metadata; revisit when Hilt supports it. Libraries: coroutines 1.11.0, Compose BOM 2026.12.00, activity 1.13.1, lifecycle 2.11.1, navigation 2.10.2, core-ktx 1.20.0, Hilt 2.61 with androidx.hilt 1.4.0, Room 2.8.5 with androidx.sqlite 2.7.1, SQLCipher for Android 4.22.0, Tink 1.24.0, BouncyCastle bcprov-jdk18on 1.87 (Argon2id only, see ADR-029), biometric 1.4.0 with fragment 1.9.2 (pinned above biometric's transitive 1.5.4), Media3 1.11.1, HiveMQ MQTT client 1.4.2, Stream WebRTC Android 1.3.10, ZXing core 3.6.0, CameraX 1.7.0, Coil 3.7.0. Test: JUnit 4.13.2, Kotest property 6.3.0, Turbine 1.2.1, Robolectric 4.18.1, AndroidX test runner 1.7.0 and ext-junit 1.3.0. Licenses as understood at selection time (Apache-2.0 for the AndroidX, Google, HiveMQ, Stream WebRTC, ZXing and Coil artifacts; MIT-style Bouncy Castle licence; BSD-style SQLCipher community edition) must be re-confirmed by a human against each artifact's published licence before release. The libsodium binding is not used (ADR-029). Consequences: a dependency change fails the build until verification metadata is regenerated and reviewed; checkForbiddenDependencies rejects tracking, Play Services and crash-reporting groups.
+Status: Accepted (M0, 2026-12-21). Context: every dependency must be maintained, compatibly licensed, pinned and checksum-verified. Decision: versions are pinned in gradle/libs.versions.toml and every resolved artifact is pinned by SHA-256 in gradle/verification-metadata.xml (Gradle dependency verification, regenerated only deliberately with `--write-verification-metadata sha256`). Toolchain: Gradle 9.9.4 (wrapper distribution checksum pinned), Android Gradle Plugin 9.5.3 with built-in Kotlin, Kotlin 2.4.21, KSP 2.3.16, Detekt 1.23.8. Kotlin stays on 2.4.x because Hilt 2.61 cannot read Kotlin 2.5 metadata; revisit when Hilt supports it. Libraries: coroutines 1.11.0, Compose BOM 2026.12.00, activity 1.13.1, lifecycle 2.11.1, navigation 2.10.2, core-ktx 1.20.0, Hilt 2.61 with androidx.hilt 1.4.0, Room 2.8.5 with androidx.sqlite 2.7.1, SQLCipher for Android 4.22.0, Tink 1.24.0, BouncyCastle bcprov-jdk18on 1.87 (Argon2id only, see ADR-029), biometric 1.4.0 with fragment 1.9.2 (pinned above biometric's transitive 1.5.4), Media3 1.11.1, HiveMQ MQTT client 1.4.2, Stream WebRTC Android 1.3.10, ZXing core 3.6.0, CameraX 1.7.0, Coil 3.7.0. Test: JUnit 4.13.2, Kotest property 6.3.0, Turbine 1.2.1, Robolectric 4.18.1, AndroidX test runner 1.7.0 and ext-junit 1.3.0; coverage (test-time only, opt-in, ADR-053): JaCoCo 0.8.16 with ASM 9.11.1. Licenses as understood at selection time (Apache-2.0 for the AndroidX, Google, HiveMQ, Stream WebRTC, ZXing and Coil artifacts; MIT-style Bouncy Castle licence; BSD-style SQLCipher community edition) must be re-confirmed by a human against each artifact's published licence before release. The libsodium binding is not used (ADR-029). Consequences: a dependency change fails the build until verification metadata is regenerated and reviewed; checkForbiddenDependencies rejects tracking, Play Services and crash-reporting groups.
 
 ## ADR-012 — Default public endpoints
 Status: Accepted (M0, 2026-12-21). Context: STUN servers and MQTT brokers are untrusted helpers that only see encrypted bytes and addresses. Decision: default STUN servers stun.cloudflare.com:3478, stun.l.google.com:19302 and stun.nextcloud.com:443; default MQTT brokers over TLS with system CAs only: broker.hivemq.com:8883, broker.emqx.io:8883 and test.mosquitto.org:8886 (port 8886 presents a publicly trusted certificate; its 8883 port uses a private CA and is rejected). All three brokers verified to complete a TLS handshake against public CAs on 2026-12-20. These are public test brokers with no availability promise and terms that discourage production use; this is acceptable only because every message is signed, sealed, replay-protected and multi-published, and it is listed in RISKS_AND_LIMITATIONS.md. Hosts live in config/egress/allowlist.txt; checkHardcodedEndpoints fails the build for any host literal not on it, and EgressPolicy rejects unlisted hosts at runtime. Settings offers an override (M2). Consequences: an outage of any one broker is tolerated; the owner may substitute self-chosen brokers through Settings.
@@ -484,7 +484,142 @@ Consequences:
 - The saved-state decoder had a bug found by the linger-resume test: it read the role byte inside a lookup, once per candidate role, so an invitee's state could never resume. It is fixed. The decoder now also zeroes every secret it built when a blob is truncated. Regression tests cover both.
 
 ## ADR-048 — INTERNET permission for signaling and pairing
-Status: Accepted (M3 test campaign, 2026-12-21). Context: M2 signaling and M3 pairing connect to the rendezvous brokers over TLS (ADR-039), but the merged manifest never requested android.permission.INTERNET. The JVM tests, including the live-broker tests, run outside Android's permission model and passed. The two-emulator end-to-end run showed every socket failing with EACCES; the invitee waited on "Reaching your partner" and the phones never met. Decision: request INTERNET (normal protection level) in the app manifest and allow-list it in config/manifest/permission-allowlist.txt with its reason. Egress stays limited by EgressPolicy (config/egress/allowlist.txt) and network_security_config (TLS only, system CAs only); no other network permission is added (ACCESS_NETWORK_STATE is not used). An instrumented test asserts the exact requested-permission set and that INTERNET is granted. Consequences: the M0 smoke test "no traffic at startup and idle" now constrains real behaviour instead of passing because sockets were impossible. The recording-proxy egress test promised for M2 is still open.
+Status: Accepted (M3 test campaign, 2026-12-21). Context: M2 signaling and M3 pairing connect to the rendezvous brokers over TLS (ADR-039), but the merged manifest never requested android.permission.INTERNET. The JVM tests, including the live-broker tests, run outside Android's permission model and passed. The two-emulator end-to-end run showed every socket failing with EACCES; the invitee waited on "Reaching your partner" and the phones never met. Decision: request INTERNET (normal protection level) in the app manifest and allow-list it in config/manifest/permission-allowlist.txt with its reason. Egress stays limited by EgressPolicy (config/egress/allowlist.txt) and network_security_config (TLS only, system CAs only); no other network permission is added (ACCESS_NETWORK_STATE was not used then; ADR-051 adds it). An instrumented test asserts the exact requested-permission set and that INTERNET is granted. Consequences: the M0 smoke test "no traffic at startup and idle" now constrains real behaviour instead of passing because sockets were impossible. The recording-proxy egress test promised for M2 is still open.
 
 ## ADR-049 — R8 keep rules for Netty and JCTools in the MQTT transport
 Status: Accepted (M3 test campaign, 2026-12-21). Context: the release build shrinks and renames code with R8. Netty, which the HiveMQ MQTT client uses (ADR-041), finds some of its own methods by name through reflection; JCTools reads field offsets by field name. In the minified release, Netty's AbstractByteBufAllocator static initializer threw IllegalArgumentException ("Can't find '[toLeakAwareBuffer]'"), the first broker connection raised ExceptionInInitializerError, and the app died. Pairing was impossible in every release build. Debug builds, JVM tests and instrumented tests are not shrunk, so none of them could see it; the release-build end-to-end run on two emulators did. Decision: add HiveMQ's documented Android rules to core:signaling's consumer rules: `-keepclassmembernames class io.netty.** { *; }` and `-keepclassmembers class org.jctools.** { *; }`. Both keep names of members that already survive shrinking; they add no entry points and expose nothing. Consequences: slightly less renaming inside these two libraries, which is not a security control here (Nook does not rely on obfuscation). The release plan gains a required step: a two-device pairing run on the minified release build (TEST_REPORT.md).
+
+## ADR-050 — Secret text fields are kept from autofill, masked at once, and not learned by the keyboard
+Status: Accepted (M3 hardening, 2026-12-21; amended after the security review the same day). Context: TEST_REPORT F1 and F5.
+- SecureWindow marks the window's root view IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS. Compose's semantics-based autofill ignores that: its AndroidAutofillManager marks the AndroidComposeView important for autofill and notifies the framework on focus for every node with a content data type.
+- On Android 16, focusing the invitation field opened fill requests with the Play Services autofill service and with the system's augmented-autofill service.
+- The security review found a second path. The text menu's "Autofill" item asks the autofill service directly, whatever the content data type. "Process text" items would hand text to other apps.
+- Separately, the masked field showed the last typed character for a moment.
+
+Decision: core:designsystem provides NookSecretTextField.
+1. **No focus-time notification.** It marks its node `contentDataType = ContentDataType.None` and `isSensitiveData = true`. Compose then does not notify the autofill framework when the field is focused or edited.
+2. **Paste only.** Its text menu is filtered to Paste only (`filterTextContextMenuComponents`), which removes the Autofill, process-text and text-classification items.
+3. **Masking.** It uses `TextObfuscationMode.Hidden`.
+4. **Keyboard.** It asks for a password keyboard with autocorrect off. An input interceptor adds IME_FLAG_NO_PERSONALIZED_LEARNING, which Compose does not set by itself.
+5. **Bounded input.** Input is trimmed at a maximum length.
+6. **Forbidden-API rule.** A rule in config/forbidden-apis.txt bans every other text input outside the design system: Compose text fields including the Secure and "2" variants, search bars, EditText and AutoCompleteTextView. It also bans the autofill opt-in APIs (`ContentType.*`, `Modifier.contentType`, LocalAutofillManager).
+
+Verification:
+- An instrumented test asserts the semantics. On emulator B, the autofill service's verbose log showed no session after the fix; a field in Settings, as a positive control, produced sessions. tools/e2e repeats this check on every run.
+- The menu filter follows bytecode analysis of foundation 1.13.1 and is **not verified on a device**: the menu with the Autofill item could not be made to appear on the emulator, before or after the fix.
+
+Consequences:
+- These fields never start an autofill session. If another field ever started one, Compose would still include this node, with its text, in the view structure it reports (it is related to autofill because it has a content data type). No such field exists, and the forbidden-API rule keeps it that way.
+- Keyboards are asked not to learn. A keyboard that ignores the flag is outside Nook's control.
+- **Accessibility exposure (finding F10, Medium, open).** uiautomator, like any accessibility service, reads the field's real text through the accessibility tree, although the field is marked as a password. An accessibility service, a common malware vector, could read a pasted invitation. See TEST_REPORT.
+
+## ADR-051 — Network monitor, ACCESS_NETWORK_STATE and the pairing connection notice
+Status: Accepted (M3 hardening, 2026-12-21; pacing amended after the security review). Amends ADR-048, which had said ACCESS_NETWORK_STATE is not used. Context: two findings.
+- **TEST_REPORT F3: slow recovery.** After an outage, pairing took 29 to 32 s to recover. Each broker's circuit breaker and back-off had escalated during the outage (3 failures, then a 15 s cooldown doubling to at most 5 min), and nothing told them the network was back. BrokerFanout.reconnectNow existed for this but had no caller.
+- **TEST_REPORT F2: no notice.** A phone with no route to any broker showed the same "waiting" text as one whose partner had not joined yet, for up to 30 minutes.
+
+Decision:
+1. **Monitor.** The app module's AndroidNetworkMonitor registers one default-network callback for the process lifetime, on the main looper. It opens no connection itself.
+   - NetworkChangeGate, a pure core:common class, decides that a reconnect is wanted when the default network changes, or when the same network becomes validated.
+   - ReconnectLimiter, also pure and JVM-tested, paces reconnects:
+     - Requests less than 2 s apart are deferred to the end of the interval, not dropped.
+     - Requests that arrive while one is pending join it.
+     - A token bucket (3, refilled one per 20 s) bounds the long-run rate. When it is empty, a request is deferred to the next refill instead of dropped, so the last change of a burst always gets its reconnect (an E2E run found a dropped request leaving a phone without connections).
+   - So a flapping network causes at most 3 reconnects at once, then about one per 20 s.
+2. **Reset on reconnect.** BrokerFanout.reconnectNow resets the breakers and wakes every waiting connection. A connection woken this way also forgets the failure count it earned during the outage. A request that arrives during a connect attempt is no longer lost.
+   - The breakers are shared by every subscription on a broker. A connection cancelled while it holds the breaker's single half-open trial (its subscription closed) hands the trial back with CircuitBreaker.abandonTrial, without counting a failure. Before this, the trial stayed taken and every other subscription found that broker refused until the next network change.
+   - The permit names the trial, so a stale permit (the trial already reported, or the breaker was reset since) releases nothing, and there is never more than one trial in flight. An abandoned trial is not counted as a failure. Accepted residue (security review L1): a broker that stalls every connect until its subscription closes is not cooled exponentially; the exposure is bounded by the 4-subscription cap and by subscriptions only being opened by user actions.
+3. **Online flag.** The monitor publishes one coarse flag, NetworkStatus.online, meaning "a default network with internet capability exists".
+   - Nothing else leaves it: no network type, name, address or handle.
+   - Nothing is logged.
+   - "Online" deliberately ignores validation, so a network whose captive-portal check is blocked is not called offline.
+4. **Permission.** ACCESS_NETWORK_STATE is added to the manifest and the permission allowlist. Its protection level is normal. It grants no location and no Wi-Fi scan results. It does let code in the process read link properties (local addresses, DNS servers); INTERNET already exposes local addresses. ACCESS_WIFI_STATE is not added.
+5. **Notice.** The invite, joining and comparison screens show one notice, computed by the pure function connectionNotices.
+   - "Offline. Pairing continues when your phone is back online." appears at once when there is no network.
+   - "Can't reach Nook's connection helpers yet. Nook keeps trying. …" appears when the phone is online but no broker connection has come up for 20 s.
+   - Either notice clears as soon as the cause goes away. It never ends the pairing.
+   - The vocabulary matches UX_SPEC.md section 4.
+
+Consequences:
+- Recovery is limited by how quickly the new network carries traffic.
+  - Usually it is one TLS connect.
+  - If the network needs a moment, three quick failures re-open a breaker at its base cooldown (15 s). That is the worst case after a network change, instead of up to 5 minutes. When a flapping network has spent the limiter's budget, the reconnect waits for the next refill (at most 20 s).
+- The E2E run checks recovery in under 20 s, both notices, and the exact permission set.
+
+## ADR-052 — Release signing from the environment only
+Status: Accepted (M3 hardening, 2026-12-21; tightened after the security review). Context: the release APK was unsigned, and signing was planned "from an untracked keystore.properties". A properties file next to the source can be committed by accident, and organisation policy is that secrets come from environment variables or a secret store.
+
+Decision:
+1. **Variables.** app/build.gradle.kts signs the release build only when all four environment variables are set: NOOK_RELEASE_KEYSTORE, NOOK_RELEASE_KEYSTORE_PASSWORD, NOOK_RELEASE_KEY_ALIAS and NOOK_RELEASE_KEY_PASSWORD.
+2. **Fail closed.** Setting only some of them fails the build. The keystore path must be absolute and outside the repository.
+3. **Unset means unsigned.** With none set, the release APK stays unsigned and cannot be installed. A build never falls back to the debug key.
+4. **Signature schemes.** v2 and v3 signatures are on; v1 is off (minSdk 26).
+5. **No secrets in files or output.** Nothing is read from a file in the repository, and nothing is printed.
+6. **CI.** In CI the variables are injected from a secret store, for example AWS Secrets Manager.
+7. **Configuration cache.** The values are read at configuration time, so they enter Gradle's configuration cache. As understood (not verified for Gradle 9.9.4), Gradle encrypts that cache with a key in the Gradle user home. Signing builds should therefore run with `--no-configuration-cache` or on ephemeral CI runners.
+8. **End-to-end runs.** The E2E harness test-signs a temporary copy with the local debug keystore. The password comes by environment-variable name, and the copy is never distributed.
+
+Consequences:
+- Key custody, rotation and Play App Signing remain owner decisions for M11.
+- Losing the keystore means losing the ability to update installed apps. The owner must back it up offline.
+
+## ADR-053 — Unit-test coverage with JaCoCo (test-time only)
+Status: Accepted (M3 hardening, 2026-12-21). Context: TEST_REPORT F7. TESTING_STRATEGY.md section 6 sets coverage targets, but nothing measured coverage.
+
+Decision:
+1. **Opt-in.** `./gradlew coverageReport -Pnook.coverage` turns on JaCoCo 0.8.16. Pure Kotlin modules use the Gradle JaCoCo plugin; Android modules use AGP's enableUnitTestCoverage on the debug unit tests.
+2. **Summary.** The task writes build/reports/nook/coverage.md with line and branch coverage per module. Modules with no unit tests are listed as such, never as 0 %.
+3. **Dependencies.** JaCoCo and its ASM dependency (org.ow2.asm 9.11.1) are pinned by SHA-256 in gradle/verification-metadata.xml.
+   - They are resolved only when the property is given.
+   - They are never on a shipped classpath, which checkForbiddenDependencies keeps checking.
+   - License: EPL-2.0 for JaCoCo and BSD-3-Clause for ASM, as understood; a human must re-confirm before release, as in ADR-011.
+4. **Parser.** The summary's XML parser refuses external DTDs and entities and uses secure processing (OWASP XXE prevention).
+5. **Report, not gate.** The summary reports and does not fail the build. A coverage gate comes once the instrumented tests are measured too, because much of core:storage and core:crypto is tested on device.
+
+Consequences:
+- Unit-test-only figures understate the device-tested modules. Mutation testing is still not run (TEST_REPORT).
+
+## ADR-054 — The end-to-end harness and the egress gate
+Status: Accepted (M3 hardening, 2026-12-21; amended after the security review). Context: TEST_REPORT F6 and F8.
+- **F6.** The recording-proxy egress test promised since M2 does not exist.
+- **F8.** With INTERNET granted, EgressPolicy inside the MQTT transport is the only runtime control on destinations; any other library in the process could open sockets.
+- **Why not a proxy.** A recording proxy fits HTTP, not MQTT over TLS straight to the brokers. It would also need a user CA, which network_security_config refuses on purpose.
+
+Decision:
+1. **The harness.** tools/e2e (Python, pinned requirements, never shipped) drives two emulators through installation, pairing, the negative cases, offline and unreachable-helper behaviour, and blocking, over the real brokers.
+2. **The egress gate.** The gate starts right after the APK is installed, before the app's first launch, and runs to the end. A device-side loop reads /proc/net/tcp, tcp6, udp and udp6 about five times a second and keeps every endpoint owned by the app's UID (matched exactly).
+   - **Allowed:** only the default brokers' (host, port) pairs. They are read from core/signaling's Brokers.kt, and each host must also be on config/egress/allowlist.txt.
+   - **Fails on:** any other TCP destination or port (an unknown address is re-resolved before it counts), any listening socket, and any UDP socket (none is expected before M4's STUN).
+   - **Fails closed:** if a /proc/net file cannot be read, the reader stops early, or a run that paired never saw a broker connection.
+3. **Release gate.** A release build must pass the gate before it is distributed: `run.py --build release` with at least install, pair and logs. This replaces the recording-proxy plan in SECURITY_AND_THREAT_MODEL.md section 7, which is updated to match.
+4. **Other checks.** The harness also checks:
+   - no autofill session for the invitation field (ADR-050);
+   - the app's log lines since install, across its UID: no IPv4, IPv6 or hardware address, secret, or transport line;
+   - the exact permission set and that audio playback capture is refused;
+   - accessibility labels and touch-target sizes.
+5. **Secrets in memory.** Invitations and safety words stay in memory and are removed from any failure text. The QR image lives in a private temporary directory deleted at once. UI dumps go to shell-private storage, not shared storage.
+
+Consequences:
+- **Sampling.** A connection shorter than about 200 ms can be missed. Long-lived broker connections are always seen; EgressPolicy, the endpoint scan and the idle-traffic test remain the other layers.
+- **DNS.** Android charges the resolver's sockets to the app's UID, so the gate sees DNS queries (UDP or TCP port 53, or 853 for DNS over TLS). It allows them only to the resolvers the device reports (`dumpsys connectivity`); DNS to any other address is a violation. It cannot see which names are looked up.
+- **Stronger control later.** An unsampled per-UID firewall on a rooted test image is a possible later addition.
+- **Emulators only for the QR step.** The harness needs emulators to read the QR, because FLAG_SECURE blanks device screenshots. Physical-phone runs remain manual (TEST_REPORT section 6).
+- **Command lines.** `adb shell input text` puts the invitation on the device and host command lines during a run, which is acceptable on test devices only.
+
+## ADR-055 — Platform hardening follow-ups: playback capture and early log silencing
+Status: Accepted (M3 hardening, 2026-12-21). Context: TEST_REPORT F4 and F9.
+
+Decision:
+1. **No playback capture.** The manifest sets android:allowAudioPlaybackCapture="false", so other apps cannot record Nook's playback (future call audio, private media).
+   - NookApplication also sets the same policy at runtime (AudioManager.setAllowedCapturePolicy(ALLOW_CAPTURE_BY_SYSTEM)), so system components such as Live Caption keep working.
+   - checkReleaseManifestHardening and checkDebugManifestHardening fail without the manifest flag.
+   - FoundationSmokeTest asserts the runtime policy on device, and tools/e2e checks the installed package's flags.
+   - Whether calls in M4 should refuse even system capture (ALLOW_CAPTURE_BY_NONE on each player, which costs Live Caption) is an M4 decision.
+2. **Logging off at process start.** NookApplication.attachBaseContext calls the public SignalingRuntime.install(), which runs before any content provider and before any Netty class can load.
+   - It switches off the root java.util.logging logger (ADR-041, as amended for D3) and removes its handlers, so nothing is published even if a library later raises a logger's level.
+   - It sets io.netty.leakDetection.level=disabled, so Netty's leak detector neither samples buffers nor reports.
+   - The transport still installs it again, idempotently.
+3. **Log check.** tools/e2e checks the app's log after a connection on both builds.
+
+Consequences:
+- A library that installs its own handler on its own logger could still log. The E2E log check is the detector for that.

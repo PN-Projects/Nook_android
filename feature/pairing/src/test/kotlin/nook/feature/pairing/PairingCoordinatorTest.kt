@@ -21,6 +21,7 @@ import nook.core.protocol.pairing.PairAbortReason
 import nook.core.protocol.pairing.PairingMessage
 import nook.core.signaling.Broker
 import nook.core.signaling.BrokerFanout
+import nook.core.signaling.BrokerState
 import nook.core.signaling.Brokers
 import nook.core.signaling.PairingCipher
 import nook.core.signaling.PairingReplayGuard
@@ -177,6 +178,34 @@ class PairingCoordinatorTest {
         assertNull(alice.records.pending)
         assertEquals(PartnerStatus.None, alice.trust.status.value)
     }
+
+    @Test
+    fun `after pairing, removing, and a cancelled invitation, a mismatch still reaches the inviter (E2E regression)`() =
+        runTest {
+            val world = World(this)
+            val alice = world.phone(1, this).setUp()
+            val bob = world.phone(2, this).setUp()
+            pairAndVerify(alice, bob)
+            advanceTimeBy(70_000)
+            runCurrent()
+            bob.coordinator.revokePartner(block = false).value()
+            alice.coordinator.revokePartner(block = false).value()
+            // Own invitation, cancelled: its aborts go out in the background, then its connections close.
+            alice.coordinator.createInvitation().value()
+            alice.coordinator.cancel()
+            advanceTimeBy(1_000)
+            compare(alice, bob)
+            // Long enough for the cancelled run's detached publisher to finish and close its subscription.
+            advanceTimeBy(30_000)
+            runCurrent()
+            assertTrue(
+                "inviter has a live broker connection while comparing",
+                alice.fanout.health.value.any { it.state == BrokerState.Connected },
+            )
+            bob.coordinator.rejectMatch()
+            until { alice.phase is PairingPhase.Failed }
+            assertEquals(PairingPhase.Failed(PairingFailure.PartnerSaidNoMatch), alice.phase)
+        }
 
     @Test
     fun `an invitation expires after 30 minutes on the inviter and cannot be joined afterwards`() = runTest {

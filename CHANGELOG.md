@@ -89,11 +89,30 @@ All notable changes, one section per milestone (docs/ROADMAP.md). Generated code
 - **The release build died on its first broker connection** (ADR-049). R8 renamed Netty members that Netty finds by reflection; a static initializer failed and the app was killed. Fixed with HiveMQ's documented keep rules in core:signaling's consumer rules; verified by pairing two emulators on the minified release build.
 - **Netty still logged in release builds.** HiveMqRuntime switched off only the "io.netty" java.util.logging logger, but R8 renames Netty's classes, so their loggers escaped it. Two lines reached logcat in release (a platform notice and a random channel-id seed; no address or secret). The root logger is now switched off.
 
+### Hardening after the test campaign (findings F1 to F9)
+- **The invitation field is kept out of autofill** (ADR-050, F1, F5). Compose's semantics autofill ignored the window-level exclusion and sent fill requests to the Play Services and augmented-autofill services. The new NookSecretTextField changes four things:
+  - it opts out of autofill per node;
+  - its text menu offers only Paste;
+  - it masks every character at once;
+  - it asks the keyboard not to learn (IME_FLAG_NO_PERSONALIZED_LEARNING).
+
+  A forbidden-API rule bans every other text input and the autofill opt-in APIs outside the design system. Covered by an instrumented test and an on-device autofill check.
+- **Faster recovery after an outage, and the waiting screens explain it** (ADR-051, F2, F3). A default-network monitor makes signaling reconnect as soon as a new or newly validated network appears, paced so that no reconnect is lost and a flapping network cannot storm the brokers. A reconnect also clears the back-off earned during the outage. The invite, joining and comparison screens show "Offline" at once, and "Can't reach Nook's connection helpers" after 20 s online without a broker. This adds the ACCESS_NETWORK_STATE permission (normal level; no location).
+- **Other apps cannot record Nook's playback** (ADR-055, F4). allowAudioPlaybackCapture is false, enforced by the manifest hardening task and a smoke test.
+- **Logging is off from process start** (ADR-055, F9). SignalingRuntime.install() runs in Application.attachBaseContext, before content providers. It removes the java.util.logging handlers and disables Netty's leak detector.
+- **Release signing from environment variables only** (ADR-052). The build is unsigned when they are absent and fails when only some are set. There is no debug-key fallback, and the keystore must be outside the repository.
+- **Coverage measured** (ADR-053, F7). `./gradlew coverageReport -Pnook.coverage` runs JaCoCo 0.8.16, test-time only, with checksums pinned.
+- **End-to-end harness and egress gate** (ADR-054, F6, F8). tools/e2e drives two emulators through every pairing scenario over the real brokers. From installation to the end of the run, it samples the app's sockets about five times a second. It fails on any endpoint other than the brokers' host and port, DNS to any server other than the device's own resolvers, any listening socket or any other UDP socket, and also if it could not watch.
+- **Bugs the end-to-end harness found, fixed with regression tests:**
+  - "It does not match" never reached the inviter. The handler that stopped the run cancelled its own coroutine, and its next storage call threw before the failure screen was published. The phone stayed on the comparison with its connections closed. Frame and tick handlers now finish under the coordinator's lock. The in-memory test store now suspends like Room, which reproduced the bug on the JVM.
+  - A broker could stay refused forever. When a subscription closed while it held the circuit breaker's single half-open trial, the trial was never returned.
+  - A network change could be ignored. After a burst of network callbacks the reconnect limiter dropped requests; it now defers them to the next refill, still bounded.
+
 ### Known limitations
 - No live camera scanning (ADR-046). The inviter's screen keeps the secure flag, so the QR cannot be screenshotted on that phone.
 - The two-generals residue (R32) is healed by hand (remove without blocking and pair again) until M4.
 - Anyone holding the invitation can stop a pairing before the words appear (R33).
-- The manual acceptance test on two emulators over the real public brokers needs a second emulator or two phones; only the automated hub test and the opt-in LivePairingTest exist.
+- Two physical phones have not been tested; the two-emulator runs are in TEST_REPORT.md.
 
 ## M2 — Protocol Core and Signaling (2026-12-21)
 

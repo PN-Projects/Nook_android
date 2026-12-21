@@ -85,6 +85,10 @@ abstract class ManifestHardeningTask : DefaultTask() {
         if (attr(app, "usesCleartextTraffic") != "false") {
             violations += "application android:usesCleartextTraffic must be false"
         }
+        // Other apps must not record Nook's playback (call audio, private media); the platform default is true.
+        if (attr(app, "allowAudioPlaybackCapture") != "false") {
+            violations += "application android:allowAudioPlaybackCapture must be false"
+        }
         if (release && attr(app, "debuggable") == "true") violations += "release build is debuggable"
         if (release && attr(app, "testOnly") == "true") violations += "release build is testOnly"
         // Empty task affinity on the application stops task hijacking ("StrandHogg") on older Android versions.

@@ -2,7 +2,10 @@ package nook.app
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioManager
 import android.net.TrafficStats
+import android.os.Build
 import android.os.Process
 import android.os.SystemClock
 import androidx.lifecycle.Lifecycle
@@ -22,8 +25,8 @@ import org.junit.runner.RunWith
  *
  * Egress (SECURITY_AND_THREAT_MODEL.md section 7): the app's UID must move zero bytes while it starts and idles,
  * because nothing connects before the person starts a pairing (M3) or a session (M4). Since ADR-048 the app holds
- * INTERNET, so this check now has teeth. The recording-proxy run that fails on any host outside
- * config/egress/allowlist.txt is still open (TEST_REPORT.md).
+ * INTERNET, so this check now has teeth. The egress gate in tools/e2e (ADR-054) covers the connected phases and fails
+ * on any endpoint other than the configured brokers.
  */
 @RunWith(AndroidJUnit4::class)
 class FoundationSmokeTest {
@@ -74,6 +77,7 @@ class FoundationSmokeTest {
         val info = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
         val expected = setOf(
             Manifest.permission.INTERNET,
+            Manifest.permission.ACCESS_NETWORK_STATE,
             Manifest.permission.USE_BIOMETRIC,
             @Suppress("DEPRECATION") Manifest.permission.USE_FINGERPRINT,
             "${context.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
@@ -82,6 +86,22 @@ class FoundationSmokeTest {
         assertEquals(
             PackageManager.PERMISSION_GRANTED,
             context.checkSelfPermission(Manifest.permission.INTERNET),
+        )
+    }
+
+    @Test
+    fun otherAppsCannotCaptureNookPlayback() {
+        // TEST_REPORT F4: the platform default lets screen recorders and capture apps record playback.
+        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+        // The manifest flag is checked by the hardening task and the E2E run (dumpsys); AudioManager reports only the
+        // runtime policy, which NookApplication sets to the same value.
+        val audio = InstrumentationRegistry.getInstrumentation().targetContext.getSystemService(
+            AudioManager::class.java
+        )
+        assertEquals(
+            "only system components may capture playback",
+            AudioAttributes.ALLOW_CAPTURE_BY_SYSTEM,
+            audio.allowedCapturePolicy,
         )
     }
 

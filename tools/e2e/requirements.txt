@@ -1,0 +1,5 @@
+# Test tooling only (tools/e2e), never shipped. Pinned; install into a virtual environment:
+#   python -m venv .venv-e2e && .venv-e2e/Scripts/python -m pip install --require-virtualenv -r tools/e2e/requirements.txt
+# zxing-cpp decodes the invitation QR from the emulator's host-side capture; Pillow opens the image.
+zxing-cpp==3.2.2
+pillow==13.0.0

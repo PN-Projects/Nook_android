@@ -6,6 +6,8 @@ agp = "9.5.3"
 kotlin = "2.4.21"
 ksp = "2.3.16"
 detekt = "1.23.8"
+# Test-time coverage agent only (ADR-053); used with -Pnook.coverage, never on a shipped classpath.
+jacoco = "0.8.16"
 coroutines = "1.11.0"
 compose-bom = "2026.12.00"
 activity = "1.13.1"

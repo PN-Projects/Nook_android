@@ -42,6 +42,8 @@
     <string name="pair_replace_keep">Keep my partner</string>
 
     <string name="pair_joining_title">Reaching your partner</string>
+    <string name="pair_notice_offline">Offline. Pairing continues when your phone is back online.</string>
+    <string name="pair_notice_helpers">Can\'t reach Nook\'s connection helpers yet. Nook keeps trying. If this lasts, try Wi-Fi instead of mobile data, or the other way round.</string>
     <string name="pair_joining_body">Waiting for your partner\'s phone. They need Nook open on their invitation screen. This invitation works for another %1$s.</string>
 
     <string name="pair_compare_title">Compare your safety words</string>

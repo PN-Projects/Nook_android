@@ -31,3 +31,5 @@
 \bClass\.forName\s*\(	Reflection by name hides banned APIs from this scan.	-
 \bimport\s+android\.util\.\*	Wildcard import would hide android.util.Log.	-
 \bBouncyCastleProvider\b|\bSecurity\s*\.\s*(addProvider|insertProviderAt)\b|org\.bouncycastle\.jce\.provider|org\.bouncycastle\.jcajce	BouncyCastle is used only for Argon2BytesGenerator (ADR-029); its JCA provider contains OCSP, CRL and URL-seeded DRBG code that can reach the network, so it is never registered or imported	-
+# ADR-050: every text field comes from the design system, which keeps it out of autofill and masks secrets.
+\b(Outlined|Basic)?(Secure)?TextField2?\b|\w*SearchBar\w*|\bLocalAutofill(Tree|Manager)?\b|\.autofill\s*\(|\bContentType\s*\(|\bEditText\b|\bAutoCompleteTextView\b|\.contentType\s*\(|\bContentType\.[A-Z]	Raw text inputs (Compose fields, search bars, Views) and autofill opt-in APIs reach the system autofill service; use the design system's fields (ADR-050).	core/designsystem/src/main/kotlin/nook/core/designsystem/component/SecretTextField.kt

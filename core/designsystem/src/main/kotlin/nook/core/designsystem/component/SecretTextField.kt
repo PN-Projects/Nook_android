@@ -1,0 +1,110 @@
+package nook.core.designsystem.component
+
+import android.view.inputmethod.EditorInfo
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.contextmenu.data.TextContextMenuKeys
+import androidx.compose.foundation.text.contextmenu.modifier.filterTextContextMenuComponents
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.maxLengthTrim
+import androidx.compose.material3.OutlinedSecureTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentDataType
+import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.platform.PlatformTextInputInterceptor
+import androidx.compose.ui.platform.PlatformTextInputMethodRequest
+import androidx.compose.ui.semantics.contentDataType
+import androidx.compose.ui.semantics.isSensitiveData
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import nook.core.designsystem.theme.Nook
+
+/**
+ * The only text field for secrets (invitations now; recovery codes and passphrases later). Raw Compose text fields are
+ * forbidden outside this package by :checkForbiddenApis, so every secret input gets all of this:
+ *
+ * - **Never offered to autofill** (TEST_REPORT F1, ADR-050). Compose's semantic autofill marks its root view
+ *   important for autofill and reports any focused field whose content data type is not None to the system autofill
+ *   service (a password manager, often a cloud one). [ContentDataType.None] makes the field not autofillable, so no
+ *   autofill session starts and nothing can offer to save the secret. The window-level exclusion in [SecureWindow]
+ *   does not reach Compose's virtual views, which is why this is set per field. The text menu offers only Paste:
+ *   its "Autofill" item would ask the autofill service directly, ignoring the content data type (security review
+ *   M1), and "process text" items would hand the text to other apps.
+ * - **Sensitive data** for the platform (API 35+ hides it during screen sharing and from content capture).
+ * - **Always masked**: [TextObfuscationMode.Hidden], so not even the last typed character is shown (TEST_REPORT F5).
+ * - **No clipboard export**: a secure field offers no Copy or Cut.
+ * - **Password keyboard** without suggestions or autocorrect, and the IME is asked not to learn from it
+ *   (IME_FLAG_NO_PERSONALIZED_LEARNING, which Compose does not set by itself). Keyboards that ignore the flag are
+ *   outside Nook's control.
+ * - **Bounded** at [maxLength] characters.
+ */
+@Composable
+fun NookSecretTextField(
+    state: TextFieldState,
+    label: String,
+    maxLength: Int,
+    modifier: Modifier = Modifier,
+    imeAction: ImeAction = ImeAction.Done,
+) {
+    InterceptPlatformTextInput(NoPersonalizedLearning) {
+        SecretField(state, label, maxLength, modifier, imeAction)
+    }
+}
+
+@Composable
+private fun SecretField(
+    state: TextFieldState,
+    label: String,
+    maxLength: Int,
+    modifier: Modifier,
+    imeAction: ImeAction
+) {
+    OutlinedSecureTextField(
+        state = state,
+        inputTransformation = InputTransformation.maxLengthTrim(maxLength),
+        textObfuscationMode = TextObfuscationMode.Hidden,
+        label = { Text(label, style = Nook.type.label) },
+        textStyle = Nook.type.body,
+        keyboardOptions = KeyboardOptions(
+            autoCorrectEnabled = false,
+            keyboardType = KeyboardType.Password,
+            imeAction = imeAction,
+        ),
+        shape = Nook.shapes.input,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = Nook.colors.textPrimary,
+            unfocusedTextColor = Nook.colors.textPrimary,
+            focusedBorderColor = Nook.colors.textPrimary,
+            unfocusedBorderColor = Nook.colors.hairline,
+            focusedLabelColor = Nook.colors.textPrimary,
+            unfocusedLabelColor = Nook.colors.textSecondary,
+            cursorColor = Nook.colors.textPrimary,
+        ),
+        modifier = modifier
+            .excludedFromAutofill()
+            .filterTextContextMenuComponents { it.key == TextContextMenuKeys.PasteKey },
+    )
+}
+
+/** Adds IME_FLAG_NO_PERSONALIZED_LEARNING to every input session the secret field starts (threat model section 5). */
+@OptIn(ExperimentalComposeUiApi::class)
+private val NoPersonalizedLearning = PlatformTextInputInterceptor { request, nextHandler ->
+    val noLearning = PlatformTextInputMethodRequest { outAttributes ->
+        request.createInputConnection(outAttributes).also {
+            outAttributes.imeOptions = outAttributes.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        }
+    }
+    nextHandler.startInputMethod(noLearning)
+}
+
+/** Not autofillable and sensitive (see [NookSecretTextField]). */
+fun Modifier.excludedFromAutofill(): Modifier = semantics {
+    contentDataType = ContentDataType.None
+    isSensitiveData = true
+}

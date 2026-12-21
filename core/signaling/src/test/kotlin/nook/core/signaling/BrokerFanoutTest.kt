@@ -3,6 +3,7 @@
 package nook.core.signaling
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -106,6 +107,63 @@ class BrokerFanoutTest {
     }
 
     @Test
+    fun `a reconnect request resets back-off earned during an outage (security review M3)`() = runTest {
+        val rig = rig(brokers = 1)
+        rig.receiver.subscribe(setOf(topicA)).value()
+        runCurrent()
+        rig.hubs[0].down = true
+        // Ten minutes down: the back-off and breaker have escalated to their caps.
+        advanceTimeBy(600_000)
+        // The phone joins a new network, but the broker answers only a second later.
+        rig.receiver.reconnectNow()
+        runCurrent()
+        advanceTimeBy(1_000)
+        rig.hubs[0].down = false
+        // Without the reset the next try would follow the outage's back-off (up to a minute, or the breaker's
+        // five-minute cap). With it, the worst case is the breaker's base cool-down after three fast failures.
+        advanceTimeBy(BASE_COOLDOWN_MILLIS + 2_000)
+        assertEquals(BrokerState.Connected, rig.receiver.health.value[0].state)
+    }
+
+    @Test
+    fun `a subscription closed during the breaker's trial does not leave the broker refused for the others (E2E)`() =
+        runTest {
+            val hub = InMemorySignalingHub(backgroundScope, seed = 0)
+            var hang = false
+            val fanout = BrokerFanout(
+                listOf(
+                    Broker("broker-0") {
+                        val inner = hub.transport("broker-0")
+                        object : SignalingTransport by inner {
+                            override suspend fun connect() = if (hang) awaitCancellation() else inner.connect()
+                        }
+                    },
+                ),
+                SchedulerClock(testScheduler),
+                SeededRandomSource(3),
+            )
+            fanout.start(backgroundScope)
+            val first = fanout.subscribe(setOf(topicA)).value()
+            runCurrent()
+            hub.down = true
+            // Three fast failures open the breaker.
+            advanceTimeBy(5_000)
+            assertEquals(BrokerState.CircuitOpen, fanout.health.value[0].state)
+            // The broker is back, but the half-open trial taken by the first subscription hangs in its connect.
+            hub.down = false
+            hang = true
+            advanceTimeBy(BASE_COOLDOWN_MILLIS + 1_000)
+            val second = fanout.subscribe(setOf(topicB)).value()
+            runCurrent()
+            // The first subscription closes mid-trial (a cancelled invitation's publisher finishing).
+            first.close()
+            hang = false
+            advanceTimeBy(2_000)
+            assertEquals(BrokerState.Connected, fanout.health.value[0].state)
+            assertEquals(BrokerState.Connected, second.stateOf(0))
+        }
+
+    @Test
     fun `with every broker down publishing fails fast with a typed error`() = runTest {
         val rig = rig(brokers = 2)
         val outbound = rig.sender.subscribe(setOf(topicC)).value()
@@ -185,5 +243,9 @@ class BrokerFanoutTest {
         assertTrue(rig.receiver.health.value.all { it.state == BrokerState.Stopped })
         assertEquals(emptyList<InboundFrame>(), subs[0].frames.toList())
         assertEquals(ErrorCode.SIGNALING_ALL_BROKERS_DOWN, rig.receiver.subscribe(setOf(topicB)).code())
+    }
+
+    private companion object {
+        const val BASE_COOLDOWN_MILLIS = 15_000L
     }
 }

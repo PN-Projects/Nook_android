@@ -8,10 +8,12 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import nook.app.network.AndroidNetworkMonitor
 import nook.core.common.egress.EgressPolicy
 import nook.core.common.platform.DefaultDispatcherProvider
 import nook.core.common.platform.DispatcherProvider
 import nook.core.common.platform.JvmSecureRandomSource
+import nook.core.common.platform.NetworkStatus
 import nook.core.common.platform.NookClock
 import nook.core.common.platform.SecureRandomSource
 import nook.core.common.platform.SystemNookClock
@@ -46,6 +48,10 @@ abstract class CoreBindings {
     @Binds
     @Singleton
     abstract fun random(impl: JvmSecureRandomSource): SecureRandomSource
+
+    /** Coarse online flag for the UI (ADR-051); the same monitor triggers signaling reconnects. */
+    @Binds
+    abstract fun networkStatus(impl: AndroidNetworkMonitor): NetworkStatus
 }
 
 @Module

@@ -2,6 +2,7 @@ package nook.feature.pairing
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -10,10 +11,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import nook.core.common.error.ErrorCode
 import nook.core.common.log.LogEvent
@@ -36,6 +39,7 @@ import nook.core.protocol.pairing.InvitationCodec
 import nook.core.protocol.pairing.PairAbortReason
 import nook.core.protocol.pairing.PairingMessage
 import nook.core.signaling.BrokerFanout
+import nook.core.signaling.BrokerState
 import nook.core.signaling.Brokers
 import nook.core.signaling.PairingCipher
 import nook.core.signaling.PairingRole
@@ -198,6 +202,10 @@ class PairingCoordinator(
     private var pendingDiscard: (suspend () -> Outcome<Unit>)? = null
 
     val phase: StateFlow<PairingPhase> = phaseState.asStateFlow()
+
+    /** True while at least one rendezvous broker connection is up (F2): the screens explain a long wait otherwise. */
+    val helpersConnected: Flow<Boolean> =
+        fanout.health.map { brokers -> brokers.any { it.state == BrokerState.Connected } }.distinctUntilChanged()
 
     /** Follows [unlocked] (the storage session's state) for the life of [scope]. */
     fun bind(unlocked: Flow<Boolean>) {
@@ -536,7 +544,8 @@ class PairingCoordinator(
 
     /**
      * Stops the run and zeroes its secrets; storage is not touched. Caller holds the mutex. [closeSubscription] false
-     * leaves the connections to the caller, which closes them after a last publish.
+     * leaves the connections to the caller, which closes them after a last publish. This cancels the run's job, so a
+     * frame or tick handler (which runs inside it) may call it only through [handle], which finishes the handler.
      */
     private fun stopRun(current: Session, closeSubscription: Boolean = true) {
         if (session === current) session = null
@@ -548,7 +557,30 @@ class PairingCoordinator(
         current.job?.cancel()
     }
 
-    private suspend fun onFrame(current: Session, frame: ByteArray): Unit = mutex.withLock {
+    /**
+     * Runs a frame or tick handler under the mutex to the end, even when it stops its own run: the handler's job is
+     * cancelled by [stopRun], and without this its next suspension (a storage call) would throw before the final
+     * phase is published, leaving the screen on a finished pairing (E2E finding: "It does not match" never reached
+     * the inviter). The run's loops still end at their next suspension. Handlers never wait on the network (frames go
+     * out through the outbound loop), only on local storage and the Keystore. A handler that hangs past
+     * [HANDLER_TIMEOUT] fails the pairing closed (security review L3); storage transactions are atomic, so the row
+     * stays consistent and is settled on the next resume.
+     */
+    private suspend fun handle(current: Session, block: suspend () -> Unit): Unit = mutex.withLock {
+        withContext(NonCancellable) {
+            val finished = withTimeoutOrNull(HANDLER_TIMEOUT) { block() } != null
+            if (!finished && session === current) {
+                logger?.log(LogLevel.Warn, TAG, STORAGE_FAILED, listOf(LogField.Code("code", ErrorCode.STORAGE_IO)))
+                stopRun(current)
+                setPhase(PairingPhase.Failed(PairingFailure.Storage))
+            }
+        }
+    }
+
+    private suspend fun onFrame(current: Session, frame: ByteArray): Unit =
+        handle(current) { onFrameLocked(current, frame) }
+
+    private suspend fun onFrameLocked(current: Session, frame: ByteArray) {
         if (session !== current) return
         val opened = when (val result = current.cipher.open(frame)) {
             is Outcome.Failure -> {
@@ -803,7 +835,9 @@ class PairingCoordinator(
         return true
     }
 
-    private suspend fun onTick(current: Session): Unit = mutex.withLock {
+    private suspend fun onTick(current: Session): Unit = handle(current) { onTickLocked(current) }
+
+    private suspend fun onTickLocked(current: Session) {
         if (session !== current) return
         val now = clock.nowEpochMillis()
         current.abortReason?.let { reason ->
@@ -1180,6 +1214,7 @@ class PairingCoordinator(
         val SECURITY_EVENT = LogEvent.of("pairing.securityEvent")
         const val JITTER_DIVISOR = 5
         val CANCEL_PUBLISH_TIMEOUT = 10.seconds
+        val HANDLER_TIMEOUT = 30.seconds
         val PERMANENT_UNWRAP_FAILURES = setOf(ErrorCode.CRYPTO_AUTHENTICATION_FAILED, ErrorCode.CRYPTO_KEY_UNAVAILABLE)
     }
 }

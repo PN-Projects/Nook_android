@@ -12,3 +12,7 @@ android.permission.USE_FINGERPRINT
 # M3 pairing (and M2 signaling) reach the rendezvous brokers over TLS (ADR-039, ADR-048). Normal protection level.
 # Without it every socket fails with EACCES and the phones never meet; found by the two-emulator end-to-end run.
 android.permission.INTERNET
+
+# M3 hardening (ADR-051): the default-network callback that reconnects signaling on a new network and tells the UI
+# the phone is offline. Normal protection level; no location or Wi-Fi scan access.
+android.permission.ACCESS_NETWORK_STATE

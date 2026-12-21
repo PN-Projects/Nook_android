@@ -74,6 +74,8 @@ class RootConventionPlugin : Plugin<Project> {
             report.set(layout.buildDirectory.file("reports/nook/asset-licenses.txt"))
         }
 
+        registerCoverageSummary()
+
         tasks.register("verify") {
             group = "verification"
             description = "The milestone gate: every build, test, lint, static analysis and policy check."

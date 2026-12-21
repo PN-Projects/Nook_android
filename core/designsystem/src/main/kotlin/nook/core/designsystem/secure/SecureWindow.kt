@@ -13,6 +13,10 @@ import android.view.WindowManager
  * Nook treats every screen as private, so the policy is applied to every activity window and every dialog window:
  * the secure flag blocks screenshots, screen recording and the recents thumbnail; recents screenshots are disabled on
  * API 33+; the view tree is excluded from content capture, autofill and assistant context.
+ *
+ * Compose's semantics-based autofill does not honour the view-level autofill exclusion (TEST_REPORT F1): its
+ * AndroidComposeView opts back in. Secret fields must therefore also opt out per node, which NookSecretTextField
+ * does, and raw text fields are banned outside the design system (ADR-050).
  */
 object SecureWindow {
 

@@ -1,0 +1,20 @@
+# Every pull request needs an approving review from a code owner (enforced by the "Protect main" ruleset, ADR-056).
+# Add maintainers here (users or @PN-Projects/<team>) as the team grows.
+*                                   @satyanandatripathi
+
+# Security-sensitive and release-engineering areas are maintainer-only.
+/.github/                           @satyanandatripathi
+/version.properties                 @satyanandatripathi
+/tools/versioning/                  @satyanandatripathi
+/tools/release/                     @satyanandatripathi
+/tools/ci/                          @satyanandatripathi
+/config/                            @satyanandatripathi
+/gradle/verification-metadata.xml   @satyanandatripathi
+/gradle/libs.versions.toml          @satyanandatripathi
+/app/build.gradle.kts               @satyanandatripathi
+/app/proguard-rules.pro             @satyanandatripathi
+/app/src/main/AndroidManifest.xml   @satyanandatripathi
+/core/crypto/                       @satyanandatripathi
+/core/update/                       @satyanandatripathi
+/docs/SECURITY_AND_THREAT_MODEL.md  @satyanandatripathi
+/docs/DECISIONS.md                  @satyanandatripathi

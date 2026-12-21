@@ -14,10 +14,13 @@
 \bokhttp3\.	No HTTP clients: there is no backend.	-
 \bretrofit2\.	No HTTP clients: there is no backend.	-
 \bio\.ktor\.	No HTTP clients: there is no backend.	-
-\b(HttpURLConnection|HttpsURLConnection|URLConnection)\b|\bjava\.net\.URL\b|\.openConnection\s*\(	No HTTP clients: there is no backend (ADR-041). No exemption, not even in network-owning modules.	-
+# Exemption (ADR-057): the in-app updater's one reviewed file, HTTPS to GitHub Releases only, platform TLS untouched.
+\b(HttpURLConnection|HttpsURLConnection|URLConnection)\b|\bjava\.net\.URL\b|\.openConnection\s*\(	No HTTP clients: there is no backend (ADR-041). The only exemption is the updater's fetcher (ADR-057).	core/update/src/main/kotlin/nook/core/update/internal/HttpsFetcher.kt
 \b(HostnameVerifier|X509TrustManager|TrustManagerFactory|TrustManager|SSLSocketFactory|setDefaultHostnameVerifier|setDefaultSSLSocketFactory)\b	Platform certificate and hostname verification are never replaced or customised (ADR-041).	-
-\bjava\.net\.	Raw networking only in network-owning modules behind EgressPolicy.	core/signaling/,core/rtc/
-\bjavax\.net\.	Raw TLS sockets only in network-owning modules behind EgressPolicy.	core/signaling/,core/rtc/
+# core/update (ADR-057): two files only: java.net.URI for redirect checks (UpdateRules.kt), and the fetcher's
+# connection and exception types (HttpsFetcher.kt).
+\bjava\.net\.	Raw networking only in network-owning modules behind EgressPolicy.	core/signaling/,core/rtc/,core/update/src/main/kotlin/nook/core/update/UpdateRules.kt,core/update/src/main/kotlin/nook/core/update/internal/HttpsFetcher.kt
+\bjavax\.net\.	Raw TLS sockets only in network-owning modules behind EgressPolicy.	core/signaling/,core/rtc/,core/update/src/main/kotlin/nook/core/update/internal/HttpsFetcher.kt
 \bjava\.nio\.channels\.(Server)?(Socket|Datagram)	Raw sockets only in network-owning modules.	core/signaling/,core/rtc/
 # Exemption: the reviewed helper itself (ADR-046 item 3): explicit copy only, sensitive flag, timed clear.
 \bandroid\.content\.ClipboardManager\b	Clipboard use goes through a reviewed helper (threat model section 5).	core/designsystem/src/main/kotlin/nook/core/designsystem/secure/SensitiveClipboard.kt

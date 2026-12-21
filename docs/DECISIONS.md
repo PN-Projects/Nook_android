@@ -623,3 +623,107 @@ Decision:
 
 Consequences:
 - A library that installs its own handler on its own logger could still log. The E2E log check is the detector for that.
+
+## ADR-056 — Open-source repository, versioning and automated releases
+Status: Accepted (2026-12-21; revised the same day after the security review: environment-scoped signing, separate signing job, verify before signing, separate local key). Context: the owner asked for Nook to be published as open source under PN-Projects, with the same versioning, CI/CD and release process as the organisation's TarangFX app. Until now, PRD and RISKS R17 assumed the owner builds and hands over a signed APK by hand, with no version scheme and no CI.
+
+Decision:
+1. **Repository and licence.** The repository is public at PN-Projects/Nook_android under GNU AGPL-3.0-or-later. AGPL is the organisation's choice; it also keeps network-service forks open. The specification in docs/ is published with the code: a design that relies on secrecy would be wrong anyway (Kerckhoffs's principle).
+2. **Versions come from tags.** version.properties holds only the major line (`major=0` while pre-1.0). Every merge to `main` publishes the next version, computed from the latest `v*` tag:
+   - patch + 1 by default;
+   - minor + 1 with the `semver:minor` label;
+   - no release for Dependabot or `skip-release` pull requests.
+   The version code is 10000·major + 100·minor + patch, with minor and patch 0..99 and ASCII digits only. Local builds are `<major>.0.0-local`, version code 1 on line 0. The first release is 0.1.0 (code 100). tools/versioning/version.py implements the policy and self-tests it. CI's Version guard fails any build file that writes a literal version.
+3. **Major releases are manual.** A pull request changes only version.properties. Then a maintainer (role admin or maintain) runs the Major release workflow and types the version to confirm.
+4. **CI (required checks).** The required checks are: PR title (Conventional Commits), Version guard, Unit tests (`./gradlew unitTest`), Verify (`./gradlew verify`) and Integration tests (emulator, API 34). Workflows follow GitHub's "Security hardening for GitHub Actions":
+   - `pull_request`, never `pull_request_target`;
+   - read-only tokens by default, both in the workflows and in the repository setting;
+   - actions pinned to full commit SHAs;
+   - untrusted input passed only through env;
+   - `persist-credentials: false`.
+   gradle/actions stays on v5, the last MIT-licensed major; Dependabot ignores v6+, so v5's own security fixes must be watched by hand. Dependency downloads are retried once, but never after a dependency-verification failure.
+5. **Release pipeline: three jobs, least privilege each.**
+   - **build** has a read-only token and no secrets. It runs the full `verify` gate on the exact commit being released (so a ruleset bypass cannot skip the tests or policy checks as they are defined on `main`; a change merged through the bypass can still alter that gate itself), with `-PnookOfficialBuild=true`, and produces the APK **unsigned**. It is a clean-room build: no shared Gradle cache, and dependency checksums are verified.
+   - **sign** runs in the `release` GitHub Environment. It does not check out the repository, so no repository code, Gradle plugin or dependency runs while the key is present. Only the runner's SDK `zipalign` (with 16 KiB page alignment) and `apksigner` run, with v2 and v3 signatures; passwords are passed by environment-variable name. The key is decoded with umask 077 and deleted in an always() step. The job then checks the signature, that there is exactly one signer, the package, the version code and the version name, and outputs the certificate's SHA-256.
+   - **publish** is the only job with `contents: write` and never sees the key. It publishes `Nook-<v>-universal.apk`, `nook-update.txt` (ADR-057) and `SHA256SUMS.txt` as the latest release, and states the signing certificate's SHA-256 in the notes.
+6. **Signing secrets.** The four values (NOOK_KEYSTORE_BASE64, NOOK_KEYSTORE_PASSWORD, NOOK_KEY_ALIAS, NOOK_KEY_PASSWORD) are **environment secrets of `release`**, not repository secrets. That environment's deployment-branch policy admits `main` only. A workflow pushed on another branch, a pull request (same-repository or fork) or a `workflow_dispatch` from another branch cannot read them.
+   - The organisation's default secret store is AWS Secrets Manager. It can replace these secrets through GitHub OIDC, with the IAM trust bound to `repo:PN-Projects/Nook_android:environment:release`, without changing Gradle. The owner chose GitHub environment secrets to match TarangFX and to avoid an AWS dependency in an open-source repository.
+   - Required reviewers on the environment (a manual approval per release) are supported but not enabled, so that releases stay automatic. Enabling them is a recommended hardening once there is more than one maintainer.
+   - tools/release/upload-signing-secrets.ps1 creates the official key once in %USERPROFILE%\.nook-signing\release: RSA-4096, PKCS#12, with a random password kept only under Windows DPAPI and the folder ACL restricted to the owner's SID. It uploads the secrets through `gh` on stdin, then guides the owner to back the key up offline (file plus password manager) and **remove the workstation copy**.
+   - Local builds (tools/release/build-release.ps1) use a separate local key and can never produce an APK that official installs accept as an update.
+7. **Rulesets and settings.**
+   - "Protect main":
+     - no deletion and no force-push;
+     - linear history;
+     - pull requests with 1 approving code-owner review;
+     - stale approvals dismissed;
+     - last-push approval;
+     - resolved threads;
+     - squash only;
+     - every required check, strict.
+     Organisation and repository admins may bypass only through a pull request. The bypass exists so that a lone maintainer can merge: GitHub does not let authors approve their own pull requests.
+   - "Immutable release tags": `refs/tags/v*` cannot be updated, deleted or force-pushed, with no bypass list. Immutable releases are enabled where GitHub offers them.
+   - Repository settings: Actions' default token is read-only and cannot approve pull requests; secret scanning with push protection; Dependabot security updates; squash merge only; branches deleted on merge.
+
+Consequences:
+- Releases are public. The first merge to `main` publishes v0.1.0 to anyone. The README states plainly that Nook is pre-1.0, unaudited and at milestone M3.
+- **Residual risk: maintainers.** The integrity of every installed copy rests on:
+  - the GitHub account security of the maintainers (2FA);
+  - who can merge to `main`;
+  - custody of the offline key backup.
+  An admin bypass skips review, but not the `verify` gate in the release pipeline as it is defined on `main`; a change merged through the bypass can alter that gate. The release certificate is pinned in `config/release/signing-cert-sha256.txt`, and both the signing job and the CI version guard refuse any other value. A compromised admin account can still merge a malicious change and have it signed. Environment reviewers and a second maintainer reduce this; a reproducible build and an external audit (SECURITY section 14) remain planned.
+- **Residual risk: tags.** Creating `v*` tags is not restricted, because the release workflow creates them with the workflow token. Anyone with write access can therefore push a bogus tag, and protected tags cannot be deleted. That would disturb version planning (a denial of service), but it cannot produce a signed APK. Write access is limited to the organisation's admins.
+- A Dependabot Gradle pull request fails Verify until a maintainer regenerates and reviews gradle/verification-metadata.xml. That is intended.
+- Supersedes PRD's "owner sideloads a signed APK" assumption and RISKS R17's mitigation (both updated).
+
+## ADR-057 — In-app updates from GitHub Releases
+Status: Accepted (2026-12-21; revised the same day after the security review: exact hosts with runtime egress authorisation, overall deadlines, a first-run notice, signer-mismatch handling, network tests and a fuzz target). Context: sideloaded copies never learn about fixes (RISKS R17), and security fixes matter most for a private app. TarangFX checks GitHub for a newer release and installs it with the person's confirmation. Nook has an egress allowlist (SECURITY section 7), a ban on HTTP clients outside reviewed code (ADR-033) and no third-party services (CLAUDE.md rule 11), so an updater needs its own decision.
+
+Decision:
+1. **Module.** core:update has a public AppUpdates interface (a state machine) and is built by AppUpdatesFactory from the app's DI module. It has no Hilt and imports no feature. The UI is a card in the main window, so FLAG_SECURE still applies; it appears only after unlock and never as a notification. Settings shows the version, the auto-check toggle, the privacy copy and "Check now".
+2. **Official builds only.** The updater is on only when the release pipeline builds with `-PnookOfficialBuild=true`. Debug, local and fork builds get DisabledAppUpdates and never make a request. A fork that renames nook.releasesRepo gets its own channel.
+3. **What is contacted.** The app makes one HTTPS GET to `https://github.com/PN-Projects/Nook_android/releases/latest/download/nook-update.txt`, and downloads the APK only when the person taps Update.
+   - No GitHub API: no JSON, no rate-limited calls and no token.
+   - The platform HttpsURLConnection is the client, so there is no new dependency. Only two files are exempt from the networking rules in config/forbidden-apis.txt: HttpsFetcher.kt (the client) and UpdateRules.kt (java.net.URI).
+   - Redirects are followed by hand, at most 5. Every hop must be HTTPS on the default port with no userinfo.
+   - Hosts must be **exactly** one of `github.com`, `release-assets.githubusercontent.com` or `objects.githubusercontent.com`. Suffixes are not accepted, so user-content hosts are refused.
+   - Every hop is also authorised by the runtime EgressPolicy under the new purpose `Update`. Its entries exist only in official builds.
+   - If GitHub moves release assets to another host, checks fail closed until a release adds it. People can still update by hand from the releases page.
+   - Bounds:
+     - The manifest is at most 16 KiB.
+     - The APK must be exactly the manifest's size, at most 256 MiB, and must fit in the free space before the download starts.
+     - Timeouts are 15 s to connect and 30 s per read.
+     - The overall deadline is 60 s for the manifest. For the APK it is 120 s plus the size at 16 KiB/s, capped at a day.
+     - There is no cache. Cancellation or a deadline disconnects the live connection, including a hop opened afterwards.
+   - **What GitHub learns.** The request sends no cookies or identifiers beyond the User-Agent `Nook-Android/<version>`. GitHub (Microsoft) therefore learns, at most once a day while automatic checks are on: the IP address, the time of the check and the app version. An IP address can identify a household or approximate location.
+   - **First-run notice.** No automatic request is made until the person has seen a one-time notice saying this. The notice offers "Keep daily checks on" or "Turn them off". Changing the switch in Settings counts as seeing it.
+   - Automatic checks default to on, because security fixes matter more than this signal. "Check now" always works.
+4. **Manifest.** `nook-update/1` is a line format: format, version, `apk=<abi> <file> <size> <sha256>` and up to 8 notes.
+   - Parsing is total (UpdateManifestParser), mirrored by tools/release/make_manifest.py `check`. It is covered by property tests and a mutation fuzz target (UpdateManifestFuzzTest, `-Pnook.fuzzSeconds`).
+   - Notes are dropped when they contain control, format (bidirectional, zero-width, BOM, tag), separator, surrogate or private-use characters, in both implementations.
+5. **Verification before install.** Each step fails closed.
+   - The download must have the exact size and SHA-256 from the manifest. The digest is compared in constant time.
+   - The package name must match the installed one, and the version code must equal the manifest's.
+   - The APK must be signed, and its signers must include every current signer of the installed app. That accepts a key rotation through the v3 lineage and refuses anything else.
+   - A file verified earlier in the process is hashed again before reuse.
+   - Any exception from parsing the archive fails verification.
+   - PackageInstaller then enforces the signature again.
+6. **A signer mismatch is a security event.** The card says the update was refused and must not be installed by hand, warns against uninstalling Nook (which would delete the pairing and history), points to private reporting, and does not offer the release page.
+7. **Install.** The app uses a PackageInstaller session with REQUEST_INSTALL_PACKAGES, which joins the permission allowlist. USER_ACTION_REQUIRED is set on API 31+, so the person always confirms on the system screen.
+   - The status receiver is not exported and is reached by an explicit PendingIntent.
+   - The confirmation intent is accepted only with the installer's confirm action, and URI-grant flags are cleared.
+   - Downloads live in noBackupFilesDir/updates, are resumed with Range and are deleted after install or when stale.
+   - An update APK contains no user data, so it is not covered by INTIMATE_MEDIA_PROTECTION.
+8. **Egress allowlist.** The three exact hosts join config/egress/allowlist.txt for this purpose only. SECURITY section 7 records the exception.
+
+Consequences:
+- A new network party, GitHub (Microsoft), sees the IP address, timing and version of Nook installs that check for updates. It sees nothing about the partner or content. This is stated in the first-run notice, Settings and the README.
+- The update channel's security rests on ADR-056: who can merge to `main`, the `release` environment and the custody of the key.
+  - A stolen key file alone cannot reach installed copies through this channel, because publishing also needs a release.
+  - The manifest is authenticated only by TLS to github.com. Someone who can publish releases could also freeze updates, for example with a "latest" release that has no manifest.
+  - A signed manifest with an expiry is planned future work.
+- **Not yet covered by tests.**
+  - The E2E egress gate runs debug and test-signed release builds, where the updater is off. An official-flag build is not yet covered. Adding it (the gate must allow the release hosts for the Update purpose) is planned work.
+  - The install confirmation actions are taken from AOSP (`CONFIRM_INSTALL`, and `CONFIRM_PERMISSIONS` on older releases). They are not yet verified on every Android version from 8 to 16.
+- REQUEST_INSTALL_PACKAGES is declared in every variant, including builds whose updater is off. It is a special-access permission that the person must grant in system settings, so it does nothing until granted.
+- M4's STUN, TURN and region downloads are unchanged. This exception does not widen them.

@@ -1,0 +1,61 @@
+name: Bug report
+description: Something in Nook doesn't work as expected
+title: "bug: "
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve Nook. Please search existing issues first.
+        **Security problems must NOT be reported here**: use a private security advisory (see SECURITY.md).
+        **Never paste private content**: no messages, photos, invitation text, pairing codes, safety numbers,
+        IP addresses or screenshots of private screens.
+  - type: input
+    id: version
+    attributes:
+      label: Nook version
+      description: Settings > Updates, or the release you installed (e.g. 0.1.3)
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and Android version
+      placeholder: e.g. Pixel 7, Android 15
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: [Install or first run, App lock, Pairing, Connection, Chat, Calls, Vault, Settings, In-app updates, Other]
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. Open Settings\n2. Tap Check now\n3. ..."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error code or logs (optional)
+      description: Nook's error messages carry a numeric code; that code is usually enough. Remove any personal data.
+      render: text
+  - type: checkboxes
+    id: terms
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and this is not a duplicate.
+          required: true
+        - label: This report contains no private content (messages, media, codes, addresses).
+          required: true

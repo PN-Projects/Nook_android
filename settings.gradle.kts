@@ -38,6 +38,7 @@ include(
     ":core:location",
     ":core:history",
     ":core:games",
+    ":core:update",
 )
 
 include(

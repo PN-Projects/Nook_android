@@ -25,6 +25,7 @@ The product promise: content exists only on the two phones. This document define
 | Stolen powered-off phone | Offline attack | Database and files unreadable without the Keystore key; passphrase backup is strongly encrypted |
 | Cloud or OS backup services | Pull app data | Backups disabled; nothing eligible for transfer |
 | Malicious update or dependency | Supply chain | Minimal pinned dependencies, verified checksums, signed builds, owner-controlled signing key |
+| Attacker on the update channel (network, GitHub CDN, forged release) | Serves or alters the manifest or APK | Install refused unless size, SHA-256, package, version and signer all match the installed app; the person confirms every install; releases come only from reviewed `main` through CI (ADR-056, ADR-057) |
 
 ## 3. Out of Scope (and said honestly in the app)
 
@@ -104,7 +105,7 @@ What a broker sees is narrower than that list (PROTOCOL.md section 2.6, ADR-039,
 
 ## 7. Network Egress Allowlist
 
-The only destinations the app may contact: the configured STUN servers; the configured rendezvous brokers; the configured TURN server; the optional wake-up relay; the partner (peer-to-peer). Anything else is a defect. One user-initiated exception exists: downloading optional detailed map regions from a host the user chooses (LOCATION_SHARING.md), never active during location sharing and off by default. The egress gate (ADR-054, tools/e2e) runs the app on two emulators from installation through pairing.
+The only destinations the app may contact: the configured STUN servers; the configured rendezvous brokers; the configured TURN server; the optional wake-up relay; the partner (peer-to-peer). Anything else is a defect. One user-initiated exception exists: downloading optional detailed map regions from a host the user chooses (LOCATION_SHARING.md), never active during location sharing and off by default. One release-channel exception exists (ADR-057): official release builds fetch the update manifest `nook-update.txt` from the project's GitHub Releases at most daily, and download the release APK only when the person taps Update. Daily checks are on by default, but only after a one-time notice; the person can switch them off there or in Settings. These requests go over HTTPS to exactly `github.com`, `release-assets.githubusercontent.com` and `objects.githubusercontent.com`. Every redirect hop is checked by the host rule and authorised by EgressPolicy (purpose Update). They reveal the IP address, the time and the app version, and nothing else. Debug, local and fork builds never make them. The egress gate (ADR-054, tools/e2e) runs the app on two emulators from installation through pairing.
 
 - It samples every socket of the app's UID about five times a second.
 - It fails on any TCP endpoint other than the configured brokers' (host, port) pairs, any listening socket and any UDP socket (until STUN arrives in M4).

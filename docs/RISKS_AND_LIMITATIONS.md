@@ -57,7 +57,7 @@ Read this before promising anything to yourself or your partner. These are the h
 
 **R16. Operating system changes** (foreground service rules, permission model) may require maintenance with new Android releases.
 
-**R17. Sideloading.** No store updates; partners must install updates manually and compare signature fingerprints. Mitigation: in-app version display and update reminders via a manually shared signed file in a later release.
+**R17. Sideloading.** No store updates. Mitigation (ADR-056, ADR-057): CI publishes every release to GitHub Releases, and official builds check at most daily for a newer one, verify it (size, SHA-256, package, version and signer must match the installed app) and ask the person to confirm the install. Residual risks: GitHub sees the IP and version of each install that checks; the channel's security rests on the custody of the signing key and on who can merge to `main`; people who turn off automatic checks must check by hand; the first install is still a manual download, verified with SHA256SUMS.txt.
 
 **R18. Animated WebP encoding on Android.** The platform decodes animated WebP but has no animation encoder; a small native encoder or a maintained library is needed (ADR-014). Fallback is animated GIF output with larger files and fewer colors.
 

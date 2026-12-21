@@ -1,4 +1,38 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- app_name and app_discreet_label come from the build identity (gradle.properties). -->
+
+    <!-- In-app updates (ADR-057) -->
+    <string name="update_title">A new version of Nook</string>
+    <string name="update_versions">Version %1$s is ready. You have %2$s.</string>
+    <string name="update_download_size">The download is %1$s MB, straight from Nook\'s GitHub releases. Use Wi-Fi if your data is limited.</string>
+    <string name="update_now">Update now</string>
+    <string name="update_later">Later</string>
+    <string name="update_hide">Hide</string>
+    <string name="update_cancel">Stop download</string>
+    <string name="update_no_apk">This release has no version for your phone. You can still look at it on GitHub.</string>
+    <string name="update_permission_body">Android needs your OK before Nook can install its own updates. Tap below, turn on \"Allow from this source\", then come back. The update carries on by itself.</string>
+    <string name="update_permission_allow">Allow updates</string>
+    <string name="update_downloading">%1$d%% · %2$s of %3$s MB. You can keep using Nook.</string>
+    <string name="update_verifying">Checking the download matches the published release…</string>
+    <string name="update_ready">Downloaded and checked.</string>
+    <string name="update_install">Install</string>
+    <string name="update_installing">Android will ask you to confirm. It then closes Nook to finish; open it again from your home screen.</string>
+    <string name="update_installer_again">Show the installer again</string>
+    <string name="update_retry">Try again</string>
+    <string name="update_open_page">See the release on GitHub</string>
+    <string name="update_error_offline">You\'re offline. Try again when you\'re connected.</string>
+    <string name="update_error_busy">GitHub is busy right now. Try again later.</string>
+    <string name="update_error_connection">Nook couldn\'t make a safe connection to GitHub, so it stopped. Nothing changed.</string>
+    <string name="update_error_check">Nook couldn\'t read the latest release. Try again later.</string>
+    <string name="update_error_verify">The download didn\'t match the published release, so it wasn\'t installed. Nothing changed.</string>
+    <string name="update_refused_title">Update refused</string>
+    <string name="update_error_signer">This download is not signed with Nook\'s release key, so Nook refused it. Don\'t install it by hand, and don\'t uninstall Nook to make it fit: that would delete your pairing and history. Please report it privately to the Nook project (the security policy is on the project\'s GitHub page).</string>
+    <string name="update_error_install">Android didn\'t install the update. You can try again, or install it from the releases page.</string>
+    <string name="update_error_storage">There isn\'t enough free space for the update.</string>
+    <string name="update_error_save">Nook couldn\'t save the download. Try again.</string>
+    <string name="update_notice_title">Keeping Nook up to date</string>
+    <string name="update_notice_body">Once a day, Nook can ask GitHub, where its releases are published, whether a new version exists. GitHub then sees your phone\'s internet address, when it asked, and which version of Nook you have, but nothing you share in Nook. Updates install only after you confirm. You can change this any time in Settings.</string>
+    <string name="update_notice_keep">Keep daily checks on</string>
+    <string name="update_notice_off">Turn them off</string>
 </resources>

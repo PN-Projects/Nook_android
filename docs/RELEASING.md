@@ -66,8 +66,9 @@ The pipeline is [`release-pipeline.yml`](../.github/workflows/release-pipeline.y
 1. **build** has a read-only token and no secrets. It re-runs the full `verify` gate on the released commit and
    builds the APK **unsigned**. It doesn't re-run the PR title check or the Version guard's pull-request checks.
 2. **sign** runs in the `release` environment, which only workflow runs on `main` can use. It checks out no code
-   and runs only `zipalign` (16 KB pages) and `apksigner` (v2 and v3). It refuses to continue unless the APK has
-   exactly one signer, whose certificate matches the one pinned in
+   and runs only `zipalign` (16 KB pages) and `apksigner` (v2 and v3), from build-tools pinned to the version the
+   signing rehearsal used (`BUILD_TOOLS` in `release-pipeline.yml`), not whichever is newest on the runner. It
+   refuses to continue unless the APK has exactly one signer, whose certificate matches the one pinned in
    [`config/release/signing-cert-sha256.txt`](../config/release/signing-cert-sha256.txt).
 3. **publish** is the only job with `contents: write`, and it never sees the key. It writes the release notes, the
    update manifest `nook-update.txt` and `SHA256SUMS.txt`, then creates the tag and the GitHub Release.

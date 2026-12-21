@@ -34,6 +34,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Pinned, not "newest on the runner": the signing and verification tools must not change under a release when the
+  # runner image is updated. 36.1.0 is the version the signing rehearsal used; change it only with a new rehearsal.
+  BUILD_TOOLS: "36.1.0"
+
 jobs:
   build:
     name: Verify and build (unsigned)
@@ -83,7 +88,7 @@ jobs:
         run: |
           apk=app/build/outputs/apk/release/app-release-unsigned.apk
           test -f "$apk" || { echo "::error::Expected an unsigned release APK (are signing variables set?)"; exit 1; }
-          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          bt="$ANDROID_HOME/build-tools/$BUILD_TOOLS"; test -x "$bt/apksigner" || { echo "::error::build-tools $BUILD_TOOLS is not on this runner"; exit 1; }
           badging=$("$bt/aapt2" dump badging "$apk" | head -1)
           echo "$badging"
           grep -q "name='app.nook.together'" <<<"$badging" || { echo "::error::Unexpected package"; exit 1; }
@@ -126,7 +131,7 @@ jobs:
           NOOK_KS_PASS: ${{ secrets.NOOK_KEYSTORE_PASSWORD }}
           NOOK_KEY_PASS: ${{ secrets.NOOK_KEY_PASSWORD }}
         run: |
-          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          bt="$ANDROID_HOME/build-tools/$BUILD_TOOLS"; test -x "$bt/apksigner" || { echo "::error::build-tools $BUILD_TOOLS is not on this runner"; exit 1; }
           # 4-byte alignment, and 16 KiB page alignment for uncompressed native libraries (Android 15+ devices).
           "$bt/zipalign" -f -P 16 4 in/unsigned.apk "$RUNNER_TEMP/aligned.apk"
           # Passwords are passed by environment-variable name, never on the command line. v1 is off (minSdk 26).
@@ -146,14 +151,18 @@ jobs:
           EXPECTED_CERT: ${{ needs.build.outputs.expected-cert }}
         run: |
           apk="$RUNNER_TEMP/signed.apk"
-          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          bt="$ANDROID_HOME/build-tools/$BUILD_TOOLS"; test -x "$bt/apksigner" || { echo "::error::build-tools $BUILD_TOOLS is not on this runner"; exit 1; }
           "$bt/zipalign" -c -P 16 4 "$apk"
           "$bt/apksigner" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/sig.txt"
           grep -E "Verified using v2 scheme .*: true" "$RUNNER_TEMP/sig.txt"
           grep -E "Verified using v3 scheme .*: true" "$RUNNER_TEMP/sig.txt"
           grep -qx "Number of signers: 1" "$RUNNER_TEMP/sig.txt" || { echo "::error::Expected exactly one signer"; exit 1; }
           cert=$(sed -n 's/^Signer #1 certificate SHA-256 digest: \([0-9a-f]\{64\}\)$/\1/p' "$RUNNER_TEMP/sig.txt")
-          [ -n "$cert" ] || { echo "::error::No signer certificate digest"; exit 1; }
+          if [ -z "$cert" ]; then
+            # Certificate lines are public (they are in SECURITY.md); print them so the mismatch can be diagnosed.
+            grep -E '^Signer' "$RUNNER_TEMP/sig.txt" | head -5
+            echo "::error::No signer certificate digest"; exit 1
+          fi
           # Pinned: a key swapped in the environment's secrets must not become the signer of a release.
           [ "$cert" = "$EXPECTED_CERT" ] || { echo "::error::Signed by an unexpected certificate ($cert)"; exit 1; }
           echo "Signing certificate SHA-256: $cert"

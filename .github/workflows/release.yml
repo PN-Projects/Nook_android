@@ -93,4 +93,9 @@ jobs:
     uses: ./.github/workflows/release-pipeline.yml
     with:
       version: ${{ needs.plan.outputs.version }}
-    # No secrets are passed: signing reads the `release` environment's secrets, which only main can use.
+    # A called workflow sees no secrets (not even environment secrets) unless the caller passes them, and environment
+    # secrets cannot be passed explicitly, so `inherit` is required. A secret reaches a step only where that step names
+    # it: the build and publish jobs name none, and the signing secrets attach only to the job in the `release`
+    # environment, whose deployment policy admits `main` only (ADR-056). The called workflow is this repository's own,
+    # at this commit. Keep repository and organisation Actions secrets empty.
+    secrets: inherit

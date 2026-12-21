@@ -160,7 +160,15 @@ jobs:
           target: google_apis
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
-          script: ./gradlew --stacktrace :core:crypto:connectedDebugAndroidTest :core:storage:connectedDebugAndroidTest :core:designsystem:connectedDebugAndroidTest :app:connectedDebugAndroidTest
+          # Nook refuses to run without a secure lock screen, and its vault key is unlockedDeviceRequired (ADR-036, ADR-037),
+          # so the throwaway emulator gets a random one-off PIN (never stored or reused) and stays awake, so it never
+          # locks mid-run. Each line runs in its own shell.
+          script: |
+            adb shell locksettings set-pin "$(shuf -i 100000-999999 -n 1)"
+            adb shell svc power stayon true
+            adb shell settings put system screen_off_timeout 2147483647
+            adb shell input keyevent KEYCODE_WAKEUP
+            ./gradlew --stacktrace :core:crypto:connectedDebugAndroidTest :core:storage:connectedDebugAndroidTest :core:designsystem:connectedDebugAndroidTest :app:connectedDebugAndroidTest
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

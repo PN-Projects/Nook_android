@@ -68,7 +68,7 @@ function Get-NookKeyPassword([string]$PassFile) {
     [System.Net.NetworkCredential]::new("", (Get-Content $PassFile | ConvertTo-SecureString)).Password
 }
 
-# SHA-256 of the key's certificate: public, the value apksigner prints and the README publishes.
+# SHA-256 of the key's certificate: public, the value apksigner prints and SECURITY.md publishes.
 function Get-NookCertSha256($Key) {
     $env:NOOK_KEY_PASS_READ = Get-NookKeyPassword $Key.PassFile
     try {

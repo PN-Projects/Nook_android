@@ -1,6 +1,6 @@
 # Manual MAJOR release (ADR-056), for example 0.37.4 -> 1.0.0.
 #
-# Process (README "Versioning and releases"):
+# Process (docs/RELEASING.md, "Major release"):
 #   1. A maintainer opens a PR titled "release: major X.0.0" that changes ONLY version.properties to major=X
 #      (X = latest released major + 1). The Version guard rejects anything else.
 #   2. After it merges (automatic releases pause while a major bump is pending), a maintainer runs this workflow

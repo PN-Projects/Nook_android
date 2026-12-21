@@ -23,7 +23,7 @@ body:
     id: principles
     attributes:
       label: Project principles
-      description: Nook has no backend, no accounts, no analytics and no third-party services (README, "Principles").
+      description: Nook has no backend, no accounts, no analytics and no third-party services (README, "Your privacy, in plain words").
       options:
         - label: This idea needs no server, account, analytics, ads or third-party service.
           required: true

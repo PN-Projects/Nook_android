@@ -19,6 +19,17 @@ What to expect:
 - Credit in the release notes if you would like it.
 - Fixes ship as a normal release. Installed copies are offered the update in the app.
 
+## Check that a download is genuine
+
+Official releases are signed with one key. Its certificate SHA-256 is:
+
+Release signing certificate SHA-256: `c5616f5d3a5c439e240c8272617f5f591fe64e010c58cc18db4127e074d8313d`
+
+To check an APK before the first install, run `apksigner verify --print-certs Nook-<version>-universal.apk` (from
+the Android SDK build-tools). The line `Signer #1 certificate SHA-256 digest` must show exactly this value. The
+`SHA256SUMS.txt` file on the release page proves only that the download is intact, not who made it. After the first
+install, Android and Nook's updater check the signature of every update for you.
+
 ## Supported versions
 
 Only the latest release is supported. Nook is pre-1.0 and has had **no independent security audit**. The threat
@@ -38,23 +49,24 @@ not defend against, for example a fully compromised phone or a partner who recor
 ## How releases are protected
 
 - Releases are built, verified and signed only by CI, from `main` ([ADR-056](docs/DECISIONS.md)).
-- `main` accepts changes only through pull requests that pass every required check, and a code owner must approve
-  them. Administrators can bypass the review, which a lone maintainer needs.
-- The release pipeline re-runs the full `verify` gate on the released commit before anything is signed. That gate is
-  the one defined on `main`, so a change merged through the bypass could alter the gate itself. Required reviewers
-  on the `release` environment would close this gap. They are not enabled yet: see ADR-056.
+- `main` accepts changes only through pull requests that pass five required checks and are approved by a code
+  owner. Administrators can bypass that ruleset through a pull request, which skips both the review and the
+  required checks. The bypass exists because a lone maintainer can't approve their own pull requests.
+- The release pipeline re-runs the full `verify` gate on the released commit before anything is signed. It doesn't
+  re-run the emulator tests or the Version guard, and it runs `verify` as defined on `main`, so a change merged
+  through the bypass could alter it. Required reviewers on the `release` environment would close this gap. They are
+  not enabled yet: see ADR-056.
 - Release tags (`v*`) are protected by a ruleset with no bypass list: no one can update or delete them, not even
   administrators, while the ruleset is active.
 - The signing key is kept in the encrypted secrets of the `release` environment, which only workflows running on
   `main` can read, and in the maintainer's offline backup. The key is created on the maintainer's workstation, and
   the upload script tells the maintainer to remove that copy once the backup exists.
-- The certificate's SHA-256 is pinned in `config/release/signing-cert-sha256.txt`, and the pipeline refuses to publish
-  an APK signed by any other certificate.
+- The certificate's SHA-256 is pinned in `config/release/signing-cert-sha256.txt`. The pipeline refuses to publish an
+  APK signed by any certificate other than the one committed there on `main`.
 - The key is decoded only in a signing job that checks out no repository code and runs only `zipalign` and
   `apksigner`, and it is deleted afterwards.
 - Local builds are signed with a separate key, so they cannot update an official install.
-- Every release publishes `SHA256SUMS.txt` and states the signing certificate's SHA-256. The fingerprint is also in
-  the README, so you can check a first install with `apksigner verify --print-certs`.
+- Every release publishes `SHA256SUMS.txt` and states the signing certificate's SHA-256, which is also shown above.
 - The app verifies an update before it asks you to install it:
   - the size and SHA-256 from the release manifest;
   - the package name and the version;

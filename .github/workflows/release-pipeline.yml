@@ -59,6 +59,9 @@ jobs:
         run: |
           cert=$(grep -v '^#' config/release/signing-cert-sha256.txt | tr -d ' \r\n')
           [[ "$cert" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::config/release/signing-cert-sha256.txt is not set"; exit 1; }
+          # Users verify first installs against SECURITY.md, so a release never ships while it shows another value.
+          grep -qxF "Release signing certificate SHA-256: \`$cert\`" SECURITY.md \
+            || { echo "::error::SECURITY.md must show the pinned certificate SHA-256 ($cert)"; exit 1; }
           echo "cert=$cert" >> "$GITHUB_OUTPUT"
       - name: Version code
         id: code
@@ -121,14 +124,14 @@ jobs:
         env:
           NOOK_KS: ${{ runner.temp }}/nook-release.p12
           NOOK_KS_PASS: ${{ secrets.NOOK_KEYSTORE_PASSWORD }}
-          NOOK_KEY_ALIAS: ${{ secrets.NOOK_KEY_ALIAS }}
           NOOK_KEY_PASS: ${{ secrets.NOOK_KEY_PASSWORD }}
         run: |
           bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           # 4-byte alignment, and 16 KiB page alignment for uncompressed native libraries (Android 15+ devices).
           "$bt/zipalign" -f -P 16 4 in/unsigned.apk "$RUNNER_TEMP/aligned.apk"
           # Passwords are passed by environment-variable name, never on the command line. v1 is off (minSdk 26).
-          "$bt/apksigner" sign --ks "$NOOK_KS" --ks-type PKCS12 --ks-key-alias "$NOOK_KEY_ALIAS" \
+          # The alias "nook" is not secret; as a secret it would be masked in every log line containing "nook".
+          "$bt/apksigner" sign --ks "$NOOK_KS" --ks-type PKCS12 --ks-key-alias nook \
             --ks-pass env:NOOK_KS_PASS --key-pass env:NOOK_KEY_PASS \
             --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false \
             --out "$RUNNER_TEMP/signed.apk" "$RUNNER_TEMP/aligned.apk"
@@ -212,8 +215,8 @@ jobs:
           {
             echo "## Nook v$VERSION"
             echo
-            echo "$kind built, verified and signed by CI from \`${SHA:0:7}\`. Nook is pre-1.0 and has not had an"
-            echo "independent security audit: read the README's status section before relying on it."
+            echo "$kind built, verified and signed by CI from \`${SHA:0:7}\`. Nook is early and has not had an"
+            echo "independent security audit yet: see what works today in the README before relying on it."
             echo
             echo "| File | For |"
             echo "|---|---|"
@@ -224,7 +227,7 @@ jobs:
             echo "**Signing certificate SHA-256:** \`$CERT\`"
             echo
             echo "Check it with \`apksigner verify --print-certs Nook-$VERSION-universal.apk\` and compare it with the"
-            echo "fingerprint in the README. Installed copies are offered this update in the app; you always confirm."
+            echo "fingerprint in SECURITY.md. Installed copies are offered this update in the app; you always confirm."
             echo
             cat "$RUNNER_TEMP/generated.md"
           } > notes.md

@@ -1,5 +1,5 @@
 # Pull-request checks (ADR-056). Every job here is a REQUIRED status check on `main` (the "Protect main" ruleset,
-# README "Versioning and releases"), so nothing merges unless all of them pass.
+# docs/RELEASING.md), so nothing merges unless all of them pass.
 #
 # Security (GitHub Docs, "Security hardening for GitHub Actions"):
 #  * `pull_request`, never `pull_request_target`: code from forks runs without secrets and with a read-only token.
@@ -53,11 +53,13 @@ jobs:
         run: |
           python3 tools/versioning/version.py selftest
           python3 tools/release/make_manifest.py selftest
-      - name: Pinned signing certificate is set and published in the README
+      - name: Pinned signing certificate is set and published in SECURITY.md
         run: |
           cert=$(grep -v '^#' config/release/signing-cert-sha256.txt | tr -d ' \r\n')
           [[ "$cert" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::config/release/signing-cert-sha256.txt must hold the release certificate SHA-256"; exit 1; }
-          grep -qF "$cert" README.md || { echo "::error::README.md must show the pinned certificate SHA-256 ($cert)"; exit 1; }
+          # Exact line, so a stale or second fingerprint elsewhere in the file cannot satisfy the check.
+          grep -qxF "Release signing certificate SHA-256: \`$cert\`" SECURITY.md \
+            || { echo "::error::SECURITY.md must show the pinned certificate SHA-256 ($cert)"; exit 1; }
       - name: Validate version.properties against released tags
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}

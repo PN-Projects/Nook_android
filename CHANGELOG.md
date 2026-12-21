@@ -7,7 +7,7 @@ All notable changes, one section per milestone (docs/ROADMAP.md). Generated code
 From now on, each release's notes are on GitHub Releases, generated from merged pull request titles. This file keeps the milestone history.
 
 ### Added
-- **Open-source repository** (ADR-056): PN-Projects/Nook_android, licensed under AGPL-3.0-or-later, with a README, SECURITY.md, CONTRIBUTING.md, code owners, issue and pull request templates, and Dependabot.
+- **Open-source repository** (ADR-056): PN-Projects/Nook_android, licensed under AGPL-3.0-or-later, with an end-user README, docs/RELEASING.md for maintainers, SECURITY.md, CONTRIBUTING.md, code owners, issue and pull request templates, and Dependabot.
 - **Versioning** (ADR-056):
   - version.properties holds the major line (0 while pre-1.0); every merge to `main` publishes the next patch, or minor with `semver:minor`.
   - The version code is 10000·major + 100·minor + patch.
@@ -31,7 +31,7 @@ From now on, each release's notes are on GitHub Releases, generated from merged 
 - **Release signing** (ADR-056):
   - the key is held only in the `release` environment (main only) and an offline backup;
   - CI runs `verify` and builds unsigned, then a separate job runs only zipalign and apksigner;
-  - the certificate fingerprint is published with each release and in the README;
+  - the certificate fingerprint is published with each release and in SECURITY.md;
   - local builds use a separate local key.
 - **Error codes**: PLATFORM_UPDATE_CHECK_FAILED (9004), _NO_APK (9005), _VERIFICATION_FAILED (9006), _SIGNER_MISMATCH (9007) and _INSTALL_FAILED (9008).
 

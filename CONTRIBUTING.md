@@ -59,7 +59,10 @@ That is not a substitute for an independent audit, which Nook hasn't had yet.
   squash commit and the release-note line.
 - **Version guard**: never write a version number into a build file. Versions come from release tags (see
   [docs/RELEASING.md](docs/RELEASING.md)).
-- **Unit tests**, **Verify** and **Integration tests (emulator)** must pass.
+- **Verify** must pass. It builds both variants and runs every module's unit tests, lint, Detekt and the policy gates.
+- CI doesn't run emulator tests. If you change storage, crypto, the manifest or pairing, run
+  `./gradlew connectedDebugAndroidTest` (and ideally the two-emulator harness in [tools/e2e](tools/e2e)) yourself, and
+  say in the pull request what you ran.
 - One approving review from a code owner. New commits dismiss earlier approvals, and every review thread must be
   resolved. Maintainers can bypass the review and the checks (see
   [docs/RELEASING.md](docs/RELEASING.md#branch-protection)).

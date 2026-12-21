@@ -50,7 +50,7 @@ Gradle also refuses to build a version outside the file's major line. The policy
 
 ```mermaid
 flowchart LR
-    PR["Pull request"] --> CHK{"5 required checks<br/>+ code-owner review"}
+    PR["Pull request"] --> CHK{"3 required checks<br/>+ code-owner review"}
     CHK -->|pass| MERGE["Squash-merge to main"]
     MERGE --> PLAN{"Plan version"}
     PLAN -->|Dependabot PR or skip-release label| NONE["No release:<br/>ships with the next one"]
@@ -64,8 +64,7 @@ flowchart LR
 The pipeline is [`release-pipeline.yml`](../.github/workflows/release-pipeline.yml). It runs three jobs:
 
 1. **build** has a read-only token and no secrets. It re-runs the full `verify` gate on the released commit and
-   builds the APK **unsigned**. It doesn't re-run the emulator tests, the PR title check or the Version guard's
-   pull-request checks.
+   builds the APK **unsigned**. It doesn't re-run the PR title check or the Version guard's pull-request checks.
 2. **sign** runs in the `release` environment, which only workflow runs on `main` can use. It checks out no code
    and runs only `zipalign` (16 KB pages) and `apksigner` (v2 and v3). It refuses to continue unless the APK has
    exactly one signer, whose certificate matches the one pinned in
@@ -73,11 +72,20 @@ The pipeline is [`release-pipeline.yml`](../.github/workflows/release-pipeline.y
 3. **publish** is the only job with `contents: write`, and it never sees the key. It writes the release notes, the
    update manifest `nook-update.txt` and `SHA256SUMS.txt`, then creates the tag and the GitHub Release.
 
+## CI
+
+CI is kept lean, because GitHub Actions is a shared free resource. Each pull request runs three jobs and one Gradle
+build; superseded runs are cancelled. Emulator (instrumented) tests and the two-phone end-to-end harness don't run in
+CI. Run them locally before merging changes to storage, crypto, the manifest or pairing (CONTRIBUTING.md).
+Dependabot opens at most one grouped pull request per ecosystem per month; security updates come as soon as they are
+published.
+
 ## Branch protection
 
 The "Protect main" ruleset accepts changes to `main` only through pull requests. Each one needs:
 
-- the five checks: PR title, Version guard, Unit tests, Verify, and Integration tests (emulator);
+- the three checks: PR title, Version guard, and Verify (builds, every module's unit tests, lint, static analysis
+  and the policy gates);
 - an up-to-date branch;
 - an approving code-owner review, made after the last push;
 - resolved review threads.
@@ -87,7 +95,7 @@ Merges are squash only, with linear history, and no force-push or deletion.
 Organisation and repository administrators can **bypass the ruleset** through a pull request: that skips the
 review *and* the required checks. The bypass exists because GitHub doesn't let authors approve their own pull
 requests, which a lone maintainer needs. After a bypassed merge, the release pipeline still re-runs `verify` as
-it is defined on `main`. It doesn't re-run the emulator tests or the Version guard, and a bypassed change could
+it is defined on `main`. It doesn't re-run the Version guard, and a bypassed change could
 also alter `verify` itself. Required reviewers on the `release` environment would close this gap; they aren't
 enabled yet.
 

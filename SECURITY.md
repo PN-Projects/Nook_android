@@ -49,11 +49,11 @@ not defend against, for example a fully compromised phone or a partner who recor
 ## How releases are protected
 
 - Releases are built, verified and signed only by CI, from `main` ([ADR-056](docs/DECISIONS.md)).
-- `main` accepts changes only through pull requests that pass five required checks and are approved by a code
+- `main` accepts changes only through pull requests that pass three required checks and are approved by a code
   owner. Administrators can bypass that ruleset through a pull request, which skips both the review and the
   required checks. The bypass exists because a lone maintainer can't approve their own pull requests.
 - The release pipeline re-runs the full `verify` gate on the released commit before anything is signed. It doesn't
-  re-run the emulator tests or the Version guard, and it runs `verify` as defined on `main`, so a change merged
+  re-run the Version guard, and it runs `verify` as defined on `main`, so a change merged
   through the bypass could alter it. Required reviewers on the `release` environment would close this gap. They are
   not enabled yet: see ADR-056.
 - Release tags (`v*`) are protected by a ruleset with no bypass list: no one can update or delete them, not even

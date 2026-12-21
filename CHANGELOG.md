@@ -12,7 +12,7 @@ From now on, each release's notes are on GitHub Releases, generated from merged 
   - version.properties holds the major line (0 while pre-1.0); every merge to `main` publishes the next patch, or minor with `semver:minor`.
   - The version code is 10000·major + 100·minor + patch.
   - tools/versioning/version.py implements the policy, the Version guard and its self-tests.
-- **CI**: PR title, Version guard, Unit tests (the new root `unitTest` task), Verify, and Integration tests on an API 34 emulator. These are the required checks of the "Protect main" ruleset.
+- **CI**: PR title, Version guard and Verify (which runs every module's unit tests). These are the required checks of the "Protect main" ruleset. CI is kept lean: no emulator jobs, one Gradle run per pull request, monthly grouped Dependabot updates. Instrumented and two-emulator tests run locally. The root `unitTest` task runs only the JVM tests.
 - **Release pipeline**:
   - a clean-room signed build that refuses to run unsigned;
   - apksigner and aapt2 checks;

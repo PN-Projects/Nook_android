@@ -1,4 +1,5 @@
-# Weekly dependency and GitHub Actions updates (ADR-056). Titles use Conventional Commits ("build(deps): ...") so they
+# Monthly, grouped dependency and GitHub Actions updates (ADR-056): one PR per ecosystem per month keeps CI usage low.
+# Security updates are separate and arrive as soon as an advisory is published (Dependabot security updates). Titles use Conventional Commits ("build(deps): ...") so they
 # pass the PR-title check; every update still goes through full CI and a code-owner review, and Dependabot merges never
 # publish a release on their own.
 #
@@ -10,24 +11,26 @@ updates:
   - package-ecosystem: gradle
     directory: /
     schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
+      interval: monthly
+    open-pull-requests-limit: 1
     commit-message:
       prefix: build
       include: scope
     groups:
-      androidx:
-        patterns: ["androidx.*"]
-      kotlin:
-        patterns: ["org.jetbrains.kotlin*", "com.google.devtools.ksp*", "org.jetbrains.kotlinx*"]
+      gradle-dependencies:
+        patterns: ["*"]
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
+    open-pull-requests-limit: 1
     commit-message:
       prefix: ci
       include: scope
+    groups:
+      github-actions:
+        patterns: ["*"]
     ignore:
       # gradle/actions v6+ moved caching into a proprietary component with separate terms of use. Nook's toolchain
       # stays fully open source (AGPL project), so we stay on the MIT-licensed v5.

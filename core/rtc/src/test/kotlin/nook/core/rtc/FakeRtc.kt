@@ -9,6 +9,7 @@ import nook.core.protocol.session.SessionChannel
 import nook.core.protocol.signaling.DecodedSignal
 import nook.core.protocol.signaling.IceCandidate
 import nook.core.protocol.signaling.SignalingMessage
+import nook.core.rtc.session.MediaKeys
 import nook.core.signaling.SessionNonce
 import nook.core.signaling.VerifiedSignal
 
@@ -70,10 +71,22 @@ class FakeRtcEngine(private val network: FakeNetwork) : RtcEngine {
     /** False models a phone without camera access: its connections cannot capture. */
     var cameraAvailable = true
 
+    /** New connections refuse their frame keys (ADR-062 fail-closed path). */
+    var refuseMediaKeys = false
+
+    /** When false, partner frames are reported authentic only when a test says so ([FakeConnection.partnerFrames]). */
+    var autoAuthentic = true
+
+    /** New connections refuse remote descriptions ([FakeConnection.refuseDescriptions]). */
+    var refuseDescriptionsNext = false
+
     override fun open(config: IceConfig, media: MediaOptions, events: RtcEvents): Outcome<RtcConnection> {
         if (failOpen) return failure(ErrorCode.PEER_CONNECTION_FAILED)
         opened++
         val connection = FakeConnection(this, network, events, network.nextFingerprint(), media.video)
+        connection.refuseMediaKeys = refuseMediaKeys
+        connection.autoAuthentic = autoAuthentic
+        connection.refuseDescriptions = refuseDescriptionsNext
         network.connections += connection
         return Outcome.Success(connection)
     }
@@ -95,6 +108,40 @@ class FakeConnection(
     var cameraSwitches = 0
     var restartOffers = 0
     val remoteCandidates = ArrayList<IceCandidate>()
+
+    /** Copies of the installed frame keys (ADR-062); null until the session installs them. */
+    var mediaSending: ByteArray? = null
+        private set
+    var mediaReceiving: ByteArray? = null
+        private set
+
+    /** Makes [protectMedia] refuse, like a native key provider that cannot take the keys. */
+    var refuseMediaKeys = false
+
+    /** Like a partner whose frames decrypt as soon as the keys are in (the real cryptor reports it on the first). */
+    var autoAuthentic = true
+
+    /** Whether the partner's packets keep arriving ([inboundMediaPackets] grows); false models a silent partner. */
+    var mediaFlowing = true
+    private var packets = 0L
+
+    /** Makes [setRemoteDescription] refuse, like a description offering H.264 video (ADR-062). */
+    var refuseDescriptions = false
+
+    /** Simulates the native frame cryptor reporting repeated failures. */
+    fun failMediaProtection() = events.onMediaProtectionFailed()
+
+    /** Simulates the partner's frames starting ([authentic]) or stopping to pass decryption. */
+    fun partnerFrames(authentic: Boolean) = events.onPartnerFrames(authentic)
+
+    override fun protectMedia(keys: MediaKeys): Boolean {
+        if (closed || refuseMediaKeys || mediaSending != null) return false
+        mediaSending = keys.sending.read { it.copyOf() }
+        mediaReceiving = keys.receiving.read { it.copyOf() }
+        if (autoAuthentic) events.onPartnerFrames(true)
+        return true
+    }
+
     private var connected = false
     private var controlOpen = false
     private var generation = 0
@@ -124,6 +171,7 @@ class FakeConnection(
 
     override suspend fun setRemoteDescription(isOffer: Boolean, sdp: String): Outcome<Unit> {
         if (closed) return failure(ErrorCode.PEER_CONNECTION_FAILED)
+        if (refuseDescriptions) return failure(ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED)
         if (!isOffer) network.negotiated(this, restart = generation > 0)
         return Outcome.Success(Unit)
     }
@@ -231,12 +279,21 @@ class FakeConnection(
 
     override suspend fun selectedPath(): PathKind = if (connected) network.path else PathKind.Unknown
 
+    override suspend fun inboundMediaPackets(): Long {
+        if (mediaFlowing) packets += PACKETS_PER_READ
+        return packets
+    }
+
     /** Closing releases capture, as the real connection does. */
     override fun close() {
         closed = true
         connected = false
         microphone = false
         camera = false
+    }
+
+    private companion object {
+        const val PACKETS_PER_READ = 50L
     }
 }
 

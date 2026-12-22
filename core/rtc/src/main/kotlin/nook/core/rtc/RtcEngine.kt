@@ -3,6 +3,7 @@ package nook.core.rtc
 import nook.core.common.result.Outcome
 import nook.core.protocol.session.SessionChannel
 import nook.core.protocol.signaling.IceCandidate
+import nook.core.rtc.session.MediaKeys
 import java.io.Closeable
 
 /** One ICE server: STUN (no credentials) or a user-configured TURN server (ADR-007). */
@@ -55,6 +56,18 @@ interface RtcEvents {
 
     /** A message over the channel's maximum arrived and was dropped without being copied (a protocol violation). */
     fun onOversizeFrame(channel: SessionChannel) = Unit
+
+    /**
+     * This phone's frames could not be encrypted, or a remote track could not be protected (ADR-062): a security
+     * event, and the session ends. No frame is ever sent or played unprotected in the meantime.
+     */
+    fun onMediaProtectionFailed() = Unit
+
+    /**
+     * The partner's frames started ([authentic] true) or stopped passing end-to-end decryption under this session's
+     * frame keys (ADR-062). Reported on changes only, after the keys are installed.
+     */
+    fun onPartnerFrames(authentic: Boolean) = Unit
 }
 
 /**
@@ -103,8 +116,21 @@ interface RtcConnection : Closeable {
     /** Low-data mode (FR-CALL-2): caps video bitrate and resolution; audio is never reduced. */
     fun setLowData(enabled: Boolean)
 
+    /**
+     * Installs this session's frame keys (ADR-062). Every audio and video frame is encrypted or dropped from the
+     * moment the connection opens, so until this succeeds nothing is sent or played. False if the keys could not be
+     * set: the session fails closed. The caller keeps and closes [keys].
+     */
+    fun protectMedia(keys: MediaKeys): Boolean
+
     /** Which kind of path the selected candidate pair uses; Unknown before connection. */
     suspend fun selectedPath(): PathKind
+
+    /**
+     * Audio and video RTP packets received so far (all receivers), or -1 when unknown. Counted before frame
+     * decryption, so it tells "the partner's frames arrive but fail" from "nothing arrives" (ADR-062).
+     */
+    suspend fun inboundMediaPackets(): Long
 }
 
 /** Creates connections. One engine per process; the session owns at most one connection at a time. */

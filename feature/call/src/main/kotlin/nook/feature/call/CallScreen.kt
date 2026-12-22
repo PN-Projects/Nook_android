@@ -142,7 +142,7 @@ private fun IncomingCall(onJoin: () -> Unit, onDecline: () -> Unit) {
 
 @Composable
 private fun CallNoticeCard(notice: CallNotice, onClose: () -> Unit) {
-    val security = notice == CallNotice.Security
+    val security = notice == CallNotice.Security || notice == CallNotice.MediaSecurity
     Spacer(Modifier.height(Nook.spacing.md))
     Column(
         modifier = Modifier
@@ -167,11 +167,13 @@ private fun CallNotice.text(): Int = when (this) {
     CallNotice.Declined -> R.string.call_end_declined
     CallNotice.Busy -> R.string.call_end_busy
     CallNotice.Ended -> R.string.call_end_partner_hung_up
+    CallNotice.TimeLimit -> R.string.call_end_time_limit
     CallNotice.Incompatible -> R.string.call_end_incompatible
     CallNotice.Unreachable -> R.string.call_failed_unreachable
     CallNotice.NoPath -> R.string.call_failed_path
     CallNotice.Unverified -> R.string.call_failed_unverified
     CallNotice.Security -> R.string.call_security_body
+    CallNotice.MediaSecurity -> R.string.call_security_media_body
     CallNotice.Generic -> R.string.call_failed_generic
 }
 
@@ -307,6 +309,8 @@ private fun StatusPill(view: CallView) {
             PathKind.Relayed -> add(stringResource(R.string.call_path_relayed))
             PathKind.Unknown -> Unit
         }
+        // Claimed only once a partner frame has passed end-to-end decryption under this call's keys (ADR-062).
+        if (view.state == PeerState.Connected && view.mediaVerified) add(stringResource(R.string.call_encrypted))
         if (view.state != PeerState.Connected) add(statusText(view))
     }.filter { it.isNotEmpty() }
     if (parts.isEmpty()) return

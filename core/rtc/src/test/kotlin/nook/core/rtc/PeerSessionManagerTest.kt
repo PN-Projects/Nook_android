@@ -25,12 +25,14 @@ import nook.core.testing.FakeClock
 import nook.core.testing.FakeKeyWrapper
 import nook.core.testing.SchedulerClock
 import nook.core.testing.SeededRandomSource
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -525,6 +527,206 @@ class PeerSessionManagerTest {
         assertTrue(world.b.view.securityAlert)
     }
 
+    // ---- Media frame encryption (ADR-062) -------------------------------------------------------------------------
+
+    @Test
+    fun everyCallEncryptsMediaUnderFreshMirroredKeys() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        val firstA = world.a.connection
+        val firstB = world.b.connection
+        assertArrayEquals(firstA.mediaSending, firstB.mediaReceiving)
+        assertArrayEquals(firstB.mediaSending, firstA.mediaReceiving)
+        assertFalse(firstA.mediaSending.contentEquals(firstA.mediaReceiving))
+        world.a.manager.hangup()
+        settle()
+        advanceTimeBy(10.seconds)
+        runCurrent()
+        connect(world, world.a, world.b)
+        assertTrue(world.a.connection !== firstA)
+        val fresh = world.a.connection.mediaSending
+        assertFalse("a new call never reuses frame keys", fresh.contentEquals(firstA.mediaSending))
+        assertArrayEquals(world.a.connection.mediaSending, world.b.connection.mediaReceiving)
+    }
+
+    @Test
+    fun theEncryptionClaimFollowsThePartnersFramesAndEndsWithTheCall() = runTest {
+        val world = world()
+        world.a.engine.autoAuthentic = false
+        connect(world, world.a, world.b)
+        assertFalse("nothing is claimed before a partner frame decrypts", world.a.view.mediaVerified)
+        assertTrue(world.b.view.mediaVerified)
+        world.a.connection.partnerFrames(authentic = true)
+        settle()
+        assertTrue(world.a.view.mediaVerified)
+        world.a.connection.partnerFrames(authentic = false)
+        settle()
+        assertFalse("the claim is withdrawn while frames fail", world.a.view.mediaVerified)
+        world.a.connection.partnerFrames(authentic = true)
+        settle()
+        advanceTimeBy(30.seconds)
+        runCurrent()
+        assertEquals("recovered frames keep the call", PeerState.Connected, world.a.view.state)
+        world.a.manager.hangup()
+        settle()
+        assertFalse(world.a.view.mediaVerified)
+    }
+
+    @Test
+    fun partnerFramesThatNeverDecryptEndTheCall() = runTest {
+        val world = world()
+        world.b.engine.autoAuthentic = false
+        connect(world, world.a, world.b)
+        advanceTimeBy(14.seconds)
+        runCurrent()
+        assertEquals(PeerState.Connected, world.b.view.state)
+        // 15 s deadline, then a 2 s packet sample: packets arrive and none authenticate.
+        advanceTimeBy(5.seconds)
+        runCurrent()
+        assertEquals(PeerState.Failed, world.b.view.state)
+        assertEquals(ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED, world.b.view.error)
+        assertTrue(world.b.view.securityAlert)
+        assertTrue(world.b.connection.closed)
+    }
+
+    @Test
+    fun partnerFramesThatStopDecryptingEndTheCallAfterAShortGrace() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        world.b.connection.partnerFrames(authentic = false)
+        runCurrent()
+        advanceTimeBy(4.seconds)
+        runCurrent()
+        assertEquals("a short glitch is tolerated", PeerState.Connected, world.b.view.state)
+        advanceTimeBy(4.seconds)
+        runCurrent()
+        assertEquals(PeerState.Failed, world.b.view.state)
+        assertEquals(ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED, world.b.view.error)
+        assertTrue(world.b.view.securityAlert)
+    }
+
+    @Test
+    fun aSilentPartnerIsNeverASecurityEvent() = runTest {
+        // Security re-review N1: no packets at all (a partner whose microphone produces nothing) is not tampering.
+        val world = world()
+        world.b.engine.autoAuthentic = false
+        connect(world, world.a, world.b)
+        world.b.connection.mediaFlowing = false
+        advanceTimeBy(2.minutes)
+        runCurrent()
+        assertEquals(PeerState.Connected, world.b.view.state)
+        assertFalse("nothing is claimed either", world.b.view.mediaVerified)
+        world.b.connection.partnerFrames(authentic = true)
+        settle()
+        assertTrue(world.b.view.mediaVerified)
+    }
+
+    @Test
+    fun theMediaCheckWaitsWhileThePathIsDown() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        world.b.connection.partnerFrames(authentic = false)
+        world.b.connection.mediaFlowing = false // A broken link delivers no packets.
+        world.network.breakLink()
+        advanceTimeBy(8.seconds)
+        runCurrent()
+        assertTrue(world.both.none { it.view.error == ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED })
+    }
+
+    @Test
+    fun mediaThatKeepsFlippingEndsTheCall() = runTest {
+        // Security re-review N3: forged frames mixed into real ones flip the state; the grace would never expire.
+        val world = world()
+        connect(world, world.a, world.b)
+        repeat(9) {
+            world.b.connection.partnerFrames(authentic = false)
+            world.b.connection.partnerFrames(authentic = true)
+        }
+        settle()
+        assertEquals(PeerState.Failed, world.b.view.state)
+        assertEquals(ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED, world.b.view.error)
+        assertTrue(world.b.view.securityAlert)
+    }
+
+    @Test
+    fun aRefusedDescriptionFailsTheCallAsASecurityEvent() = runTest {
+        val world = world()
+        world.offerer.engine.refuseDescriptionsNext = true
+        callBoth(world)
+        assertTrue(world.both.none { it.view.state == PeerState.Connected })
+        assertEquals(ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED, world.offerer.view.error)
+        assertTrue(world.offerer.view.securityAlert)
+    }
+
+    @Test
+    fun aPreviousCallsFrameEventsCannotTouchTheNextCall() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        val old = world.b.connection
+        world.a.manager.hangup()
+        settle()
+        advanceTimeBy(10.seconds)
+        runCurrent()
+        connect(world, world.a, world.b)
+        old.partnerFrames(authentic = false)
+        old.failMediaProtection()
+        advanceTimeBy(20.seconds)
+        runCurrent()
+        assertConnected(world)
+        assertTrue(world.b.view.mediaVerified)
+    }
+
+    @Test
+    fun callsEndBeforeTheirFrameKeysCouldRepeatAnIv() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        advanceTimeBy(11.hours)
+        runCurrent()
+        assertConnected(world)
+        advanceTimeBy(1.hours)
+        runCurrent()
+        assertTrue(world.both.all { it.view.state == PeerState.Idle })
+        assertTrue(world.both.any { it.view.lastEnd == CallEnd.TimeLimit })
+        assertTrue(world.both.all { it.connection.closed })
+    }
+
+    @Test
+    fun aCallWhoseMediaCannotBeEncryptedNeverConnects() = runTest {
+        val world = world()
+        world.b.engine.refuseMediaKeys = true
+        callBoth(world)
+        assertEquals(PeerState.Failed, world.b.view.state)
+        assertEquals(ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED, world.b.view.error)
+        assertTrue(world.b.view.securityAlert)
+        assertTrue(world.both.none { it.view.state == PeerState.Connected })
+    }
+
+    @Test
+    fun anOffererThatCannotEncryptNeverLetsThePartnerConnect() = runTest {
+        // Protocol review L2: the frame keys go in before Finish leaves, so a refusing initiator sends no Finish.
+        val world = world()
+        world.offerer.engine.refuseMediaKeys = true
+        callBoth(world)
+        advanceTimeBy(15.seconds)
+        runCurrent()
+        assertTrue(world.both.none { it.view.state == PeerState.Connected })
+        assertEquals(ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED, world.offerer.view.error)
+        // No Finish, so the responder never derived or installed keys.
+        assertNull(world.answerer.connection.mediaSending)
+    }
+
+    @Test
+    fun aFrameEncryptionFailureEndsTheCall() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        world.b.connection.failMediaProtection()
+        settle()
+        assertEquals(PeerState.Failed, world.b.view.state)
+        assertEquals(ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED, world.b.view.error)
+        assertTrue(world.b.view.securityAlert)
+        assertTrue(world.b.connection.closed)
+    }
+
     // ---- Consent, trust and stale signals -------------------------------------------------------------------------
 
     @Test
@@ -808,12 +1010,13 @@ class PeerSessionManagerTest {
     @Test
     fun aDifferentMajorVersionIsReportedOnBothPhonesWithoutASecurityAlert() = runTest {
         val world = world()
-        // The first handshake frame (Init) claims major 2: type byte, then major, after the 12-byte header.
+        // The first handshake frame (Init) claims major 1, as a phone still on the pre-post-quantum handshake would
+        // (ADR-062): type byte, then major, after the 12-byte header. Both phones say "update", neither downgrades.
         var first = true
         world.network.onFrame = { _, _, frame ->
             if (first && frame[0].toInt() and LOW_NIBBLE == HANDSHAKE) {
                 first = false
-                frame.also { it[ChannelFrames.HEADER_SIZE + 1] = 2 }
+                frame.also { it[ChannelFrames.HEADER_SIZE + 1] = 1 }
             } else {
                 frame
             }

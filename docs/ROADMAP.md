@@ -27,6 +27,11 @@ Acceptance: two emulators pair using real public brokers (manual test) and via t
 Deliverables: Peer Session Manager state machine; WebRTC wrapper; STUN and optional TURN configuration UI; session establishment with signed fingerprint binding; application handshake; data channels; audio and video tracks; reconnect and ICE restart; foreground service with correct types; call UI with cover, mute, flip, routing, low-data; diagnostics screen.
 Acceptance: two phones on different networks call successfully with a direct path; network switch survives; relay path works with a configured TURN; MITM test rejects rewritten SDP; state machine tests complete.
 
+## M4Q — Post-Quantum Calls (inserted 2026-12-23 at the owner's request)
+
+Deliverables: hybrid X25519 + ML-KEM-768 session handshake (version 2, no downgrade); mandatory end-to-end AES-GCM frame encryption of all call audio and video under per-direction, per-call keys from that handshake; NIST ACVP known-answer tests for ML-KEM; call screen status "Post-quantum encrypted" (ADR-062).
+Acceptance: both phones derive mirrored media keys in every call and fresh keys for each new call; a call that cannot install its frame keys never connects; tampering with the ML-KEM key or ciphertext fails the handshake; a v1 handshake is refused, never downgraded to; emulator E2E call passes with encryption active.
+
 ## M4A — Call Quality Engineering
 
 Deliverables: everything in CALL_QUALITY.md sections 3 to 6: audio profiles, device processing allow-list, capability-based codec selection, video ladder and presets, connection probe, adaptation controller with hysteresis, handover without dropping, TLS relay fallback, thermal and battery adaptation, Quality Lab panel and connection test; automated chaos and objective-metric harness.

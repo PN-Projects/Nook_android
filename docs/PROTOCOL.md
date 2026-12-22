@@ -256,29 +256,72 @@ Ending:
 - **Failure.** A phone whose attempt fails tells the partner with Bye (Failure), or with Bye (Incompatible) for a major version mismatch, unless the failure was itself caused by the partner's Bye.
 - **Resource limits.** The session's input queues are bounded: 64 person commands, 32 timers, 1,024 network and engine events, and 64 outgoing signaling messages. An overflow fails the attempt with PLATFORM_RESOURCE_EXHAUSTED instead of losing events silently.
 
-### 3.1 Application Handshake (ADR-060)
+### 3.1 Application Handshake (ADR-060, ADR-062)
 
-The handshake runs as three Handshake frames on the control channel, with frame counters 0, 1 and 2 in each direction:
+The handshake is hybrid: classical X25519 and post-quantum ML-KEM-768 (NIST FIPS 203) together, so its keys stay secret as long as either one is unbroken. Someone who records a call today and later has a large quantum computer must still break ML-KEM to read it.
+
+It runs as three Handshake frames on the control channel, with frame counters 0, 1 and 2 in each direction. The handshake has its own major version, **2**, separate from the protocol version that pairing and signaling use:
 
 | Message | Sender | Body |
 |---|---|---|
-| Init (1) | initiator (offerer) | type, major, minor, e_i (X25519, 32 bytes), n_i (32 random bytes) |
-| Response (2) | responder | type, major, minor, e_r, n_r, Sig_r(TH) (Ed25519, 64 bytes) |
+| Init (1) | initiator (offerer) | type, major (2), minor, e_i (X25519, 32 bytes), n_i (32 random bytes), ek_i (ML-KEM-768 encapsulation key, 1184 bytes) |
+| Response (2) | responder | type, major (2), minor, e_r, n_r, ct_r (ML-KEM-768 ciphertext for ek_i, 1088 bytes), Sig_r(TH) (Ed25519, 64 bytes) |
 | Finish (3) | initiator | type, Sig_i(TH2) |
 
-- **TH** = SHA-256(L(`nook/v1/session/transcript`, major ‖ initiator minor ‖ session nonce (16) ‖ initiator DTLS fingerprint ‖ responder DTLS fingerprint ‖ S_i signing ‖ S_i agreement ‖ S_r signing ‖ S_r agreement ‖ e_i ‖ n_i ‖ e_r ‖ n_r)). All fields have fixed sizes.
-- **TH2** = SHA-256(L(`nook/v1/session/transcript-final`, TH ‖ Sig_r ‖ responder major ‖ responder minor)). The responder's version is therefore authenticated by the initiator's signature.
-- Signatures are made over L(`nook/v1/session/sign/responder`, TH) and L(`nook/v1/session/sign/initiator`, TH2). They are made with the identity signing keys pinned at pairing.
-- **ms** = HKDF-SHA256(ikm = DH(e_i, e_r) ‖ DH(e_i, S_r) ‖ DH(S_i, e_r) ‖ relationship secret, salt = TH, info = L(`nook/v1/session/handshake`)).
+The largest message (Init, 1251 bytes) fits a 4 KiB control frame.
+
+- **D(x)** = SHA-256(L(`nook/v2/session/kem`, x)) turns the ML-KEM key and ciphertext into 32-byte transcript fields.
+- **TH** = SHA-256(L(`nook/v2/session/transcript`, major ‖ initiator minor ‖ session nonce (16) ‖ initiator DTLS fingerprint ‖ responder DTLS fingerprint ‖ S_i signing ‖ S_i agreement ‖ S_r signing ‖ S_r agreement ‖ e_i ‖ n_i ‖ D(ek_i) ‖ e_r ‖ n_r ‖ D(ct_r))). All fields have fixed sizes.
+- **TH2** = SHA-256(L(`nook/v2/session/transcript-final`, TH ‖ Sig_r ‖ responder major ‖ responder minor)). The responder's version is therefore authenticated by the initiator's signature.
+- Signatures are made over L(`nook/v2/session/sign/responder`, TH) and L(`nook/v2/session/sign/initiator`, TH2). They are made with the identity signing keys pinned at pairing.
+- **K_kem**: the responder runs ML-KEM.Encaps(ek_i) and the initiator ML-KEM.Decaps(ct_r).
+  - Before encapsulating, the responder runs the FIPS 203 section 7.2 check on ek_i: correct length, and every coefficient below q = 3329. A key that fails the check fails the handshake.
+  - A wrong ciphertext of the right length decapsulates to an unrelated key (implicit rejection), and the handshake then fails.
+- **ms** = HKDF-SHA256(ikm = DH(e_i, e_r) ‖ DH(e_i, S_r) ‖ DH(S_i, e_r) ‖ K_kem ‖ relationship secret, salt = TH, info = L(`nook/v2/session/handshake`)).
+  - TH holds D(ek_i) and D(ct_r), so the combined secret is bound to that exact ML-KEM exchange. This follows the same pattern as Signal's PQXDH.
 - The direction keys are HKDF(ms, salt = TH2, info = L(`nook/v1/session/key/initiator`)) and the same with `responder`.
 - Each channel key is HKDF(direction key, info = L(`nook/v1/session/channel-key`, channel id)).
+- Each **media key** is HKDF(direction key, info = L(`nook/v2/session/media-key`)). See section 3.2.
 
 Properties:
-- The session is bound to the signaling exchange (session nonce) and to the exact transport (both DTLS fingerprints). It is bound to both identities and to the pairing (relationship secret).
-- The ephemeral agreement gives forward secrecy.
-- A major version mismatch fails with PEER_INCOMPATIBLE_VERSION on both phones, with no security notice. Init and Response from another major are recognised from their second byte, before their size is checked, so a future layout is reported as a version mismatch.
-- Known-answer vectors are frozen in SessionKeyScheduleTest and reproduced by the independent script tools/vectors/session_m4.py.
-- Any other unexpected, malformed or unverifiable message fails with CRYPTO_HANDSHAKE_FAILED. It is never retried silently.
+- **Bindings:** the session is bound to the signaling exchange (session nonce) and to the exact transport (both DTLS fingerprints). It is bound to both identities, to the pairing (relationship secret) and to the ML-KEM exchange (both digests are signed).
+- **Forward secrecy:** the ephemeral X25519 and ML-KEM keys give forward secrecy. Each is zeroed as soon as the keys are derived.
+- **Harvest now, decrypt later:** someone who records a call and later breaks X25519 still needs K_kem, so they must also break ML-KEM-768.
+  - Authentication still uses Ed25519. A quantum attacker would have to forge signatures during the call itself, which is outside the threat model today.
+- **No downgrade:** a v1 handshake (from a phone that has not updated) is refused with PEER_INCOMPATIBLE_VERSION on both phones, with no security notice. Nook never falls back to a handshake without ML-KEM, so an attacker cannot strip the post-quantum half.
+  - Init and Response from another major are recognised from their second byte, before their size is checked, so a future layout is also reported as a version mismatch.
+- **Known-answer tests:**
+  - The key schedule's vectors are frozen in SessionKeyScheduleTest and reproduced by the independent script tools/vectors/session_m4.py.
+  - ML-KEM-768 is checked against NIST's ACVP vectors in MlKemKnownAnswerTest: key generation, encapsulation, decapsulation including implicit rejection, and the encapsulation key check.
+- **Failures:** any other unexpected, malformed or unverifiable message fails with CRYPTO_HANDSHAKE_FAILED. It is never retried silently.
+
+### 3.2 Media Frame Encryption (ADR-062)
+
+Every audio and video frame is encrypted end to end under the session's media keys. This is on top of WebRTC's own DTLS-SRTP, whose key exchange is classical.
+
+- **Keys:** each phone encrypts its own frames with its sending media key and decrypts the partner's with its receiving media key.
+  - The two directions never share a key.
+  - The keys are fresh for every call.
+- **Algorithm:** AES-GCM per frame, using libwebrtc's FrameCryptor as shipped in stream-webrtc-android 1.3.10.
+  - The library derives a 128-bit AES key from each 32-byte media key with PBKDF2-SHA256.
+  - The frame's IV is built from the SSRC, the RTP timestamp and a per-sender counter.
+  - The codec's small header is authenticated as associated data, not encrypted: 1 byte for Opus, 10 bytes for VP8 key frames and 3 for other VP8 frames, none for VP9 or AV1.
+- **Interop parameters** (as the library implements them; both phones run the same build): PBKDF2 salt `nook/v2/media-frame`, key index 0, one key per direction, no ratchet. Per the library's source (not yet checked on the wire), each encrypted frame ends with a trailer of the 12-byte IV, one byte for the IV length and one byte for the key index.
+- **Codecs:** video negotiation leaves out H.264, because this library build cannot reliably decrypt H.264 frames. A local or remote description whose video section offers H.264 is refused (CRYPTO_MEDIA_PROTECTION_FAILED).
+- **Audio:** each phone asks for constant-bitrate Opus (`cbr=1` on the Opus fmtp line) in its own description and applies the same to the partner's before using it, so encrypted packet sizes do not follow speech.
+- **Transport:** DTLS-SRTP with AES-GCM suites offered and preferred (the library cannot remove the classic AES-CM suite; two Nook phones negotiate GCM), and encrypted RTP header extensions (RFC 6904), negotiated in both descriptions.
+- **Before the keys:** every sender with a track and every receiver gets an enabled cryptor before the first offer, and transceivers a remote description creates get one as soon as it is applied. Until the session's keys are installed (after the handshake, before Finish or Ready leaves), each phone's cryptors hold random placeholder keys that only it has, so a frame sent early cannot be decrypted by anyone. A sender without a track sends nothing and never gets a track later. Cryptors are never disabled; on hang-up the peer connection goes first.
+- **Failures:**
+  - Keys that cannot be installed end the call with CRYPTO_MEDIA_PROTECTION_FAILED, as a security event.
+  - A frame this phone cannot encrypt ends the call the same way.
+  - A partner frame that fails authentication is dropped, never played. If no partner frame has authenticated within 15 seconds of connecting, or partner frames fail for 5 seconds while the path works, the phone counts inbound packets for 2 more seconds: packets that arrive and still do not authenticate end the call the same way. No packets at all (a path outage, or a partner whose microphone produces nothing) is not a security event; "Post-quantum encrypted" simply stays off.
+  - Partner media that turns from passing to failing more than 8 times in a call (forged frames mixed into real ones) ends it the same way.
+- **Duration:** a call ends after 12 hours (frame IVs use RTP timestamps, which wrap after about 13.3 hours for video).
+- **Library settings:**
+  - No key ratcheting.
+  - No unencrypted "magic bytes" pass-through.
+  - No SIF trailer.
+  - Native logging off, because this build logs keys at INFO level.
 
 ## 4. Channel Frame Layout
 

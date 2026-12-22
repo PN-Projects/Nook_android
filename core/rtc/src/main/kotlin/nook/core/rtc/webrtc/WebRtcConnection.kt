@@ -13,10 +13,12 @@ import nook.core.rtc.PathKind
 import nook.core.rtc.RtcConnection
 import nook.core.rtc.RtcEvents
 import nook.core.rtc.TransportState
+import nook.core.rtc.session.MediaKeys
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.Camera2Enumerator
 import org.webrtc.CameraVideoCapturer
+import org.webrtc.CryptoOptions
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
@@ -54,6 +56,14 @@ import org.webrtc.IceCandidate as NativeCandidate
  * - **Media:** one audio track always; a camera track when [MediaOptions.video], otherwise a receive-only video
  *   transceiver so the partner's camera still shows. Hardware echo cancellation and noise suppression when the
  *   device has them. Turning the camera off stops capture, so the camera is released, not just muted.
+ * - **Frame encryption (ADR-062):** every sender and receiver gets an enabled [MediaFrameProtection] cryptor before
+ *   the first offer, and again after every remote description (a transceiver the partner's offer creates is
+ *   protected before any of its frames can flow), so no audio or video frame is ever sent or played without the
+ *   session's frame keys. Cryptors are never disabled: [close] disposes the peer connection first. Descriptions
+ *   offering H.264 video are refused ([MediaSdp]), and audio asks for constant-bitrate Opus.
+ * - **Transport (defence in depth):** DTLS-SRTP with AES-GCM suites preferred (the library cannot turn the
+ *   classic AES-CM suite off; two Nook phones negotiate GCM), and RTP header extensions encrypted (RFC 6904), so
+ *   the per-packet audio level (RFC 6464) is not visible on the path.
  * - **Privacy:** relay-only mode offers only this phone's relay candidates, so the partner never learns this
  *   phone's addresses (the partner's are hidden only if the partner uses relay-only too); [selectedPath] reads
  *   only candidate types, never addresses.
@@ -73,6 +83,7 @@ internal class WebRtcConnection private constructor(
     private lateinit var audioDevice: JavaAudioDeviceModule
     private lateinit var peer: PeerConnection
     private val channels = EnumMap<SessionChannel, DataChannel>(SessionChannel::class.java)
+    private var protection: MediaFrameProtection? = null
     private var audioSource: AudioSource? = null
     private var audioTrack: AudioTrack? = null
     private var capturer: CameraVideoCapturer? = null
@@ -110,6 +121,12 @@ internal class WebRtcConnection private constructor(
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
             .createPeerConnectionFactory()
         peer = factory.createPeerConnection(rtcConfiguration(config), observer) ?: return false
+        // Fail closed: a call that cannot encrypt its frames does not start.
+        protection = MediaFrameProtection.create(
+            factory,
+            onFailure = { if (!closed) events.onMediaProtectionFailed() },
+            onPartnerFrames = { authentic -> if (!closed) events.onPartnerFrames(authentic) },
+        ) ?: return false
         SessionChannel.entries.forEach { channel -> openChannel(channel) }
         addAudio()
         if (media.video && startCamera()) {
@@ -120,8 +137,44 @@ internal class WebRtcConnection private constructor(
                 RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY),
             )
         }
+        if (!protectTransceivers()) return false
+        preferVideoCodecsThatEncryptCleanly()
         audio.startCall()
         return true
+    }
+
+    /**
+     * Every sender with a track and every receiver gets an enabled cryptor: before the first offer, and again after
+     * each remote description (which can create transceivers). Already protected ones are skipped. False fails the
+     * call.
+     *
+     * A sender without a track (the receive-only video slot of a call without a camera) sends no media at all, and
+     * the library crashes on a cryptor for one (null track, found by FrameEncryptionLoopbackTest). Nook only ever
+     * adds tracks with addTrack at setup, before this runs; attaching a track to an existing sender later is a
+     * forbidden API (config/forbidden-apis.txt), so a track-less sender stays silent for the whole call.
+     */
+    private fun protectTransceivers(): Boolean {
+        val guard = protection ?: return false
+        return runCatching {
+            peer.transceivers.all { transceiver ->
+                val sender = transceiver.sender
+                (sender.track() == null || guard.protect(sender)) && guard.protect(transceiver.receiver)
+            }
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Leaves H.264 out of video negotiation: this library's frame decryption reads H.264 frames before un-escaping
+     * them, so some frames would fail. VP8 and VP9 are encrypted whole after their small header. If the preference
+     * cannot be set, the description check in [describe] refuses the resulting offer: the call fails closed.
+     */
+    private fun preferVideoCodecsThatEncryptCleanly() {
+        val video = MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO
+        // Receiver capabilities: codec preferences are validated against what this phone can receive.
+        val codecs = runCatching { factory.getRtpReceiverCapabilities(video).codecs }.getOrNull() ?: return
+        val preferred = codecs.filterNot { it.mimeType.equals(H264_MIME, ignoreCase = true) }
+        if (preferred.size == codecs.size || preferred.none { it.mimeType in CLEAN_VIDEO_MIMES }) return
+        peer.transceivers.filter { it.mediaType == video }.forEach { quietly { it.setCodecPreferences(preferred) } }
     }
 
     private fun rtcConfiguration(config: IceConfig): PeerConnection.RTCConfiguration {
@@ -148,6 +201,15 @@ internal class WebRtcConnection private constructor(
             // interfaces (the E2E egress gate refuses any listening socket). Calls use UDP; TURN over TCP or TLS is
             // a relay port and is not affected by this policy.
             tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.DISABLED
+            // Defence in depth under the frame encryption: AES-GCM SRTP suites offered and preferred (authenticated
+            // encryption), no 32-bit-tag suite, and encrypted RTP header extensions so the audio level is not sent in
+            // the clear.
+            cryptoOptions = CryptoOptions.builder()
+                .setEnableGcmCryptoSuites(true)
+                .setEnableAes128Sha1_32CryptoCipher(false)
+                .setEnableEncryptedRtpHeaderExtensions(true)
+                .setRequireFrameEncryption(false) // Applies to the older FrameEncryptor API, not to FrameCryptor.
+                .createCryptoOptions()
         }
     }
 
@@ -227,21 +289,40 @@ internal class WebRtcConnection private constructor(
         return describe { observer -> peer.createAnswer(observer, MediaConstraints()) }
     }
 
-    /** Creates a description, sets it as local and returns its SDP. Bounded by [SDP_TIMEOUT_MS]. */
+    /**
+     * Creates a description, asks for constant-bitrate Opus, refuses it if it offers H.264 video ([MediaSdp]), sets
+     * it as local and returns its SDP. Bounded by [SDP_TIMEOUT_MS] per step.
+     */
     private suspend fun describe(create: (SdpObserver) -> Unit): Outcome<String> {
         val created = sdpCall<SessionDescription> { resume -> create(Observer(onCreate = resume)) }
             ?: return failure(ErrorCode.PEER_CONNECTION_FAILED)
-        val set = sdpCall<Unit> { resume -> peer.setLocalDescription(Observer(onSet = resume), created) }
-        return if (set == null) failure(ErrorCode.PEER_CONNECTION_FAILED) else Outcome.Success(created.description)
+        val sdp = MediaSdp.withConstantBitrateOpus(created.description)
+        if (!MediaSdp.encryptsCleanly(sdp)) return failure(ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED)
+        val local = SessionDescription(created.type, sdp)
+        val set = sdpCall<Unit> { resume -> peer.setLocalDescription(Observer(onSet = resume), local) }
+        return if (set == null) failure(ErrorCode.PEER_CONNECTION_FAILED) else Outcome.Success(sdp)
     }
 
+    /**
+     * Refuses a description offering H.264 video before applying it, then protects any transceiver it created
+     * before returning, so none of its frames can flow without a cryptor. Bounded by [SDP_TIMEOUT_MS].
+     */
     override suspend fun setRemoteDescription(isOffer: Boolean, sdp: String): Outcome<Unit> {
         if (closed) return failure(ErrorCode.PEER_CONNECTION_FAILED)
+        if (!MediaSdp.encryptsCleanly(sdp)) return failure(ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED)
         val type = if (isOffer) SessionDescription.Type.OFFER else SessionDescription.Type.ANSWER
+        // This phone's encoder follows the partner's description: constant bitrate is applied here too, so a
+        // partner build that forgot to ask for it cannot bring back size leakage of this phone's speech (N5). The
+        // session verified the signed description's fingerprint before this call.
+        val constant = MediaSdp.withConstantBitrateOpus(sdp)
         val set = sdpCall<Unit> { resume ->
-            peer.setRemoteDescription(Observer(onSet = resume), SessionDescription(type, sdp))
+            peer.setRemoteDescription(Observer(onSet = resume), SessionDescription(type, constant))
         }
-        return if (set == null) failure(ErrorCode.PEER_CONNECTION_FAILED) else Outcome.Success(Unit)
+        return when {
+            set == null -> failure(ErrorCode.PEER_CONNECTION_FAILED)
+            closed || !protectTransceivers() -> failure(ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED)
+            else -> Outcome.Success(Unit)
+        }
     }
 
     private suspend fun <T> sdpCall(start: ((T?) -> Unit) -> Unit): T? = withTimeoutOrNull(SDP_TIMEOUT_MS) {
@@ -333,20 +414,28 @@ internal class WebRtcConnection private constructor(
         sender.parameters = parameters
     }
 
-    override suspend fun selectedPath(): PathKind {
-        if (closed) return PathKind.Unknown
-        val report = withTimeoutOrNull(STATS_TIMEOUT_MS) {
-            suspendCancellableCoroutine<RTCStatsReport> { continuation ->
+    override fun protectMedia(keys: MediaKeys): Boolean = !closed && protection?.install(keys) == true
+
+    override suspend fun selectedPath(): PathKind = stats()?.let(::pathOf) ?: PathKind.Unknown
+
+    override suspend fun inboundMediaPackets(): Long = stats()?.let(::inboundPacketsOf) ?: -1L
+
+    /** One stats report, bounded by [STATS_TIMEOUT_MS]; null when closed or late. */
+    private suspend fun stats(): RTCStatsReport? {
+        if (closed) return null
+        return withTimeoutOrNull(STATS_TIMEOUT_MS) {
+            suspendCancellableCoroutine { continuation ->
                 peer.getStats { report -> if (continuation.isActive) continuation.resume(report) }
             }
-        } ?: return PathKind.Unknown
-        return pathOf(report)
+        }
     }
 
     /**
-     * Disposal order (upstream AppRTC client), after silencing capture (microphone muted, camera stopped): channels,
-     * the peer connection (which releases its senders and tracks), the audio source, the camera, the video source and
-     * capture thread, the factory, and the audio device last. Each step is isolated. Idempotent.
+     * Disposal order (upstream AppRTC client), after silencing capture (microphone muted, camera stopped) and
+     * playback: channels, the peer connection (which releases its senders and tracks), then the frame cryptors and
+     * their keys, the audio source, the camera, the video source and capture thread, the factory, and the audio
+     * device last. Cryptors stay enabled until the peer connection is gone, so no frame ever passes unprotected
+     * during teardown (ADR-062). Each step is isolated. Idempotent.
      */
     override fun close() {
         if (closed) return
@@ -358,6 +447,7 @@ internal class WebRtcConnection private constructor(
         quietly { audioDevice.setMicrophoneMute(true) }
         quietly { if (capturing) capturer?.stopCapture() }
         quietly { remoteVideo?.removeSink(remote) }
+        quietly { remoteAudio?.setEnabled(false) }
         channels.values.forEach { channel ->
             quietly {
                 channel.unregisterObserver()
@@ -368,6 +458,10 @@ internal class WebRtcConnection private constructor(
         channels.clear()
         ignoredRemote.clear()
         quietly { peer.dispose() }
+        // After the peer connection: the cryptors were enabled until no frame could pass (never disabled), and the
+        // key provider holding the frame keys goes with them, before the factory and its threads.
+        quietly { protection?.close() }
+        protection = null
         // This class's own references to the local tracks (the senders released theirs with the peer).
         quietly { videoTrack?.removeSink(local) }
         quietly { videoTrack?.dispose() }
@@ -438,25 +532,35 @@ internal class WebRtcConnection private constructor(
 
         override fun onRenegotiationNeeded() = Unit
 
+        /**
+         * Runs on WebRTC's signaling thread, inside setRemoteDescription: nothing may throw back into native code
+         * (security review L3). Protection is not done here: [setRemoteDescription] protects every transceiver
+         * before it returns (one place, no race between two threads; security re-review N7), and nothing is played
+         * before the session is confirmed, which needs that call to have succeeded.
+         */
         override fun onAddTrack(receiver: RtpReceiver, streams: Array<out MediaStream>) {
             if (closed) return
-            when (val track = receiver.track()) {
-                is VideoTrack -> if (remoteVideo == null) {
-                    remoteVideo = track
-                    if (receiving) track.addSink(remote)
-                } else {
-                    ignoredRemote += track
-                }
-                is AudioTrack -> if (remoteAudio == null) {
-                    remoteAudio = track
-                    track.setEnabled(receiving)
-                } else {
-                    // Only the first audio track can ever play; anything else stays silent for the whole call.
-                    track.setEnabled(false)
-                    ignoredRemote += track
-                }
-                else -> Unit
+            runCatching { addRemoteTrack(receiver) }.onFailure { if (!closed) events.onMediaProtectionFailed() }
+        }
+    }
+
+    private fun addRemoteTrack(receiver: RtpReceiver) {
+        when (val track = receiver.track()) {
+            is VideoTrack -> if (remoteVideo == null) {
+                remoteVideo = track
+                if (receiving) track.addSink(remote)
+            } else {
+                ignoredRemote += track
             }
+            is AudioTrack -> if (remoteAudio == null) {
+                remoteAudio = track
+                track.setEnabled(receiving)
+            } else {
+                // Only the first audio track can ever play; anything else stays silent for the whole call.
+                track.setEnabled(false)
+                ignoredRemote += track
+            }
+            else -> Unit
         }
     }
 
@@ -476,6 +580,8 @@ internal class WebRtcConnection private constructor(
         private const val SMALL_LIMIT_FRAME = 4 * 1024
         private const val SMALL_BUFFER_LIMIT = 256L * 1024
         private const val BULK_BUFFER_LIMIT = 1024L * 1024
+        private const val H264_MIME = "video/H264"
+        private val CLEAN_VIDEO_MIMES = setOf("video/VP8", "video/VP9", "video/AV1")
 
         fun open(
             context: Context,
@@ -499,6 +605,11 @@ internal class WebRtcConnection private constructor(
             return connection.takeIf { started }
         }
 
+        /** Sum of packetsReceived over inbound RTP streams; counters only, nothing else is read. O(n) in the report. */
+        internal fun inboundPacketsOf(report: RTCStatsReport): Long = report.statsMap.values
+            .filter { it.type == "inbound-rtp" }
+            .sumOf { (it.members["packetsReceived"] as? Number)?.toLong() ?: 0L }
+
         /** Candidate types only; the report's addresses are never read or kept. */
         internal fun pathOf(report: RTCStatsReport): PathKind {
             val stats = report.statsMap
@@ -521,6 +632,8 @@ internal class WebRtcConnection private constructor(
         closed = true
         channels.values.forEach { it.dispose() }
         if (::peer.isInitialized) peer.dispose()
+        protection?.close() // After the peer connection, as in close().
+
         audioSource?.dispose()
         capturer?.dispose()
         videoSource?.dispose()

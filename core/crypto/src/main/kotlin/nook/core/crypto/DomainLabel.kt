@@ -43,12 +43,16 @@ enum class DomainLabel(val value: String) {
     WrapPairingState("nook/v1/wrap/pairing-state"),
     WrapRelationshipSecret("nook/v1/wrap/relationship-secret"),
 
-    // Application session handshake and channel sealing (PROTOCOL.md sections 3.1 and 4, ADR-060).
-    SessionTranscript("nook/v1/session/transcript"),
-    SessionTranscriptFinal("nook/v1/session/transcript-final"),
-    SessionHandshake("nook/v1/session/handshake"),
-    SessionSignInitiator("nook/v1/session/sign/initiator"),
-    SessionSignResponder("nook/v1/session/sign/responder"),
+    // Application session handshake and channel sealing (PROTOCOL.md sections 3.1 and 4, ADR-060). The handshake
+    // labels are v2 since the hybrid post-quantum handshake (ADR-062): nothing signed or derived by the v1 handshake
+    // can be accepted by v2.
+    SessionTranscript("nook/v2/session/transcript"),
+    SessionTranscriptFinal("nook/v2/session/transcript-final"),
+    SessionHandshake("nook/v2/session/handshake"),
+    SessionSignInitiator("nook/v2/session/sign/initiator"),
+    SessionSignResponder("nook/v2/session/sign/responder"),
+    SessionKemDigest("nook/v2/session/kem"),
+    SessionMediaKey("nook/v2/session/media-key"),
     SessionKeyInitiator("nook/v1/session/key/initiator"),
     SessionKeyResponder("nook/v1/session/key/responder"),
     SessionChannelKey("nook/v1/session/channel-key"),

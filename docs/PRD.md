@@ -190,8 +190,8 @@ A separate, optional, settings-enabled section with its own lock and key tier, c
 |----|-------------|-----|
 | FR-E2E-1 | Double Ratchet sealing of chat and history messages (ADR-020) | P0 |
 | FR-E2E-2 | Mailbox ratchet for asynchronous small messages | P0 |
-| FR-E2E-3 | Optional per-frame media encryption layer | P1 |
-| FR-E2E-4 | Hybrid post-quantum key agreement in pairing and handshakes | P2 |
+| FR-E2E-3 | Per-frame media encryption layer, mandatory for every call (ADR-062) | P0 |
+| FR-E2E-4 | Hybrid post-quantum key agreement in pairing and handshakes (session handshake done in ADR-062; pairing open) | P0 for calls, P2 for pairing |
 | FR-E2E-5 | Padding of channel and mailbox messages to size buckets | P1 |
 | FR-E2E-6 | Verified badge and key-change alerts in calls and chat | P0 |
 

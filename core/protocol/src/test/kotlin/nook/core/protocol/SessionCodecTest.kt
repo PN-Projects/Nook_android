@@ -14,6 +14,7 @@ import nook.core.protocol.session.HandshakeMessage
 import nook.core.protocol.session.SessionChannel
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.random.Random
@@ -74,8 +75,8 @@ class SessionCodecTest {
         val random = Random(7)
         fun blob(size: Int) = WireBytes.of(random.nextBytes(size))
         val messages = listOf(
-            HandshakeMessage.Init(1, 0, blob(32), blob(32)),
-            HandshakeMessage.Response(1, 2, blob(32), blob(32), blob(64)),
+            HandshakeMessage.Init(2, 0, blob(32), blob(32), blob(HandshakeCodec.KEM_KEY_SIZE)),
+            HandshakeMessage.Response(2, 2, blob(32), blob(32), blob(HandshakeCodec.KEM_CIPHERTEXT_SIZE), blob(64)),
             HandshakeMessage.Finish(blob(64)),
         )
         messages.forEach { message ->
@@ -86,7 +87,29 @@ class SessionCodecTest {
             assertEquals(ErrorCode.PROTOCOL_TRAILING_BYTES, HandshakeCodec.decode(bytes + 0).code())
         }
         assertEquals(ErrorCode.PROTOCOL_UNKNOWN_TYPE, HandshakeCodec.decode(byteArrayOf(9)).code())
+        // ADR-062: a v1 (pre-post-quantum) handshake is a version mismatch, never accepted or downgraded to.
+        val v1Init = byteArrayOf(HandshakeMessage.TYPE_INIT.toByte(), 1, 0) + ByteArray(64)
+        assertEquals(ErrorCode.PROTOCOL_UNSUPPORTED_VERSION, HandshakeCodec.decode(v1Init).code())
+        val v1Response = byteArrayOf(HandshakeMessage.TYPE_RESPONSE.toByte(), 1, 0) + ByteArray(128)
+        assertEquals(ErrorCode.PROTOCOL_UNSUPPORTED_VERSION, HandshakeCodec.decode(v1Response).code())
+        // The largest handshake message still fits a control frame with room to spare.
+        val largest = messages.maxOf { HandshakeCodec.encode(it).size }
+        assertTrue(largest + ChannelFrames.HEADER_SIZE <= SessionChannel.Control.maxFrame)
         assertEquals(ErrorCode.PROTOCOL_TRUNCATED, HandshakeCodec.decode(ByteArray(0)).code())
+    }
+
+    @Test
+    fun handshakeMessagesCannotBeBuiltWithWrongSizes() {
+        fun blob(size: Int) = WireBytes.of(ByteArray(size))
+        assertThrows(IllegalArgumentException::class.java) {
+            HandshakeMessage.Init(2, 0, blob(32), blob(32), blob(HandshakeCodec.KEM_KEY_SIZE - 1))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            HandshakeMessage.Response(2, 0, blob(32), blob(32), blob(HandshakeCodec.KEM_CIPHERTEXT_SIZE + 1), blob(64))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            HandshakeMessage.Response(2, 0, blob(31), blob(32), blob(HandshakeCodec.KEM_CIPHERTEXT_SIZE), blob(64))
+        }
     }
 
     @Test
@@ -135,7 +158,12 @@ class SessionCodecTest {
 
     @Test
     fun aHandshakeFromAnotherMajorIsAVersionErrorWhateverItsSize() {
-        listOf(byteArrayOf(1, 2), byteArrayOf(1, 2, 0) + ByteArray(64), byteArrayOf(2, 9, 0) + ByteArray(200)).forEach {
+        val majors = listOf(
+            byteArrayOf(1, 3),
+            byteArrayOf(1, 1, 0) + ByteArray(64),
+            byteArrayOf(2, 9, 0) + ByteArray(2400),
+        )
+        majors.forEach {
             assertEquals(ErrorCode.PROTOCOL_UNSUPPORTED_VERSION, HandshakeCodec.decode(it).code())
         }
     }

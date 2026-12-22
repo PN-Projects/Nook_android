@@ -17,6 +17,8 @@
     <string name="call_state_reconnecting">Reconnecting…</string>
     <string name="call_path_direct">Direct</string>
     <string name="call_path_relayed">Relayed</string>
+    <!-- ADR-062: shown once a partner frame has passed end-to-end decryption under the call's post-quantum keys. -->
+    <string name="call_encrypted">Post-quantum encrypted</string>
     <string name="call_partner_camera_off">Camera off</string>
     <string name="call_partner_muted">Muted</string>
     <string name="call_covered">Covered: your camera and microphone are off</string>
@@ -43,6 +45,7 @@
     <string name="call_end_declined">Your partner can\'t talk right now.</string>
     <string name="call_end_busy">Your partner is busy.</string>
     <string name="call_end_partner_hung_up">Call ended.</string>
+    <string name="call_end_time_limit">Calls end after 12 hours so their encryption keys stay fresh. Call again to keep talking.</string>
     <string name="call_end_incompatible">Your Nook versions don\'t match. Update Nook on both phones, then call again.</string>
     <string name="call_failed_unreachable">Couldn\'t reach your partner. Check that both phones are online and Nook is open, then try again.</string>
     <string name="call_failed_path">No connection path could be found. A TURN server in Settings → Connection can help on strict networks.</string>
@@ -50,6 +53,7 @@
     <string name="call_failed_unverified">Calls open once you have both confirmed your safety words.</string>
     <string name="call_security_title">This call was stopped to protect you</string>
     <string name="call_security_body">Your partner\'s keys couldn\'t be verified on this connection, so Nook ended the call. If this happens again, compare your safety words in person.</string>
+    <string name="call_security_media_body">Your partner\'s audio or video couldn\'t be verified as end-to-end encrypted, so Nook ended the call before playing any of it. If this happens again, update Nook on both phones.</string>
 
     <!-- Permissions -->
     <string name="call_permission_microphone">Nook needs the microphone for calls. You can allow it in Android settings.</string>

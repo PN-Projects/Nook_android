@@ -49,6 +49,8 @@ Read this before promising anything to yourself or your partner. These are the h
 - **Clipboard.** A clip from an earlier process is cleared at the next start. The share sheet's own Copy action is outside Nook's control.
 - **No proactive linger.** A Verified phone only answers its partner's repeats during the linger and stops when locked. With "lock immediately", leaving the app right after "It matches" makes the R32 split more likely.
 
+**R35. Call media relies on a third-party frame encryptor.** Post-quantum call protection (ADR-062) uses the FrameCryptor in stream-webrtc-android 1.3.10. Its media cipher is AES-128-GCM (NIST post-quantum category 1, not AES-256); it keeps frame keys in native memory for the whole call and frees them at teardown without zeroing them; it has upstream-fixed receiver bugs only the authenticated partner (or someone who broke DTLS) could trigger; and its IVs force a 12-hour call limit. Each is mitigated in Nook's code where possible and listed in ADR-062. Mitigations planned: a newer library build with the upstream fixes, and later Nook's own AES-256 frame encryptor.
+
 ## 4. Product and Engineering
 
 **R14. Large native dependency** increases build size and complexity. Mitigation: ABI splits, R8, pinned builds.

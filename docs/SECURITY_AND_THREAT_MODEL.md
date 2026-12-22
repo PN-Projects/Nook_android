@@ -150,9 +150,16 @@ The aim is the strongest practical protection of intimate content between two pe
 3. **Application session:** the Noise-style handshake with ephemeral keys per connection (section 4.3) sealing every channel payload.
 4. **Chat and history messages:** an asynchronous **Double Ratchet** per direction, seeded from the pairing and refreshed with every verified session handshake, giving forward secrecy and post-compromise recovery even when messages are produced offline and delivered later. The preferred implementation is the audited Signal protocol library (ADR-020, with its license implications); a custom ratchet is allowed only if that is rejected, and then only with an external review.
 5. **Mailbox ratchet:** for small asynchronous messages through the rendezvous brokers (location updates, pulses, alerts, call invitations): a symmetric hash ratchet per direction, reseeded at every session handshake and daily, with a bounded skip window. Each message uses a one-time key.
-6. **Media frame encryption (optional, P1):** an additional per-frame encryption of audio and video keyed from the session so that even a compromised transport endpoint (for example a malicious relay with a forged certificate) cannot read media. Costs CPU; enabled by a setting and measured in the Quality Lab.
+6. **Media frame encryption (mandatory for every call, ADR-062):** every audio and video frame is encrypted end to end with AES-GCM, on top of DTLS-SRTP.
+   - The keys are per direction, derived from the hybrid post-quantum session handshake, and fresh for every call.
+   - A call that cannot encrypt its frames never connects.
+   - So neither a compromised transport endpoint (for example a malicious relay with a forged certificate) nor someone who records the call and later breaks DTLS's classical key exchange can read media.
+   - Wire details: PROTOCOL.md section 3.2. The library's limitations: ADR-062.
 7. **At rest:** database and files under hardware-backed keys, per-file keys, crypto-shredding, a separate key tier for Intimacy Mode.
-8. **Post-quantum readiness (P2):** a hybrid key agreement in pairing and session handshakes combining the classic exchange with a standardized post-quantum key encapsulation, to resist "record now, decrypt later" collection of intimate traffic. Adopt when a vetted library for the target platform is available (ADR-027).
+8. **Post-quantum protection:** resists "record now, decrypt later" collection of intimate traffic.
+   - **Calls (done, ADR-062):** the session handshake is hybrid, X25519 plus ML-KEM-768 (NIST FIPS 203). Every call's data-channel and media keys depend on both, with no downgrade to a classical-only handshake.
+   - **Pairing (open, FR-E2E-4):** still classical X25519 plus the invitation's out-of-band secret.
+   - **Signatures:** Ed25519 everywhere. Forging one would take a quantum computer during a live session, which is an active attack and out of scope today.
 9. **Metadata minimization:** no phone numbers, no accounts, no contact discovery, no server-side graph; rotating opaque topics; padding of mailbox and channel messages to bucket sizes to reduce size leakage.
 
 ## 12. Mailbox Ratchet Specification (prose)
@@ -166,7 +173,7 @@ Each direction has a chain key. A message key and the next chain key are derived
 | Who runs servers that see metadata | Only public relays seeing IP addresses and opaque topics; no accounts or contact graph | The provider sees phone numbers, contact graph, timing, IPs, device data |
 | Account identity | Pinned keys verified by the couple; no phone number | Phone number based; verification optional and rarely used |
 | Chat encryption | Signal-class double ratchet plus session layer | Signal-class double ratchet (strong) |
-| Call media encryption | DTLS-SRTP bound to verified identities, optional frame layer | SRTP with keys negotiated through the provider's servers |
+| Call media encryption | DTLS-SRTP bound to verified identities, plus mandatory end-to-end frame encryption keyed by a hybrid post-quantum (X25519 + ML-KEM-768) handshake | Varies by product; check each provider's current documentation rather than assuming |
 | Cloud backup | None; local archive and partner mirror only | Optional cloud backups that are often not end-to-end encrypted by default |
 | Private media handling | Vault only, metadata stripped, no gallery write, crypto-shred, separate intimacy key tier, secure windows for view-once and sender-protected media | Media saved to the gallery by default in many setups |
 | Open verification | Reproducible builds and external audit planned | Mostly closed clients |
@@ -193,4 +200,4 @@ Product copy must stay honest: Nook can be stronger on privacy and on how privat
 19. Intimacy key tier inaccessible when locked (memory and storage inspection).
 20. Partner-assisted restore threat tests in HISTORY_AND_RESTORE.md pass.
 21. Location payload inspection: approximate precision never leaks exact coordinates; retained broker data cleared at share end.
-22. Optional frame-level encryption verified with a malicious-relay simulation when enabled.
+22. Mandatory frame-level encryption (ADR-062) verified on the real library: matching keys decrypt audio both ways and camera video renders, frames under another key or from a phone without the session's keys are never accepted or rendered, and both descriptions carry constant-bitrate Opus, no H.264 and encrypted header extensions (FrameEncryptionLoopbackTest, instrumented), the two-phone E2E shows authenticated partner frames on both phones, and the session ends calls whose partner frames do not authenticate (PeerSessionManagerTest). Still open: an RTP capture proving frame layout and IV uniqueness on the wire.

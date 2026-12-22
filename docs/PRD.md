@@ -150,7 +150,7 @@ Priority key: P0 required for v1 release, P1 required for the v1.1 polish releas
 
 ### 8.7 Intimate Media Protection
 
-All photos, videos, voice notes and chat text are treated as maximally sensitive. The full requirement set FR-MEDIA-1 through FR-MEDIA-18 lives in INTIMATE_MEDIA_PROTECTION.md and is part of the P0, P1 and P2 scope exactly as labeled there. That document has priority over this one when they conflict. In summary: in-app capture only, metadata stripping, vault-only storage with no gallery or cloud footprint, send only to a verified partner over a sealed session, crypto-shredding deletion, secure device lock required, screenshot and recording detection where the OS allows, and honest disclosure of what no software can prevent.
+All photos, videos, voice notes and chat text are treated as maximally sensitive. The full requirement set FR-MEDIA-1 through FR-MEDIA-19 lives in INTIMATE_MEDIA_PROTECTION.md and is part of the P0, P1 and P2 scope exactly as labeled there. That document has priority over this one when they conflict. In summary: in-app capture only, metadata stripping, vault-only storage with no gallery or cloud footprint, send only to a verified partner over a sealed session, crypto-shredding deletion, secure device lock required, screenshot and recording detection where the OS allows, and honest disclosure of what no software can prevent.
 
 ### 8.8 Stickers
 

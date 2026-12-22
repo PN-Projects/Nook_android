@@ -1,7 +1,6 @@
 package nook.core.designsystem.secure
 
 import android.app.Activity
-import android.app.Dialog
 import android.os.Build
 import android.view.View
 import android.view.Window
@@ -37,11 +36,6 @@ object SecureWindow {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             activity.setRecentsScreenshotEnabled(false)
         }
-    }
-
-    /** Dialogs and bottom sheets create their own windows and must be secured separately. */
-    fun apply(dialog: Dialog) {
-        dialog.window?.let(::applyToWindow)
     }
 
     fun applyToWindow(window: Window) {

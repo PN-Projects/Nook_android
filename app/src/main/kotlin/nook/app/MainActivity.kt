@@ -4,11 +4,8 @@ import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.fragment.app.FragmentActivity
-import androidx.lifecycle.lifecycleScope
 import dagger.hilt.android.AndroidEntryPoint
-import kotlinx.coroutines.launch
 import nook.app.root.AppRoot
-import nook.core.designsystem.secure.ScreenCapture
 import nook.core.designsystem.secure.SecureWindow
 import nook.core.designsystem.secure.SensitiveClipboard
 import nook.core.designsystem.theme.NookTheme
@@ -30,8 +27,6 @@ class MainActivity : FragmentActivity() {
         SecureWindow.apply(this)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        // Main.immediate: the first value is applied synchronously, before the first frame.
-        lifecycleScope.launch { ScreenCapture.blocked.collect { SecureWindow.setCaptureBlocked(window, it) } }
         // Created in onCreate, as androidx.biometric requires, so prompt results survive configuration changes.
         val authenticator = BiometricAuthenticator(this, lockController::authenticationFinished)
         setContent {

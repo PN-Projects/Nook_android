@@ -80,7 +80,7 @@ Full-screen partner video with own preview as a draggable bubble. Controls: mute
 Conversation view with the partner's presence on top, message list, and composer. Bubbles are tonal, not saturated. Attachments appear as blurred thumbnails until accepted or opened. View-once appears as a sealed card with a single tap to open and an immediate countdown. Long-press for reply, react, copy, delete options. Composer includes attach, camera, voice note (hold to record, slide to cancel), timer selector, and send. A visible "Waiting for [partner]" status shows when messages are queued.
 
 ### 3.7 Vault
-Grid of photos and videos with filters (Sent, Received, Videos, Voice). Multi-select for secure delete or export. Opening any item secures the window and requires the lock to be fresh within the configured window. The vault never appears in the system gallery.
+Grid of photos and videos with filters (Sent, Received, Videos, Voice). Multi-select for secure delete or export. Opening a view-once or sender-protected item secures the window (other items follow the screenshot setting, ADR-059); opening any item requires the lock to be fresh within the configured window. The vault never appears in the system gallery.
 
 ### 3.8 Settings
 Sections: Privacy and Security (lock, "Allow screenshots and screen recording" (ADR-059), notifications, discreet mode, panic gesture, pause incoming media); Connection (STUN, TURN, brokers, relay-only mode, health checks, diagnostics); Calls and Watch (default controller policy, ducking, default bitrate cap); Appearance (reduce motion, text size); Backup; Partner (verification status, revoke, re-pair); Danger zone (wipe this phone). The signature fingerprint and the app version are shown at the bottom.

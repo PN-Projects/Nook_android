@@ -68,6 +68,22 @@ class FoundationSmokeTest {
         }
     }
 
+    /** With screenshots turned off, a new window is secure from its creation, not after a later update. */
+    @Test
+    fun windowIsSecureFromCreationWhenScreenshotsAreOff() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val original = ScreenCapture.allowed.value
+        try {
+            activityRule.scenario.onActivity { ScreenCapture.setAllowed(context, false) }
+            activityRule.scenario.recreate()
+            activityRule.scenario.onActivity { activity ->
+                assertTrue("FLAG_SECURE must be set when screenshots are off", SecureWindow.isSecure(activity.window))
+            }
+        } finally {
+            activityRule.scenario.onActivity { ScreenCapture.setAllowed(context, original) }
+        }
+    }
+
     @Test
     fun appMakesNoNetworkTrafficAtStartupAndIdle() {
         val uid = Process.myUid()

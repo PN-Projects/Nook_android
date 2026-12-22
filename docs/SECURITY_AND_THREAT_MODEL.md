@@ -20,7 +20,7 @@ The product promise: content exists only on the two phones. This document define
 | Rendezvous broker operator | Sees topics, timing, IPs, ciphertext | Cannot read, forge, or replay-accept signaling; may deny service |
 | STUN or TURN operator | Sees IPs; TURN sees encrypted packets | Cannot read content |
 | Pairing-channel eavesdropper (the app used to send the invitation) | Sees the invitation link | Cannot impersonate the partner without being caught by SAS verification; invitation is single-use and short-lived |
-| Another app on the phone | Standard sandbox; may hold overlay or accessibility powers | Cannot read private storage; secure flag blocks capture; document residual risk from accessibility abuse |
+| Another app on the phone | Standard sandbox; may hold overlay or accessibility powers | Cannot read private storage; the secure flag blocks capture of protected content always, and of every screen when the owner turns screenshots off (ADR-059); document residual risk from accessibility abuse |
 | Person who picks up the unlocked or locked phone | Physical access | Auth gate on the app; hidden previews; quick lock; secure wipe |
 | Stolen powered-off phone | Offline attack | Database and files unreadable without the Keystore key; passphrase backup is strongly encrypted |
 | Cloud or OS backup services | Pull app data | Backups disabled; nothing eligible for transfer |
@@ -85,7 +85,7 @@ What a broker sees is narrower than that list (PROTOCOL.md section 2.6, ADR-039,
 - Cloud backup and device transfer disabled through both the legacy and the current data extraction rules.
 - Cleartext network traffic disabled globally; all brokers over TLS with certificate validation by the platform trust store.
 - Window secure flag on every window that shows protected content (view-once, sender-protected media, Intimacy Mode, Private call, secrets), including dialogs and the player; elsewhere it follows the per-phone screenshot setting (ADR-059).
-- Recents thumbnail hidden; app lock engaged on return.
+- Recents thumbnail hidden on Android 13 and newer, and on older versions while the secure flag is set (screenshots off or protected content on screen, ADR-059); app lock engaged on return.
 - Composer fields flagged to disable personalized keyboard learning; autofill disabled; no suggestions stored.
 - Clipboard: never place message content on the clipboard except on explicit user copy, then clear after a short time on supported API levels and mark as sensitive.
 - Notifications: neutral text, no sender, no previews, lock-screen visibility set to private or secret.
@@ -168,7 +168,7 @@ Each direction has a chain key. A message key and the next chain key are derived
 | Chat encryption | Signal-class double ratchet plus session layer | Signal-class double ratchet (strong) |
 | Call media encryption | DTLS-SRTP bound to verified identities, optional frame layer | SRTP with keys negotiated through the provider's servers |
 | Cloud backup | None; local archive and partner mirror only | Optional cloud backups that are often not end-to-end encrypted by default |
-| Private media handling | Vault only, metadata stripped, no gallery write, crypto-shred, separate intimacy key tier, secure windows | Media saved to the gallery by default in many setups |
+| Private media handling | Vault only, metadata stripped, no gallery write, crypto-shred, separate intimacy key tier, secure windows for view-once and sender-protected media | Media saved to the gallery by default in many setups |
 | Open verification | Reproducible builds and external audit planned | Mostly closed clients |
 | Reliability worldwide | Weaker: depends on public relays and an optional TURN; no push without Companion Link | Much stronger: global relay and push infrastructure |
 | Multi-device and large groups | Not supported | Supported |

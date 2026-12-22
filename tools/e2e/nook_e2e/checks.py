@@ -107,9 +107,25 @@ def log_leaks(d: Device, package: str, secrets: list[str], release: bool) -> lis
         found.append("an IPv4 address")
     if has_ipv6_or_mac(text):
         found.append("an IPv6 or hardware address")
-    if any(s and s in text for s in secrets):
+    if any(secret_in_log(s, text) for s in secrets):
         found.append("a pairing secret")
     return found
+
+
+def secret_in_log(secret: str, text: str) -> bool:
+    """Invitations and the whole safety-word phrase are looked for in every line of the app's process. A single
+    safety word is looked for as a whole word in Nook's own lines (tag "Nook/"): the words are ordinary English, and
+    framework lines in the same process ("driver", "started", "androidx.window") made the old substring check fail
+    at random. Only Nook ever holds the words, so its own lines are where one could leak."""
+    if not secret:
+        return False
+    if " " in secret or len(secret) > SINGLE_WORD_MAX:
+        return secret in text
+    own = "\n".join(line for line in text.splitlines() if " Nook/" in line)
+    return re.search(r"(?<![A-Za-z])" + re.escape(secret) + r"(?![A-Za-z])", own, re.IGNORECASE) is not None
+
+
+SINGLE_WORD_MAX = 24
 
 
 def accessibility(d: Device) -> tuple[int, list[str], list[str]]:

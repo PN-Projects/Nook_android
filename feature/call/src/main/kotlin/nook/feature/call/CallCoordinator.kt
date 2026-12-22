@@ -105,13 +105,10 @@ class CallCoordinator(
         val channel: SignalingChannel,
         val relay: Job,
     ) {
-        fun close() {
-            relay.cancel()
-            channel.close()
-            keyring.close()
-            topics.close()
-            keys.close()
-        }
+        // Each step stands alone: a throwing channel close must not skip zeroing the keyring and identity keys.
+        fun close() = closeEach(
+            listOf({ relay.cancel() }, channel::close, keyring::close, topics::close, keys::close),
+        )
     }
 
     /** Bridges the session manager to whichever signaling channel is listening now. */
@@ -256,20 +253,35 @@ class CallCoordinator(
             keys.close()
             return null
         }
-        val topics = relationship.use { RoomTopics(it, keys.fingerprint, keyring.partner) }
-        val channel = SignalingChannel(
-            fanout,
-            topics,
-            SignalingSealer(keyring, random),
-            SignalingOpener(keyring, clock),
-            clock,
-        )
-        fanout.ensureStarted(scope)
-        channel.start(scope)
-        // Back-pressure: a full inbox suspends this relay (the channel's own buffer then fills and drops), never
-        // the session manager.
-        val relay = scope.launch { channel.incoming.collect { port.inbox.send(it) } }
-        return Listening(keys, keyring, topics, channel, relay)
+        var topics: RoomTopics? = null
+        var channel: SignalingChannel? = null
+        var opened: Listening? = null
+        try {
+            val roomTopics = relationship.use { RoomTopics(it, keys.fingerprint, keyring.partner) }
+                .also { topics = it }
+            val signaling = SignalingChannel(
+                fanout,
+                roomTopics,
+                SignalingSealer(keyring, random),
+                SignalingOpener(keyring, clock),
+                clock,
+            ).also { channel = it }
+            fanout.ensureStarted(scope)
+            signaling.start(scope)
+            // Back-pressure: a full inbox suspends this relay (the channel's own buffer then fills and drops),
+            // never the session manager.
+            val relay = scope.launch { signaling.incoming.collect { port.inbox.send(it) } }
+            opened = Listening(keys, keyring, roomTopics, signaling, relay)
+        } finally {
+            // Fail closed: if any step threw or was cancelled, close what was built, newest first, so a fault
+            // never leaves identity or signaling keys in memory.
+            if (opened == null) {
+                closeEach(
+                    listOfNotNull(channel?.let { it::close }, topics?.let { it::close }, keyring::close, keys::close),
+                )
+            }
+        }
+        return opened
     }
 
     private suspend fun verifiedPartner(): PartnerEntity? =
@@ -351,4 +363,9 @@ internal object RoomPolicy {
         listen = unlocked && verified && (foreground || callActive),
         endCall = callActive && (!unlocked || !verified),
     )
+}
+
+/** Runs every close step even if earlier ones throw, so secrets later in the list are still zeroed. O(steps). */
+internal fun closeEach(steps: List<() -> Unit>) {
+    steps.forEach { step -> runCatching(step) }
 }

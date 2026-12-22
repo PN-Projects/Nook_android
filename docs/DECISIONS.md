@@ -741,3 +741,16 @@ Consequences:
   - The install confirmation actions are taken from AOSP (`CONFIRM_INSTALL`, and `CONFIRM_PERMISSIONS` on older releases). They are not yet verified on every Android version from 8 to 16.
 - REQUEST_INSTALL_PACKAGES is declared in every variant, including builds whose updater is off. It is a special-access permission that the person must grant in system settings, so it does nothing until granted.
 - M4's STUN, TURN and region downloads are unchanged. This exception does not widen them.
+
+## ADR-059 — Screenshots are the person's choice; protected content is always secure
+Status: Accepted (2026-12-22). Supersedes the "every screen is private" reading of FR-SEC-2 (SecureWindow, M0). Context: the owner asked that Nook stop blocking screenshots everywhere: each person decides in Settings whether screenshots and screen recording are allowed, view-once media is always blocked, and the sender of any photo or video can choose to block screenshots of it.
+
+Decision:
+1. **Per-phone setting.** Settings > Privacy has "Allow screenshots and screen recording", **on by default** (owner's choice). It is stored as one boolean in an app-private SharedPreferences file (`nook_privacy`), like the updater's settings: not personal, never backed up, deleted by wipe. Until it is read at startup the policy is "blocked", so no frame is capturable before the choice is known.
+2. **Always protected, whatever the setting:** view-once media; media whose sender turned on "Protect from screenshots" (FR-MEDIA-19; a capture-protected flag in Message and AttachmentOffer, PROTOCOL.md section 6, implemented with M6); Intimacy Mode (INTIMACY_MODE.md); Private call; screens that show a secret (the pairing invitation and every NookSecretTextField). These hold a `ScreenCapture.protect()` handle (`ProtectFromCapture()` in Compose) while on screen.
+3. **Unchanged:** content-capture, autofill and assistant exclusion on every window; recents screenshots disabled on Android 13+; FR-MEDIA-11 screenshot and recording detection notices.
+4. **Implementation:** `core:designsystem` `ScreenCapture` (O(1) policy: blocked = not allowed or any protection open) drives `SecureWindow.setCaptureBlocked`; dialogs use `SecureFlagPolicy.Inherit`.
+
+Consequences (weakened control, accepted by the owner):
+- With the default, ordinary chat, call and vault screens can be captured by the phone's owner, by screen-recording apps the owner allowed, and below Android 13 they appear in the recents thumbnail. A person who wants the old behaviour turns the setting off.
+- Sender protection is enforced by the receiver's app. A modified app, a rooted phone or another camera can still capture the item; the send screen says so (honest claims, CLAUDE.md rule 20).

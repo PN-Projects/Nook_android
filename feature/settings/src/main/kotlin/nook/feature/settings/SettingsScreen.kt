@@ -46,6 +46,7 @@ fun SettingsScreen(
     partner: PartnerSummary,
     revokePartner: suspend (block: Boolean) -> Boolean,
     updates: UpdateSettings,
+    privacy: PrivacySettings,
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
@@ -113,6 +114,8 @@ fun SettingsScreen(
                     )
                 }
             }
+            Spacer(Modifier.height(Nook.spacing.md))
+            PrivacySection(privacy)
             Spacer(Modifier.height(Nook.spacing.md))
             UpdatesSection(updates)
             Spacer(Modifier.height(Nook.spacing.xl))

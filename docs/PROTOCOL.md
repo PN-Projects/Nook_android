@@ -227,7 +227,7 @@ Maximum single message size: 16 KiB for bulk channels (portable and avoids fragm
 
 ## 6. Chat Channel Messages
 
-Message, Edit, Delete-request, Reaction, Receipt (delivered, read), Typing, DisappearTimerUpdate, ViewOnceConsumed, AttachmentOffer. All carry a globally unique message identifier generated as a time-sortable random identifier by the sender, so receivers de-duplicate in constant time with a bounded recent-identifier cache plus a database uniqueness constraint. Message state machine for outgoing: Queued, Sending, Sent (reached partner), Delivered (stored), Read, Failed (with reason). Transitions are monotonic and idempotent.
+Message, Edit, Delete-request, Reaction, Receipt (delivered, read), Typing, DisappearTimerUpdate, ViewOnceConsumed, AttachmentOffer. Message (with an attachment) and AttachmentOffer carry a capture-protected flag (FR-MEDIA-19, ADR-059): set by the sender, always set for view-once, and honoured by the receiver with the secure window flag while the item is shown. All carry a globally unique message identifier generated as a time-sortable random identifier by the sender, so receivers de-duplicate in constant time with a bounded recent-identifier cache plus a database uniqueness constraint. Message state machine for outgoing: Queued, Sending, Sent (reached partner), Delivered (stored), Read, Failed (with reason). Transitions are monotonic and idempotent.
 
 ## 7. Transfer Channel (attachments)
 

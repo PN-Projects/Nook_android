@@ -83,7 +83,7 @@ Conversation view with the partner's presence on top, message list, and composer
 Grid of photos and videos with filters (Sent, Received, Videos, Voice). Multi-select for secure delete or export. Opening any item secures the window and requires the lock to be fresh within the configured window. The vault never appears in the system gallery.
 
 ### 3.8 Settings
-Sections: Privacy and Security (lock, secure window, notifications, discreet mode, panic gesture, pause incoming media); Connection (STUN, TURN, brokers, relay-only mode, health checks, diagnostics); Calls and Watch (default controller policy, ducking, default bitrate cap); Appearance (reduce motion, text size); Backup; Partner (verification status, revoke, re-pair); Danger zone (wipe this phone). The signature fingerprint and the app version are shown at the bottom.
+Sections: Privacy and Security (lock, "Allow screenshots and screen recording" (ADR-059), notifications, discreet mode, panic gesture, pause incoming media); Connection (STUN, TURN, brokers, relay-only mode, health checks, diagnostics); Calls and Watch (default controller policy, ducking, default bitrate cap); Appearance (reduce motion, text size); Backup; Partner (verification status, revoke, re-pair); Danger zone (wipe this phone). The signature fingerprint and the app version are shown at the bottom.
 
 ### 3.9 Lock Screen
 Neutral, minimal, biometric prompt with device credential fallback; no partner name or last message shown.

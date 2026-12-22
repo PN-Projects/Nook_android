@@ -12,9 +12,9 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import nook.core.designsystem.theme.Nook
 
 /**
- * A confirmation dialog whose own window carries the secure flag (FR-SEC-2: dialogs create separate windows, which
- * the activity's flag does not cover). [danger] styles the confirm action for irreversible steps such as revoking a
- * partner.
+ * A confirmation dialog whose own window inherits the activity window's secure flag (FR-SEC-2 as revised by
+ * ADR-059: dialogs create separate windows, which the activity's flag does not cover). [danger] styles the confirm
+ * action for irreversible steps such as revoking a partner.
  */
 @Composable
 fun NookConfirmDialog(
@@ -30,7 +30,7 @@ fun NookConfirmDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.Inherit),
         containerColor = Nook.colors.surfaceRaised,
         title = { Text(text = title, style = Nook.type.title, color = Nook.colors.textPrimary) },
         text = { Text(text = body, style = Nook.type.body, color = Nook.colors.textPrimary) },

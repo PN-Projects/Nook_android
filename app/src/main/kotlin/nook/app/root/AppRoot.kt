@@ -5,11 +5,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -22,6 +24,7 @@ import kotlinx.coroutines.launch
 import nook.app.update.UpdateCardHost
 import nook.app.update.UpdateViewModel
 import nook.core.common.result.Outcome
+import nook.core.designsystem.secure.ScreenCapture
 import nook.core.designsystem.theme.Nook
 import nook.core.storage.StorageSession
 import nook.core.storage.partner.IdentityStore
@@ -34,6 +37,7 @@ import nook.feature.pairing.PairingPhase
 import nook.feature.pairing.ui.PairingRoute
 import nook.feature.room.RoomScreen
 import nook.feature.settings.PartnerSummary
+import nook.feature.settings.PrivacySettings
 import nook.feature.settings.SettingsScreen
 import nook.feature.settings.UpdateSettings
 import nook.feature.settings.UpdateStatus
@@ -111,6 +115,7 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel) {
                     partner = if (verified) PartnerSummary.Verified else PartnerSummary.Unverified,
                     revokePartner = viewModel::revokePartner,
                     updates = updateSettings(updates),
+                    privacy = privacySettings(),
                     onBack = { settings = false },
                 )
             } else {
@@ -120,6 +125,17 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel) {
         partner is PartnerStatus.None -> PairingRoute()
         else -> Blank()
     }
+}
+
+/** The Settings "Privacy" section: this phone's screenshot choice (ADR-059). */
+@Composable
+private fun privacySettings(): PrivacySettings {
+    val context = LocalContext.current
+    val allowed by ScreenCapture.allowed.collectAsState()
+    return PrivacySettings(
+        screenCaptureAllowed = allowed,
+        onScreenCaptureAllowedChange = { ScreenCapture.setAllowed(context, it) },
+    )
 }
 
 /** The Settings "App updates" section, as plain values: feature:settings does not depend on core:update. */

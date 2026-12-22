@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import dagger.hilt.android.HiltAndroidApp
 import nook.app.network.AndroidNetworkMonitor
+import nook.core.designsystem.secure.ScreenCapture
 import nook.core.designsystem.secure.SecureWindow
 import nook.core.signaling.SignalingRuntime
 import nook.feature.lock.AppLockController
@@ -34,6 +35,8 @@ class NookApplication : Application() {
     override fun onCreate() {
         CrashPolicy.install()
         super.onCreate()
+        // ADR-059: the screenshot choice is known before any activity window exists (blocked until read).
+        ScreenCapture.load(this)
         registerActivityLifecycleCallbacks(SecureEveryActivity)
         // ADR-055 (F4): only system components may capture Nook's playback, as the manifest's
         // allowAudioPlaybackCapture="false" already says; set at runtime too, as defence in depth.

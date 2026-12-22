@@ -84,7 +84,7 @@ What a broker sees is narrower than that list (PROTOCOL.md section 2.6, ADR-039,
 
 - Cloud backup and device transfer disabled through both the legacy and the current data extraction rules.
 - Cleartext network traffic disabled globally; all brokers over TLS with certificate validation by the platform trust store.
-- Window secure flag on every window that shows private content, including dialogs and the player.
+- Window secure flag on every window that shows protected content (view-once, sender-protected media, Intimacy Mode, Private call, secrets), including dialogs and the player; elsewhere it follows the per-phone screenshot setting (ADR-059).
 - Recents thumbnail hidden; app lock engaged on return.
 - Composer fields flagged to disable personalized keyboard learning; autofill disabled; no suggestions stored.
 - Clipboard: never place message content on the clipboard except on explicit user copy, then clear after a short time on supported API levels and mark as sensitive.
@@ -129,7 +129,7 @@ If a phone is lost or compromised: the other partner uses "Remove and block" in 
 4. Cryptographic known-answer tests pass; nonce reuse test proves counters never repeat across reconnects.
 5. MITM test: a broker that rewrites the SDP is detected and the session is rejected.
 6. Replay test: a replayed offer is rejected.
-7. Secure flag verified on all private screens, including the player and dialogs.
+7. Secure flag verified on every protected screen (view-once, sender-protected media, Intimacy Mode, Private call, secrets), including the player and dialogs, and on all screens while the screenshot setting is off (ADR-059).
 8. Database file inspected at rest on a rooted test device: no plaintext message or file name fragments found.
 9. Wipe leaves no readable database, attachment, key alias or preference residue.
 10. Dependency list matches the allow-list; no analytics or tracking library present in the final APK (verified by inspecting the merged manifest and class list).

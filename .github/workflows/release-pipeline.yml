@@ -118,7 +118,7 @@ jobs:
             echo
             echo "| File | For |"
             echo "|---|---|"
-            echo "| \`Nook-$VERSION-universal.apk\` | Android 8.0+ phones (arm64, arm, x86_64, x86) |"
+            echo "| \`Nook-$VERSION-universal.apk\` | Android 8.0+ phones (arm64, arm, x86_64) |"
             echo "| \`nook-update.txt\` | Update manifest read by the in-app updater |"
             echo "| \`SHA256SUMS.txt\` | Checksums of the files above |"
             echo

@@ -104,7 +104,16 @@ data class QualitySample(
 )
 
 /** The adaptation's output: what the senders should do now. */
-data class QualityTarget(val videoStep: VideoStep, val audioBps: Int)
+data class QualityTarget(
+    val videoStep: VideoStep,
+    val audioBps: Int,
+    /**
+     * The video encoder's bitrate limit. Above the rung's own maximum when a higher rung is allowed: libwebrtc
+     * probes the path only up to the configured limit and its estimate stays near what is sent, so without this
+     * headroom the estimate could never prove the next rung (protocol review H3, ADR-063).
+     */
+    val videoMaxBps: Int = videoStep.maxBps,
+)
 
 /** Everything besides the network that bounds quality: the person's choices and the phone's state. */
 data class QualityConditions(
@@ -117,4 +126,6 @@ data class QualityConditions(
     val streaming: Boolean = false,
     /** Both phones encode and decode the chosen codec in hardware; without it 1080p is never used (section 4.2). */
     val hardwareVideo: Boolean = true,
+    /** Low-data mode (FR-CALL-2): video stays at the smallest rung, as before adaptation existed. */
+    val lowData: Boolean = false,
 )

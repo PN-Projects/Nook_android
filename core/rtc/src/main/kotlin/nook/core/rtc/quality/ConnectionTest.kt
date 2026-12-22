@@ -69,27 +69,32 @@ object ConnectionTest {
         val incoming = samples.mapNotNull { it.incomingLoss }.average().takeIf { !it.isNaN() }
         val loss = listOfNotNull(outgoing, incoming).maxOrNull()
         val relayed = samples.any { it.path == PathKind.Relayed }
+        // Unknown is never good (protocol review M4): every measure must be known before anything is judged.
         val known = samples.count { it.availableOutgoingBps != null } >= MIN_SAMPLES
         val verdict = when {
-            !known || uplink == null -> Verdict.Unknown
+            !known || uplink == null || rtt == null || loss == null -> Verdict.Unknown
             meets(uplink, rtt, loss, EXCELLENT_BPS, EXCELLENT_RTT_MS, EXCELLENT_LOSS) -> Verdict.Excellent
             meets(uplink, rtt, loss, GOOD_BPS, GOOD_RTT_MS, GOOD_LOSS) -> Verdict.Good
             meets(uplink, rtt, loss, FAIR_BPS, FAIR_RTT_MS, FAIR_LOSS) -> Verdict.Fair
             else -> Verdict.Poor
         }
+        val starved = (uplink != null && uplink < FAIR_BPS) || (loss != null && loss >= FAIR_LOSS)
         val (preset, audio) = when (verdict) {
             Verdict.Excellent -> VideoPreset.MaxQuality to AudioProfile.SpeechHd
             Verdict.Good, Verdict.Unknown -> VideoPreset.Balanced to AudioProfile.SpeechStandard
             Verdict.Fair -> VideoPreset.Balanced to AudioProfile.SpeechStandard
-            Verdict.Poor -> VideoPreset.DataSaver to AudioProfile.DataSaver
+            // A slow or lossy link gets the small voice profile; a link that is only far away keeps clear speech,
+            // because fewer bits do not shorten the round trip (protocol review M4).
+            Verdict.Poor ->
+                VideoPreset.DataSaver to if (starved) AudioProfile.DataSaver else AudioProfile.SpeechStandard
         }
         return ConnectionReport(verdict, preset, audio, uplink, rtt, loss, jitter, relayed)
     }
 
     // Each threshold is one of the section 1 targets; grouping them would hide which is which.
     @Suppress("LongParameterList")
-    private fun meets(bps: Int, rtt: Int?, loss: Double?, minBps: Int, maxRtt: Int, maxLoss: Double): Boolean =
-        bps >= minBps && (rtt == null || rtt < maxRtt) && (loss == null || loss < maxLoss)
+    private fun meets(bps: Int, rtt: Int, loss: Double, minBps: Int, maxRtt: Int, maxLoss: Double): Boolean =
+        bps >= minBps && rtt < maxRtt && loss < maxLoss
 
     private fun median(values: List<Double>): Double? {
         if (values.isEmpty()) return null

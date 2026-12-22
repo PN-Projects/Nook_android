@@ -33,7 +33,6 @@ import nook.core.storage.partner.PartnerTrust
 import nook.core.update.UpdateState
 import nook.feature.call.CallPresence
 import nook.feature.call.CallScreen
-import nook.feature.qualitylab.QualityLabPanel
 import nook.feature.call.CallViewModel
 import nook.feature.call.ConnectionSection
 import nook.feature.call.RoomCallPanel
@@ -42,6 +41,7 @@ import nook.feature.onboarding.OnboardingRoute
 import nook.feature.pairing.PairingCoordinator
 import nook.feature.pairing.PairingPhase
 import nook.feature.pairing.ui.PairingRoute
+import nook.feature.qualitylab.QualityLabPanel
 import nook.feature.room.RoomScreen
 import nook.feature.settings.PartnerSummary
 import nook.feature.settings.PrivacySettings

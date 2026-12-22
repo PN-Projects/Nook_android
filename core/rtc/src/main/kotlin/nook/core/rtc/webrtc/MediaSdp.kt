@@ -12,20 +12,72 @@ import nook.core.rtc.quality.AudioProfile
  *   fails closed instead of running with broken or partly clear video.
  * - **Constant-bitrate Opus.** The sizes of variable-bitrate encrypted speech packets can reveal spoken phrases
  *   (Wright et al., IEEE S&P 2008; White et al., IEEE S&P 2011). Each phone asks for constant bitrate in its own
- *   description (RFC 7587 "cbr"), so the partner's encoder sends every audio packet at the same size.
+ *   description (RFC 7587 "cbr"), so the partner's encoder sends every audio packet at the same size. Silence
+ *   suppression (DTX) is off for the same reason (ADR-063). The partner's description is held to the same two rules
+ *   before this phone's encoder follows it ([withSendingRules]); audio must lead with Opus ([audioLeadsWithOpus]),
+ *   so no other audio codec can be chosen to which the rules do not apply. Payload types are compared as numbers,
+ *   so "0111" cannot dodge them (security review L1).
  */
 internal object MediaSdp {
     private const val MEDIA = "m="
     private const val VIDEO = "m=video "
+    private const val AUDIO = "m=audio "
+    private const val MAX_PAYLOAD_TYPE = 127
+    private const val MAX_PAYLOAD_DIGITS = 4
+    private const val FORMATS_FROM = 3
     private const val RTPMAP = "a=rtpmap:"
     private const val FMTP = "a=fmtp:"
     private const val H264 = "H264"
+    private const val FLEXFEC = "flexfec"
+    private val LEADING = listOf("VP8", "VP9")
+    private val ALLOWED = listOf("VP8", "VP9", "rtx", "red", "ulpfec")
     private const val OPUS = "opus"
     private const val CBR_KEY = "cbr"
+    private const val DTX_KEY = "usedtx"
     private const val WIDEBAND_HZ = "16000"
 
-    /** True when no video section of [sdp] offers H.264. */
-    fun encryptsCleanly(sdp: String): Boolean = videoCodecs(sdp).none { it.equals(H264, ignoreCase = true) }
+    /**
+     * The check for any description, the partner's included: no video section offers H.264 (ADR-062), and every
+     * active video section leads with VP8 or VP9, the codecs shown to survive frame encryption (ADR-063, security
+     * review M1). The leading codec is the one sent; a partner on an older build may still list AV1 further down,
+     * which this phone never chooses because its own preferences leave it out.
+     */
+    fun encryptsCleanly(sdp: String): Boolean {
+        if (videoCodecs(sdp).any { it.equals(H264, ignoreCase = true) }) return false
+        return videoSections(sdp).all { section ->
+            val first = section.header.split(' ').getOrNull(FORMATS_FROM)?.let(::payloadNumber)
+            section.port == 0 || section.names[first]?.let { name -> LEADING.any { it.equals(name, true) } } == true
+        }
+    }
+
+    /**
+     * The stricter check for this phone's own descriptions (security review R2): every video codec listed is one
+     * of the allow-list (VP8, VP9 and the retransmission, redundancy and FEC entries), never just "not refused".
+     */
+    fun onlyVerifiedVideo(sdp: String): Boolean = videoCodecs(sdp).all { name ->
+        ALLOWED.any { name.equals(it, ignoreCase = true) } || name.startsWith(FLEXFEC, ignoreCase = true)
+    }
+
+    private class VideoSection(val header: String, val port: Int?, val names: Map<Int?, String>)
+
+    private fun videoSections(sdp: String): List<VideoSection> {
+        val sections = ArrayList<VideoSection>()
+        var header: String? = null
+        var names = HashMap<Int?, String>()
+        fun close() {
+            header?.let { sections += VideoSection(it, it.split(' ').getOrNull(1)?.toIntOrNull(), names) }
+        }
+        for (line in lines(sdp)) {
+            if (line.startsWith(MEDIA)) {
+                close()
+                header = line.takeIf { it.startsWith(VIDEO) }
+                names = HashMap()
+            }
+            if (header != null && line.startsWith(RTPMAP)) encodingName(line)?.let { names[payloadType(line)] = it }
+        }
+        close()
+        return sections
+    }
 
     /** The codec names in [sdp]'s video sections, as written (rtpmap encoding names). */
     fun videoCodecs(sdp: String): Set<String> {
@@ -37,6 +89,26 @@ internal object MediaSdp {
         }
         return names
     }
+
+    /**
+     * True when every audio section lists an Opus payload first (or there is no audio section). The first format
+     * is the one sent, and only Opus carries the constant-bitrate and no-DTX rules.
+     */
+    fun audioLeadsWithOpus(sdp: String): Boolean {
+        val input = lines(sdp)
+        val opus = opusPayloads(input)
+        return input.filter { it.startsWith(AUDIO) }.all { line ->
+            val first = line.split(' ').getOrNull(FORMATS_FROM)?.let(::payloadNumber)
+            first != null && first in opus
+        }
+    }
+
+    /**
+     * The partner's description before this phone's encoder follows it (security review L4): only the two
+     * protection rules are forced (constant bitrate, no DTX); the partner's own bitrate, stereo and playback
+     * preferences for what it receives are kept.
+     */
+    fun withSendingRules(sdp: String): String = withOpus(sdp, listOf(CBR_KEY to "1", DTX_KEY to "0"))
 
     /** [sdp] with "cbr=1" on every Opus payload (see [withOpus]). */
     fun withConstantBitrateOpus(sdp: String): String = withOpus(sdp, listOf(CBR_KEY to "1"))
@@ -50,7 +122,7 @@ internal object MediaSdp {
         val channels = if (profile.stereo) "1" else "0"
         val parameters = mutableListOf(
             CBR_KEY to "1",
-            "usedtx" to "0",
+            DTX_KEY to "0",
             "useinbandfec" to if (profile.inBandFec) "1" else "0",
             "maxaveragebitrate" to profile.maxBps.toString(),
             "stereo" to channels,
@@ -67,9 +139,7 @@ internal object MediaSdp {
     private fun withOpus(sdp: String, parameters: List<Pair<String, String>>): String {
         val separator = if (sdp.contains("\r\n")) "\r\n" else "\n"
         val input = lines(sdp)
-        val opus = input.filter { it.startsWith(RTPMAP) && encodingName(it).equals(OPUS, ignoreCase = true) }
-            .mapNotNull(::payloadType)
-            .toSet()
+        val opus = opusPayloads(input)
         if (opus.isEmpty()) return sdp
         val withFmtp = input.filter { it.startsWith(FMTP) }.mapNotNull(::payloadType).toSet()
         val output = ArrayList<String>(input.size + opus.size)
@@ -87,21 +157,32 @@ internal object MediaSdp {
         return output.joinToString(separator) + trailing
     }
 
+    private fun opusPayloads(input: List<String>): Set<Int> =
+        input.filter { it.startsWith(RTPMAP) && encodingName(it).equals(OPUS, ignoreCase = true) }
+            .mapNotNull(::payloadType)
+            .toSet()
+
     private fun lines(sdp: String): List<String> = sdp.split('\n').map { it.trimEnd('\r') }.filter { it.isNotEmpty() }
 
     /** "a=rtpmap:96 VP8/90000" gives "VP8"; null when malformed. */
     private fun encodingName(line: String): String? =
         line.substringAfter(' ', "").substringBefore('/').trim().takeIf { it.isNotEmpty() }
 
-    /** The payload type of an rtpmap or fmtp line; null for other lines or a malformed one. */
-    private fun payloadType(line: String): String? {
+    /** The payload type of an rtpmap or fmtp line, as a number; null for other lines or a malformed one. */
+    private fun payloadType(line: String): Int? {
         val prefix = when {
             line.startsWith(RTPMAP) -> RTPMAP
             line.startsWith(FMTP) -> FMTP
             else -> return null
         }
-        return line.substring(prefix.length).substringBefore(' ').takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+        return payloadNumber(line.substring(prefix.length).substringBefore(' '))
     }
+
+    /** "111" and "0111" are both 111 (RTP payload types are 0 to 127); anything else is null. */
+    private fun payloadNumber(text: String): Int? =
+        text.takeIf { it.isNotEmpty() && it.length <= MAX_PAYLOAD_DIGITS && it.all(Char::isDigit) }
+            ?.toInt()
+            ?.takeIf { it <= MAX_PAYLOAD_TYPE }
 
     /** The fmtp line with each of [parameters] replacing any existing value of its key. */
     private fun withParameters(fmtp: String, parameters: List<Pair<String, String>>): String {

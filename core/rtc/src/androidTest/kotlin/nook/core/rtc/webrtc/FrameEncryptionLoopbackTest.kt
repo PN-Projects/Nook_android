@@ -13,6 +13,11 @@ import nook.core.rtc.MediaOptions
 import nook.core.rtc.RtcConnection
 import nook.core.rtc.RtcEvents
 import nook.core.rtc.TransportState
+import nook.core.rtc.quality.AudioProfile
+import nook.core.rtc.quality.QualityTarget
+import nook.core.rtc.quality.StatsReader
+import nook.core.rtc.quality.VideoCodec
+import nook.core.rtc.quality.VideoStep
 import nook.core.rtc.session.MediaKeys
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -115,16 +120,19 @@ class FrameEncryptionLoopbackTest {
     }
 
     /** A sends video when [video] (and the device has a camera); each phone has its own engine and renderers. */
-    private fun connect(video: Boolean = false): Pair = runBlocking {
+    private fun connect(
+        video: Boolean = false,
+        codecs: List<VideoCodec> = MediaOptions.DEFAULT_VIDEO_CODECS,
+    ): Pair = runBlocking {
         val engineA = WebRtcEngine(context)
         val engineB = WebRtcEngine(context)
         val counter = FrameCounter()
         engineB.attachRemote(counter)
         val sideA = Side()
         val sideB = Side()
-        val a = engineA.open(IceConfig(emptyList()), MediaOptions(video = video), sideA).value()
+        val a = engineA.open(IceConfig(emptyList()), MediaOptions(video = video, videoCodecs = codecs), sideA).value()
         opened += a
-        val b = engineB.open(IceConfig(emptyList()), MediaOptions(video = false), sideB).value()
+        val b = engineB.open(IceConfig(emptyList()), MediaOptions(video = false, videoCodecs = codecs), sideB).value()
         opened += b
         val offer = a.createOffer(iceRestart = false).value()
         b.setRemoteDescription(isOffer = true, sdp = offer).value()
@@ -213,11 +221,88 @@ class FrameEncryptionLoopbackTest {
         assertFalse(pair.sideB.partnerFrames.contains(true))
     }
 
+    /**
+     * Security review M1 (ADR-063): AV1 and VP9 are preferred when both phones run them in hardware, so their frames
+     * must decrypt under the right key and never render under another, like VP8. The emulator runs the software
+     * encoders; the bitstream and the frame encryption are the same as with hardware ones.
+     */
+    private fun assertCodecEncrypts(codec: VideoCodec) {
+        val ranked = listOf(codec) + MediaOptions.DEFAULT_VIDEO_CODECS.filter { it != codec }
+        val right = connect(video = true, codecs = ranked)
+        assumeTrue("this device has a camera", right.a.hasCamera)
+        assumeTrue(
+            "this build offers ${codec.mime}",
+            MediaSdp.videoCodecs(right.answer).firstOrNull().equals(codec.mime.substringAfter('/'), ignoreCase = true),
+        )
+        right.a.setCameraEnabled(true)
+        assertTrue(right.a.protectMedia(keys(sending = 1, receiving = 2)))
+        assertTrue(right.b.protectMedia(keys(sending = 2, receiving = 1)))
+        await("${codec.mime} frames decrypt and render") { right.videoAtB.get() > MIN_FRAMES }
+        assertEquals(emptyList<Unit>(), right.sideA.failures + right.sideB.failures)
+        val sent = runBlocking { right.a.qualityReport() }?.let { StatsReader().read(0, it).videoCodec }
+        assertEquals("the call really sent ${codec.mime}", codec.mime.substringAfter('/').lowercase(), sent)
+        closeAll()
+
+        val wrong = connect(video = true, codecs = ranked)
+        wrong.a.setCameraEnabled(true)
+        assertTrue(wrong.a.protectMedia(keys(sending = 3, receiving = 2)))
+        assertTrue(wrong.b.protectMedia(keys(sending = 2, receiving = 1)))
+        Thread.sleep(OBSERVE_MS)
+        assertEquals("no ${codec.mime} frame under another key is decoded", 0, wrong.videoAtB.get())
+        assertFalse(wrong.sideB.partnerFrames.contains(true))
+    }
+
+    @Test
+    fun vp9FramesEncryptEndToEnd() = assertCodecEncrypts(VideoCodec.Vp9)
+
+    /**
+     * AV1 frames never rendered under frame encryption here (security review M1), so AV1 is refused like H.264:
+     * even a phone that ranks it first never offers it, and the description check refuses it.
+     */
+    @Test
+    fun av1IsNeverNegotiated() {
+        val pair = connect(video = true, codecs = listOf(VideoCodec.Av1) + MediaOptions.DEFAULT_VIDEO_CODECS)
+        val offered = MediaSdp.videoCodecs(pair.answer).map { it.uppercase() }
+        assertFalse("AV1 offered: $offered", offered.any { it.startsWith("AV1") })
+        assertTrue(MediaSdp.encryptsCleanly(pair.answer))
+    }
+
+    /** Quality changes reconfigure the encoder and the camera; frames must keep decrypting through each one. */
+    @Test
+    fun qualityChangesKeepFramesAuthentic() = assertQualityCycle(MediaOptions.DEFAULT_VIDEO_CODECS)
+
+    /** The same with VP9 first (security review R3): the codec chosen when both phones run it in hardware. */
+    @Test
+    fun qualityChangesKeepVp9FramesAuthentic() = assertQualityCycle(listOf(VideoCodec.Vp9, VideoCodec.Vp8))
+
+    private fun assertQualityCycle(codecs: List<VideoCodec>) {
+        val pair = connect(video = true, codecs = codecs)
+        assumeTrue("this device has a camera", pair.a.hasCamera)
+        pair.a.setCameraEnabled(true)
+        assertTrue(pair.a.protectMedia(keys(sending = 1, receiving = 2)))
+        assertTrue(pair.b.protectMedia(keys(sending = 2, receiving = 1)))
+        await("video starts") { pair.videoAtB.get() > MIN_FRAMES }
+        for (step in listOf(VideoStep.Paused, VideoStep.Tiny, VideoStep.Hd, VideoStep.Fhd, VideoStep.Sd)) {
+            pair.a.applyQuality(QualityTarget(step, AudioProfile.SpeechStandard.maxBps))
+            Thread.sleep(SETTLE_MS)
+            val before = pair.videoAtB.get()
+            if (step == VideoStep.Paused) {
+                Thread.sleep(OBSERVE_MS)
+                assertTrue("paused video sends (almost) nothing", pair.videoAtB.get() - before <= PAUSE_SLACK)
+            } else {
+                await("frames decrypt at $step") { pair.videoAtB.get() > before + MIN_FRAMES }
+            }
+        }
+        assertEquals(emptyList<Unit>(), pair.sideA.failures + pair.sideB.failures)
+        assertEquals(true, pair.sideB.partnerFrames.lastOrNull())
+    }
+
     @Test
     fun descriptionsCarryTheMediaRules() {
         val pair = connect()
         for (sdp in listOf(pair.offer, pair.answer)) {
             assertTrue("constant-bitrate Opus", sdp.contains("cbr=1"))
+            assertTrue("no silence suppression (ADR-063)", sdp.contains("usedtx=0") && !sdp.contains("usedtx=1"))
             assertTrue("no H.264 video", MediaSdp.encryptsCleanly(sdp))
             assertTrue("a video section is still negotiated", MediaSdp.videoCodecs(sdp).isNotEmpty())
             assertNotNull(
@@ -232,5 +317,7 @@ class FrameEncryptionLoopbackTest {
         const val OBSERVE_MS = 4_000L
         const val POLL_MS = 50L
         const val MIN_FRAMES = 10
+        const val SETTLE_MS = 1_500L
+        const val PAUSE_SLACK = 5
     }
 }

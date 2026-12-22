@@ -1,11 +1,13 @@
 package nook.core.rtc.quality
 
-import kotlin.random.Random
 import nook.core.rtc.PathKind
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.random.Random
 
 class QualityRingTest {
     @Test
@@ -35,15 +37,16 @@ class CodecRankingTest {
     @Test
     fun theBestCodecBothRunInHardwareComesFirst() {
         val both = mapOf(VideoCodec.Av1 to hardware, VideoCodec.Vp9 to hardware)
-        assertEquals(listOf(VideoCodec.Av1, VideoCodec.Vp9, VideoCodec.Vp8), CodecRanking.rank(all, both, both))
-        val vp9 = mapOf(VideoCodec.Av1 to decodeOnly, VideoCodec.Vp9 to hardware)
-        assertEquals(listOf(VideoCodec.Vp9, VideoCodec.Vp8, VideoCodec.Av1), CodecRanking.rank(all, both, vp9))
+        // AV1 failed the frame-encryption loopback test: never offered, even when both phones run it in hardware.
+        assertEquals(listOf(VideoCodec.Vp9, VideoCodec.Vp8), CodecRanking.rank(all, both, both))
+        val vp8 = mapOf(VideoCodec.Vp9 to decodeOnly)
+        assertEquals(listOf(VideoCodec.Vp8, VideoCodec.Vp9), CodecRanking.rank(all, both, vp8))
     }
 
     @Test
     fun anUnknownPartnerGetsVp8First() {
         val local = mapOf(VideoCodec.Av1 to hardware, VideoCodec.Vp9 to hardware)
-        assertEquals(listOf(VideoCodec.Vp8, VideoCodec.Vp9, VideoCodec.Av1), CodecRanking.rank(all, local, null))
+        assertEquals(listOf(VideoCodec.Vp8, VideoCodec.Vp9), CodecRanking.rank(all, local, null))
     }
 
     @Test
@@ -61,8 +64,9 @@ class CodecRankingTest {
         val features = CodecFeatures.encode(local)
         assertEquals(CodecFeatures.VP9_HARDWARE, features)
         val partner = CodecFeatures.decode(features or (1L shl 31)) // An unknown later bit is ignored.
-        assertEquals(listOf(VideoCodec.Vp9, VideoCodec.Vp8, VideoCodec.Av1), CodecRanking.rank(all, local, partner))
-        assertEquals(listOf(VideoCodec.Vp8, VideoCodec.Vp9, VideoCodec.Av1), CodecRanking.rank(all, local, CodecFeatures.decode(0)))
+        assertEquals(listOf(VideoCodec.Vp9, VideoCodec.Vp8), CodecRanking.rank(all, local, partner))
+        val unknown = CodecFeatures.decode(0)
+        assertEquals(listOf(VideoCodec.Vp8, VideoCodec.Vp9), CodecRanking.rank(all, local, unknown))
     }
 }
 
@@ -167,6 +171,45 @@ class StatsReaderTest {
         const val SEED = 7
         const val RUNS = 5_000
     }
+
+    /** Security review L6, protocol review L5: allow-listed members, opaque identifiers, the path kept first. */
+    @Test
+    fun sanitizingHidesNativeIdentifiersAndKeepsWhatIsNeeded() {
+        val native = LinkedHashMap<String, StatEntry>()
+        repeat(300) { native["RTCCertificate_$it"] = entry("certificate", "fingerprint" to "secret$it") }
+        native["RTCIceCandidatePair_abc"] = entry(
+            "candidate-pair",
+            "availableOutgoingBitrate" to 2_000_000.0,
+            "localCandidateId" to "RTCIceCandidate_local",
+            "remoteCandidateId" to "RTCIceCandidate_remote",
+        )
+        native["RTCIceCandidate_local"] = entry("local-candidate", "candidateType" to "host", "address" to "10.0.0.2")
+        native["RTCIceCandidate_remote"] = entry("remote-candidate", "candidateType" to "relay", "port" to 3478)
+        native["RTCTransport_0"] = entry("transport", "selectedCandidatePairId" to "RTCIceCandidatePair_abc")
+        val clean = StatsReader.sanitize(native, limit = 8)
+        assertEquals(8, clean.size)
+        assertTrue(clean.keys.all { it.matches(Regex("s\\d+")) })
+        val text = clean.toString()
+        listOf("RTCIce", "secret", "10.0.0.2", "3478", "fingerprint", "address").forEach {
+            assertFalse(it, text.contains(it))
+        }
+        val sample = StatsReader().read(1_000, clean)
+        assertEquals(2_000_000, sample.availableOutgoingBps)
+        assertEquals(PathKind.Relayed, sample.path)
+        assertTrue(StatsReader.sanitize(native, limit = 0).isEmpty())
+    }
+
+    /** Protocol review L11: negative loss counters (duplicated packets) count as zero; the loss stays known. */
+    @Test
+    fun negativeLossCountersCountAsZero() {
+        val reader = StatsReader()
+        fun inbound(received: Double) = report(
+            "A" to entry("inbound-rtp", "packetsLost" to -3, "packetsReceived" to received),
+            "B" to entry("inbound-rtp", "packetsLost" to -1, "packetsReceived" to received),
+        )
+        reader.read(1_000, inbound(1_000.0))
+        assertEquals(0.0, reader.read(2_000, inbound(1_100.0)).incomingLoss!!, 0.0)
+    }
 }
 
 class ConnectionTestTest {
@@ -201,6 +244,22 @@ class ConnectionTestTest {
         assertEquals(Verdict.Unknown, ConnectionTest.judge(emptyList()).verdict)
         val all = samples(6.0, 60, 0.0, count = 30)
         assertEquals((6..15).map { it * 1_000L }, ConnectionTest.window(all, 5_000).map { it.atMillis })
+    }
+
+    /** Protocol review M4: an unknown round trip or loss is never judged good. */
+    @Test
+    fun anUnknownMeasureIsNeverExcellent() {
+        assertEquals(Verdict.Unknown, ConnectionTest.judge(samples(6.0, null, 0.0)).verdict)
+        assertEquals(Verdict.Unknown, ConnectionTest.judge(samples(6.0, 60, null)).verdict)
+    }
+
+    /** Protocol review M4: a link that is only far away keeps clear speech; fewer bits would not shorten it. */
+    @Test
+    fun aFarLinkKeepsClearSpeech() {
+        val far = ConnectionTest.judge(samples(6.0, 900, 0.0))
+        assertEquals(Verdict.Poor, far.verdict)
+        assertEquals(AudioProfile.SpeechStandard, far.audio)
+        assertEquals(AudioProfile.DataSaver, ConnectionTest.judge(samples(0.3, 60, 0.0)).audio)
     }
 
     @Test

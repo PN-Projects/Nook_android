@@ -235,6 +235,8 @@ Reconnect policy, once confirmed:
 - If it fails, the offerer performs an ICE restart: a new Offer with `iceRestart`, under the same nonce and fingerprint.
 - Restarts use exponential back-off with jitter. The base is 1, 2, 4 seconds and so on, capped at 60 seconds. The actual wait is drawn uniformly between half the base and the full base ("equal jitter", ADR-060). This keeps a floor on the wait, so a restart is not retried at once.
 - A restart drops any candidates still buffered for an earlier, unanswered generation.
+- Restart offers are best effort: a failed send never ends the call. With the path down, the wait for the answer shrinks to the Degraded grace, and the next restart counts against the budget below.
+- Handover (ADR-063): when the default network changes, the offerer restarts at once, with a 10-second answer timer. Handovers are spaced 5, 10, 20, 40 and then 60 seconds apart until the network has been quiet for two minutes. This is a guard, not a scheduled retry, so it has no jitter; a change inside the spacing is left to the ordinary recovery. While the old path stays up the call stays Connected, and the restart answer, or the timer, ends the restart. If the path drops while a restart is in flight, the restart keeps its own timer rather than starting a Degraded grace, so a second offer never races the first one's answer. A restart that went unanswered over a live path restores the ufrag in use, so the partner's trickled candidates are accepted again.
 - Remote candidates are matched to their ICE generation by ufrag. Candidates of a newer generation wait (at most 64) until its description is applied.
 - A restart answer that arrives after the path recovered by itself is applied, but does not start another cycle.
 - One outage counts once: a transport failure that follows the Degraded grace, or that happens while a restart is in flight, does not start a second cycle. A path that comes back resets the count. After 3 recovery cycles in a row without the path returning, the session ends with PEER_CONNECTION_FAILED. The person can call again, which starts a new session with a new nonce.
@@ -369,7 +371,7 @@ Larger logical messages are split by the layer above. A frame larger than its ch
 
 Implemented in v1.0 (M4), as type byte then body:
 - **Ready (1):** key confirmation (section 3, step 8).
-- **Caps (2):** app version code (u32), protocol minor (u8), feature bits (u32). Feature bits (ADR-063): bit 0 means this phone encodes and decodes AV1 in hardware, and bit 1 means the same for VP9. All other bits are reserved: they are sent as 0 and ignored on receipt. The partner's bits order the next call's video codecs (CALL_QUALITY.md section 4.2); an older build sends 0, which counts as software.
+- **Caps (2):** app version code (u32), protocol minor (u8), feature bits (u32). Feature bits (ADR-063): bit 0 means this phone encodes and decodes AV1 in hardware (stated but unused: AV1 is refused under frame encryption), and bit 1 means the same for VP9. All other bits are reserved: they are sent as 0 and ignored on receipt. The partner's bits order the next call's video codecs (CALL_QUALITY.md section 4.2); an older build sends 0, which counts as software.
 - **Media (3):** flags byte; bit 0 is microphone on, bit 1 is camera on.
 - **Ping (4) / Pong (5):** 64-bit token.
 - **Hangup (6).**

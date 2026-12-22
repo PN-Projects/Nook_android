@@ -81,7 +81,7 @@ Responsibilities:
 - Build the ICE configuration from the settings (STUN list, optional TURN).
 - Run the offer/answer exchange via the Signaling Transport, with signature and fingerprint binding (see PROTOCOL.md).
 - Create the data channels (control, chat, transfer, stream, overlay) and the media tracks.
-- Detect network change and perform ICE restart with back-off and jitter.
+- Detect network change and perform ICE restart with back-off and jitter (handover restarts are paced by a spacing guard instead; PROTOCOL.md section 4 and ADR-063).
 - Collect statistics every second into a small ring buffer for the quality indicator and the adaptive logic.
 - Provide a "glare" resolution rule when both phones press Connect at the same moment: the phone whose identity key sorts lower becomes the offerer.
 - Enforce that only the verified partner identity may establish a session.

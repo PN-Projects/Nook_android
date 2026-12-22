@@ -48,7 +48,7 @@
     <string name="quality_test_title">Test our connection</string>
     <string name="quality_test_body">Watches the next ten seconds of this call and suggests the best settings.</string>
     <string name="quality_test_start">Test our connection</string>
-    <string name="quality_test_running">Testing… %1$d of %2$d seconds</string>
+    <string name="quality_test_running">Testing… %1$d s of %2$d s</string>
     <string name="quality_test_relayed">The call goes through your relay server, which can add delay.</string>
     <string name="quality_test_recommend">Suggested: %1$s video, %2$s voice.</string>
     <string name="quality_test_use">Use these</string>

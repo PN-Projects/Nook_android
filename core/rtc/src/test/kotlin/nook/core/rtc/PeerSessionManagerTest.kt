@@ -203,7 +203,7 @@ class PeerSessionManagerTest {
         assertFalse(connection.camera)
         assertFalse(connection.speaker)
         assertTrue(connection.lowDataOn)
-        assertEquals(VideoStep.Sd, connection.quality?.videoStep)
+        assertEquals(VideoStep.Tiny, connection.quality?.videoStep) // Low data: the smallest rung (FR-CALL-2).
         assertEquals(1, connection.cameraSwitches)
         assertEquals(false, world.b.view.partner?.microphoneOn)
         assertEquals(false, world.b.view.partner?.cameraOn)
@@ -1100,11 +1100,182 @@ class PeerSessionManagerTest {
         assertConnected(world)
     }
 
+    private fun isRestartOffer(message: SignalingMessage) =
+        message is SignalingMessage.Offer && message.description.iceRestart
+
+    /** Protocol review H1: at a network change every broker may be reconnecting; that must not end the call. */
+    @Test
+    fun aHandoverOfferThatCannotBeSentNeverEndsTheCall() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        world.offerer.signaling.refuse = { if (isRestartOffer(it)) ErrorCode.SIGNALING_ALL_BROKERS_DOWN else null }
+        world.offerer.manager.onNetworkChanged()
+        runCurrent()
+        assertConnected(world) // The old path is still up: nothing to show.
+        advanceTimeBy(15.seconds)
+        runCurrent()
+        assertConnected(world)
+    }
+
+    /** Protocol review H1: a lost handover offer is recovered by the ordinary reconnect within seconds, not 30 s. */
+    @Test
+    fun aLostHandoverOfferIsRecoveredQuickly() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        var dropped = 0
+        world.offerer.signaling.tamper = { if (isRestartOffer(it) && dropped++ == 0) null else it }
+        world.network.breakLink()
+        world.offerer.manager.onNetworkChanged()
+        runCurrent()
+        assertEquals(PeerState.Reconnecting, world.offerer.view.state)
+        advanceTimeBy(14.seconds)
+        runCurrent()
+        assertConnected(world)
+    }
+
+    /** Protocol review H2: when the old path stays up (make-before-break), the call never leaves Connected. */
+    @Test
+    fun aHandoverOverAPathThatStaysUpStaysConnected() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        world.network.silentRestart = true
+        world.offerer.manager.onNetworkChanged()
+        runCurrent()
+        assertConnected(world)
+        settle()
+        settle()
+        assertEquals(1, world.offerer.connection.restartOffers)
+        assertConnected(world)
+        advanceTimeBy(40.seconds)
+        runCurrent()
+        assertConnected(world)
+    }
+
+    /** Protocol re-review 1: the fallback restart's offer cannot be sent either; the reconnect budget bounds it. */
+    @Test
+    fun brokersDownThroughEveryRestartSpendTheBudgetNotTheCall() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        world.offerer.signaling.refuse = { if (isRestartOffer(it)) ErrorCode.SIGNALING_ALL_BROKERS_DOWN else null }
+        world.network.breakLink()
+        world.offerer.manager.onNetworkChanged()
+        advanceTimeBy(10.seconds)
+        runCurrent()
+        assertEquals(PeerState.Reconnecting, world.offerer.view.state) // Not failed after two unsent offers.
+        world.offerer.signaling.refuse = { null } // The brokers are back.
+        advanceTimeBy(40.seconds)
+        runCurrent()
+        assertConnected(world)
+    }
+
+    /** Protocol re-review 3: the path dies during a handover; no second offer races the first one's answer. */
+    @Test
+    fun aPathThatDiesDuringAHandoverWaitsForItsAnswer() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        world.offerer.signaling.hold = { isRestartOffer(it) }
+        world.offerer.manager.onNetworkChanged()
+        runCurrent()
+        world.network.breakLink()
+        advanceTimeBy(7.seconds) // Past the Degraded grace: still the one offer.
+        runCurrent()
+        assertEquals(1, world.offerer.connection.restartOffers)
+        world.offerer.signaling.release()
+        settle()
+        settle()
+        assertConnected(world)
+    }
+
+    /** Protocol re-review 4: a lost handover offer over a path that stays up leaves trickle working. */
+    @Test
+    fun aLostHandoverOfferOverALivePathKeepsAcceptingCandidates() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        world.offerer.signaling.tamper = { if (isRestartOffer(it)) null else it }
+        world.offerer.manager.onNetworkChanged()
+        advanceTimeBy(11.seconds)
+        runCurrent()
+        assertConnected(world)
+        val before = world.offerer.connection.remoteCandidates.size
+        world.answerer.connection.trickle()
+        settle()
+        assertTrue(world.offerer.connection.remoteCandidates.size > before)
+    }
+
+    /** Protocol review M1: a flapping network is paced (5 s, 10 s, 20 s ...) instead of restarting every time. */
+    @Test
+    fun aFlappingNetworkRestartsAtAPacedRate() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        repeat(60) {
+            world.offerer.manager.onNetworkChanged()
+            settle()
+        }
+        // At 0 s, then 5, 15 and 35 s: four restarts in a minute, not sixty.
+        assertEquals(4, world.offerer.connection.restartOffers)
+        assertConnected(world)
+    }
+
     // ---- Call quality (M4A) ---------------------------------------------------------------------------------------
+
+    /** Protocol re-review 2: a phone that falls back to a software encoder leaves 1080p at once. */
+    @Test
+    fun aSoftwareEncoderFallbackLeaves1080p() = runTest {
+        val world = world()
+        world.both.forEach { it.engine.codecSupport = mapOf(VideoCodec.Vp9 to CodecSupport(true, true)) }
+        connect(world, world.a, world.b)
+        val connection = world.a.connection
+        advanceTimeBy(15.seconds)
+        runCurrent()
+        assertEquals(VideoStep.Fhd, connection.quality?.videoStep)
+        world.network.hardwareEncoder = false
+        settle()
+        settle()
+        assertEquals(VideoStep.Hd, connection.quality?.videoStep)
+    }
+
+    /** Protocol review L6: settings the library refused are applied again with the next sample. */
+    @Test
+    fun refusedQualitySettingsAreAppliedAgain() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        val connection = world.a.connection
+        connection.refuseQuality = true
+        world.a.manager.setPreset(VideoPreset.DataSaver)
+        runCurrent()
+        val refused = connection.qualities.size
+        advanceTimeBy(3.seconds)
+        runCurrent()
+        assertTrue(connection.qualities.size >= refused + 2)
+        connection.refuseQuality = false
+        settle()
+        val accepted = connection.qualities.size
+        advanceTimeBy(5.seconds)
+        runCurrent()
+        assertEquals(accepted, connection.qualities.size)
+        assertEquals(VideoStep.Sd, connection.quality?.videoStep)
+    }
+
+    /** Security review L3: a new call never shows the last call's numbers as live. */
+    @Test
+    fun aNewCallStartsWithAnEmptyQualityView() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        advanceTimeBy(3.seconds)
+        runCurrent()
+        assertNotNull(world.a.manager.quality.value)
+        world.a.manager.hangup()
+        settle()
+        world.a.manager.call()
+        runCurrent()
+        assertNull(world.a.manager.quality.value)
+    }
 
     @Test
     fun theCallAdaptsToTheUplinkOnceASecond() = runTest {
         val world = world()
+        // 1080p needs this phone's encoder and the partner's decoder in hardware (section 4.2).
+        world.both.forEach { it.engine.codecSupport = mapOf(VideoCodec.Vp9 to CodecSupport(true, true)) }
         connect(world, world.a, world.b)
         val connection = world.a.connection
         assertEquals(VideoStep.Hd, connection.quality?.videoStep)
@@ -1112,7 +1283,7 @@ class PeerSessionManagerTest {
         runCurrent()
         assertEquals(VideoStep.Fhd, connection.quality?.videoStep) // Wi-Fi, 10 Mbps: up after the hold.
         world.network.uplinkBps = 100_000.0
-        advanceTimeBy(3.seconds)
+        advanceTimeBy(8.seconds) // Past the up-step's warm-up, then two congested seconds.
         runCurrent()
         assertEquals(VideoStep.Paused, connection.quality?.videoStep) // Not even 180p fits: audio only.
         val view = world.a.manager.quality.value
@@ -1148,15 +1319,16 @@ class PeerSessionManagerTest {
     @Test
     fun theBestHardwareCodecIsPreferredOnceThePartnersSupportIsKnown() = runTest {
         val world = world()
-        val av1 = VideoCodec.entries.associateWith { CodecSupport(hardwareEncode = true, hardwareDecode = true) }
-        world.both.forEach { it.engine.codecSupport = av1 }
+        val hardware = VideoCodec.entries.associateWith { CodecSupport(hardwareEncode = true, hardwareDecode = true) }
+        world.both.forEach { it.engine.codecSupport = hardware }
         connect(world, world.a, world.b)
         // The first call: the partner's support is still unknown, so VP8 first.
         assertEquals(VideoCodec.Vp8, world.a.engine.lastMedia?.videoCodecs?.first())
         world.a.manager.hangup()
         settle()
         connect(world, world.a, world.b)
-        world.both.forEach { assertEquals(VideoCodec.Av1, it.engine.lastMedia?.videoCodecs?.first()) }
+        world.both.forEach { assertEquals(VideoCodec.Vp9, it.engine.lastMedia?.videoCodecs?.first()) }
+        world.both.forEach { assertFalse(VideoCodec.Av1 in it.engine.lastMedia?.videoCodecs.orEmpty()) }
     }
 
     @Test

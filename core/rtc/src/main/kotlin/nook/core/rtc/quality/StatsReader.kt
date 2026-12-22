@@ -123,8 +123,38 @@ class StatsReader {
             "selectedCandidatePairId", "localCandidateId", "remoteCandidateId", "candidateType",
         )
 
+        /** The types [read] needs, kept first when a report is larger than the bound (protocol review L5). */
+        private val NEEDED_TYPES =
+            setOf("transport", "outbound-rtp", "inbound-rtp", "remote-inbound-rtp", "codec", "media-source")
+
+        /**
+         * Reduces a native report to what [read] uses (security review L6): only [KEYS] members; identifiers
+         * replaced by opaque ones (`s0`, `s1`, ...) with the references between entries remapped, so nothing of
+         * the native report's naming leaves the connection; at most [limit] entries, the needed types and the
+         * selected path first so a large report never loses them. O(n) in the report's size.
+         */
+        fun sanitize(report: Map<String, StatEntry>, limit: Int): Map<String, StatEntry> {
+            val pairId = report.values.firstOrNull { it.type == "transport" }?.members?.get("selectedCandidatePairId")
+            val pair = (pairId as? String)?.let { report[it] }?.members
+            val path = setOfNotNull(pairId, pair?.get("localCandidateId"), pair?.get("remoteCandidateId"))
+            val (first, rest) = report.entries.partition { it.key in path || it.value.type in NEEDED_TYPES }
+            val kept = (first.asSequence() + rest.asSequence()).take(limit.coerceAtLeast(0)).toList()
+            val opaque = HashMap<String, String>(kept.size * 2)
+            kept.forEachIndexed { index, entry -> opaque[entry.key] = "s$index" }
+            return kept.associate { (id, entry) ->
+                val members = entry.members.filterKeys { it in KEYS }.mapValues { (key, value) ->
+                    // A reference to an entry that was not kept becomes null, never the native identifier.
+                    if (key.endsWith("Id")) (value as? String)?.let(opaque::get) else value
+                }
+                opaque.getValue(id) to StatEntry(entry.type, members)
+            }
+        }
+
         private const val MILLIS_PER_SECOND = 1_000.0
         private const val BITS_PER_BYTE = 8.0
+
+        /** Bounds a ratio of counters (a jitter-buffer delay in seconds per sample stays far below this). */
+        private const val MAX_RATIO = 1.0e6
         private val LIMITATIONS = setOf("none", "cpu", "bandwidth", "other")
 
         /** Codec names shown in diagnostics; anything else reads as null. */
@@ -136,7 +166,11 @@ class StatsReader {
             (this?.get(key) as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0.0 }
 
         private fun Collection<StatEntry>.sumCounter(type: String, key: String): Double? {
-            val values = filter { it.type == type }.mapNotNull { it.members.number(key) }
+            // A negative counter (packetsLost under duplication) counts as zero instead of dropping the stream, so
+            // the sum never jumps when it turns positive (protocol review L11).
+            val values = filter { it.type == type }.mapNotNull { entry ->
+                (entry.members[key] as? Number)?.toDouble()?.takeIf { it.isFinite() }?.coerceAtLeast(0.0)
+            }
             return if (values.isEmpty()) null else values.sum()
         }
 
@@ -160,13 +194,17 @@ class StatsReader {
             if (before == null || now == null || now < before) null else now - before
 
         private fun ratio(part: Double?, whole: Double?): Double? =
-            if (part == null || whole == null || whole <= 0.0) null else (part / whole).coerceIn(0.0, 1.0e6)
+            if (part == null || whole == null || whole <= 0.0) null else (part / whole).coerceIn(0.0, MAX_RATIO)
 
         private fun lossOf(lost: Double?, received: Double?): Double? =
             if (lost == null || received == null) null else ratio(lost, lost + received)
 
         private fun rate(bytes: Double?, seconds: Double?): Int? =
-            if (bytes == null || seconds == null || seconds <= 0.0) null else (bytes * BITS_PER_BYTE / seconds).toIntBounded()
+            if (bytes == null || seconds == null || seconds <= 0.0) {
+                null
+            } else {
+                (bytes * BITS_PER_BYTE / seconds).toIntBounded()
+            }
 
         private fun secondsToMs(seconds: Double): Int = (seconds * MILLIS_PER_SECOND).toIntBounded()
 

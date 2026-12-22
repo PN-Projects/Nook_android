@@ -68,6 +68,8 @@ Rules: constant adaptation only within the active profile's range; Auto escalate
 ### 4.2 Codec selection
 At call start each phone reports (inside the signed capabilities) its encode and decode support with hardware flags for H.264, VP8, VP9, AV1 (and others the library offers). Selection rule: choose the best codec that both can encode and decode in hardware; priority by quality-per-bit and power: AV1 if both have hardware encode and decode, otherwise VP9 where both have hardware support, otherwise H.264 High profile with hardware, otherwise VP8 software. Record the choice in diagnostics. Never select a software-only codec for 1080p.
 
+Implementation (ADR-063, ADR-062): Nook offers VP9 (when both phones run it in hardware) and VP8 only. H.264 and AV1 are refused, because frame encryption does not carry them cleanly in the current library; AV1 returns only after it passes the frame-encryption loopback test.
+
 ### 4.3 Encoder configuration
 - Low-latency rate control with tight bitrate adherence, no B-frames, short group of pictures, key frames only on request or on recovery, no periodic key frame storms.
 - Temporal layers (scalability) when the codec offers them so frame-rate drops are instant and smooth.
@@ -83,6 +85,8 @@ At call start each phone reports (inside the signed capabilities) its encode and
 | 5 | 640 by 360 at 15 | 0.3 to 0.5 Mbps |
 | 6 | 320 by 180 at 15 | 0.12 to 0.3 Mbps |
 | 7 | Video paused, audio only, avatar shown | under 0.05 Mbps |
+
+Implementation note (ADR-063): while a higher step is allowed, the encoder limit of a step is raised to 125 percent of the next step's minimum (720p up to about 4.4 Mbps, 540p up to about 1.9 Mbps), because the library's estimate cannot prove more than what is sent. Low-data mode caps video at step 6. 1080p is used only when this phone encodes and the partner decodes the codec in use in hardware; VP8 has no capability bit, so a VP8 call never uses 1080p.
 
 - Presets: Max quality (up to step 1, high bitrate ceiling, requires Wi-Fi or strong 5G), Balanced (default; step 2 ceiling on mobile data, step 1 on Wi-Fi), Data saver (step 4 ceiling).
 - Receiving side: hardware decoding, low-latency decode flag where the platform supports it, render with hardware scaling; if frames arrive late, show the last frame softened and a small indicator instead of freezing the UI.

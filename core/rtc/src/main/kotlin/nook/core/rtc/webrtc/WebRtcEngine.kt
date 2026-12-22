@@ -80,6 +80,9 @@ class WebRtcEngine(context: Context) : RtcEngine, CallVideo {
             VideoCodec.entries.associateWith { CodecSupport(it in encoders, it in decoders) }
         } catch (_: RuntimeException) {
             emptyMap()
+        } catch (_: LinkageError) {
+            // A vendor codec library that fails to load must not make every later call fail (protocol review L8).
+            emptyMap()
         }
     }
 

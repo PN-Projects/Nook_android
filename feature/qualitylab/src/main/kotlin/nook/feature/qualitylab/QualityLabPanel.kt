@@ -290,8 +290,9 @@ internal fun bitrate(bps: Int?): String? = when {
 internal fun percent(fraction: Double?): String? = fraction?.let { "%.1f%%".format(it * PERCENT) }
 
 private fun resolution(width: Int?, height: Int?, fps: Double?): String? {
-    if (width == null || height == null || width == 0 || height == 0) return null
-    return "${width}×$height" + (fps?.let { " · %.0f fps".format(it) } ?: "")
+    val wide = width?.takeIf { it > 0 } ?: return null
+    val high = height?.takeIf { it > 0 } ?: return null
+    return "$wide×$high" + (fps?.let { " · %.0f fps".format(it) } ?: "")
 }
 
 private fun freezes(sample: QualitySample): String? {

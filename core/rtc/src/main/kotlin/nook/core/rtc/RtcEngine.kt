@@ -50,7 +50,7 @@ data class MediaOptions(
     val videoCodecs: List<VideoCodec> = DEFAULT_VIDEO_CODECS,
 ) {
     companion object {
-        val DEFAULT_VIDEO_CODECS = listOf(VideoCodec.Vp8, VideoCodec.Vp9, VideoCodec.Av1)
+        val DEFAULT_VIDEO_CODECS = listOf(VideoCodec.Vp8, VideoCodec.Vp9)
     }
 }
 
@@ -133,8 +133,9 @@ interface RtcConnection : Closeable {
     /**
      * Applies the adaptation's decision to the senders (CALL_QUALITY.md section 4.3): the video rung's bitrate,
      * frame rate and resolution (or no video at all when paused), and the audio bitrate within its profile.
+     * False when the library refused a setting, so the caller applies the target again later (protocol review L6).
      */
-    fun applyQuality(target: QualityTarget)
+    fun applyQuality(target: QualityTarget): Boolean
 
     /**
      * One statistics report reduced to the values quality reads (never addresses or identifiers of the network),

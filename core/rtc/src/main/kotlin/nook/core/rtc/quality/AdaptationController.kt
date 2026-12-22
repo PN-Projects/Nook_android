@@ -12,7 +12,15 @@ package nook.core.rtc.quality
  *   fits the budget (at least one rung). Video pauses (audio only) only when the budget is below the lowest rung.
  * - Up slowly (hysteresis): one rung after a run of healthy seconds with a margin above the next rung's minimum.
  *   The run starts at [UP_HOLD_SECONDS]; an up-step undone within [REVERSAL_WINDOW_MS] doubles it (to at most
- *   [MAX_UP_HOLD_SECONDS]) and one that holds resets it, so a link on the edge settles instead of oscillating.
+ *   [MAX_UP_HOLD_SECONDS]) and one that holds resets it, so a link on the edge settles instead of oscillating. The
+ *   window is as long as the longest hold, so a link that fails some time after each up-step cannot keep the hold
+ *   short (protocol review M5).
+ * - The estimate only proves what has been tried (protocol review H3): the encoder limit of a rung leaves room to
+ *   probe the next one ([QualityTarget.videoMaxBps]); paused video is resumed by trying when the estimate is only
+ *   an echo of the audio being sent ([APP_LIMITED_FACTOR]), because then it cannot prove anything; and for
+ *   [WARMUP_MS] after the call starts and after each up-step a low estimate (still ramping up) lowers nothing; loss
+ *   and round trip still do. These rules follow libwebrtc's documented behaviour and need measuring on real phones
+ *   (CALL_QUALITY.md section 7); unit tests cannot show the library's estimate.
  * - The ceiling from the person's preset, the network kind, the codec, heat and Stream mode applies at once.
  * - Audio escalates within its profile only after [AUDIO_UP_SECONDS] healthy seconds and drops at once on
  *   sustained loss (section 3.2).
@@ -34,8 +42,17 @@ class AdaptationController(conditions: QualityConditions = QualityConditions(), 
     private var upHold = UP_HOLD_SECONDS
     private var lastAt: Long? = null
     private var lastUpAt: Long? = null
+    private var warmUntil: Long? = null
 
-    fun target(): QualityTarget = QualityTarget(step, audioBps)
+    fun target(): QualityTarget {
+        val next = step.higher()
+        val headroom = if (step != VideoStep.Paused && next != step && next.atOrBelow(ceiling())) {
+            maxOf(step.maxBps, (next.minBps * UP_MARGIN).toInt())
+        } else {
+            step.maxBps
+        }
+        return QualityTarget(step, audioBps, headroom)
+    }
 
     /** The highest rung allowed now, whatever the network does. */
     fun ceiling(): VideoStep = ceilingOf(conditions)
@@ -43,6 +60,8 @@ class AdaptationController(conditions: QualityConditions = QualityConditions(), 
     /** New conditions take effect at once; lowering the ceiling lowers the rung, raising it waits for the network. */
     fun update(next: QualityConditions): QualityTarget {
         val audioChanged = next.audio != conditions.audio
+        // Another network is another link: what the last one taught about holds no longer applies.
+        if (next.network != conditions.network) upHold = UP_HOLD_SECONDS
         conditions = next
         step = lowest(step, ceilingOf(next))
         if (audioChanged) audioBps = next.audio.minBps
@@ -55,6 +74,7 @@ class AdaptationController(conditions: QualityConditions = QualityConditions(), 
         if (previous != null && sample.atMillis <= previous) return target() // Out of order: ignored.
         lastAt = sample.atMillis
         if (previous != null && sample.atMillis - previous > GAP_MS) restartRuns()
+        if (previous == null) warmUntil = sample.atMillis + WARMUP_MS
         settleUpHold(sample.atMillis)
         adaptVideo(sample)
         adaptAudio(sample)
@@ -62,22 +82,42 @@ class AdaptationController(conditions: QualityConditions = QualityConditions(), 
     }
 
     private fun adaptVideo(sample: QualitySample) {
+        // Loss or a long round trip ends the warm-up at once: the link has shown itself (protocol re-review 5).
+        if (pathFailing(sample)) warmUntil = null
+        val warming = warmUntil?.let { sample.atMillis < it } == true
+        // While the estimate is still ramping up it proves nothing low, so it lowers nothing (it still raises).
         val budget = videoBudget(sample)
-        val loss = sample.outgoingLoss
-        val rtt = sample.roundTripMs
-        val congested = (loss != null && loss >= DOWN_LOSS) ||
-            (budget != null && budget < step.minBps) ||
-            (rtt != null && rtt >= DOWN_RTT_MS)
+        val trusted = budget.takeUnless { warming }
+        val congested = congested(sample, trusted)
         val next = step.higher()
-        val healthy = !congested && loss != null && loss < UP_LOSS && budget != null &&
-            budget >= next.minBps * UP_MARGIN && (rtt == null || rtt < UP_RTT_MS)
+        val healthy = !congested && healthyPath(sample) && roomy(sample, budget, next)
         badRun = if (congested) badRun + 1 else 0
         goodRun = if (healthy) goodRun + 1 else 0
         when {
-            badRun >= DOWN_SAMPLES -> stepDown(budget, sample.atMillis)
+            badRun >= DOWN_SAMPLES -> stepDown(trusted, sample.atMillis)
             goodRun >= upHold && next != step && next.atOrBelow(ceiling()) -> stepUp(next, sample.atMillis)
         }
     }
+
+    private fun congested(sample: QualitySample, trusted: Int?): Boolean =
+        pathFailing(sample) || (trusted != null && trusted < step.minBps)
+
+    private fun pathFailing(sample: QualitySample): Boolean {
+        val loss = sample.outgoingLoss
+        val rtt = sample.roundTripMs
+        return (loss != null && loss >= DOWN_LOSS) || (rtt != null && rtt >= DOWN_RTT_MS)
+    }
+
+    /** Loss known and low, and a round trip that is short or unknown. */
+    private fun healthyPath(sample: QualitySample): Boolean {
+        val loss = sample.outgoingLoss
+        val rtt = sample.roundTripMs
+        return loss != null && loss < UP_LOSS && (rtt == null || rtt < UP_RTT_MS)
+    }
+
+    /** Paused video sends nothing, so an estimate that only echoes the audio cannot grow: resuming is tried. */
+    private fun roomy(sample: QualitySample, budget: Int?, next: VideoStep): Boolean =
+        budget != null && (budget >= next.minBps * UP_MARGIN || (step == VideoStep.Paused && echo(sample)))
 
     private fun stepDown(budget: Int?, atMillis: Long) {
         val fitting = if (budget == null) step.lower() else fitting(budget)
@@ -88,7 +128,12 @@ class AdaptationController(conditions: QualityConditions = QualityConditions(), 
         val next = if (lowered == VideoStep.Paused && !starved && step != VideoStep.Paused) VideoStep.Tiny else lowered
         if (next != step) {
             val up = lastUpAt
-            if (up != null && atMillis - up <= REVERSAL_WINDOW_MS) upHold = minOf(upHold * 2, MAX_UP_HOLD_SECONDS)
+            if (up != null && atMillis - up <= REVERSAL_WINDOW_MS) {
+                // A failed resume of paused video backs off much further: on a link that cannot carry even the
+                // smallest rung, each try costs audio some seconds of congestion (rule 16).
+                val cap = if (next == VideoStep.Paused) MAX_RESUME_HOLD_SECONDS else MAX_UP_HOLD_SECONDS
+                upHold = minOf(upHold * 2, cap)
+            }
             lastUpAt = null
             step = next
         }
@@ -98,6 +143,7 @@ class AdaptationController(conditions: QualityConditions = QualityConditions(), 
     private fun stepUp(next: VideoStep, atMillis: Long) {
         step = next
         lastUpAt = atMillis
+        warmUntil = atMillis + WARMUP_MS
         restartVideoRuns()
     }
 
@@ -127,6 +173,13 @@ class AdaptationController(conditions: QualityConditions = QualityConditions(), 
         }
     }
 
+    /** The estimate is no more than the library allows above what is sent: it says nothing about the path. */
+    private fun echo(sample: QualitySample): Boolean {
+        val available = sample.availableOutgoingBps ?: return false
+        val sent = sample.sentBps ?: return false
+        return available <= sent * APP_LIMITED_FACTOR + APP_LIMITED_SLACK_BPS
+    }
+
     /** What video may use: the estimate, less the audio profile's maximum, with headroom for retransmission. */
     private fun videoBudget(sample: QualitySample): Int? = sample.availableOutgoingBps?.let { available ->
         ((available - conditions.audio.maxBps).coerceAtLeast(0) * VIDEO_SHARE).toInt()
@@ -148,8 +201,14 @@ class AdaptationController(conditions: QualityConditions = QualityConditions(), 
         const val DOWN_SAMPLES = 2
         const val UP_HOLD_SECONDS = 10
         const val MAX_UP_HOLD_SECONDS = 120
+        const val MAX_RESUME_HOLD_SECONDS = 480
         const val AUDIO_UP_SECONDS = 20
-        const val REVERSAL_WINDOW_MS = 30_000L
+        const val REVERSAL_WINDOW_MS = 120_000L
+        const val WARMUP_MS = 6_000L
+
+        /** libwebrtc's estimate stays within about 1.5 times what is acknowledged plus 10 kbps (with slack). */
+        const val APP_LIMITED_FACTOR = 1.6
+        const val APP_LIMITED_SLACK_BPS = 15_000
         const val GAP_MS = 3_000L
         const val DOWN_LOSS = 0.05
         const val UP_LOSS = 0.02
@@ -168,6 +227,7 @@ class AdaptationController(conditions: QualityConditions = QualityConditions(), 
                 Thermal.Severe -> lowest(ceiling, VideoStep.Sd)
             }
             if (conditions.streaming) ceiling = lowest(ceiling, VideoStep.Sd)
+            if (conditions.lowData) ceiling = lowest(ceiling, VideoStep.Tiny)
             return ceiling
         }
 

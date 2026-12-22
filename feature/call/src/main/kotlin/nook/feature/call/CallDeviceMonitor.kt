@@ -39,7 +39,8 @@ import nook.core.rtc.quality.Thermal
 class CallDeviceMonitor(private val context: Context) {
     private val handler = Handler(Looper.getMainLooper())
     private val stateFlow = MutableStateFlow(DeviceState())
-    private val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private val changes =
+        MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private var started = false
     private var network: Long? = null
 

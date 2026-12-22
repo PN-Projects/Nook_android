@@ -180,15 +180,19 @@ internal class WebRtcConnection private constructor(
     }
 
     /**
-     * Leaves H.264 out of video negotiation: this library's frame decryption reads H.264 frames before un-escaping
-     * them, so some frames would fail. VP8 and VP9 are encrypted whole after their small header. If the preference
+     * Leaves H.264 and AV1 out of video negotiation: this library's frame decryption reads H.264 frames before
+     * un-escaping them, so some frames would fail, and AV1 frames never rendered under it in the loopback test.
+     * VP8 and VP9 are encrypted whole after their small header. If the preference
      * cannot be set, the description check in [describe] refuses the resulting offer: the call fails closed.
      */
     private fun preferVideoCodecsThatEncryptCleanly() {
         val video = MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO
         // Receiver capabilities: codec preferences are validated against what this phone can receive.
         val codecs = runCatching { factory.getRtpReceiverCapabilities(video).codecs }.getOrNull() ?: return
-        val allowed = codecs.filterNot { it.mimeType.equals(H264_MIME, ignoreCase = true) }
+        val allowed = codecs.filterNot { codec ->
+            ALLOWED_VIDEO_MIMES.none { it.equals(codec.mimeType, ignoreCase = true) } &&
+                !codec.mimeType.startsWith(FLEXFEC_MIME, ignoreCase = true)
+        }
         if (allowed.none { it.mimeType in CLEAN_VIDEO_MIMES }) return
         // The ranking's order (CodecRanking), then retransmission, redundancy and FEC entries as the library lists.
         val rank = { codec: RtpCapabilities.CodecCapability ->
@@ -318,10 +322,16 @@ internal class WebRtcConnection private constructor(
         val created = sdpCall<SessionDescription> { resume -> create(Observer(onCreate = resume)) }
             ?: return failure(ErrorCode.PEER_CONNECTION_FAILED)
         val sdp = MediaSdp.withOpusProfile(created.description, audioProfile)
-        if (!MediaSdp.encryptsCleanly(sdp)) return failure(ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED)
+        val clean = MediaSdp.encryptsCleanly(sdp) && MediaSdp.onlyVerifiedVideo(sdp) && MediaSdp.audioLeadsWithOpus(sdp)
+        if (!clean) return failure(ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED)
         val local = SessionDescription(created.type, sdp)
         val set = sdpCall<Unit> { resume -> peer.setLocalDescription(Observer(onSet = resume), local) }
-        return if (set == null) failure(ErrorCode.PEER_CONNECTION_FAILED) else Outcome.Success(sdp)
+        return when {
+            set == null -> failure(ErrorCode.PEER_CONNECTION_FAILED)
+            // An answer completes negotiation on this side: the encoders it chose are checked here (R1).
+            !sendsProtectedMedia() -> failure(ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED)
+            else -> Outcome.Success(sdp)
+        }
     }
 
     /**
@@ -330,20 +340,45 @@ internal class WebRtcConnection private constructor(
      */
     override suspend fun setRemoteDescription(isOffer: Boolean, sdp: String): Outcome<Unit> {
         if (closed) return failure(ErrorCode.PEER_CONNECTION_FAILED)
-        if (!MediaSdp.encryptsCleanly(sdp)) return failure(ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED)
+        if (!MediaSdp.encryptsCleanly(sdp) || !MediaSdp.audioLeadsWithOpus(sdp)) {
+            return failure(ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED)
+        }
         val type = if (isOffer) SessionDescription.Type.OFFER else SessionDescription.Type.ANSWER
         // This phone's encoder follows the partner's description: constant bitrate is applied here too, so a
         // partner build that forgot to ask for it cannot bring back size leakage of this phone's speech (N5). The
-        // session verified the signed description's fingerprint before this call.
-        val constant = MediaSdp.withOpusProfile(sdp, audioProfile)
+        // session verified the signed description's fingerprint before this call. The partner's own receive
+        // preferences (bitrate, stereo) are kept (security review L4).
+        val constant = MediaSdp.withSendingRules(sdp)
         val set = sdpCall<Unit> { resume ->
             peer.setRemoteDescription(Observer(onSet = resume), SessionDescription(type, constant))
         }
         return when {
             set == null -> failure(ErrorCode.PEER_CONNECTION_FAILED)
-            closed || !protectTransceivers() -> failure(ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED)
+            closed || !protectTransceivers() || !sendsProtectedMedia() ->
+                failure(ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED)
             else -> Outcome.Success(Unit)
         }
+    }
+
+    /**
+     * What the encoders will really use, read back from the library after each description (security review L1,
+     * R1): the first audio send codec must be Opus with constant bitrate and without DTX, and the first video send
+     * codec VP8 or VP9, or the call fails closed. While negotiation is incomplete there may be no codecs yet, which
+     * passes; once it is complete (signaling stable) the audio sender must report its codec.
+     */
+    private fun sendsProtectedMedia(): Boolean {
+        val stable = runCatching { peer.signalingState() == PeerConnection.SignalingState.STABLE }.getOrDefault(false)
+        val audio = audioSender?.let { sender ->
+            val codec = runCatching { sender.parameters.codecs.firstOrNull() }.getOrElse { return false }
+                ?: return !stable
+            val parameters = codec.parameters.orEmpty()
+            codec.name.equals(OPUS, ignoreCase = true) && parameters["cbr"] == "1" && parameters["usedtx"] != "1"
+        } ?: true
+        val video = videoSender?.let { sender ->
+            val codec = runCatching { sender.parameters.codecs.firstOrNull() }.getOrElse { return false }
+            codec == null || SENT_VIDEO_CODECS.any { it.equals(codec.name, ignoreCase = true) }
+        } ?: true
+        return audio && video
     }
 
     private suspend fun <T> sdpCall(start: ((T?) -> Unit) -> Unit): T? = withTimeoutOrNull(SDP_TIMEOUT_MS) {
@@ -428,19 +463,21 @@ internal class WebRtcConnection private constructor(
      * resolution as a scale of the camera format (which moves to 1080p only on the 1080p rung), or no encoding at all
      * while paused. Audio: the bitrate within the profile; constant bitrate keeps every packet the same size at it.
      */
-    override fun applyQuality(target: QualityTarget) {
-        if (closed) return
-        videoSender?.let { sender -> quietly { applyVideo(sender, target.videoStep) } }
-        audioSender?.let { sender ->
-            quietly {
+    override fun applyQuality(target: QualityTarget): Boolean {
+        if (closed) return false
+        val video = videoSender?.let { sender -> runCatching { applyVideo(sender, target) }.getOrDefault(false) }
+        val audio = audioSender?.let { sender ->
+            runCatching {
                 val parameters = sender.parameters
                 parameters.encodings.forEach { it.maxBitrateBps = target.audioBps }
-                sender.parameters = parameters
-            }
+                sender.setParameters(parameters)
+            }.getOrDefault(false)
         }
+        return video != false && audio != false
     }
 
-    private fun applyVideo(sender: RtpSender, step: VideoStep) {
+    private fun applyVideo(sender: RtpSender, target: QualityTarget): Boolean {
+        val step = target.videoStep
         val full = step == VideoStep.Fhd
         val (width, height) = if (full) FULL_WIDTH to FULL_HEIGHT else CAPTURE_WIDTH to CAPTURE_HEIGHT
         if (height != captureHeight) {
@@ -452,12 +489,12 @@ internal class WebRtcConnection private constructor(
         parameters.encodings.forEach { encoding ->
             encoding.active = step != VideoStep.Paused
             if (step != VideoStep.Paused) {
-                encoding.maxBitrateBps = step.maxBps
+                encoding.maxBitrateBps = target.videoMaxBps
                 encoding.maxFramerate = step.fps
                 encoding.scaleResolutionDownBy = (captureHeight.toDouble() / step.height).coerceAtLeast(1.0)
             }
         }
-        sender.parameters = parameters
+        return sender.setParameters(parameters)
     }
 
     override fun protectMedia(keys: MediaKeys): Boolean = !closed && protection?.install(keys) == true
@@ -628,8 +665,16 @@ internal class WebRtcConnection private constructor(
         private const val SMALL_LIMIT_FRAME = 4 * 1024
         private const val SMALL_BUFFER_LIMIT = 256L * 1024
         private const val BULK_BUFFER_LIMIT = 1024L * 1024
-        private const val H264_MIME = "video/H264"
-        private val CLEAN_VIDEO_MIMES = setOf("video/VP8", "video/VP9", "video/AV1")
+
+        /**
+         * An allow-list (security review R2): VP8 and VP9, the codecs shown to pass frame encryption, plus the
+         * retransmission, redundancy and FEC entries. H.264 and AV1 do not pass it (ADR-062, ADR-063).
+         */
+        private val ALLOWED_VIDEO_MIMES = setOf("video/VP8", "video/VP9", "video/rtx", "video/red", "video/ulpfec")
+        private const val FLEXFEC_MIME = "video/flexfec"
+        private val CLEAN_VIDEO_MIMES = setOf("video/VP8", "video/VP9")
+        private val SENT_VIDEO_CODECS = listOf("VP8", "VP9")
+        private const val OPUS = "opus"
 
         fun open(
             context: Context,
@@ -662,12 +707,11 @@ internal class WebRtcConnection private constructor(
          * The report reduced to the values quality reads ([StatsReader.KEYS]): addresses, ports and other network
          * identifiers are never copied out of the native report. Bounded to [MAX_STATS_ENTRIES] entries.
          */
-        internal fun qualityOf(report: RTCStatsReport): Map<String, StatEntry> = report.statsMap.entries
-            .asSequence()
-            .take(MAX_STATS_ENTRIES)
-            .associate { (id, stats) ->
-                id to StatEntry(stats.type, stats.members.filterKeys { it in StatsReader.KEYS })
-            }
+        /** Through [StatsReader.sanitize]: allow-listed members only, under opaque identifiers, bounded. */
+        internal fun qualityOf(report: RTCStatsReport): Map<String, StatEntry> = StatsReader.sanitize(
+            report.statsMap.mapValues { (_, stats) -> StatEntry(stats.type, stats.members) },
+            MAX_STATS_ENTRIES,
+        )
 
         /** Candidate types only; the report's addresses are never read or kept. */
         internal fun pathOf(report: RTCStatsReport): PathKind {

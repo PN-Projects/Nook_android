@@ -17,6 +17,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <!-- Normal protection (M4A, ADR-063): Wi-Fi and CPU locks held only while a call is active. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Normal protection (M4A, ADR-063): the default network's transport type during a call, for handover and
+         the quality ceiling. Already declared by the app (ADR-051); declared here so this module stands alone. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- Phones without a camera can still install Nook and make voice calls. -->
     <uses-feature

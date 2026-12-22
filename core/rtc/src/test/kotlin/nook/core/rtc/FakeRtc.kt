@@ -37,6 +37,10 @@ class FakeNetwork {
     var uplinkBps = 10_000_000.0
     var uplinkLoss = 0.0
 
+    /** What the sender reports: the video codec in use and whether a hardware encoder runs it. */
+    var sendingCodec = "video/VP9"
+    var hardwareEncoder = true
+
     /** Every frame on a channel passes through here; return null to drop it. */
     var onFrame: (from: FakeConnection, channel: SessionChannel, frame: ByteArray) -> ByteArray? = { _, _, f -> f }
     internal val connections = ArrayList<FakeConnection>()
@@ -121,6 +125,7 @@ class FakeConnection(
     var microphone = true
     var camera = true
     var speaker = false
+
     /** Every quality decision applied, in order. */
     val qualities = ArrayList<QualityTarget>()
     val quality: QualityTarget? get() = qualities.lastOrNull()
@@ -204,6 +209,12 @@ class FakeConnection(
         events.onLocalCandidate(IceCandidate("0", 0, host))
         events.onLocalCandidate(IceCandidate("0", 0, reflexive))
         events.onGatheringComplete()
+    }
+
+    /** Continual gathering: one more candidate of the current generation (a new network on this phone). */
+    fun trickle() {
+        val line = "candidate:3 1 udp 2122260222 192.0.2.99 4002 typ host ufrag g$generation"
+        events.onLocalCandidate(IceCandidate("0", 0, line))
     }
 
     override fun addRemoteCandidate(candidate: IceCandidate) {
@@ -293,8 +304,12 @@ class FakeConnection(
         speaker = enabled
     }
 
-    override fun applyQuality(target: QualityTarget) {
+    /** The library refuses the next settings (setParameters returned false). */
+    var refuseQuality = false
+
+    override fun applyQuality(target: QualityTarget): Boolean {
         qualities += target
+        return !refuseQuality
     }
 
     /** A report shaped like the native one, from the fake network's uplink; null while the path is down. */
@@ -307,6 +322,11 @@ class FakeConnection(
                 mapOf("availableOutgoingBitrate" to network.uplinkBps, "currentRoundTripTime" to 0.05),
             ),
             "R" to StatEntry("remote-inbound-rtp", mapOf("fractionLost" to network.uplinkLoss)),
+            "V" to StatEntry(
+                "outbound-rtp",
+                mapOf("kind" to "video", "codecId" to "C", "powerEfficientEncoder" to network.hardwareEncoder),
+            ),
+            "C" to StatEntry("codec", mapOf("mimeType" to network.sendingCodec)),
         )
     }
 
@@ -349,6 +369,9 @@ class FakeSignaling : SignalingPort {
     /** A broken port (a bug below the session): every send throws. */
     var throwOnSend = false
 
+    /** Sends that fail as the brokers would (for example every broker reconnecting): the code, or null to send. */
+    var refuse: (SignalingMessage) -> ErrorCode? = { null }
+
     /** Stamps signals with the sender's time, as the real envelope does; null stamps 0. */
     var clock: nook.core.common.platform.NookClock? = null
     val delivered = ArrayList<VerifiedSignal>()
@@ -361,6 +384,7 @@ class FakeSignaling : SignalingPort {
     override suspend fun send(message: SignalingMessage, nonce: SessionNonce): Outcome<Unit> {
         if (delayMillis > 0) kotlinx.coroutines.delay(delayMillis)
         check(!throwOnSend) { "fake port failure" }
+        refuse(message)?.let { return failure(it) }
         sent += message
         val changed = tamper(message) ?: return Outcome.Success(Unit)
         // Counters are time-based and increasing per sender, as SignalingKeyring makes them.

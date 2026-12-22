@@ -64,7 +64,7 @@ Known-answer vectors; no message key reuse; forward secrecy and post-compromise 
 Reducer determinism for every game; fuzzed move sequences; commit-reveal fairness and cheating detection; isolation tests proving intimacy data never appears in notifications, search, statistics, widgets, logs or caches; pause and stop latency; lock behavior under backgrounding, tab switch and cover gesture; destroy-on-disable verification.
 
 ### Security
-Egress allowlist test; manifest assertions (no backup, no cleartext, exported components); secure flag assertions on every private screen; log redaction test scanning release logs for forbidden patterns; encrypted storage inspection; MITM and replay simulations.
+Egress allowlist test; manifest assertions (no backup, no cleartext, exported components); secure flag assertions on every protected screen and for the screenshot setting (ADR-059); log redaction test scanning release logs for forbidden patterns; encrypted storage inspection; MITM and replay simulations.
 
 ## 5. Performance and Soak Tests
 

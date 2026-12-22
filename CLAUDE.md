@@ -19,7 +19,7 @@ You are building **Nook**, a private two-person Android app: calls, chat, encryp
 
 ## Non-Negotiable Rules
 
-1. **Privacy first.** No analytics, crash reporters, Firebase, Play Services, ads, attribution, or any library that contacts a host outside the egress allowlist. Cleartext traffic is forbidden. Backups are disabled. Private screens use the secure window flag.
+1. **Privacy first.** No analytics, crash reporters, Firebase, Play Services, ads, attribution, or any library that contacts a host outside the egress allowlist. Cleartext traffic is forbidden. Backups are disabled. Screenshots follow the per-phone setting, but view-once media, sender-protected media, Intimacy Mode, Private call and secret screens always use the secure window flag (ADR-059).
 2. **No secrets or content in logs, errors, notifications, or diagnostics.** Addresses are redacted.
 3. **Never weaken security to make something work.** Fail closed on any signature, fingerprint, replay, or authentication failure. Record an ADR before any security-relevant deviation.
 4. **Quality bar (owner's requirement):** every piece of code must be robust, algorithmically efficient with stated complexity, exceptionally well handled for errors (typed taxonomy, timeouts, retries by policy, resource safety), scalable (everything bounded, back-pressured, streaming), and modular (module boundaries as in ARCHITECTURE.md). See ENGINEERING_STANDARDS.md for the full checklist and Definition of Done.

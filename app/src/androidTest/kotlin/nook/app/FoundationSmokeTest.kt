@@ -12,8 +12,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import nook.core.designsystem.secure.ScreenCapture
 import nook.core.designsystem.secure.SecureWindow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -39,10 +41,46 @@ class FoundationSmokeTest {
         assertEquals(Lifecycle.State.RESUMED, activityRule.scenario.state)
     }
 
+    /** ADR-059: the secure flag follows the person's choice, and protected content overrides "allowed". */
     @Test
-    fun launcherWindowIsSecure() {
-        activityRule.scenario.onActivity { activity ->
-            assertTrue("FLAG_SECURE must be set before content", SecureWindow.isSecure(activity.window))
+    fun windowFollowsTheScreenshotChoiceAndProtection() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val original = ScreenCapture.allowed.value
+        fun secure(): Boolean {
+            instrumentation.waitForIdleSync()
+            var secure = false
+            activityRule.scenario.onActivity { secure = SecureWindow.isSecure(it.window) }
+            return secure
+        }
+        try {
+            activityRule.scenario.onActivity { ScreenCapture.setAllowed(context, false) }
+            assertTrue("blocked when the person turned screenshots off", secure())
+            activityRule.scenario.onActivity { ScreenCapture.setAllowed(context, true) }
+            assertFalse("capturable when allowed and nothing is protected", secure())
+            var handle: AutoCloseable? = null
+            activityRule.scenario.onActivity { handle = ScreenCapture.protect() }
+            assertTrue("protected content is never capturable", secure())
+            activityRule.scenario.onActivity { handle?.close() }
+            assertFalse(secure())
+        } finally {
+            activityRule.scenario.onActivity { ScreenCapture.setAllowed(context, original) }
+        }
+    }
+
+    /** With screenshots turned off, a new window is secure from its creation, not after a later update. */
+    @Test
+    fun windowIsSecureFromCreationWhenScreenshotsAreOff() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val original = ScreenCapture.allowed.value
+        try {
+            activityRule.scenario.onActivity { ScreenCapture.setAllowed(context, false) }
+            activityRule.scenario.recreate()
+            activityRule.scenario.onActivity { activity ->
+                assertTrue("FLAG_SECURE must be set when screenshots are off", SecureWindow.isSecure(activity.window))
+            }
+        } finally {
+            activityRule.scenario.onActivity { ScreenCapture.setAllowed(context, original) }
         }
     }
 

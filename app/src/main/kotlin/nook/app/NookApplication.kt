@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import dagger.hilt.android.HiltAndroidApp
 import nook.app.network.AndroidNetworkMonitor
+import nook.core.designsystem.secure.ScreenCapture
 import nook.core.designsystem.secure.SecureWindow
 import nook.core.signaling.SignalingRuntime
 import nook.feature.lock.AppLockController
@@ -34,6 +35,8 @@ class NookApplication : Application() {
     override fun onCreate() {
         CrashPolicy.install()
         super.onCreate()
+        // ADR-059: the screenshot choice is known before any activity window exists (blocked until read).
+        ScreenCapture.load(this)
         registerActivityLifecycleCallbacks(SecureEveryActivity)
         // ADR-055 (F4): only system components may capture Nook's playback, as the manifest's
         // allowAudioPlaybackCapture="false" already says; set at runtime too, as defence in depth.
@@ -48,7 +51,8 @@ class NookApplication : Application() {
     }
 
     /**
-     * Safety net for FR-SEC-2: every activity gets the secure window policy even if it forgets to apply it itself.
+     * FR-SEC-2 (ADR-059): every activity window gets the secure window policy and is attached to [ScreenCapture], so
+     * its secure flag follows the screenshot choice and protected content until the activity is destroyed.
      * On API 29+ the flags are set before the activity's onCreate (flags only: touching the decor view that early
      * would break requestWindowFeature); after onCreate the full policy, including the decor exclusions, is applied.
      * Activities still apply the policy explicitly first, which covers older versions before any content exists.
@@ -57,7 +61,12 @@ class NookApplication : Application() {
         override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) =
             SecureWindow.applyFlags(activity)
 
-        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = SecureWindow.apply(activity)
+        private val attached = HashMap<Activity, AutoCloseable>()
+
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+            SecureWindow.apply(activity)
+            attached[activity] = ScreenCapture.attach(activity.window)
+        }
 
         override fun onActivityStarted(activity: Activity) = Unit
 
@@ -69,6 +78,8 @@ class NookApplication : Application() {
 
         override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
 
-        override fun onActivityDestroyed(activity: Activity) = Unit
+        override fun onActivityDestroyed(activity: Activity) {
+            attached.remove(activity)?.close()
+        }
     }
 }

@@ -52,6 +52,7 @@ import nook.core.designsystem.component.NookDangerButton
 import nook.core.designsystem.component.NookPrimaryButton
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.component.NookSecretTextField
+import nook.core.designsystem.secure.ProtectFromCapture
 import nook.core.designsystem.theme.Nook
 import nook.core.protocol.pairing.InvitationCodec
 import nook.feature.pairing.ConnectionNotice
@@ -187,6 +188,8 @@ private fun InvitePage(phase: PairingPhase.Inviting, notice: ConnectionNotice, v
     var copied by remember { mutableStateOf(false) }
     val remaining = rememberRemaining(phase.expiresAtMillis, viewModel::nowMillis)
     val shareText = stringResource(R.string.pair_invite_share_text, phase.code)
+    // The invitation is a single-use secret: never capturable, whatever the screenshot setting (ADR-059).
+    ProtectFromCapture()
     Page {
         Title(stringResource(R.string.pair_invite_title))
         Body(stringResource(R.string.pair_invite_body, durationText(remaining)))

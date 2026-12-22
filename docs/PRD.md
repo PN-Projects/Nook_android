@@ -140,7 +140,7 @@ Priority key: P0 required for v1 release, P1 required for the v1.1 polish releas
 | ID | Requirement | Pri |
 |----|-------------|-----|
 | FR-SEC-1 | App lock with biometrics and device credential; lock on background after a configurable delay. | P0 |
-| FR-SEC-2 | Window secure flag on all screens that show private content, blocking screenshots, screen recording and the recents thumbnail. | P0 |
+| FR-SEC-2 | Screenshots and screen recording follow a per-phone setting ("Allow screenshots and screen recording", on by default). Whatever the setting, the secure window flag protects view-once media, media the sender marked "Protect from screenshots", Intimacy Mode, Private call, and screens that show a secret. The recents thumbnail is hidden on Android 13 and newer (ADR-059). | P0 |
 | FR-SEC-3 | Local database and attachments encrypted at rest with keys protected by the Keystore (hardware-backed or StrongBox where available). | P0 |
 | FR-SEC-4 | Backups disabled at the platform level (cloud backup and device-to-device transfer). | P0 |
 | FR-SEC-5 | Discreet mode: neutral launcher label and icon alias, neutral notification text. | P1 |
@@ -150,7 +150,7 @@ Priority key: P0 required for v1 release, P1 required for the v1.1 polish releas
 
 ### 8.7 Intimate Media Protection
 
-All photos, videos, voice notes and chat text are treated as maximally sensitive. The full requirement set FR-MEDIA-1 through FR-MEDIA-18 lives in INTIMATE_MEDIA_PROTECTION.md and is part of the P0, P1 and P2 scope exactly as labeled there. That document has priority over this one when they conflict. In summary: in-app capture only, metadata stripping, vault-only storage with no gallery or cloud footprint, send only to a verified partner over a sealed session, crypto-shredding deletion, secure device lock required, screenshot and recording detection where the OS allows, and honest disclosure of what no software can prevent.
+All photos, videos, voice notes and chat text are treated as maximally sensitive. The full requirement set FR-MEDIA-1 through FR-MEDIA-19 lives in INTIMATE_MEDIA_PROTECTION.md and is part of the P0, P1 and P2 scope exactly as labeled there. That document has priority over this one when they conflict. In summary: in-app capture only, metadata stripping, vault-only storage with no gallery or cloud footprint, send only to a verified partner over a sealed session, crypto-shredding deletion, secure device lock required, screenshot and recording detection where the OS allows, and honest disclosure of what no software can prevent.
 
 ### 8.8 Stickers
 

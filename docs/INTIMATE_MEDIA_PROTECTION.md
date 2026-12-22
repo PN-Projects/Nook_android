@@ -20,7 +20,7 @@ The most common real-world leaks of private media do not come from breaking encr
 | 8 | Temporary plaintext files during capture, edit, transfer or export | Temporary data only inside the private non-backed-up directory, encrypted wherever the platform allows, deleted immediately after use, and swept on every start; transfers stream through bounded buffers without plaintext files |
 | 9 | Share sheet, "open with", file URIs, clipboard | Disabled for media by default; export is an explicit, confirmed, separate action; no file URIs ever granted to other apps |
 | 10 | Cloud or OS backups | Disabled at platform level; nothing eligible |
-| 11 | Screenshots, screen recording, recents thumbnail, assistant screen context | Secure window flag on all private screens; content-capture and assist exclusion; screenshot and recording detection where the OS offers callbacks (see section 4) |
+| 11 | Screenshots, screen recording, recents thumbnail, assistant screen context | Each phone's owner chooses whether screenshots are allowed (ADR-059); the secure window flag always protects view-once media, media the sender protected (FR-MEDIA-19), Intimacy Mode, Private call and secret screens; recents screenshots off on Android 13+; content-capture and assist exclusion; screenshot and recording detection where the OS offers callbacks (see section 4) |
 | 12 | Notifications | Neutral text only; hidden on lock screen; never attach media |
 | 13 | Keyboard learning, dictation and suggestions | Composer flags disable personalization; no voice dictation integration; no link previews; no cloud processing of any text or media |
 | 14 | Another person using the unlocked or locked phone | App lock with biometrics, fast auto-lock, cover and panic actions, hidden-by-default blurred media, discreet mode |
@@ -53,6 +53,7 @@ The most common real-world leaks of private media do not come from breaking encr
 | FR-MEDIA-16 | A single "Cover and lock now" action reachable in two taps from anywhere in the app, and by shake if enabled | P0 |
 | FR-MEDIA-17 | Export of media to the gallery is off by default, requires re-authentication and an explicit warning that the file leaves the protected vault; exported files also have metadata stripped | P1 |
 | FR-MEDIA-18 | Startup sweeper that deletes orphan temporary files and any media found outside the vault directory structure | P0 |
+| FR-MEDIA-19 | Sender-chosen capture protection: the send preview has a "Protect from screenshots" switch (always on, and locked on, for view-once). The receiving phone shows that item only with the secure window flag, whatever its own screenshot setting. Best effort: a modified app or another camera can still capture it, and the send screen says so (ADR-059) | P0 |
 
 ## 3. Capture Pipeline Notes for Implementers
 

@@ -13,6 +13,10 @@
     <string name="settings_revoke_keep">Keep</string>
     <string name="settings_revoke_failed">Your partner could not be removed. Try again in a moment.</string>
     <string name="settings_back">Back</string>
+    <!-- Screenshots (ADR-059) -->
+    <string name="settings_privacy_section">Privacy</string>
+    <string name="settings_privacy_capture">Allow screenshots and screen recording</string>
+    <string name="settings_privacy_capture_help">Applies to this phone only. Screens that show a pairing code are always protected, and so are view-once photos and videos and anything your partner protects when sending it. Nothing stops someone photographing the screen with another camera.</string>
     <!-- In-app updates (ADR-057) -->
     <string name="settings_updates_section">App updates</string>
     <string name="settings_updates_version">You have Nook %1$s.</string>

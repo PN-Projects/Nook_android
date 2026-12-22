@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.isSensitiveData
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import nook.core.designsystem.secure.ProtectFromCapture
 import nook.core.designsystem.theme.Nook
 
 /**
@@ -52,6 +53,8 @@ fun NookSecretTextField(
     modifier: Modifier = Modifier,
     imeAction: ImeAction = ImeAction.Done,
 ) {
+    // A secret on screen is never capturable, whatever the person chose for screenshots (ADR-059).
+    ProtectFromCapture()
     InterceptPlatformTextInput(NoPersonalizedLearning) {
         SecretField(state, label, maxLength, modifier, imeAction)
     }

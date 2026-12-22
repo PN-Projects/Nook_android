@@ -15,8 +15,8 @@ import nook.feature.lock.LockGate
 import javax.inject.Inject
 
 /**
- * Single activity. The secure window policy is applied before any content is set, so no frame of the app can be
- * captured or shown in recents (FR-SEC-2).
+ * Single activity. The secure window policy is applied before any content is set, and the secure flag then follows
+ * the screenshot choice and any protected content on screen (FR-SEC-2 as revised by ADR-059).
  */
 @AndroidEntryPoint
 class MainActivity : FragmentActivity() {

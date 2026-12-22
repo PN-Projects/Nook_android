@@ -99,16 +99,27 @@ class ProtocolFuzzTest {
             fuzz("frame-${channel.label}", frames) { ChannelFrames.decode(channel, it) }
         }
         val handshakes = listOf(
-            HandshakeMessage.Init(1, 0, WireBytes.of(random.nextBytes(32)), WireBytes.of(random.nextBytes(32))),
-            HandshakeMessage.Response(
-                1,
+            HandshakeMessage.Init(
+                HandshakeCodec.MAJOR,
                 0,
                 WireBytes.of(random.nextBytes(32)),
                 WireBytes.of(random.nextBytes(32)),
+                WireBytes.of(random.nextBytes(HandshakeCodec.KEM_KEY_SIZE)),
+            ),
+            HandshakeMessage.Response(
+                HandshakeCodec.MAJOR,
+                0,
+                WireBytes.of(random.nextBytes(32)),
+                WireBytes.of(random.nextBytes(32)),
+                WireBytes.of(random.nextBytes(HandshakeCodec.KEM_CIPHERTEXT_SIZE)),
                 WireBytes.of(random.nextBytes(64)),
             ),
             HandshakeMessage.Finish(WireBytes.of(random.nextBytes(64))),
-        ).map(HandshakeCodec::encode)
+        ).map(HandshakeCodec::encode) + listOf(
+            // v1 (pre-post-quantum) layouts as v0.1.2 sent them: mutations must stay total too.
+            byteArrayOf(HandshakeMessage.TYPE_INIT.toByte(), 1, 0) + random.nextBytes(64),
+            byteArrayOf(HandshakeMessage.TYPE_RESPONSE.toByte(), 1, 0) + random.nextBytes(128),
+        )
         fuzz("handshake", handshakes) { HandshakeCodec.decode(it) }
         val controls = listOf(
             ControlMessage.Ready,

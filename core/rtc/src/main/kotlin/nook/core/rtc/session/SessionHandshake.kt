@@ -6,12 +6,15 @@ import nook.core.common.result.Outcome
 import nook.core.common.result.failure
 import nook.core.crypto.SecretBytes
 import nook.core.crypto.identity.LocalIdentityKeys
+import nook.core.crypto.primitive.MlKem768
 import nook.core.crypto.primitive.X25519
 import nook.core.crypto.session.SessionKeySchedule
+import nook.core.crypto.session.SessionKeys
 import nook.core.crypto.session.SessionRole
 import nook.core.crypto.session.SessionTranscriptInputs
 import nook.core.protocol.ProtocolVersion
 import nook.core.protocol.WireBytes
+import nook.core.protocol.session.HandshakeCodec
 import nook.core.protocol.session.HandshakeMessage
 import java.io.Closeable
 
@@ -47,22 +50,39 @@ class HandshakeParameters(
 /** The outcome of one handshake step: a message to send (if any) and, at the end, the established session. */
 class HandshakeStep(val send: HandshakeMessage?, val established: EstablishedSession?)
 
-/** A finished handshake: the channel cipher and the partner's protocol minor (for optional message types). */
-class EstablishedSession(val cipher: ChannelCipher, val partnerMinor: Int) {
+/**
+ * The two frame-encryption keys of one session (ADR-062): [sending] seals this phone's audio and video, [receiving]
+ * opens the partner's. Distinct per direction, so the two phones never encrypt under one key. Closing zeroes both.
+ */
+class MediaKeys internal constructor(val sending: SecretBytes, val receiving: SecretBytes) : Closeable {
+    override fun close() {
+        sending.close()
+        receiving.close()
+    }
+
+    override fun toString(): String = "MediaKeys(redacted)"
+}
+
+/**
+ * A finished handshake: the channel cipher, the media frame keys and the partner's protocol minor (for optional
+ * message types).
+ */
+class EstablishedSession(val cipher: ChannelCipher, val media: MediaKeys, val partnerMinor: Int) {
     override fun toString(): String = "EstablishedSession(minor=$partnerMinor)"
 }
 
 /**
- * The application handshake (PROTOCOL.md section 3.1, ADR-060), one instance per transport. Three messages:
+ * The application handshake (PROTOCOL.md section 3.1, ADR-060, ADR-062), one instance per transport. Three messages:
  *
- * 1. Init (initiator): version, ephemeral key e_i, nonce n_i.
- * 2. Response (responder): version, e_r, n_r, Sig_r(TH). TH binds the version, session nonce, both DTLS fingerprints,
- *    both identities and every ephemeral value.
+ * 1. Init (initiator): version, ephemeral key e_i, nonce n_i, ML-KEM-768 encapsulation key ek_i.
+ * 2. Response (responder): version, e_r, n_r, ML-KEM ciphertext ct_r for ek_i, Sig_r(TH). TH binds the version,
+ *    session nonce, both DTLS fingerprints, both identities, every ephemeral value and digests of ek_i and ct_r.
  * 3. Finish (initiator): Sig_i(TH2), TH2 = H(TH ‖ Sig_r ‖ responder major ‖ responder minor), so the responder's
  *    version is authenticated too.
  *
- * Both sides then derive ms from DH(e_i,e_r), DH(e_i,S_r), DH(S_i,e_r) and the relationship secret, and the
- * directional keys from ms and TH2. Each side then sends a sealed Ready and waits for the partner's (handled by the
+ * Both sides then derive ms from DH(e_i,e_r), DH(e_i,S_r), DH(S_i,e_r), the ML-KEM shared secret and the
+ * relationship secret (hybrid: secret while either X25519 or ML-KEM holds), and the directional and media keys
+ * from ms and TH2. Each side then sends a sealed Ready and waits for the partner's (handled by the
  * session), so both have proof the other holds the same keys before any application data or media. Any unexpected,
  * malformed or unverifiable message fails closed with CRYPTO_HANDSHAKE_FAILED (or PEER_INCOMPATIBLE_VERSION) and
  * the session is torn down.
@@ -78,6 +98,14 @@ class SessionHandshake(
 
     private var phase = Phase.New
     private var ephemeral: X25519.KeyPair? = null
+
+    /** Initiator: the ML-KEM key pair whose seed is zeroed with [ephemeral]. */
+    private var kem: MlKem768.KeyPair? = null
+
+    /** Responder: the ML-KEM shared secret it encapsulated, kept until Finish, then zeroed. */
+    private var kemSecret: SecretBytes? = null
+    private var kemKeyDigest: ByteArray? = null
+    private var kemCiphertextDigest: ByteArray? = null
     private val nonce: ByteArray = random.nextBytes(SessionKeySchedule.FIELD_SIZE)
     private var transcript: ByteArray? = null
     private var responderSignature: ByteArray? = null
@@ -88,12 +116,14 @@ class SessionHandshake(
         if (phase != Phase.New) return fail()
         if (params.role == SessionRole.Responder) return Outcome.Success(HandshakeStep(null, null))
         val pair = newEphemeral() ?: return fail()
+        val kemPair = (MlKem768.generate(random) as? Outcome.Success)?.value?.also { kem = it } ?: return fail()
         phase = Phase.AwaitingResponse
         val init = HandshakeMessage.Init(
-            ProtocolVersion.MAJOR,
+            HandshakeCodec.MAJOR,
             ProtocolVersion.MINOR,
             WireBytes.of(pair.publicKey),
             WireBytes.of(nonce),
+            WireBytes.of(kemPair.encapsulationKey),
         )
         return Outcome.Success(HandshakeStep(init, null))
     }
@@ -109,9 +139,16 @@ class SessionHandshake(
     }
 
     private fun onInit(init: HandshakeMessage.Init): Outcome<HandshakeStep> {
-        if (init.major != ProtocolVersion.MAJOR) return failVersion()
+        if (init.major != HandshakeCodec.MAJOR) return failVersion()
         val pair = newEphemeral() ?: return fail()
         val initiatorEphemeral = init.ephemeralKey.toByteArray()
+        val kemKey = init.kemKey.toByteArray()
+        // An encapsulation key failing the FIPS 203 input check is a malformed handshake: fail closed.
+        val encapsulated = (MlKem768.encapsulate(kemKey, random) as? Outcome.Success)?.value ?: return fail()
+        val ciphertext = encapsulated.ciphertext
+        kemSecret = encapsulated.sharedSecret
+        kemKeyDigest = SessionKeySchedule.kemDigest(kemKey)
+        kemCiphertextDigest = SessionKeySchedule.kemDigest(ciphertext)
         val th = SessionKeySchedule.transcript(
             inputs(initiatorEphemeral, init.nonce.toByteArray(), pair.publicKey, nonce, init.minor),
         )
@@ -122,24 +159,32 @@ class SessionHandshake(
         partnerMinor = init.minor
         phase = Phase.AwaitingFinish
         val response = HandshakeMessage.Response(
-            ProtocolVersion.MAJOR,
+            HandshakeCodec.MAJOR,
             ProtocolVersion.MINOR,
             WireBytes.of(pair.publicKey),
             WireBytes.of(nonce),
+            WireBytes.of(ciphertext),
             WireBytes.of(signature),
         )
         return Outcome.Success(HandshakeStep(response, null))
     }
 
     private fun onResponse(response: HandshakeMessage.Response): Outcome<HandshakeStep> {
-        if (response.major != ProtocolVersion.MAJOR) return failVersion()
+        if (response.major != HandshakeCodec.MAJOR) return failVersion()
         val pair = ephemeral ?: return fail()
+        val kemPair = kem ?: return fail()
         val responderEphemeral = response.ephemeralKey.toByteArray()
+        val ciphertext = response.kemCiphertext.toByteArray()
+        kemKeyDigest = SessionKeySchedule.kemDigest(kemPair.encapsulationKey)
+        kemCiphertextDigest = SessionKeySchedule.kemDigest(ciphertext)
         val th = SessionKeySchedule.transcript(
             inputs(pair.publicKey, nonce, responderEphemeral, response.nonce.toByteArray(), ProtocolVersion.MINOR),
         )
         val signature = response.signature.toByteArray()
+        // The responder signed D(ct) inside TH: a tampered ciphertext fails here, before it is ever decapsulated
+        // (security review L8). Only an authenticated ciphertext reaches the private key.
         if (!SessionKeySchedule.verifyResponder(params.partnerSigningKey, th, signature)) return fail()
+        kemSecret = (kemPair.decapsulate(ciphertext) as? Outcome.Success)?.value ?: return fail()
         val th2 = SessionKeySchedule.transcriptFinal(th, signature, response.major, response.minor)
         val finishSignature = SessionKeySchedule.signInitiator(params.local.signing.seed, th2).orFail { return it }
         val session = establish(pair, responderEphemeral, th, th2, response.minor) ?: return fail()
@@ -153,7 +198,7 @@ class SessionHandshake(
         val th2 = SessionKeySchedule.transcriptFinal(
             th,
             responderSignature ?: return fail(),
-            ProtocolVersion.MAJOR,
+            HandshakeCodec.MAJOR,
             ProtocolVersion.MINOR,
         )
         if (!SessionKeySchedule.verifyInitiator(params.partnerSigningKey, th2, finish.signature.toByteArray())) {
@@ -182,7 +227,7 @@ class SessionHandshake(
         val partners = params.partnerSigningKey to params.partnerAgreementKey
         val (initiator, responder) = if (params.role == SessionRole.Initiator) mine to partners else partners to mine
         return SessionTranscriptInputs(
-            major = ProtocolVersion.MAJOR,
+            major = HandshakeCodec.MAJOR,
             minor = initiatorMinor.coerceIn(0, BYTE_MAX),
             sessionNonce = params.sessionNonce,
             initiatorDtlsFingerprint = params.initiatorDtlsFingerprint,
@@ -193,8 +238,10 @@ class SessionHandshake(
             responderAgreementKey = responder.second,
             initiatorEphemeralKey = initiatorEphemeral,
             initiatorNonce = initiatorNonce,
+            initiatorKemKeyDigest = checkNotNull(kemKeyDigest) { "Invariant: KEM key digest before TH" },
             responderEphemeralKey = responderEphemeral,
             responderNonce = responderNonce,
+            responderKemCiphertextDigest = checkNotNull(kemCiphertextDigest) { "Invariant: KEM digest before TH" },
         )
     }
 
@@ -211,14 +258,33 @@ class SessionHandshake(
             peerEphemeralKey,
             params.local.agreement.privateKey,
             params.partnerAgreementKey,
+            kemSecret ?: return null,
             params.relationshipSecret,
             th,
         ) as? Outcome.Success ?: return null
         val keys = master.value.use { SessionKeySchedule.sessionKeys(it, th2) } as? Outcome.Success ?: return null
-        val cipher = keys.value.use { ChannelCipher.create(it, params.role, random) } as? Outcome.Success ?: return null
-        // The ephemeral private key is no longer needed: drop it now for forward secrecy.
+        val session = keys.value.use { directional ->
+            val media = mediaKeys(directional) ?: return null
+            val cipher = ChannelCipher.create(directional, params.role, random) as? Outcome.Success
+            if (cipher == null) {
+                media.close()
+                return null
+            }
+            EstablishedSession(cipher.value, media, minor)
+        }
+        // The ephemeral private keys and the KEM secret are no longer needed: drop them now for forward secrecy.
         close()
-        return EstablishedSession(cipher.value, minor)
+        return session
+    }
+
+    private fun mediaKeys(keys: SessionKeys): MediaKeys? {
+        val sending = (SessionKeySchedule.mediaKey(keys.sending(params.role)) as? Outcome.Success)?.value ?: return null
+        val receiving = (SessionKeySchedule.mediaKey(keys.receiving(params.role)) as? Outcome.Success)?.value
+        if (receiving == null) {
+            sending.close()
+            return null
+        }
+        return MediaKeys(sending, receiving)
     }
 
     private fun newEphemeral(): X25519.KeyPair? =
@@ -240,6 +306,10 @@ class SessionHandshake(
     override fun close() {
         ephemeral?.close()
         ephemeral = null
+        kem?.close()
+        kem = null
+        kemSecret?.close()
+        kemSecret = null
         params.close()
     }
 

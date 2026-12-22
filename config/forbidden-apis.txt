@@ -33,6 +33,11 @@
 \bgooglefonts\b	Downloadable Google Fonts reach Play Services.	-
 \bClass\.forName\s*\(	Reflection by name hides banned APIs from this scan.	-
 \bimport\s+android\.util\.\*	Wildcard import would hide android.util.Log.	-
-\bBouncyCastleProvider\b|\bSecurity\s*\.\s*(addProvider|insertProviderAt)\b|org\.bouncycastle\.jce\.provider|org\.bouncycastle\.jcajce	BouncyCastle is used only for Argon2BytesGenerator (ADR-029); its JCA provider contains OCSP, CRL and URL-seeded DRBG code that can reach the network, so it is never registered or imported	-
+\bBouncyCastleProvider\b|\bSecurity\s*\.\s*(addProvider|insertProviderAt)\b|org\.bouncycastle\.jce\.provider|org\.bouncycastle\.jcajce	BouncyCastle is used only for Argon2BytesGenerator and ML-KEM (ADR-029, ADR-062); its JCA provider contains OCSP, CRL and URL-seeded DRBG code that can reach the network, so it is never registered or imported	-
 # ADR-050: every text field comes from the design system, which keeps it out of autofill and masks secrets.
 \b(Outlined|Basic)?(Secure)?TextField2?\b|\w*SearchBar\w*|\bLocalAutofill(Tree|Manager)?\b|\.autofill\s*\(|\bContentType\s*\(|\bEditText\b|\bAutoCompleteTextView\b|\.contentType\s*\(|\bContentType\.[A-Z]	Raw text inputs (Compose fields, search bars, Views) and autofill opt-in APIs reach the system autofill service; use the design system's fields (ADR-050).	core/designsystem/src/main/kotlin/nook/core/designsystem/component/SecretTextField.kt
+# ADR-062: frame keys never leave the native key provider, and the library's key logging stays off.
+\.(exportKey|exportSharedKey|ratchetKey|ratchetSharedKey|setSharedKey)\s*\(	Frame keys are installed once per direction and never exported, ratcheted or shared (ADR-062).	-
+\benableLogToDebugOutput\b|\bsetInjectableLogger\b	The WebRTC build logs frame keys at INFO; only the engine's no-op logger at LS_NONE is allowed (ADR-061, ADR-062).	core/rtc/src/main/kotlin/nook/core/rtc/webrtc/WebRtcEngine.kt
+\.(setTrack|replaceTrack)\s*\(	A track attached to an existing sender would bypass frame encryption: track-less senders get no cryptor (ADR-062).	-
+\.(addTrack|addTransceiver)\s*\(	A sender created mid-call would exist before it could be protected; tracks are added only at setup, before any cryptor or offer (ADR-062).	core/rtc/src/main/kotlin/nook/core/rtc/webrtc/WebRtcConnection.kt

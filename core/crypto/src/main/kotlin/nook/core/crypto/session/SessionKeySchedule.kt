@@ -18,7 +18,9 @@ enum class SessionRole { Initiator, Responder }
  * Every field of the session transcript TH (PROTOCOL.md section 3.1). The session nonce is 16 bytes (the signaling
  * session nonce, PROTOCOL.md section 2.6) and every other field 32, all fixed, so their concatenation is
  * unambiguous. The DTLS fingerprints bind the application session to the transport the signed
- * signaling negotiated; the session nonce binds it to that signaling exchange.
+ * signaling negotiated; the session nonce binds it to that signaling exchange. The ML-KEM encapsulation key and
+ * ciphertext enter as [SessionKeySchedule.kemDigest]s, so both signatures cover the post-quantum exchange too
+ * (ADR-062).
  */
 // One parameter per transcript field: grouping them would hide the order the transcript fixes.
 @Suppress("LongParameterList")
@@ -34,8 +36,10 @@ class SessionTranscriptInputs(
     val responderAgreementKey: ByteArray,
     val initiatorEphemeralKey: ByteArray,
     val initiatorNonce: ByteArray,
+    val initiatorKemKeyDigest: ByteArray,
     val responderEphemeralKey: ByteArray,
     val responderNonce: ByteArray,
+    val responderKemCiphertextDigest: ByteArray,
 ) {
     internal val fields: List<ByteArray> = listOf(
         sessionNonce,
@@ -47,8 +51,10 @@ class SessionTranscriptInputs(
         responderAgreementKey,
         initiatorEphemeralKey,
         initiatorNonce,
+        initiatorKemKeyDigest,
         responderEphemeralKey,
         responderNonce,
+        responderKemCiphertextDigest,
     )
 
     init {
@@ -84,11 +90,13 @@ class SessionKeys internal constructor(
 }
 
 /**
- * The application session handshake's computations (PROTOCOL.md section 3.1, ADR-060): transcripts, signatures,
- * the master secret and the directional and per-channel keys. A signed Diffie-Hellman handshake (SIGMA-style) that
- * also mixes static-ephemeral agreements and the relationship secret from pairing, so a session needs the pinned
- * identity keys and the pairing relationship, and a later compromise of long-term keys does not reveal it (the
- * ephemeral-ephemeral agreement gives forward secrecy). Pure functions; every operation is O(1).
+ * The application session handshake's computations (PROTOCOL.md section 3.1, ADR-060, ADR-062): transcripts,
+ * signatures, the master secret and the directional, per-channel and media keys. A signed Diffie-Hellman handshake
+ * (SIGMA-style) that also mixes static-ephemeral agreements, an ephemeral ML-KEM-768 shared secret and the
+ * relationship secret from pairing. So a session needs the pinned identity keys and the pairing relationship; a later
+ * compromise of long-term keys does not reveal it (the ephemeral agreements give forward secrecy); and someone who
+ * records it and later breaks X25519, for example with a quantum computer, must still break ML-KEM (hybrid: the keys
+ * stay secret while either half holds). Pure functions; every operation is O(1).
  */
 object SessionKeySchedule {
     const val FIELD_SIZE = 32
@@ -96,6 +104,9 @@ object SessionKeySchedule {
     internal const val BYTE_MAX = 0xFF
     const val KEY_SIZE = 32
     const val SIGNATURE_SIZE = 64
+
+    /** D(x) = SHA-256(L(session/kem, x)): the 32-byte transcript field for an ML-KEM key or ciphertext. O(|x|). */
+    fun kemDigest(kemBytes: ByteArray): ByteArray = Sha256.digest(DomainLabel.SessionKemDigest.associatedData(kemBytes))
 
     /** TH = SHA-256(L(session/transcript, major ‖ minor ‖ fields)). */
     fun transcript(inputs: SessionTranscriptInputs): ByteArray {
@@ -146,11 +157,14 @@ object SessionKeySchedule {
             .isSuccess
 
     /**
-     * ms = HKDF(DH(e_i, e_r) ‖ DH(e_i, S_r) ‖ DH(S_i, e_r) ‖ relationship secret, salt = TH). Both sides compute the
-     * same three agreements in the same order from their own private halves ([role] picks which half is whose).
-     * X25519 rejects low-order points, so a peer cannot force a known secret. Every intermediate is zeroed.
+     * ms = HKDF(DH(e_i, e_r) ‖ DH(e_i, S_r) ‖ DH(S_i, e_r) ‖ K_kem ‖ relationship secret, salt = TH). Both sides
+     * compute the same three agreements in the same order from their own private halves ([role] picks which half is
+     * whose); K_kem is the ML-KEM-768 shared secret, from encapsulation on one side and decapsulation on the other.
+     * The salt TH holds the digests of the ML-KEM key and ciphertext, so the combination is bound to them (as in
+     * Signal's PQXDH). X25519 rejects low-order points, so a peer cannot force a known secret. Every intermediate is
+     * zeroed.
      */
-    // The four inputs are the handshake's four secrets; bundling them would only rename the same list.
+    // The inputs are the handshake's secrets; bundling them would only rename the same list.
     @Suppress("LongParameterList")
     fun masterSecret(
         role: SessionRole,
@@ -158,6 +172,7 @@ object SessionKeySchedule {
         peerEphemeralPublic: ByteArray,
         agreementPrivate: SecretBytes,
         peerAgreementPublic: ByteArray,
+        kemSecret: SecretBytes,
         relationshipSecret: SecretBytes,
         transcript: ByteArray,
     ): Outcome<SecretBytes> {
@@ -172,13 +187,15 @@ object SessionKeySchedule {
             }
             parts += X25519.agree(ephemeralPrivate, peerEphemeralPublic).orReturn { return it }
             for ((private, public) in mixed) parts += X25519.agree(private, public).orReturn { return it }
-            val ikm = ByteArray(parts.sumOf { it.size } + relationshipSecret.size)
+            val ikm = ByteArray(parts.sumOf { it.size } + kemSecret.size + relationshipSecret.size)
             try {
                 var offset = 0
                 parts.forEach { part ->
                     part.read { it.copyInto(ikm, offset) }
                     offset += part.size
                 }
+                kemSecret.readIfOpen { it.copyInto(ikm, offset) } ?: return failure(ErrorCode.CRYPTO_KEY_UNAVAILABLE)
+                offset += kemSecret.size
                 relationshipSecret.readIfOpen { it.copyInto(ikm, offset) }
                     ?: return failure(ErrorCode.CRYPTO_KEY_UNAVAILABLE)
                 return SecretBytes.adopt(ikm.copyOf()).use { material ->
@@ -218,6 +235,13 @@ object SessionKeySchedule {
             KEY_SIZE,
         )
     }
+
+    /**
+     * The key for one direction's audio and video frames (ADR-062): separate from every channel key, so frame
+     * encryption and data channels never share a key. Fresh for every session, and so for every call.
+     */
+    fun mediaKey(directionKey: SecretBytes): Outcome<SecretBytes> =
+        Hkdf.sha256(directionKey, ByteArray(0), DomainLabel.SessionMediaKey.associatedData(), KEY_SIZE)
 
     private const val AGREEMENT_COUNT = 3
     private const val BYTE_MASK = 0xFF

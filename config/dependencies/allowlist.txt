@@ -10,7 +10,7 @@
 # the R8 release dex (no java.net or javax.net.ssl type references at all, checked 2026-12-21).
 # - Storage: androidx.room, androidx.sqlite (and androidx.tracing via room/fragment), net.zetetic sqlcipher-android.
 # - Crypto (ADR-029): tink-android, plus its gson (JSON keyset I/O, unused and shrunk by R8) and errorprone
-#   annotations; bcprov-jdk18on (Argon2id only).
+#   annotations; bcprov-jdk18on (Argon2id and ML-KEM-768 only).
 # - App lock (ADR-037): androidx.biometric, which pulls appcompat 1.2.0 with appcompat-resources, cursoradapter,
 #   drawerlayout and vectordrawable for its pre-API-28 fingerprint dialog.
 # - Feature convention (every feature module): lifecycle-viewmodel-compose, navigation-compose and hilt navigation.

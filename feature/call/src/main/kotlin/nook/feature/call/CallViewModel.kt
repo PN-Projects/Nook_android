@@ -20,11 +20,13 @@ enum class CallPresence { None, Incoming, InCall }
 
 /** A calm sentence about how the last attempt ended, or null when there is nothing to say. */
 enum class CallNotice {
-    NoAnswer, Declined, Busy, Ended, Incompatible, Unreachable, NoPath, Unverified, Security, Generic;
+    NoAnswer, Declined, Busy, Ended, TimeLimit, Incompatible, Unreachable, NoPath, Unverified, Security, MediaSecurity,
+    Generic;
 
     companion object {
         fun of(view: CallView): CallNotice? = when {
             view.state.isActive() -> null
+            view.securityAlert && view.error == ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED -> MediaSecurity
             view.securityAlert -> Security
             view.lastEnd == CallEnd.Incompatible || view.error == ErrorCode.PEER_INCOMPATIBLE_VERSION -> Incompatible
             view.state == PeerState.Failed -> failure(view.error)
@@ -44,6 +46,7 @@ enum class CallNotice {
             CallEnd.PartnerDeclined -> Declined
             CallEnd.PartnerBusy -> Busy
             CallEnd.PartnerHungUp -> Ended
+            CallEnd.TimeLimit -> TimeLimit
             CallEnd.Failed -> Generic
             CallEnd.Incompatible -> Incompatible
             CallEnd.None, CallEnd.YouHungUp -> null

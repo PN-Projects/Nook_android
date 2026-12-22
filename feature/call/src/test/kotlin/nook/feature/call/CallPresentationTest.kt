@@ -40,6 +40,8 @@ class CallPresentationTest {
             securityAlert = true,
         )
         assertEquals(CallNotice.Security, CallNotice.of(view))
+        val media = view.copy(error = ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED)
+        assertEquals(CallNotice.MediaSecurity, CallNotice.of(media))
     }
 
     @Test
@@ -73,6 +75,7 @@ class CallPresentationTest {
             CallEnd.PartnerBusy to CallNotice.Busy,
             CallEnd.PartnerHungUp to CallNotice.Ended,
             CallEnd.Failed to CallNotice.Generic,
+            CallEnd.TimeLimit to CallNotice.TimeLimit,
             CallEnd.YouHungUp to null,
             CallEnd.None to null,
         )

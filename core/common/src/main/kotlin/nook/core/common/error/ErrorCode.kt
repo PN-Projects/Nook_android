@@ -72,6 +72,9 @@ enum class ErrorCode(val family: ErrorFamily, val stableId: Int, val retryable: 
     /** A person said the safety words differ: the pairing is treated as attacked (ADR-043). */
     CRYPTO_SAS_MISMATCH(ErrorFamily.Crypto, 3010, retryable = false),
 
+    /** Call audio or video could not be end-to-end encrypted, or kept failing authentication (ADR-062). */
+    CRYPTO_MEDIA_PROTECTION_FAILED(ErrorFamily.Crypto, 3011, retryable = false),
+
     // Storage
     STORAGE_IO(ErrorFamily.Storage, 4000, retryable = true),
     STORAGE_FULL(ErrorFamily.Storage, 4001, retryable = false),

@@ -2,6 +2,43 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## M4Q — Post-Quantum Calls (2026-12-23)
+
+### Added
+- **Hybrid post-quantum handshake** (ADR-062): every call's keys now come from X25519 and ML-KEM-768 (NIST FIPS 203) together.
+  - A recording of a call can't be decrypted later unless both are broken.
+  - The handshake is version 2 and never falls back to the classical-only version 1.
+  - Digests of the ML-KEM key and ciphertext are signed in the transcript.
+  - The partner's encapsulation key gets the FIPS 203 input check before use.
+- **End-to-end encryption of every audio and video frame** (ADR-062): AES-GCM, on top of WebRTC's DTLS-SRTP.
+  - Keys are per direction, derived from the hybrid handshake and fresh for every call.
+  - Every cryptor is enabled before the first offer and never disabled (on hang-up the connection goes first). Until the session's keys are in, frames are encrypted under random placeholder keys nobody else has.
+  - A call that cannot encrypt its media never connects. Partner packets that keep arriving and do not authenticate (15 seconds after connecting, or 5 seconds after failing) end the call as a security event, with its own notice; a partner that sends nothing does not. Media that keeps flipping between passing and failing ends it too.
+  - Descriptions offering H.264 video are refused; Opus is constant bitrate in both directions; SRTP prefers AES-GCM and encrypts header extensions, so the audio level is not visible on the path.
+  - Calls end after 12 hours, before frame IVs could repeat under one key.
+- The call screen shows "Post-quantum encrypted" only while the partner's frames are passing authenticated decryption.
+- Forbidden-API rules: the WebRTC library's key export, ratchet and shared-key calls, its logging switches, attaching tracks to existing senders, and adding tracks or transceivers anywhere but the connection's setup.
+- **Tests:**
+  - ML-KEM-768 against NIST's ACVP vectors (key generation, encapsulation, decapsulation with implicit rejection, and the key check);
+  - the v2 key schedule against an independent Python implementation;
+  - handshake tampering with the ML-KEM key and ciphertext, plus v1 refusal;
+  - mirrored and fresh media keys per call, fail-closed key installation (also before Finish), the media deadlines, stale events and the 12-hour limit;
+  - the frame-state monitor and the SDP rules as pure JVM tests;
+  - FrameEncryptionLoopbackTest (instrumented): two real connections in one process; matching keys decrypt audio both ways and camera video renders, other keys and missing keys are never accepted or rendered, and both descriptions carry the media rules. It found a library crash for track-less senders, now avoided.
+  - The new session tests are mutation-checked.
+
+### Changed
+- Phones must both run this build to call each other. An older build is told to update, rather than calling without post-quantum protection.
+- Video negotiation leaves out H.264, which the library's frame encryption does not handle reliably.
+- The responder's signature is checked before the ML-KEM ciphertext is decapsulated.
+
+### Known limitations
+- Media frames use AES-128-GCM, because the library derives a 128-bit key. This is NIST post-quantum category 1. AES-256 needs a replacement encryptor and is planned.
+- The library build (stream-webrtc-android 1.3.10, libwebrtc M125) has upstream-fixed receiver bugs that an authenticated peer could trigger.
+- Pairing is still classical, apart from its out-of-band secret.
+- The library keeps the frame keys in native memory until the call is torn down, and does not zero them when freed.
+- Not yet measured on physical phones; no RTP capture yet proves the frame layout and IV uniqueness on the wire.
+
 ## M4 — Peer Session and Calls (2026-12-23)
 
 ### Added

@@ -101,21 +101,51 @@ object ChannelFrames {
 sealed interface HandshakeMessage {
     val type: Int
 
-    /** Initiator → responder: its protocol version, ephemeral key and nonce. */
-    class Init(val major: Int, val minor: Int, val ephemeralKey: WireBytes, val nonce: WireBytes) : HandshakeMessage {
+    /**
+     * Initiator → responder: its handshake version, X25519 ephemeral key, nonce and ML-KEM-768 encapsulation key
+     * (ADR-062).
+     */
+    class Init(
+        val major: Int,
+        val minor: Int,
+        val ephemeralKey: WireBytes,
+        val nonce: WireBytes,
+        val kemKey: WireBytes,
+    ) : HandshakeMessage {
         override val type = TYPE_INIT
+
+        init {
+            // Fixed sizes are an invariant of the type (protocol review L3): a wrong one is a programming error here,
+            // never a wire encoding; decode reads exactly these sizes.
+            require(ephemeralKey.size == HandshakeCodec.KEY_SIZE) { "Invariant: ephemeral key size" }
+            require(nonce.size == HandshakeCodec.NONCE_SIZE) { "Invariant: nonce size" }
+            require(kemKey.size == HandshakeCodec.KEM_KEY_SIZE) { "Invariant: ML-KEM encapsulation key size" }
+        }
+
         override fun toString() = "Init(v$major.$minor, redacted)"
     }
 
-    /** Responder → initiator: its protocol version, ephemeral key and nonce, and its signature over TH. */
+    /**
+     * Responder → initiator: its handshake version, X25519 ephemeral key and nonce, the ML-KEM-768 ciphertext for the
+     * initiator's key, and its signature over TH.
+     */
     class Response(
         val major: Int,
         val minor: Int,
         val ephemeralKey: WireBytes,
         val nonce: WireBytes,
+        val kemCiphertext: WireBytes,
         val signature: WireBytes,
     ) : HandshakeMessage {
         override val type = TYPE_RESPONSE
+
+        init {
+            require(ephemeralKey.size == HandshakeCodec.KEY_SIZE) { "Invariant: ephemeral key size" }
+            require(nonce.size == HandshakeCodec.NONCE_SIZE) { "Invariant: nonce size" }
+            require(kemCiphertext.size == HandshakeCodec.KEM_CIPHERTEXT_SIZE) { "Invariant: ML-KEM ciphertext size" }
+            require(signature.size == HandshakeCodec.SIGNATURE_SIZE) { "Invariant: signature size" }
+        }
+
         override fun toString() = "Response(v$major.$minor, redacted)"
     }
 
@@ -133,21 +163,34 @@ sealed interface HandshakeMessage {
 }
 
 object HandshakeCodec {
+    /**
+     * The handshake's own major version, separate from [ProtocolVersion.MAJOR] so pairing and signaling stay
+     * compatible: 2 is the hybrid post-quantum handshake (ADR-062). A phone that speaks 1 is told to update, and no
+     * phone ever falls back to 1, so the post-quantum half cannot be stripped by a downgrade.
+     */
+    const val MAJOR = 2
     const val KEY_SIZE = 32
     const val NONCE_SIZE = 32
     const val SIGNATURE_SIZE = 64
+
+    /** ML-KEM-768 sizes (FIPS 203 table 3): encapsulation key and ciphertext. */
+    const val KEM_KEY_SIZE = 1184
+    const val KEM_CIPHERTEXT_SIZE = 1088
 
     /** Type, major and minor: one byte each. */
     private const val PREFIX_SIZE = 3
 
     fun encode(message: HandshakeMessage): ByteArray = when (message) {
-        is HandshakeMessage.Init -> WireWriter(PREFIX_SIZE + KEY_SIZE + NONCE_SIZE)
-            .u8(message.type).u8(message.major).u8(message.minor)
-            .bytes(message.ephemeralKey.raw()).bytes(message.nonce.raw()).toByteArray()
-        is HandshakeMessage.Response -> WireWriter(PREFIX_SIZE + KEY_SIZE + NONCE_SIZE + SIGNATURE_SIZE)
+        is HandshakeMessage.Init -> WireWriter(PREFIX_SIZE + KEY_SIZE + NONCE_SIZE + KEM_KEY_SIZE)
             .u8(message.type).u8(message.major).u8(message.minor)
             .bytes(message.ephemeralKey.raw()).bytes(message.nonce.raw())
-            .bytes(message.signature.raw()).toByteArray()
+            .bytes(message.kemKey.raw()).toByteArray()
+        is HandshakeMessage.Response -> WireWriter(
+            PREFIX_SIZE + KEY_SIZE + NONCE_SIZE + KEM_CIPHERTEXT_SIZE + SIGNATURE_SIZE,
+        )
+            .u8(message.type).u8(message.major).u8(message.minor)
+            .bytes(message.ephemeralKey.raw()).bytes(message.nonce.raw())
+            .bytes(message.kemCiphertext.raw()).bytes(message.signature.raw()).toByteArray()
         is HandshakeMessage.Finish -> WireWriter(1 + SIGNATURE_SIZE)
             .u8(message.type).bytes(message.signature.raw()).toByteArray()
     }
@@ -164,12 +207,14 @@ object HandshakeCodec {
                 reader.u8(),
                 WireBytes.adopt(reader.fixed(KEY_SIZE)),
                 WireBytes.adopt(reader.fixed(NONCE_SIZE)),
+                WireBytes.adopt(reader.fixed(KEM_KEY_SIZE)),
             )
             HandshakeMessage.TYPE_RESPONSE -> HandshakeMessage.Response(
                 reader.major(),
                 reader.u8(),
                 WireBytes.adopt(reader.fixed(KEY_SIZE)),
                 WireBytes.adopt(reader.fixed(NONCE_SIZE)),
+                WireBytes.adopt(reader.fixed(KEM_CIPHERTEXT_SIZE)),
                 WireBytes.adopt(reader.fixed(SIGNATURE_SIZE)),
             )
             HandshakeMessage.TYPE_FINISH -> HandshakeMessage.Finish(WireBytes.adopt(reader.fixed(SIGNATURE_SIZE)))
@@ -274,8 +319,8 @@ object ControlCodec {
 
 private fun versionError() = WireException(ErrorCode.PROTOCOL_UNSUPPORTED_VERSION)
 
-/** A major version byte; anything but this build's major ends decoding as a version mismatch. */
-private fun WireReader.major(): Int = u8().also { if (it != ProtocolVersion.MAJOR) throw versionError() }
+/** A handshake major version byte; anything but this build's ends decoding as a version mismatch. */
+private fun WireReader.major(): Int = u8().also { if (it != HandshakeCodec.MAJOR) throw versionError() }
 
 private fun typeError() = WireException(ErrorCode.PROTOCOL_UNKNOWN_TYPE)
 

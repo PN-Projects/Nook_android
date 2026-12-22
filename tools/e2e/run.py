@@ -207,6 +207,11 @@ class Run:
         for d in (a, b):
             services = d.sh(f"dumpsys activity services {self.app.package}", check=False)
             self.r.check(f"{d.serial} the call runs in the foreground service", "CallService" in services)
+        # ADR-062: shown only after a partner frame passed authenticated decryption under the post-quantum frame keys,
+        # so this proves the native frame cryptor encrypts on one phone and decrypts on the other, both ways.
+        for d in (a, b):
+            self.r.check(f"{d.serial} partner frames decrypt under post-quantum frame keys",
+                         self.wait_text(d, "Post-quantum encrypted", 30) is not None)
         self.a11y(a, "call")
         # Sealed Media messages on the control channel: B sees A's camera and microphone state.
         a.tap_text("Camera off")

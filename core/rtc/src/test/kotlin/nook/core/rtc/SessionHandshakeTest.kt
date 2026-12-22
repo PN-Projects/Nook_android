@@ -19,8 +19,10 @@ import nook.core.testing.FakeKeyWrapper
 import nook.core.testing.SeededRandomSource
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** PROTOCOL.md section 3.1 / ADR-060: the handshake agrees, binds its inputs and fails closed. */
@@ -98,6 +100,10 @@ class SessionHandshakeTest {
         val reply = responder.cipher.seal(SessionChannel.Control, byteArrayOf(1)).value()
         assertArrayEquals(byteArrayOf(1), initiator.cipher.open(SessionChannel.Control, reply).value())
         assertEquals(0, responder.partnerMinor)
+        // ADR-062: each phone's media sending key is the other's receiving key, and the two directions differ.
+        assertTrue(initiator.media.sending.contentEquals(responder.media.receiving))
+        assertTrue(responder.media.sending.contentEquals(initiator.media.receiving))
+        assertFalse(initiator.media.sending.contentEquals(initiator.media.receiving))
     }
 
     @Test
@@ -136,7 +142,7 @@ class SessionHandshakeTest {
         val flipEphemeral: (HandshakeMessage) -> HandshakeMessage = { message ->
             if (message is HandshakeMessage.Init) {
                 val key = message.ephemeralKey.toByteArray().also { it[0] = (it[0].toInt() xor 1).toByte() }
-                HandshakeMessage.Init(message.major, message.minor, WireBytes.of(key), message.nonce)
+                HandshakeMessage.Init(message.major, message.minor, WireBytes.of(key), message.nonce, message.kemKey)
             } else {
                 message
             }
@@ -158,6 +164,70 @@ class SessionHandshakeTest {
         assertEquals(ErrorCode.CRYPTO_HANDSHAKE_FAILED, b.code())
     }
 
+    /**
+     * ADR-062: a relay or broker that swaps the ML-KEM key or ciphertext is caught by the signatures over TH (which
+     * holds both digests), and an encapsulation key failing the FIPS 203 check is refused outright.
+     */
+    @Test
+    fun tamperingWithThePostQuantumExchangeFails() {
+        val random = SeededRandomSource(15)
+        fun flip(bytes: WireBytes, at: Int): WireBytes {
+            val copy = bytes.toByteArray()
+            copy[at] = (copy[at].toInt() xor 1).toByte()
+            return WireBytes.of(copy)
+        }
+        val swapKey: (HandshakeMessage) -> HandshakeMessage = { m ->
+            if (m is HandshakeMessage.Init) {
+                HandshakeMessage.Init(m.major, m.minor, m.ephemeralKey, m.nonce, flip(m.kemKey, 5))
+            } else {
+                m
+            }
+        }
+        val (a, _) = run(
+            SessionHandshake(params(SessionRole.Initiator), random),
+            SessionHandshake(params(SessionRole.Responder), random),
+            swapKey,
+        )
+        assertEquals(ErrorCode.CRYPTO_HANDSHAKE_FAILED, a.code())
+        val swapCiphertext: (HandshakeMessage) -> HandshakeMessage = { m ->
+            if (m is HandshakeMessage.Response) {
+                HandshakeMessage.Response(
+                    m.major,
+                    m.minor,
+                    m.ephemeralKey,
+                    m.nonce,
+                    flip(m.kemCiphertext, 9),
+                    m.signature,
+                )
+            } else {
+                m
+            }
+        }
+        val (c, _) = run(
+            SessionHandshake(params(SessionRole.Initiator), random),
+            SessionHandshake(params(SessionRole.Responder), random),
+            swapCiphertext,
+        )
+        assertEquals(ErrorCode.CRYPTO_HANDSHAKE_FAILED, c.code())
+        // Every coefficient of t must be below q = 3329; 0xFFF is not.
+        val invalidKey: (HandshakeMessage) -> HandshakeMessage = { m ->
+            if (m is HandshakeMessage.Init) {
+                val key = m.kemKey.toByteArray()
+                key[0] = 0xFF.toByte()
+                key[1] = 0x0F
+                HandshakeMessage.Init(m.major, m.minor, m.ephemeralKey, m.nonce, WireBytes.of(key))
+            } else {
+                m
+            }
+        }
+        val (_, d) = run(
+            SessionHandshake(params(SessionRole.Initiator), random),
+            SessionHandshake(params(SessionRole.Responder), random),
+            invalidKey,
+        )
+        assertEquals(ErrorCode.CRYPTO_HANDSHAKE_FAILED, d.code())
+    }
+
     @Test
     fun outOfOrderAndVersionMismatchFail() {
         val random = SeededRandomSource(14)
@@ -167,10 +237,84 @@ class SessionHandshakeTest {
             responder.receive(HandshakeMessage.Finish(WireBytes.of(ByteArray(64)))).code(),
         )
         val fresh = SessionHandshake(params(SessionRole.Responder), random)
-        val future = HandshakeMessage.Init(2, 0, WireBytes.of(ByteArray(32) { 9 }), WireBytes.of(ByteArray(32)))
+        val future = HandshakeMessage.Init(
+            HandshakeCodec.MAJOR + 1,
+            0,
+            WireBytes.of(ByteArray(32) { 9 }),
+            WireBytes.of(ByteArray(32)),
+            WireBytes.of(ByteArray(HandshakeCodec.KEM_KEY_SIZE)),
+        )
         assertEquals(ErrorCode.PEER_INCOMPATIBLE_VERSION, fresh.receive(future).code())
         val initiator = SessionHandshake(params(SessionRole.Initiator), random)
         assertNotNull(initiator.start().value().send)
         assertEquals(ErrorCode.CRYPTO_HANDSHAKE_FAILED, initiator.start().code())
+    }
+
+    @Test
+    fun messagesInTheWrongRoleOrRepeatedFail() {
+        // Protocol review: Init to the initiator, Response to the responder, a second Init, a Response after Done.
+        val random = SeededRandomSource(16)
+        val initiator = SessionHandshake(params(SessionRole.Initiator), random)
+        val responder = SessionHandshake(params(SessionRole.Responder), random)
+        responder.start().value()
+        val init = initiator.start().value().send as HandshakeMessage.Init
+        val response = responder.receive(init).value().send as HandshakeMessage.Response
+        val again = SessionHandshake(params(SessionRole.Responder), random).also { it.start().value() }
+        assertEquals(ErrorCode.CRYPTO_HANDSHAKE_FAILED, again.receive(response).code())
+        assertEquals(ErrorCode.CRYPTO_HANDSHAKE_FAILED, responder.receive(init).code())
+        assertNotNull(initiator.receive(response).value().established)
+        assertEquals(ErrorCode.CRYPTO_HANDSHAKE_FAILED, initiator.receive(response).code())
+        val other = SessionHandshake(params(SessionRole.Initiator), random)
+        other.start().value()
+        assertEquals(ErrorCode.CRYPTO_HANDSHAKE_FAILED, other.receive(init).code())
+    }
+
+    @Test
+    fun arbitraryKemInputsNeverThrow() {
+        // Property: well-formed (every coefficient < q) but random encapsulation keys and random ciphertexts give
+        // a typed result, never an exception. Random bytes alone would almost always fail the FIPS 203 check first.
+        val random = SeededRandomSource(17)
+        repeat(KEM_CASES) { case ->
+            val key = validRandomEncapsulationKey(random)
+            val responder = SessionHandshake(params(SessionRole.Responder), random).also { it.start().value() }
+            val init = HandshakeMessage.Init(
+                HandshakeCodec.MAJOR,
+                0,
+                WireBytes.of(identity(case + 100L).agreement.publicKey),
+                WireBytes.of(random.nextBytes(32)),
+                WireBytes.of(key),
+            )
+            assertTrue(responder.receive(init) is Outcome.Success)
+            val initiator = SessionHandshake(params(SessionRole.Initiator), random)
+            val sent = initiator.start().value().send as HandshakeMessage.Init
+            val forged = HandshakeMessage.Response(
+                sent.major,
+                0,
+                WireBytes.of(identity(case + 200L).agreement.publicKey),
+                WireBytes.of(random.nextBytes(32)),
+                WireBytes.of(random.nextBytes(HandshakeCodec.KEM_CIPHERTEXT_SIZE)),
+                WireBytes.of(random.nextBytes(64)),
+            )
+            assertEquals(ErrorCode.CRYPTO_HANDSHAKE_FAILED, initiator.receive(forged).code())
+        }
+    }
+
+    /** 384 coefficient pairs packed as 12-bit values below q = 3329, then a 32-byte seed (FIPS 203 ek layout). */
+    private fun validRandomEncapsulationKey(random: SeededRandomSource): ByteArray {
+        val key = random.nextBytes(HandshakeCodec.KEM_KEY_SIZE)
+        for (offset in 0 until KEM_T_BYTES step 3) {
+            val a = random.nextLong(Q)
+            val b = random.nextLong(Q)
+            key[offset] = (a and 0xFF).toByte()
+            key[offset + 1] = ((a shr 8) or ((b and 0x0F) shl 4)).toByte()
+            key[offset + 2] = (b shr 4).toByte()
+        }
+        return key
+    }
+
+    private companion object {
+        const val KEM_CASES = 12
+        const val KEM_T_BYTES = 1152
+        const val Q = 3329L
     }
 }

@@ -64,6 +64,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.math.abs
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -74,7 +75,19 @@ import kotlin.time.Duration.Companion.seconds
 enum class PeerState { Idle, Preparing, Signaling, Connecting, Connected, Degraded, Reconnecting, Closing, Failed }
 
 /** Why the last call ended, for the UI's one-line explanation. */
-enum class CallEnd { None, YouHungUp, PartnerHungUp, PartnerDeclined, PartnerBusy, NoAnswer, Incompatible, Failed }
+enum class CallEnd {
+    None,
+    YouHungUp,
+    PartnerHungUp,
+    PartnerDeclined,
+    PartnerBusy,
+    NoAnswer,
+    Incompatible,
+    Failed,
+
+    /** The call reached [SessionTimeouts.maxCall]: ended so frame keys never outlive their IV space (ADR-062). */
+    TimeLimit,
+}
 
 /** Everything the call UI shows, as one immutable value (UX_SPEC.md sections 3.3 and 3.4). */
 data class CallView(
@@ -95,6 +108,13 @@ data class CallView(
     val error: ErrorCode? = null,
     /** A check that protects the session failed (signature, fingerprint, handshake): shown as a security notice. */
     val securityAlert: Boolean = false,
+    /**
+     * The partner's audio and video are currently passing end-to-end decryption under this call's post-quantum frame
+     * keys (ADR-062): at least one stream decrypts and none is failing. The call screen says "Post-quantum encrypted"
+     * only while this holds, so the claim about incoming media is observed, not assumed; outgoing frames are
+     * encrypted by construction (a call whose frames cannot be encrypted never connects).
+     */
+    val mediaVerified: Boolean = false,
 )
 
 /** Signed, sealed signaling with the pinned partner (core:signaling's SignalingChannel in the app). */
@@ -143,6 +163,17 @@ data class SessionTimeouts(
     val candidateBatchDelay: Duration = 150.milliseconds,
     /** How much earlier than this attempt a partner's Hello may have been sent to count as a simultaneous call. */
     val glareWindow: Duration = 30.seconds,
+    /** After connecting, the partner's frames must pass authenticated decryption within this, or the call ends. */
+    val mediaVerify: Duration = 15.seconds,
+    /** Partner frames failing authentication for this long (with a working path) end the call as a security event. */
+    val mediaRejected: Duration = 5.seconds,
+    /** Before failing, packets are counted over this long: only media that arrives and fails is a security event. */
+    val mediaSample: Duration = 2.seconds,
+    /**
+     * Longest call under one set of frame keys. The library builds frame IVs from RTP timestamps, which wrap after
+     * about 13.3 hours for video; ending first means an IV can never repeat under a key (ADR-062).
+     */
+    val maxCall: Duration = 12.hours,
 )
 
 /**
@@ -222,9 +253,23 @@ class PeerSessionManager(
         data class ChannelClosed(val channel: SessionChannel) : EngineEvent
         data class Message(val bytes: ByteArray) : EngineEvent
         data object OversizeFrame : EngineEvent
+        data object MediaProtectionFailed : EngineEvent
+        data class PartnerFrames(val authentic: Boolean) : EngineEvent
     }
 
-    private enum class TimerKind { Signaling, Ice, Handshake, Ring, Degraded, Restart, Probe, Flush, Resend }
+    private enum class TimerKind {
+        Signaling,
+        Ice,
+        Handshake,
+        Ring,
+        Degraded,
+        Restart,
+        Probe,
+        Flush,
+        Resend,
+        Media,
+        Limit,
+    }
 
     /** [essential]: a failed send fails [attempt]; a full queue fails it either way (nothing is lost silently). */
     private class Outbound(
@@ -266,6 +311,18 @@ class PeerSessionManager(
         var partnerMinor = 0
         var partnerCaps: Capabilities? = null
 
+        /** ADR-062: whether the partner's frames currently decrypt, and the deadline that ends the call if not. */
+        var partnerAuthentic = false
+        var mediaCheck: Job? = null
+        var mediaGeneration = 0L
+        var mediaGrace = false
+
+        /** Inbound packet count at the last media check, or -1 when none was taken since media was last authentic. */
+        var mediaPackets = -1L
+        var mediaRejections = 0
+        var limit: Job? = null
+        var limitGeneration = 0L
+
         /** The first offer and its candidates, kept (bounded) to answer a late glare Hello with a re-send. */
         var lastOffer: SignalingMessage.Offer? = null
         val sentCandidates = ArrayDeque<IceCandidate>()
@@ -290,6 +347,8 @@ class PeerSessionManager(
             timer?.cancel()
             probe?.cancel()
             resend?.cancel()
+            mediaCheck?.cancel()
+            limit?.cancel()
             handshake?.close()
             session?.cipher?.close()
             peer.close()
@@ -485,14 +544,7 @@ class PeerSessionManager(
                 clearIncoming(remember = true)
                 send(SignalingMessage.Bye(ByeReason.Declined), nonce, null)
             }
-            UserCommand.Hangup -> attempt?.let { current ->
-                if (current.confirmed) sendControl(current, ControlMessage.Hangup)
-                // Every nonce of this attempt, glare alias included (at most one), so a partner whose own call was
-                // merged into this one stops waiting too (protocol review N4).
-                val nonces = listOf(current.nonce) + current.aliases
-                end(current, CallEnd.YouHungUp)
-                nonces.forEach { send(SignalingMessage.Bye(ByeReason.Hangup), it, null) }
-            }
+            UserCommand.Hangup -> attempt?.let { current -> hangUp(current, CallEnd.YouHungUp) }
             is UserCommand.Microphone -> updateLocalMedia { it.copy(microphoneOn = command.on) }
             is UserCommand.Camera -> updateLocalMedia { it.copy(cameraOn = command.on) }
             UserCommand.SwitchCamera -> attempt?.takeIf { it.confirmed }?.connection?.switchCamera()
@@ -974,6 +1026,10 @@ class PeerSessionManager(
             override fun onOversizeFrame(channel: SessionChannel) {
                 if (channel == SessionChannel.Control) emit(EngineEvent.OversizeFrame)
             }
+
+            override fun onMediaProtectionFailed() = emit(EngineEvent.MediaProtectionFailed)
+
+            override fun onPartnerFrames(authentic: Boolean) = emit(EngineEvent.PartnerFrames(authentic))
         }
         // The camera track always exists (capture stays off until confirmed and while the camera is off), so the
         // camera can be turned on mid-call. An engine without camera access downgrades to receive-only video.
@@ -1038,6 +1094,9 @@ class PeerSessionManager(
             }
             is EngineEvent.Message -> onControlFrame(current, event.bytes)
             EngineEvent.OversizeFrame -> fail(current, ErrorCode.PROTOCOL_OVERSIZE, security = true)
+            EngineEvent.MediaProtectionFailed ->
+                fail(current, ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED, security = true)
+            is EngineEvent.PartnerFrames -> onPartnerFrames(current, event.authentic)
         }
     }
 
@@ -1228,12 +1287,16 @@ class PeerSessionManager(
             is Outcome.Failure -> return failHandshake(current, received.error.code)
             is Outcome.Success -> received.value
         }
+        val established = step.established
+        // Frame keys go in before Finish leaves (protocol review L2): a phone that cannot encrypt its frames never
+        // lets the partner count the session as established.
+        if (established != null && !adoptMediaKeys(current, established)) return
         step.send?.let { sendHandshake(current, it) }
-        val established = step.established ?: return
-        if (!alive(current)) {
-            established.cipher.close() // The attempt ended while sending: never keep keys for a dead session.
-            return
-        }
+        if (established != null) adoptSession(current, handshake, established)
+    }
+
+    private fun adoptSession(current: Attempt, handshake: SessionHandshake, established: EstablishedSession) {
+        if (!alive(current)) return established.cipher.close() // Sending failed: never keep a dead session's keys.
         current.session = established
         current.partnerMinor = established.partnerMinor
         current.handshake = null
@@ -1244,6 +1307,22 @@ class PeerSessionManager(
         // established only once it has opened the partner's Ready. Signatures prove identity; this proves both
         // derived the same keys, which also depend on the relationship secret.
         sendControl(current, ControlMessage.Ready)
+    }
+
+    /**
+     * ADR-062: hands the frame keys to the native encryptor and zeroes this copy at once. Until they are in, frames
+     * are encrypted under random placeholder keys nobody else has; if they cannot be installed the call ends, never
+     * runs unprotected. False
+     * (with every key of [established] closed) when the session must not continue.
+     */
+    private fun adoptMediaKeys(current: Attempt, established: EstablishedSession): Boolean {
+        val alive = alive(current)
+        val installed = alive && current.connection?.protectMedia(established.media) == true
+        established.media.close()
+        if (installed) return true
+        established.cipher.close() // Never keep keys for a dead or unprotected session.
+        if (alive) fail(current, ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED, security = true)
+        return false
     }
 
     /** The handshake message in [bytes], in order; null after failing the attempt. */
@@ -1284,6 +1363,11 @@ class PeerSessionManager(
         current.connection?.setReceiving(true)
         sendControl(current, ControlMessage.Caps(Capabilities(appVersionCode, ProtocolVersion.MINOR, features = 0)))
         if (!alive(current)) return
+        // A grace period already running (partner frames failed before Ready) is kept, not extended.
+        if (!current.partnerAuthentic && current.mediaCheck == null) {
+            armMediaCheck(current, timeouts.mediaVerify, grace = false)
+        }
+        armLimit(current)
         applyMedia()
         if (alive(current)) refreshPath(current)
     }
@@ -1337,6 +1421,10 @@ class PeerSessionManager(
             }
             TimerKind.Flush -> attempt?.takeIf { it.flushScheduled }?.let(::flushCandidates)
             TimerKind.Resend -> attempt?.takeIf { it.resendGeneration == event.generation }?.let(::resendOffer)
+            TimerKind.Media -> attempt?.takeIf { it.mediaGeneration == event.generation }?.let { onMediaDeadline(it) }
+            TimerKind.Limit -> attempt?.takeIf { it.limitGeneration == event.generation }?.let { current ->
+                hangUp(current, CallEnd.TimeLimit)
+            }
             else -> attempt?.takeIf { it.timerGeneration == event.generation && it.timerKind == event.kind }
                 ?.let { onAttemptTimeout(it, event.kind) }
         }
@@ -1362,11 +1450,90 @@ class PeerSessionManager(
             TimerKind.Handshake -> fail(current, ErrorCode.CRYPTO_HANDSHAKE_TIMEOUT)
             TimerKind.Degraded -> reconnect(current)
             TimerKind.Restart -> restartIce(current)
-            TimerKind.Ring, TimerKind.Probe, TimerKind.Flush, TimerKind.Resend -> Unit
+            TimerKind.Ring, TimerKind.Probe, TimerKind.Flush, TimerKind.Resend, TimerKind.Media, TimerKind.Limit -> Unit
         }
     }
 
     private fun alive(current: Attempt) = attempt === current
+
+    /** Ends the call from this side: a sealed Hangup if confirmed, then a Bye under every nonce of the attempt. */
+    private fun hangUp(current: Attempt, reason: CallEnd) {
+        if (current.confirmed) sendControl(current, ControlMessage.Hangup)
+        // Every nonce of this attempt, glare alias included (at most one), so a partner whose own call was merged
+        // into this one stops waiting too (protocol review N4).
+        val nonces = listOf(current.nonce) + current.aliases
+        end(current, reason)
+        nonces.forEach { send(SignalingMessage.Bye(ByeReason.Hangup), it, null) }
+    }
+
+    /**
+     * ADR-062: the partner's frames started or stopped passing authenticated decryption. Failing frames are dropped
+     * by the cryptor, never played; if they keep failing for [SessionTimeouts.mediaRejected] the call ends.
+     */
+    private fun onPartnerFrames(current: Attempt, authentic: Boolean) {
+        if (current.session == null) return // Reported only once keys are in; anything earlier is not this session.
+        current.partnerAuthentic = authentic
+        viewState.update { it.copy(mediaVerified = authentic) }
+        when {
+            authentic -> {
+                current.mediaCheck?.cancel()
+                current.mediaCheck = null
+                current.mediaPackets = -1
+            }
+            // Honest calls fail at most once per stream, while the keys switch over. Media that keeps flipping
+            // between failing and passing is forged frames mixed into real ones (security re-review N3).
+            ++current.mediaRejections > MAX_MEDIA_REJECTIONS ->
+                fail(current, ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED, security = true)
+            // A pending "never verified" deadline is shortened; a running grace period is not extended.
+            !current.mediaGrace || current.mediaCheck == null -> armMediaCheck(current, timeouts.mediaRejected, true)
+        }
+    }
+
+    private fun armMediaCheck(current: Attempt, after: Duration, grace: Boolean) {
+        current.mediaCheck?.cancel()
+        val generation = ++generations
+        current.mediaGeneration = generation
+        current.mediaGrace = grace
+        current.mediaCheck = scope.launch {
+            delay(after)
+            postTimer(Event.Timeout(generation, TimerKind.Media))
+        }
+    }
+
+    /**
+     * Partner frames are still not authentic. Packets that keep arriving and never authenticate are tampering or a
+     * broken peer: a security event. No packets at all (no path, or a partner whose microphone produces nothing) is
+     * not; the claim simply stays off and the check waits. The first check only takes a packet count and looks
+     * again [SessionTimeouts.mediaSample] later (security re-review N1). Nothing unauthenticated is ever played.
+     */
+    private suspend fun onMediaDeadline(current: Attempt) {
+        current.mediaCheck = null
+        if (current.partnerAuthentic) return
+        val connection = current.connection ?: return
+        if (current.transport != TransportState.Connected) {
+            armMediaCheck(current, timeouts.mediaRejected, grace = true)
+            return
+        }
+        val packets = connection.inboundMediaPackets()
+        if (!alive(current) || current.partnerAuthentic) return
+        val baseline = current.mediaPackets
+        current.mediaPackets = packets
+        when {
+            baseline in 0 until packets -> fail(current, ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED, security = true)
+            baseline < 0 -> armMediaCheck(current, timeouts.mediaSample, grace = true)
+            else -> armMediaCheck(current, timeouts.mediaRejected, grace = true)
+        }
+    }
+
+    private fun armLimit(current: Attempt) {
+        current.limit?.cancel()
+        val generation = ++generations
+        current.limitGeneration = generation
+        current.limit = scope.launch {
+            delay(timeouts.maxCall)
+            postTimer(Event.Timeout(generation, TimerKind.Limit))
+        }
+    }
 
     private fun clearIncoming(remember: Boolean) {
         if (remember) incomingNonce?.let(::remember)
@@ -1419,13 +1586,15 @@ class PeerSessionManager(
         val nonce = current.nonce
         retire(current)
         val incompatible = code == ErrorCode.PEER_INCOMPATIBLE_VERSION
+        // Media that cannot be protected is always a security event, whichever step found it (ADR-062).
+        val alert = security || code == ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED
         viewState.update {
             CallView(
                 state = PeerState.Failed,
                 incomingCall = it.incomingCall,
                 lastEnd = if (incompatible) CallEnd.Incompatible else CallEnd.Failed,
                 error = code,
-                securityAlert = security,
+                securityAlert = alert,
                 local = it.local,
                 covered = it.covered,
                 speakerphone = it.speakerphone,
@@ -1460,6 +1629,9 @@ class PeerSessionManager(
         const val MAX_PENDING_CANDIDATES = 64
         const val ENDED_NONCES = 16
         const val MAX_OFFER_RESENDS = 3
+
+        /** Failing transitions of the partner's media per call before it ends (at most one per stream is honest). */
+        const val MAX_MEDIA_REJECTIONS = 8
 
         /** Longer than signaling freshness (120 s) plus the largest skew (60 s), with margin. */
         const val BASELINE_RESET_MILLIS = 5 * 60_000L

@@ -27,7 +27,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +59,7 @@ import nook.core.designsystem.component.NookDangerButton
 import nook.core.designsystem.component.NookPrimaryButton
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.component.UsMotif
+import nook.core.designsystem.secure.ScreenCapture
 import nook.core.designsystem.theme.Nook
 import nook.core.rtc.CallView
 import nook.core.rtc.PathKind
@@ -221,11 +224,18 @@ private fun KeepScreenOn() {
 @Composable
 private fun VideoSurface(video: CallVideo, local: Boolean, modifier: Modifier, description: Int) {
     val label = stringResource(description)
-    AndroidView(
-        factory = { context -> CallVideoViews.create(context, video, local) },
-        onRelease = { CallVideoViews.release(it, video, local) },
-        modifier = modifier.semantics { contentDescription = label },
-    )
+    val allowed by ScreenCapture.allowed.collectAsState()
+    // ADR-059/061: call video follows the person's screenshot choice, and stays secure while protected content is
+    // open. A SurfaceView's secure flag only takes effect before it is attached, so a change recreates the view.
+    key(allowed) {
+        AndroidView(
+            factory = { context ->
+                CallVideoViews.create(context, video, local, secure = ScreenCapture.isBlockedNow())
+            },
+            onRelease = { CallVideoViews.release(it, video, local) },
+            modifier = modifier.semantics { contentDescription = label },
+        )
+    }
 }
 
 @Composable

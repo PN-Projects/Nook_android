@@ -865,7 +865,7 @@ Decision:
 6. **Permissions and camera.** RECORD_AUDIO and CAMERA are requested when the person first calls or joins, never at install. Every call starts with the camera off, and the person turns it on.
    - Without the CAMERA permission the engine opens no capturer (PermittedEngine). The phone then sends no video, but can still see the partner's.
    - MODIFY_AUDIO_SETTINGS is used for the speakerphone.
-7. **Video surfaces.** The call's SurfaceViews are marked secure themselves (setSecure), because a SurfaceView has its own surface that the window's FLAG_SECURE may not cover on every API level (INTIMATE_MEDIA_PROTECTION.md). Once the screenshot choice of ADR-059 is on this branch, the call video follows it like every other screen.
+7. **Video surfaces.** The call's SurfaceViews are marked secure themselves (setSecure), because a SurfaceView has its own surface that the window's FLAG_SECURE may not cover on every API level (INTIMATE_MEDIA_PROTECTION.md). The call video follows the screenshot choice of ADR-059 like every other screen: its surfaces are secure when the person has turned screenshots off or protected content is open, and a change of choice recreates them, because a SurfaceView's secure flag only takes effect before it is attached.
 
 Consequences:
 - A phone whose app is closed does not ring until the Companion Link exists (ADR-060).

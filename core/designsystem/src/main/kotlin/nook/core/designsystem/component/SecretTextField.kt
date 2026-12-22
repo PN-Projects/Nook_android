@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.PlatformTextInputInterceptor
 import androidx.compose.ui.platform.PlatformTextInputMethodRequest
 import androidx.compose.ui.semantics.contentDataType
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.isSensitiveData
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -93,6 +94,7 @@ private fun SecretField(
         ),
         modifier = modifier
             .excludedFromAutofill()
+            .labelledBy(label)
             .filterTextContextMenuComponents { it.key == TextContextMenuKeys.PasteKey },
     )
 }
@@ -135,6 +137,7 @@ fun NookTextField(
             ),
             modifier = modifier
                 .excludedFromAutofill()
+                .labelledBy(label)
                 .filterTextContextMenuComponents { it.key == TextContextMenuKeys.PasteKey },
         )
     }
@@ -156,3 +159,9 @@ fun Modifier.excludedFromAutofill(): Modifier = semantics {
     contentDataType = ContentDataType.None
     isSensitiveData = true
 }
+
+/**
+ * Names the field after its visible label for accessibility services, so an empty field is never announced or
+ * listed without a name. Only the label is exposed; the typed value never is.
+ */
+private fun Modifier.labelledBy(label: String): Modifier = semantics { contentDescription = label }

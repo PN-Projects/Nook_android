@@ -213,6 +213,7 @@ class Run:
             self.r.check(f"{d.serial} partner frames decrypt under post-quantum frame keys",
                          self.wait_text(d, "Post-quantum encrypted", 30) is not None)
         self.a11y(a, "call")
+        self._quality(a, b)
         # Sealed Media messages on the control channel: B sees A's camera and microphone state.
         a.tap_text("Camera off")
         self.r.check("B sees A's camera turned off", self.wait_text(b, "Camera off", 15) is not None)
@@ -224,6 +225,45 @@ class Run:
         for d in (a, b):
             services = d.sh(f"dumpsys activity services {self.app.package}", check=False)
             self.r.check(f"{d.serial} the foreground service stops with the call", "CallService" not in services)
+            power = d.sh("dumpsys power", check=False)
+            self.r.check(f"{d.serial} releases the call's wake lock", "nook:call" not in power)
+
+    VERDICTS = ("Excellent.", "Good.", "Fair.", "Weak.", "Not enough to judge")
+
+    def _quality(self, a: Device, b: Device) -> None:
+        """M4A (ADR-063): call locks, the Quality Lab and its connection test, and a call that survives a degraded link."""
+        for d in (a, b):
+            power = d.sh("dumpsys power", check=False)
+            self.r.check(f"{d.serial} holds the call's CPU wake lock", "nook:call" in power)
+        a.tap_text("Quality")
+        self.r.check("the Quality Lab opens over the call", self.wait_text(a, "Call quality", 10) is not None)
+        self.r.check("the Quality Lab shows live numbers", self.wait_text(a, "Round trip", 15) is not None)
+        a.tap_text("Test our connection")
+        verdict = None
+        t0 = time.time()
+        while verdict is None and time.time() - t0 < 25:
+            verdict = next((v for v in self.VERDICTS if a.find(text=v, contains=True) is not None), None)
+            time.sleep(1)
+        self.r.check("Test our connection gives a verdict", verdict is not None, verdict or "")
+        self.a11y(a, "quality lab")
+        a.tap_text("Close")
+        if not (a.is_emulator() and b.is_emulator()):
+            return
+        # Chaos (CALL_QUALITY.md section 7): the emulator's console throttles A to EDGE speed with GPRS latency.
+        # The adaptation must keep the call up (voice first) rather than drop it, and recover when the link does.
+        try:
+            for d in (a, b):
+                d.adb("emu", "network", "speed", "edge", check=False)
+                d.adb("emu", "network", "delay", "gprs", check=False)
+            time.sleep(20)
+            self.r.check("the call survives an EDGE-speed, high-latency link",
+                         all(d.find(text="Call ended.") is None and d.find(text="Quality") is not None for d in (a, b)))
+        finally:
+            for d in (a, b):
+                d.adb("emu", "network", "speed", "full", check=False)
+                d.adb("emu", "network", "delay", "none", check=False)
+        self.r.check("partner frames still decrypt after the link recovers",
+                     all(self.wait_text(d, "Post-quantum encrypted", 30) is not None for d in (a, b)))
 
     @staticmethod
     def allow_permissions(d: Device) -> None:

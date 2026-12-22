@@ -1,5 +1,6 @@
 package nook.core.rtc.webrtc
 
+import nook.core.rtc.quality.AudioProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -72,6 +73,29 @@ class MediaSdpTest {
             sdp("a=rtpmap:111 opus/48000/2", "a=fmtp:111 useinbandfec=1;cbr=1"),
             MediaSdp.withConstantBitrateOpus(sdp("a=rtpmap:111 opus/48000/2", "a=fmtp:111 cbr=0;useinbandfec=1")),
         )
+    }
+
+    @Test
+    fun profilesSetEveryOpusParameterAndDtxIsAlwaysOff() {
+        val input = sdp("m=audio 9 x 111", "a=rtpmap:111 opus/48000/2", "a=fmtp:111 minptime=10;usedtx=1;stereo=1")
+        assertEquals(
+            sdp(
+                "m=audio 9 x 111",
+                "a=rtpmap:111 opus/48000/2",
+                "a=fmtp:111 minptime=10;cbr=1;usedtx=0;useinbandfec=1;maxaveragebitrate=24000;stereo=0;" +
+                    "sprop-stereo=0;maxplaybackrate=16000",
+            ),
+            MediaSdp.withOpusProfile(input, AudioProfile.DataSaver),
+        )
+        val stereo = MediaSdp.withOpusProfile(input, AudioProfile.HighFidelity)
+        assertTrue(stereo.contains("maxaveragebitrate=128000;stereo=1;sprop-stereo=1\r\n"))
+        assertFalse(stereo.contains("maxplaybackrate"))
+        assertEquals("idempotent", stereo, MediaSdp.withOpusProfile(stereo, AudioProfile.HighFidelity))
+        AudioProfile.entries.forEach { profile ->
+            val output = MediaSdp.withOpusProfile(input, profile)
+            assertTrue(output.contains("cbr=1;usedtx=0;"))
+            assertFalse(output.contains("usedtx=1"))
+        }
     }
 
     @Test

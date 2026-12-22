@@ -369,7 +369,7 @@ Larger logical messages are split by the layer above. A frame larger than its ch
 
 Implemented in v1.0 (M4), as type byte then body:
 - **Ready (1):** key confirmation (section 3, step 8).
-- **Caps (2):** app version code (u32), protocol minor (u8), feature bits (u32).
+- **Caps (2):** app version code (u32), protocol minor (u8), feature bits (u32). Feature bits (ADR-063): bit 0 means this phone encodes and decodes AV1 in hardware, and bit 1 means the same for VP9. All other bits are reserved: they are sent as 0 and ignored on receipt. The partner's bits order the next call's video codecs (CALL_QUALITY.md section 4.2); an older build sends 0, which counts as software.
 - **Media (3):** flags byte; bit 0 is microphone on, bit 1 is camera on.
 - **Ping (4) / Pong (5):** 64-bit token.
 - **Hangup (6).**
@@ -498,6 +498,8 @@ Mailbox frame kinds: Hello (call invitation), Nudge, Pulse, CheckIn, TalkRequest
 **GameInvite, GameAccept, GameDecline, GameMove** (sequence, move payload), **GameStateHash**, **GameRepairRequest, GameRepairData**, **GameEnd, Rematch**, **DeckCommit, DeckReveal** (commit-reveal for hidden information and dice), **BoundariesCommit and BoundariesReveal** (intimacy mode), **ActivityPause, ActivityResume, ActivityStop** (mutual pause and stop, honored immediately), **BreathSync** (timed phase markers for synchronized breathing).
 
 ## 19. Call Quality Negotiation Additions
+
+Implemented so far (ADR-063): hardware AV1 and VP9 support as Caps feature bits (section 3.3). Not implemented: the connection test judges the call's own statistics instead of a ProbeStart / ProbeData / ProbeResult burst, and media frame encryption is mandatory (ADR-062), so FrameCryptoEnable is not used. The rest is planned:
 
 Capabilities carry per-codec encode and decode support with hardware flags, supported audio profiles, stereo support, maximum resolution and fps per codec, thermal state band, battery band and a per-device processing profile identifier. Additional control messages: **ProbeStart / ProbeData / ProbeResult** for the connection probe; **QualityPreset** (partner's requested ceiling); **ThermalNotice**; **FrameCryptoEnable** (optional media frame encryption with key identifier).
 

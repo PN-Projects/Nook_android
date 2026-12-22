@@ -10,8 +10,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -38,6 +40,9 @@ class CallService : Service() {
     @Inject
     lateinit var coordinator: CallCoordinator
 
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -47,7 +52,7 @@ class CallService : Service() {
             return START_NOT_STICKY
         }
         val types = foregroundTypes(this)
-        if (types == 0 || !promote(types)) stop()
+        if (types == 0 || !promote(types)) stop() else acquireLocks()
         // Never restarted by the system: a call cannot outlive the process that holds its keys.
         return START_NOT_STICKY
     }
@@ -63,8 +68,53 @@ class CallService : Service() {
     }
 
     private fun stop() {
+        releaseLocks()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    /** Every exit (hang-up, the system stopping the service, the process ending its call) releases both locks. */
+    override fun onDestroy() {
+        releaseLocks()
+        super.onDestroy()
+    }
+
+    /**
+     * Keeps the radio and the audio threads awake for the call only (CALL_QUALITY.md section 5, ADR-063): a
+     * low-latency Wi-Fi lock (high-performance before Android 10) and a partial CPU wake lock. Not reference
+     * counted, so a repeated start holds each once. The wake lock carries a timeout at the call limit as a backstop:
+     * even if every release path were missed it cannot outlive the longest call.
+     */
+    private fun acquireLocks() {
+        if (wifiLock == null) {
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = applicationContext.getSystemService(WifiManager::class.java)
+                ?.createWifiLock(mode, LOCK_TAG)
+                ?.apply {
+                    setReferenceCounted(false)
+                    runCatching { acquire() }
+                }
+        }
+        if (wakeLock == null) {
+            wakeLock = getSystemService(PowerManager::class.java)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, LOCK_TAG)
+                ?.apply {
+                    setReferenceCounted(false)
+                    runCatching { acquire(MAX_LOCK_MILLIS) }
+                }
+        }
+    }
+
+    private fun releaseLocks() {
+        wifiLock?.let { lock -> runCatching { if (lock.isHeld) lock.release() } }
+        wakeLock?.let { lock -> runCatching { if (lock.isHeld) lock.release() } }
+        wifiLock = null
+        wakeLock = null
     }
 
     private fun notification(): Notification {
@@ -110,6 +160,12 @@ class CallService : Service() {
         private const val NOTIFICATION_ID = 4_201
         private const val REQUEST_HANG_UP = 1
         private const val REQUEST_OPEN = 2
+
+        /** Neutral: lock names appear in system battery statistics. */
+        private const val LOCK_TAG = "nook:call"
+
+        /** The call limit (12 hours, ADR-062) plus a minute. */
+        private const val MAX_LOCK_MILLIS = 12 * 60 * 60 * 1_000L + 60_000L
 
         /**
          * Microphone always (a call needs it); camera only when permitted, since Android refuses a camera service

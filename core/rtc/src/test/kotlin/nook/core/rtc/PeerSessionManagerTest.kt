@@ -2,6 +2,7 @@ package nook.core.rtc
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -20,6 +21,14 @@ import nook.core.protocol.signaling.FingerprintAlgorithm
 import nook.core.protocol.signaling.HelloIntent
 import nook.core.protocol.signaling.SessionDescription
 import nook.core.protocol.signaling.SignalingMessage
+import nook.core.rtc.quality.AudioProfile
+import nook.core.rtc.quality.CodecSupport
+import nook.core.rtc.quality.DeviceState
+import nook.core.rtc.quality.NetworkKind
+import nook.core.rtc.quality.Thermal
+import nook.core.rtc.quality.VideoCodec
+import nook.core.rtc.quality.VideoPreset
+import nook.core.rtc.quality.VideoStep
 import nook.core.signaling.SessionNonce
 import nook.core.testing.FakeClock
 import nook.core.testing.FakeKeyWrapper
@@ -64,6 +73,7 @@ class PeerSessionManagerTest {
         private val relationshipSeed: Long = RELATIONSHIP_SEED,
     ) {
         val engine = FakeRtcEngine(network)
+        val device = MutableStateFlow(DeviceState(network = NetworkKind.Wifi))
         var locked = false
         var allowed = true
         var ice: () -> Outcome<IceConfig> = { Outcome.Success(IceConfig(emptyList())) }
@@ -86,6 +96,7 @@ class PeerSessionManagerTest {
             clock = SchedulerClock(test.testScheduler),
             random = SeededRandomSource(seed + 100),
             appVersionCode = 1,
+            device = device,
         )
 
         val view get() = manager.view.value
@@ -192,6 +203,7 @@ class PeerSessionManagerTest {
         assertFalse(connection.camera)
         assertFalse(connection.speaker)
         assertTrue(connection.lowDataOn)
+        assertEquals(VideoStep.Sd, connection.quality?.videoStep)
         assertEquals(1, connection.cameraSwitches)
         assertEquals(false, world.b.view.partner?.microphoneOn)
         assertEquals(false, world.b.view.partner?.cameraOn)
@@ -1074,6 +1086,80 @@ class PeerSessionManagerTest {
     }
 
     @Test
+    fun aNetworkChangeRestartsIceAtOnceOnTheOffererOnly() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        world.answerer.manager.onNetworkChanged()
+        runCurrent()
+        assertEquals(0, world.offerer.connection.restartOffers)
+        world.offerer.manager.onNetworkChanged()
+        world.offerer.manager.onNetworkChanged() // A flapping network: the restart in flight is not repeated.
+        runCurrent()
+        assertEquals(1, world.offerer.connection.restartOffers)
+        settle()
+        assertConnected(world)
+    }
+
+    // ---- Call quality (M4A) ---------------------------------------------------------------------------------------
+
+    @Test
+    fun theCallAdaptsToTheUplinkOnceASecond() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        val connection = world.a.connection
+        assertEquals(VideoStep.Hd, connection.quality?.videoStep)
+        advanceTimeBy(15.seconds)
+        runCurrent()
+        assertEquals(VideoStep.Fhd, connection.quality?.videoStep) // Wi-Fi, 10 Mbps: up after the hold.
+        world.network.uplinkBps = 100_000.0
+        advanceTimeBy(3.seconds)
+        runCurrent()
+        assertEquals(VideoStep.Paused, connection.quality?.videoStep) // Not even 180p fits: audio only.
+        val view = world.a.manager.quality.value
+        assertNotNull(view)
+        assertTrue(view!!.samples.size in 15..QUALITY_RING)
+        assertEquals(100_000, view.samples.last().availableOutgoingBps)
+        assertConnected(world)
+    }
+
+    @Test
+    fun heatAndChoicesApplyAtOnce() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        val connection = world.a.connection
+        world.a.device.value = DeviceState(network = NetworkKind.Wifi, thermal = Thermal.Severe)
+        runCurrent()
+        assertEquals(VideoStep.Sd, connection.quality?.videoStep)
+        world.a.device.value = DeviceState(network = NetworkKind.Wifi)
+        world.a.manager.setPreset(VideoPreset.DataSaver)
+        world.a.manager.setAudioProfile(AudioProfile.HighFidelity)
+        runCurrent()
+        assertEquals(VideoStep.Sd, connection.quality?.videoStep)
+        assertEquals(AudioProfile.HighFidelity.minBps, connection.quality?.audioBps)
+        assertEquals(VideoPreset.DataSaver, world.a.view.preset)
+        // Stereo and packet time are in the description: the profile reaches the engine from the next call.
+        world.a.manager.hangup()
+        settle()
+        connect(world, world.a, world.b)
+        assertEquals(AudioProfile.HighFidelity, world.a.engine.lastMedia?.audioProfile)
+        assertEquals(VideoPreset.DataSaver, world.a.view.preset)
+    }
+
+    @Test
+    fun theBestHardwareCodecIsPreferredOnceThePartnersSupportIsKnown() = runTest {
+        val world = world()
+        val av1 = VideoCodec.entries.associateWith { CodecSupport(hardwareEncode = true, hardwareDecode = true) }
+        world.both.forEach { it.engine.codecSupport = av1 }
+        connect(world, world.a, world.b)
+        // The first call: the partner's support is still unknown, so VP8 first.
+        assertEquals(VideoCodec.Vp8, world.a.engine.lastMedia?.videoCodecs?.first())
+        world.a.manager.hangup()
+        settle()
+        connect(world, world.a, world.b)
+        world.both.forEach { assertEquals(VideoCodec.Av1, it.engine.lastMedia?.videoCodecs?.first()) }
+    }
+
+    @Test
     fun aShortBlipRecoversWithoutARestart() = runTest {
         val world = world()
         connect(world, world.a, world.b)
@@ -1224,6 +1310,7 @@ class PeerSessionManagerTest {
 
     private companion object {
         const val RELATIONSHIP_SEED = 3L
+        const val QUALITY_RING = 60
 
         /** 32 replays of a two-candidate batch: exactly enough stale candidates to fill the 64-entry buffer. */
         const val STALE_REPLAYS = 32

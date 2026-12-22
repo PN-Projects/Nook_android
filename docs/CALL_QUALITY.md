@@ -48,6 +48,8 @@ These are acceptance targets, measured in the lab and on two real phones. Any sh
 | Quiet Voice (Sleep and night calls) | Whispers and low volume | 40 kbps | Fullband mono | 20 ms | Gain control tuned to lift quiet speech; no comfort-noise artifacts (DTX off) |
 | Data Saver | Weak networks | 16 to 24 kbps | Wideband mono | 40 ms | DTX on, FEC on |
 
+Privacy (ADR-063, ADR-062): every profile uses constant bitrate with DTX off, Data Saver included, because silence suppression shows when someone speaks; Data Saver keeps 20 ms frames. Stereo and wideband limits are set in the description at call start, and the bitrate range applies at once.
+
 Rules: constant adaptation only within the active profile's range; Auto escalates a profile only after 20 seconds of healthy statistics and drops immediately on sustained loss.
 
 ### 3.3 Receive path
@@ -99,6 +101,8 @@ When a movie plays alongside a call, the call video is capped at step 4 by defau
 - Thermal and battery: read the platform thermal status; at Moderate lower the video ladder one step, at Severe cap at step 4 and offer audio-only; below 10 percent battery offer Data Saver.
 
 ## 6. Quality Lab (in-app diagnostics, local only)
+
+Implementation (ADR-063): a panel over the call in feature:qualitylab. Samples stay in memory only and are kept until the next call starts, which serves as the replay. "Test our connection" judges ten seconds of the call's own statistics instead of sending a probe burst.
 
 Live view during a call (swipe-up panel) and a replay of the last call: round-trip time, jitter, packet loss per direction, bitrate sent and received, frame rate, resolution, quantizer, encode and decode times, freeze count and duration, audio level, concealment ratio, jitter buffer delay, A/V sync estimate, candidate pair type, codec chosen, thermal state, battery. A "Test our connection" button runs a 10-second probe with the partner and gives a plain-language verdict and a recommended preset. All data stays on the device and is redacted of addresses.
 

@@ -3,6 +3,11 @@ package nook.core.rtc
 import nook.core.common.result.Outcome
 import nook.core.protocol.session.SessionChannel
 import nook.core.protocol.signaling.IceCandidate
+import nook.core.rtc.quality.AudioProfile
+import nook.core.rtc.quality.CodecSupport
+import nook.core.rtc.quality.QualityTarget
+import nook.core.rtc.quality.StatEntry
+import nook.core.rtc.quality.VideoCodec
 import nook.core.rtc.session.MediaKeys
 import java.io.Closeable
 
@@ -34,8 +39,20 @@ enum class PathKind { Unknown, Direct, Relayed }
  */
 enum class TransportState { New, Connecting, Connected, Disconnected, Failed, DtlsFailed, Closed }
 
-/** What to capture for a call. */
-data class MediaOptions(val audio: Boolean = true, val video: Boolean = true)
+/**
+ * What to capture for a call and how to encode it: the Opus [audioProfile] goes into both descriptions at the start
+ * (its bitrate then adapts within the profile), and [videoCodecs] is the receive preference order (CodecRanking).
+ */
+data class MediaOptions(
+    val audio: Boolean = true,
+    val video: Boolean = true,
+    val audioProfile: AudioProfile = AudioProfile.SpeechStandard,
+    val videoCodecs: List<VideoCodec> = DEFAULT_VIDEO_CODECS,
+) {
+    companion object {
+        val DEFAULT_VIDEO_CODECS = listOf(VideoCodec.Vp8, VideoCodec.Vp9, VideoCodec.Av1)
+    }
+}
 
 /**
  * Callbacks from the engine. They arrive on engine threads; the session posts them into its own serial queue and
@@ -113,8 +130,17 @@ interface RtcConnection : Closeable {
     /** Speakerphone or earpiece (UX_SPEC.md section 3.4, "speaker route"). */
     fun setSpeakerphone(enabled: Boolean)
 
-    /** Low-data mode (FR-CALL-2): caps video bitrate and resolution; audio is never reduced. */
-    fun setLowData(enabled: Boolean)
+    /**
+     * Applies the adaptation's decision to the senders (CALL_QUALITY.md section 4.3): the video rung's bitrate,
+     * frame rate and resolution (or no video at all when paused), and the audio bitrate within its profile.
+     */
+    fun applyQuality(target: QualityTarget)
+
+    /**
+     * One statistics report reduced to the values quality reads (never addresses or identifiers of the network),
+     * or null when closed or late.
+     */
+    suspend fun qualityReport(): Map<String, StatEntry>? = null
 
     /**
      * Installs this session's frame keys (ADR-062). Every audio and video frame is encrypted or dropped from the
@@ -136,4 +162,7 @@ interface RtcConnection : Closeable {
 /** Creates connections. One engine per process; the session owns at most one connection at a time. */
 interface RtcEngine {
     fun open(config: IceConfig, media: MediaOptions, events: RtcEvents): Outcome<RtcConnection>
+
+    /** This phone's hardware video codecs (CALL_QUALITY.md section 4.2); empty when unknown. */
+    fun videoCodecSupport(): Map<VideoCodec, CodecSupport> = emptyMap()
 }

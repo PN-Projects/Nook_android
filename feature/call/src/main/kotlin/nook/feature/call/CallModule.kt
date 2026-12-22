@@ -21,6 +21,7 @@ import nook.core.common.log.debug
 import nook.core.common.platform.DispatcherProvider
 import nook.core.common.platform.NookClock
 import nook.core.common.platform.SecureRandomSource
+import nook.core.rtc.quality.QualityControls
 import nook.core.rtc.webrtc.CallVideo
 import nook.core.rtc.webrtc.WebRtcEngine
 import nook.core.signaling.BrokerFanout
@@ -40,6 +41,10 @@ object CallModule {
 
     @Provides
     fun callVideo(engine: WebRtcEngine): CallVideo = engine
+
+    /** What the Quality Lab may read and change (feature:qualitylab depends on core:rtc only). */
+    @Provides
+    fun qualityControls(coordinator: CallCoordinator): QualityControls = coordinator
 
     @Provides
     @Singleton
@@ -77,6 +82,7 @@ object CallModule {
                 ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
                     PackageManager.PERMISSION_GRANTED
             },
+            device = CallDeviceMonitor(context),
             clock = clock,
             random = random,
             // ENGINEERING_STANDARDS 2.10: a fault in one job of the room connection is logged (no details) and

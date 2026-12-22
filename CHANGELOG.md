@@ -2,6 +2,33 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## M4A — Call Quality (2026-12-23)
+
+### Added
+- **Adaptive call quality** (ADR-063).
+  - Once a second, the call's own statistics drive the video ladder (1080p down to 180p, then voice only) and the audio bitrate within its profile.
+  - Audio is budgeted before video. Quality drops after two bad seconds and rises one step after ten good ones; a step up that fails at once makes the next one wait twice as long, so a borderline link settles instead of flickering.
+- **Video presets** (Best quality, Balanced, Data saver) and **voice profiles** (Standard, HD voice, High fidelity, Quiet voice, Data saver). Low data is the Data saver video preset.
+- **Hardware-aware codecs.** AV1 or VP9 when both phones run it in hardware, otherwise VP8. Each phone shares two capability bits inside the encrypted session; the result applies from the next call.
+- **Network switching.** The calling side restarts the connection as soon as the phone changes network (Wi-Fi to mobile data) instead of waiting for the old path to time out.
+- **Heat and battery.** A warm phone lowers video a step, and a hot phone keeps it at 360p. A software video encoder never sends 1080p. A low battery offers Data saver.
+- **Locks during a call.** The call holds a low-latency Wi-Fi lock and a CPU wake lock, released on every exit. This adds the WAKE_LOCK permission.
+- **Quality Lab.** A panel over the call with live numbers: what is sent and received, round trip, jitter, loss each way, voice repair, freezes, encode and decode times, codecs, path and temperature. It also holds the quality choices and **Test our connection**, which judges ten seconds of the call and suggests settings. Everything stays on the phone, in memory.
+- **Tests.**
+  - The adaptation controller has unit tests, plus property tests over random networks (no change sooner than the holds; a steady network settles).
+  - The statistics reader has a fuzz test and the connection test has its own tests.
+  - Opus profile descriptions are tested.
+  - Session tests cover adaptation, heat, preset and profile choices, handover restarts and codec learning between calls.
+  - Key rules are mutation-checked.
+
+### Changed
+- Every voice profile keeps constant bitrate with silence suppression off, Data saver included. Silence gaps would show when someone speaks.
+
+### Known limitations
+- The quality targets are not yet measured on real phones, and the objective audio and video metric harness is not built.
+- Data saver keeps 20 ms voice packets. Stereo for High fidelity starts from the next call.
+- When video pauses for lack of bandwidth, the partner sees the last frame until it resumes. A "video paused" indicator is planned.
+
 ## M4Q — Post-Quantum Calls (2026-12-23)
 
 ### Added

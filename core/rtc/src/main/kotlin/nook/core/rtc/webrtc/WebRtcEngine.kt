@@ -9,7 +9,11 @@ import nook.core.rtc.MediaOptions
 import nook.core.rtc.RtcConnection
 import nook.core.rtc.RtcEngine
 import nook.core.rtc.RtcEvents
+import nook.core.rtc.quality.CodecSupport
+import nook.core.rtc.quality.VideoCodec
 import org.webrtc.EglBase
+import org.webrtc.HardwareVideoDecoderFactory
+import org.webrtc.HardwareVideoEncoderFactory
 import org.webrtc.Logging
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.VideoFrame
@@ -60,6 +64,26 @@ class WebRtcEngine(context: Context) : RtcEngine, CallVideo {
     override fun attachRemote(sink: VideoSink?) {
         remote.target = sink
     }
+
+    /**
+     * The codecs the library's own hardware factories would use (CALL_QUALITY.md section 4.2): what a call actually
+     * runs on, not only what the platform lists. Read once; empty (all software) when the probe fails.
+     */
+    private val hardwareCodecs: Map<VideoCodec, CodecSupport> by lazy {
+        @Suppress("TooGenericExceptionCaught") // Vendor codec lists can throw; quality falls back to VP8 first.
+        try {
+            initialize(appContext)
+            val encoders = HardwareVideoEncoderFactory(egl.eglBaseContext, true, false).supportedCodecs
+                .mapNotNull { VideoCodec.ofName(it.name) }.toSet()
+            val decoders = HardwareVideoDecoderFactory(egl.eglBaseContext).supportedCodecs
+                .mapNotNull { VideoCodec.ofName(it.name) }.toSet()
+            VideoCodec.entries.associateWith { CodecSupport(it in encoders, it in decoders) }
+        } catch (_: RuntimeException) {
+            emptyMap()
+        }
+    }
+
+    override fun videoCodecSupport(): Map<VideoCodec, CodecSupport> = hardwareCodecs
 
     override fun open(config: IceConfig, media: MediaOptions, events: RtcEvents): Outcome<RtcConnection> {
         initialize(appContext)

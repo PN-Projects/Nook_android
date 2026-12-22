@@ -32,3 +32,8 @@ android.permission.MODIFY_AUDIO_SETTINGS
 android.permission.FOREGROUND_SERVICE
 android.permission.FOREGROUND_SERVICE_MICROPHONE
 android.permission.FOREGROUND_SERVICE_CAMERA
+
+# M4A call quality (ADR-063, CALL_QUALITY.md section 5): a low-latency Wi-Fi lock and a partial CPU wake lock held
+# only while a call is active and released on every exit path, so the radio and audio threads do not doze mid-call.
+# Normal protection level; no data access.
+android.permission.WAKE_LOCK

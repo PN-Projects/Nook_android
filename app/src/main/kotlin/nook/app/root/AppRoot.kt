@@ -33,6 +33,7 @@ import nook.core.storage.partner.PartnerTrust
 import nook.core.update.UpdateState
 import nook.feature.call.CallPresence
 import nook.feature.call.CallScreen
+import nook.feature.qualitylab.QualityLabPanel
 import nook.feature.call.CallViewModel
 import nook.feature.call.ConnectionSection
 import nook.feature.call.RoomCallPanel
@@ -101,7 +102,9 @@ fun AppRoot(
         // ADR-057: the update card sits over every unlocked screen, inside the same secure window.
         UpdateCardHost(updates)
         // ADR-061: an active call covers everything, so its controls (End above all) are always one tap away.
-        if (callView.presence() == CallPresence.InCall) CallScreen(call)
+        if (callView.presence() == CallPresence.InCall) {
+            CallScreen(call, quality = { onClose -> QualityLabPanel(hiltViewModel(), onClose) })
+        }
     }
 }
 

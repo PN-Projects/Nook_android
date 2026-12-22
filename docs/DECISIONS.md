@@ -937,3 +937,74 @@ The same applied to the session handshake's own X25519 exchange, if the pairing 
 - **Pairing is still classical:** the pairing exchange stays X25519, but it also mixes in the invitation's out-of-band secret. A recorded pairing is safe unless the invitation was captured as well. A hybrid pairing handshake (FR-E2E-4) remains open.
 - **Cost:** the handshake carries about 2.3 KB more. Each call spends well under a millisecond on ML-KEM and four PBKDF2 key setups in the library (two placeholders at setup, two session keys; tens of milliseconds each), and constant-bitrate audio spends a little more bandwidth in silence. AES-GCM on frames uses ARMv8 AES instructions where present. This must still be measured on real phones (CALL_QUALITY.md).
 
+
+## ADR-063 — Call quality: adaptation, privacy-preserving audio profiles and the Quality Lab
+
+Status: Accepted (2026-12-23). Implements M4A (CALL_QUALITY.md sections 3 to 6). Deviates from CALL_QUALITY.md section 3.2 (Data Saver DTX) and section 5 (probe burst); extends ADR-051 (network callback) and ADR-062 (media rules).
+
+**Context.** M4 calls used fixed sender settings plus a "low data" switch. CALL_QUALITY.md asks for:
+- adaptation with hysteresis;
+- audio profiles and a video ladder with presets;
+- codec choice by hardware capability;
+- handover without dropping the call;
+- heat and battery awareness;
+- a local Quality Lab.
+
+All of this must happen without weakening ADR-062's media protections or sending anything new about the person.
+
+**Decision.**
+1. **Adaptation controller** (core:rtc quality package, pure and deterministic). Each second, the call's own statistics feed one controller, which sets the ceiling the library's congestion control works under:
+   - **Video rung.** The rungs are section 4.3's ladder: 1080p down to 180p, then paused with voice only.
+   - **Audio bitrate** stays within the active profile.
+   - **Audio first.** The video budget is the uplink estimate minus the audio profile's maximum, at 90 percent.
+   - **Down quickly.** Two congested seconds (5 percent loss, a round trip of 600 ms or more, or a budget below the current rung's minimum) drop straight to the rung that fits. Video pauses only for lack of bandwidth, never for loss alone. Video that is already paused stays paused until the up rule resumes it.
+   - **Up slowly.** One rung after 10 healthy seconds, with a 25 percent margin above the next rung's minimum. An up-step undone within 30 seconds doubles the wait, up to 120 seconds; one that holds resets it. A property test runs random networks and checks that no change comes sooner than these holds, and that a steady network settles and stays.
+   - **Unknown metrics count for nothing.** An unknown metric neither raises nor lowers anything. Gaps or out-of-order samples restart the counting.
+   - **Ceilings apply at once:**
+     - the preset (Balanced allows 1080p on Wi-Fi and 720p on mobile data);
+     - "Moderate" heat lowers the ceiling one rung, and "Severe" caps it at 360p;
+     - a software video encoder (WebRTC's `powerEfficientEncoder` statistic) caps it at 720p;
+     - Stream mode will cap it at 360p (M6).
+   - **Senders change only on decisions,** never every second. The camera moves to 1080p only on the 1080p rung.
+2. **Privacy in the audio profiles.** Every profile keeps constant bitrate (ADR-062) and **turns discontinuous transmission off, Data Saver included**. This deviates from section 3.2, which lists "DTX on" for Data Saver. DTX stops sending during silence, which would show anyone on the path exactly when each person speaks. Data Saver keeps its lower bitrate range and a wideband limit (maxplaybackrate=16000).
+   - Two settings are fixed when the call starts, because they are part of the description: Data Saver's 40 ms packet time is not applied (20 ms frames stay), and stereo for High Fidelity takes effect from the next call. Bitrate ranges change at once.
+3. **Codec choice** (FR-QUAL-2). The order is:
+   - AV1 when both phones encode and decode it in hardware;
+   - otherwise VP9 under the same condition;
+   - otherwise VP8.
+   H.264 is never offered (ADR-062).
+   - **Hardware support.** It comes from the library's own hardware encoder and decoder factories, so it reflects what a call would actually use.
+   - **Sharing it.** Each phone sends two bits in the existing Capabilities feature field (PROTOCOL.md section 3.3): bit 0 is AV1 in hardware, bit 1 is VP9 in hardware. The field travels inside the authenticated control channel after confirmation.
+   - **Applying it.** A codec cannot change mid-call without renegotiation, so the partner's bits are kept in memory and used from the next call. The first call after the app starts, and any call with an older build, uses VP8 first.
+   - **A false claim** can only make the claiming partner's own phone work harder: the ranking requires hardware on both sides.
+4. **Handover** (FR-QUAL-5). When the default network changes, the offerer restarts ICE at once instead of waiting for the old path to time out. A restart already in flight is not repeated.
+   - The answerer needs no restart of its own: continual gathering trickles its new candidates to the offerer.
+5. **Device signals** (feature:call CallDeviceMonitor). Registered only while a call is active:
+   - the default network's transport type (Wi-Fi, mobile or other);
+   - the platform thermal status;
+   - whether the battery is under 10 percent and not charging.
+
+   Never sent, stored or logged. ADR-051's callback still reads only the internet and validated capabilities; this second callback reads only the transport type and tells one network from the next. Low battery offers Data Saver and changes nothing by itself.
+6. **Locks** (CALL_QUALITY.md section 5). During an active call the foreground service holds two locks: a low-latency Wi-Fi lock (high-performance before Android 10), and a partial CPU wake lock with a 12-hour-and-one-minute timeout as a backstop. Both are released on every exit path.
+   - Lock names are neutral ("nook:call").
+   - This adds the WAKE_LOCK permission, which has normal protection. It is added to the allow-list, the smoke test and the E2E check.
+7. **Quality Lab** (feature:qualitylab, FR-QUAL-7). A panel over the call shows:
+   - the live numbers;
+   - the adaptation's decisions;
+   - the preset and audio choices;
+   - "Test our connection".
+
+   The module reads the call through core:rtc's QualityControls interface and imports no other feature.
+   - The last minute of samples stays in memory until the next call starts (the replay). Nothing is persisted or sent, and samples hold no addresses: the connection copies only the statistics members the reader uses out of the native report.
+   - **Deviation from section 5's probe burst.** The connection test judges ten seconds of the call's own statistics (median uplink estimate, round trip, worse-direction loss, jitter) against the section 1 targets. It sends no burst on the data channel and adds no message type. It needs a call in progress.
+8. **TLS relay** (FR-QUAL-8). ADR-061 already makes TURN TLS-only (`turns:`), on whatever port the person configures. Port 443 is the one for restrictive networks.
+   - A plain UDP relay is not offered, because plain TURN exposes the credential exchange (ADR-061). Section 5's "UDP relay first" therefore does not apply.
+
+**Consequences.**
+- Measured targets (section 1 and FR-QUAL-11) are not yet met. They need the reference device matrix and lab tooling: objective audio and video metrics, and 2-hour soak calls. The adaptation is unit-tested and property-tested, and the emulator E2E exercises it, but **no physical-phone measurement exists yet**.
+- Not yet built:
+  - per-device audio processing overrides (FR-QUAL-10);
+  - ring light (FR-QUAL-9);
+  - content-aware degradation (the library default "balanced" is used);
+  - the pre-call probe.
+- Pausing video is visible to the partner as a frozen frame until it resumes. A "video paused" indicator on the partner's side needs a control message, which is planned.

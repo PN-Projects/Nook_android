@@ -15,6 +15,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <!-- Normal protection (M4A, ADR-063): Wi-Fi and CPU locks held only while a call is active. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- Phones without a camera can still install Nook and make voice calls. -->
     <uses-feature

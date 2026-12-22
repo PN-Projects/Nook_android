@@ -1,5 +1,7 @@
 package nook.core.rtc.webrtc
 
+import nook.core.rtc.quality.AudioProfile
+
 /**
  * The two SDP rules frame encryption depends on (ADR-062). Pure and total: any text yields a value. O(n) in the
  * SDP's length; SDP is bounded by the signaling frame limit before it reaches here.
@@ -19,7 +21,8 @@ internal object MediaSdp {
     private const val FMTP = "a=fmtp:"
     private const val H264 = "H264"
     private const val OPUS = "opus"
-    private const val CBR = "cbr=1"
+    private const val CBR_KEY = "cbr"
+    private const val WIDEBAND_HZ = "16000"
 
     /** True when no video section of [sdp] offers H.264. */
     fun encryptsCleanly(sdp: String): Boolean = videoCodecs(sdp).none { it.equals(H264, ignoreCase = true) }
@@ -35,11 +38,33 @@ internal object MediaSdp {
         return names
     }
 
+    /** [sdp] with "cbr=1" on every Opus payload (see [withOpus]). */
+    fun withConstantBitrateOpus(sdp: String): String = withOpus(sdp, listOf(CBR_KEY to "1"))
+
     /**
-     * [sdp] with "cbr=1" on every Opus payload: appended to its fmtp line, or a new fmtp line after its rtpmap when
-     * it has none. An existing cbr value is replaced. Line endings are kept (CRLF as WebRTC writes).
+     * [sdp] with the Opus parameters of [profile] (CALL_QUALITY.md section 3.2, RFC 7587): constant bitrate
+     * (ADR-062), no discontinuous transmission (ADR-063: silence gaps would show when someone speaks), in-band FEC,
+     * the profile's maximum average bitrate, stereo or mono, and a wideband playback limit for Data Saver.
      */
-    fun withConstantBitrateOpus(sdp: String): String {
+    fun withOpusProfile(sdp: String, profile: AudioProfile): String {
+        val channels = if (profile.stereo) "1" else "0"
+        val parameters = mutableListOf(
+            CBR_KEY to "1",
+            "usedtx" to "0",
+            "useinbandfec" to if (profile.inBandFec) "1" else "0",
+            "maxaveragebitrate" to profile.maxBps.toString(),
+            "stereo" to channels,
+            "sprop-stereo" to channels,
+        )
+        if (profile == AudioProfile.DataSaver) parameters += "maxplaybackrate" to WIDEBAND_HZ
+        return withOpus(sdp, parameters)
+    }
+
+    /**
+     * [sdp] with [parameters] on every Opus payload: each replaces the same key on its fmtp line or is appended; a
+     * new fmtp line follows the rtpmap when there is none. Line endings are kept (CRLF as WebRTC writes).
+     */
+    private fun withOpus(sdp: String, parameters: List<Pair<String, String>>): String {
         val separator = if (sdp.contains("\r\n")) "\r\n" else "\n"
         val input = lines(sdp)
         val opus = input.filter { it.startsWith(RTPMAP) && encodingName(it).equals(OPUS, ignoreCase = true) }
@@ -51,10 +76,12 @@ internal object MediaSdp {
         for (line in input) {
             val payload = payloadType(line)
             when {
-                line.startsWith(FMTP) && payload in opus -> output += withCbr(line)
+                line.startsWith(FMTP) && payload in opus -> output += withParameters(line, parameters)
                 else -> output += line
             }
-            if (line.startsWith(RTPMAP) && payload in opus && payload !in withFmtp) output += "$FMTP$payload $CBR"
+            if (line.startsWith(RTPMAP) && payload in opus && payload !in withFmtp) {
+                output += "$FMTP$payload " + parameters.joinToString(";") { (key, value) -> "$key=$value" }
+            }
         }
         val trailing = if (sdp.endsWith(separator)) separator else ""
         return output.joinToString(separator) + trailing
@@ -76,11 +103,12 @@ internal object MediaSdp {
         return line.substring(prefix.length).substringBefore(' ').takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
     }
 
-    /** The fmtp line with any existing cbr parameter replaced by "cbr=1". */
-    private fun withCbr(fmtp: String): String {
+    /** The fmtp line with each of [parameters] replacing any existing value of its key. */
+    private fun withParameters(fmtp: String, parameters: List<Pair<String, String>>): String {
         val head = fmtp.substringBefore(' ')
-        val parameters = fmtp.substringAfter(' ', "").split(';').map { it.trim() }
-            .filter { it.isNotEmpty() && !it.startsWith("cbr=", ignoreCase = true) }
-        return "$head " + (parameters + CBR).joinToString(";")
+        val keys = parameters.map { it.first.lowercase() }.toSet()
+        val kept = fmtp.substringAfter(' ', "").split(';').map { it.trim() }
+            .filter { it.isNotEmpty() && it.substringBefore('=').trim().lowercase() !in keys }
+        return "$head " + (kept + parameters.map { (key, value) -> "$key=$value" }).joinToString(";")
     }
 }

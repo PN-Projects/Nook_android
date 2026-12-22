@@ -13,6 +13,12 @@ import nook.core.rtc.PathKind
 import nook.core.rtc.RtcConnection
 import nook.core.rtc.RtcEvents
 import nook.core.rtc.TransportState
+import nook.core.rtc.quality.AudioProfile
+import nook.core.rtc.quality.QualityTarget
+import nook.core.rtc.quality.StatEntry
+import nook.core.rtc.quality.StatsReader
+import nook.core.rtc.quality.VideoCodec
+import nook.core.rtc.quality.VideoStep
 import nook.core.rtc.session.MediaKeys
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
@@ -29,6 +35,7 @@ import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RTCStatsReport
+import org.webrtc.RtpCapabilities
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
@@ -98,7 +105,14 @@ internal class WebRtcConnection private constructor(
     private var receiving = false
     private var iceConnected = false
     private var videoSender: RtpSender? = null
+    private var audioSender: RtpSender? = null
     private var capturing = false
+    private var audioProfile = AudioProfile.SpeechStandard
+    private var videoCodecs = MediaOptions.DEFAULT_VIDEO_CODECS
+
+    /** The camera format: 720p, or 1080p while the adaptation is on the 1080p rung (section 4.3). */
+    private var captureWidth = CAPTURE_WIDTH
+    private var captureHeight = CAPTURE_HEIGHT
 
     @Volatile private var everConnected = false
 
@@ -111,6 +125,8 @@ internal class WebRtcConnection private constructor(
     @Volatile private var closed = false
 
     private fun start(config: IceConfig, media: MediaOptions): Boolean {
+        audioProfile = media.audioProfile
+        videoCodecs = media.videoCodecs
         audioDevice = JavaAudioDeviceModule.builder(context)
             .setUseHardwareAcousticEchoCanceler(JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported())
             .setUseHardwareNoiseSuppressor(JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported())
@@ -172,8 +188,13 @@ internal class WebRtcConnection private constructor(
         val video = MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO
         // Receiver capabilities: codec preferences are validated against what this phone can receive.
         val codecs = runCatching { factory.getRtpReceiverCapabilities(video).codecs }.getOrNull() ?: return
-        val preferred = codecs.filterNot { it.mimeType.equals(H264_MIME, ignoreCase = true) }
-        if (preferred.size == codecs.size || preferred.none { it.mimeType in CLEAN_VIDEO_MIMES }) return
+        val allowed = codecs.filterNot { it.mimeType.equals(H264_MIME, ignoreCase = true) }
+        if (allowed.none { it.mimeType in CLEAN_VIDEO_MIMES }) return
+        // The ranking's order (CodecRanking), then retransmission, redundancy and FEC entries as the library lists.
+        val rank = { codec: RtpCapabilities.CodecCapability ->
+            VideoCodec.ofMime(codec.mimeType)?.let(videoCodecs::indexOf)?.takeIf { it >= 0 } ?: videoCodecs.size
+        }
+        val preferred = allowed.sortedBy(rank)
         peer.transceivers.filter { it.mediaType == video }.forEach { quietly { it.setCodecPreferences(preferred) } }
     }
 
@@ -249,7 +270,7 @@ internal class WebRtcConnection private constructor(
         audioSource = source
         audioTrack = factory.createAudioTrack(AUDIO_TRACK_ID, source).also {
             it.setEnabled(false) // Silence until the session confirms keys and enables it.
-            peer.addTrack(it, listOf(STREAM_ID))
+            audioSender = peer.addTrack(it, listOf(STREAM_ID))
         }
     }
 
@@ -296,7 +317,7 @@ internal class WebRtcConnection private constructor(
     private suspend fun describe(create: (SdpObserver) -> Unit): Outcome<String> {
         val created = sdpCall<SessionDescription> { resume -> create(Observer(onCreate = resume)) }
             ?: return failure(ErrorCode.PEER_CONNECTION_FAILED)
-        val sdp = MediaSdp.withConstantBitrateOpus(created.description)
+        val sdp = MediaSdp.withOpusProfile(created.description, audioProfile)
         if (!MediaSdp.encryptsCleanly(sdp)) return failure(ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED)
         val local = SessionDescription(created.type, sdp)
         val set = sdpCall<Unit> { resume -> peer.setLocalDescription(Observer(onSet = resume), local) }
@@ -314,7 +335,7 @@ internal class WebRtcConnection private constructor(
         // This phone's encoder follows the partner's description: constant bitrate is applied here too, so a
         // partner build that forgot to ask for it cannot bring back size leakage of this phone's speech (N5). The
         // session verified the signed description's fingerprint before this call.
-        val constant = MediaSdp.withConstantBitrateOpus(sdp)
+        val constant = MediaSdp.withOpusProfile(sdp, audioProfile)
         val set = sdpCall<Unit> { resume ->
             peer.setRemoteDescription(Observer(onSet = resume), SessionDescription(type, constant))
         }
@@ -390,7 +411,7 @@ internal class WebRtcConnection private constructor(
         val camera = capturer ?: return
         if (closed || enabled == capturing) return
         videoTrack?.setEnabled(enabled)
-        if (enabled) camera.startCapture(CAPTURE_WIDTH, CAPTURE_HEIGHT, CAPTURE_FPS) else camera.stopCapture()
+        if (enabled) camera.startCapture(captureWidth, captureHeight, CAPTURE_FPS) else camera.stopCapture()
         capturing = enabled
     }
 
@@ -402,14 +423,39 @@ internal class WebRtcConnection private constructor(
         if (!closed) audio.setSpeakerphone(enabled)
     }
 
-    override fun setLowData(enabled: Boolean) {
-        val sender = videoSender ?: return
+    /**
+     * The adaptation's decision (CALL_QUALITY.md section 4.3). Video: the rung's bitrate and frame rate, its
+     * resolution as a scale of the camera format (which moves to 1080p only on the 1080p rung), or no encoding at all
+     * while paused. Audio: the bitrate within the profile; constant bitrate keeps every packet the same size at it.
+     */
+    override fun applyQuality(target: QualityTarget) {
         if (closed) return
+        videoSender?.let { sender -> quietly { applyVideo(sender, target.videoStep) } }
+        audioSender?.let { sender ->
+            quietly {
+                val parameters = sender.parameters
+                parameters.encodings.forEach { it.maxBitrateBps = target.audioBps }
+                sender.parameters = parameters
+            }
+        }
+    }
+
+    private fun applyVideo(sender: RtpSender, step: VideoStep) {
+        val full = step == VideoStep.Fhd
+        val (width, height) = if (full) FULL_WIDTH to FULL_HEIGHT else CAPTURE_WIDTH to CAPTURE_HEIGHT
+        if (height != captureHeight) {
+            captureWidth = width
+            captureHeight = height
+            if (capturing) capturer?.changeCaptureFormat(width, height, CAPTURE_FPS)
+        }
         val parameters = sender.parameters
         parameters.encodings.forEach { encoding ->
-            encoding.maxBitrateBps = if (enabled) LOW_DATA_VIDEO_BPS else null
-            encoding.maxFramerate = if (enabled) LOW_DATA_FPS else null
-            encoding.scaleResolutionDownBy = if (enabled) LOW_DATA_SCALE else null
+            encoding.active = step != VideoStep.Paused
+            if (step != VideoStep.Paused) {
+                encoding.maxBitrateBps = step.maxBps
+                encoding.maxFramerate = step.fps
+                encoding.scaleResolutionDownBy = (captureHeight.toDouble() / step.height).coerceAtLeast(1.0)
+            }
         }
         sender.parameters = parameters
     }
@@ -419,6 +465,8 @@ internal class WebRtcConnection private constructor(
     override suspend fun selectedPath(): PathKind = stats()?.let(::pathOf) ?: PathKind.Unknown
 
     override suspend fun inboundMediaPackets(): Long = stats()?.let(::inboundPacketsOf) ?: -1L
+
+    override suspend fun qualityReport(): Map<String, StatEntry>? = stats()?.let(::qualityOf)
 
     /** One stats report, bounded by [STATS_TIMEOUT_MS]; null when closed or late. */
     private suspend fun stats(): RTCStatsReport? {
@@ -572,9 +620,9 @@ internal class WebRtcConnection private constructor(
         private const val CAPTURE_WIDTH = 1280
         private const val CAPTURE_HEIGHT = 720
         private const val CAPTURE_FPS = 30
-        private const val LOW_DATA_VIDEO_BPS = 150_000
-        private const val LOW_DATA_FPS = 15
-        private const val LOW_DATA_SCALE = 2.0
+        private const val FULL_WIDTH = 1920
+        private const val FULL_HEIGHT = 1080
+        private const val MAX_STATS_ENTRIES = 256
         private const val SDP_TIMEOUT_MS = 10_000L
         private const val STATS_TIMEOUT_MS = 2_000L
         private const val SMALL_LIMIT_FRAME = 4 * 1024
@@ -609,6 +657,17 @@ internal class WebRtcConnection private constructor(
         internal fun inboundPacketsOf(report: RTCStatsReport): Long = report.statsMap.values
             .filter { it.type == "inbound-rtp" }
             .sumOf { (it.members["packetsReceived"] as? Number)?.toLong() ?: 0L }
+
+        /**
+         * The report reduced to the values quality reads ([StatsReader.KEYS]): addresses, ports and other network
+         * identifiers are never copied out of the native report. Bounded to [MAX_STATS_ENTRIES] entries.
+         */
+        internal fun qualityOf(report: RTCStatsReport): Map<String, StatEntry> = report.statsMap.entries
+            .asSequence()
+            .take(MAX_STATS_ENTRIES)
+            .associate { (id, stats) ->
+                id to StatEntry(stats.type, stats.members.filterKeys { it in StatsReader.KEYS })
+            }
 
         /** Candidate types only; the report's addresses are never read or kept. */
         internal fun pathOf(report: RTCStatsReport): PathKind {

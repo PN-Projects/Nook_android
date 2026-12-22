@@ -36,6 +36,18 @@ Acceptance: both phones derive mirrored media keys in every call and fresh keys 
 
 Deliverables: everything in CALL_QUALITY.md sections 3 to 6: audio profiles, device processing allow-list, capability-based codec selection, video ladder and presets, connection probe, adaptation controller with hysteresis, handover without dropping, TLS relay fallback, thermal and battery adaptation, Quality Lab panel and connection test; automated chaos and objective-metric harness.
 Acceptance: all targets in CALL_QUALITY.md section 1 met on the reference device matrix and recorded in docs/perf; adaptation never oscillates under the chaos matrix; audio remains intelligible at 20 percent loss.
+Status (2026-12-23, ADR-063): the following are built and tested on emulators:
+- adaptation, audio profiles and the video ladder with its presets;
+- hardware codec ranking, handover restart, and heat and battery inputs;
+- call locks;
+- the Quality Lab and the stats-based connection test;
+- the emulator chaos scenario.
+
+Still open:
+- the device-matrix measurements (no physical phones yet);
+- the objective audio and video metric harness;
+- the per-device audio processing list (P1);
+- ring light (P1).
 
 ## M5 — Chat and Presence
 

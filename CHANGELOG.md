@@ -30,7 +30,7 @@ From now on, each release's notes are on GitHub Releases, generated from merged 
   - the update card stays inside the secure window, after unlock.
 - **Release signing** (ADR-056):
   - the key is held only in the `release` environment (main only) and an offline backup;
-  - CI runs `verify` and builds unsigned, then a separate job runs only zipalign and apksigner;
+  - CI runs `verify` and Gradle signs the APK in one job (ADR-058), then checks the signer against the pin;
   - the certificate fingerprint is published with each release and in SECURITY.md;
   - local builds use a separate local key.
 - **Error codes**: PLATFORM_UPDATE_CHECK_FAILED (9004), _NO_APK (9005), _VERIFICATION_FAILED (9006), _SIGNER_MISMATCH (9007) and _INSTALL_FAILED (9008).

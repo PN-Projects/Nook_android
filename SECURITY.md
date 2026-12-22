@@ -52,7 +52,7 @@ not defend against, for example a fully compromised phone or a partner who recor
 - `main` accepts changes only through pull requests that pass three required checks and are approved by a code
   owner. Administrators can bypass that ruleset through a pull request, which skips both the review and the
   required checks. The bypass exists because a lone maintainer can't approve their own pull requests.
-- The release pipeline re-runs the full `verify` gate on the released commit before anything is signed. It doesn't
+- The release pipeline re-runs the full `verify` gate on the released commit, in the same job that signs. It doesn't
   re-run the Version guard, and it runs `verify` as defined on `main`, so a change merged
   through the bypass could alter it. Required reviewers on the `release` environment would close this gap. They are
   not enabled yet: see ADR-056.
@@ -63,9 +63,11 @@ not defend against, for example a fully compromised phone or a partner who recor
   the upload script tells the maintainer to remove that copy once the backup exists.
 - The certificate's SHA-256 is pinned in `config/release/signing-cert-sha256.txt`. The pipeline refuses to publish an
   APK signed by any certificate other than the one committed there on `main`.
-- The key is decoded only in a signing job that checks out no repository code and runs only `zipalign` and
-  `apksigner`, and it is deleted afterwards.
-- Local builds are signed with a separate key, so they cannot update an official install.
+- The key is decoded only in the release job, outside the source tree, and deleted afterwards. Gradle signs the APK
+  in that job, so the key is present while the build and its dependencies run. Dependency checksums are verified
+  and no shared build cache is used, which limits but does not remove this risk ([ADR-058](docs/DECISIONS.md)).
+- Ordinary local builds are signed with a separate key, so they cannot update an official install. A maintainer can
+  build an officially signed APK locally only with the official key restored from the offline backup.
 - Every release publishes `SHA256SUMS.txt` and states the signing certificate's SHA-256, which is also shown above.
 - The app verifies an update before it asks you to install it:
   - the size and SHA-256 from the release manifest;

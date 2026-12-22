@@ -73,8 +73,10 @@ environment, which only workflow runs on `main` can use (ADR-058).
    and the GitHub Release.
 
 To check signing before a release, build the same APK locally with
-`.\tools\release\build-release.ps1 -Version X.Y.Z -Official` (needs the official key on this machine). That APK can
-update every official install: don't share it.
+`.\tools\release\build-release.ps1 -Version X.Y.Z -Official`. It needs the official key in
+`%USERPROFILE%\.nook-signing\release`: restore it from the offline backup for the build and remove it again
+afterwards (`upload-signing-secrets.ps1 -RemoveLocal`). The APK is written to `%LOCALAPPDATA%\Nook\release`, outside
+OneDrive. It can update every official install: don't share it.
 
 ## CI
 

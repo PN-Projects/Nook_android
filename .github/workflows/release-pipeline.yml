@@ -67,17 +67,25 @@ jobs:
           NOOK_RELEASE_KEY_PASSWORD: ${{ secrets.NOOK_KEY_PASSWORD }}
           NOOK_RELEASE_KEY_ALIAS: nook # not secret; as a secret it would be masked in every log line containing "nook"
         run: >-
-          bash tools/ci/gradlew-retry.sh --stacktrace --continue
+          bash tools/ci/gradlew-retry.sh --stacktrace --continue --no-daemon --no-configuration-cache
           verify "-PnookVersionName=$VERSION" -PnookOfficialBuild=true
       - name: Remove signing key
         if: always()
         run: rm -f "$RUNNER_TEMP/nook-release.p12"
       - name: Check the signer against the pin
+        shell: bash # -eo pipefail: a failing apksigner fails the step even through tee
         run: |
           apk=app/build/outputs/apk/release/app-release.apk
           pin=$(grep -v '^#' config/release/signing-cert-sha256.txt | tr -d ' \r\n')
+          [[ "$pin" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::config/release/signing-cert-sha256.txt is not set"; exit 1; }
+          # Users check first installs against SECURITY.md, so a release never ships while it shows another value.
+          grep -qxF "Release signing certificate SHA-256: \`$pin\`" SECURITY.md \
+            || { echo "::error::SECURITY.md must show the pinned certificate ($pin)"; exit 1; }
           # build-tools pinned to the version the local signing build uses; output formats differ between versions.
-          "$ANDROID_HOME/build-tools/36.1.0/apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/sig.txt"
+          "$ANDROID_HOME/build-tools/36.1.0/apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/sig.txt"
+          grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" "$RUNNER_TEMP/sig.txt"
+          grep -q "Verified using v3 scheme (APK Signature Scheme v3): true" "$RUNNER_TEMP/sig.txt"
+          grep -qx "Number of signers: 1" "$RUNNER_TEMP/sig.txt" || { echo "::error::Expected exactly one signer"; exit 1; }
           grep -qxF "Signer #1 certificate SHA-256 digest: $pin" "$RUNNER_TEMP/sig.txt" \
             || { echo "::error::The APK is not signed by the pinned certificate ($pin)"; exit 1; }
           mkdir -p dist && cp "$apk" "dist/Nook-$VERSION-universal.apk"

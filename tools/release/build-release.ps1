@@ -21,9 +21,9 @@ param(
 $root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 Initialize-NookJdk
 $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { "$env:LOCALAPPDATA\Android\Sdk" }
-$buildTools = Get-ChildItem (Join-Path $sdk "build-tools") -Directory |
-    Sort-Object { [version]($_.Name -replace '-.*$', '') } | Select-Object -Last 1
-$apksigner = Join-Path $buildTools.FullName "apksigner.bat"
+# The same build-tools as the release pipeline's signer check (ADR-058); output formats differ between versions.
+$apksigner = Join-Path $sdk "build-tools\36.1.0\apksigner.bat"
+if (-not (Test-Path $apksigner)) { throw "Install Android SDK build-tools 36.1.0 (sdkmanager `"build-tools;36.1.0`")" }
 
 if ($Official) {
     if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "-Official needs -Version MAJOR.MINOR.PATCH" }
@@ -55,22 +55,30 @@ try {
 $major = (Select-String -Path (Join-Path $root "version.properties") -Pattern '^major=(\d+)').Matches[0].Groups[1].Value
 $name = if ($Version) { $Version } else { "$major.0.0-local" }
 $apk = Join-Path $root "app\build\outputs\apk\release\app-release.apk"
-$dist = Join-Path $root "dist"
+# An officially signed APK can update every official install: keep it out of the OneDrive-synced source tree.
+$dist = if ($Official) { Join-Path $env:LOCALAPPDATA "Nook\release" } else { Join-Path $root "dist" }
 New-Item -ItemType Directory -Force $dist | Out-Null
 $out = if ($Official) { Join-Path $dist "Nook-$name-universal.apk" }
        elseif ($name.EndsWith("-local")) { Join-Path $dist "Nook-$name.apk" }
        else { Join-Path $dist "Nook-$name-local.apk" }
 Copy-Item $apk $out -Force
-$sig = & $apksigner verify --verbose --print-certs $out
-if ($LASTEXITCODE -ne 0) { throw "Signature verification failed" }
-$sig | Select-String "Verified using v[23]|Number of signers|Signer #1 certificate (DN|SHA-256)" | ForEach-Object Line
-if ($Official) {
-    $pin = Get-Content (Join-Path $root "config\release\signing-cert-sha256.txt") |
-        Where-Object { $_ -match '^[0-9a-f]{64}$' } | Select-Object -First 1
-    $line = $sig | Where-Object { $_ -match '^Signer #1 certificate SHA-256 digest: [0-9a-f]{64}$' } |
-        Select-Object -First 1
-    $cert = if ($line) { $line.Substring($line.Length - 64) } else { "" }
-    if (-not $pin -or $cert -ne $pin) { Remove-Item $out; throw "Signed by '$cert', expected the pinned '$pin'" }
+try {
+    $sig = & $apksigner verify --verbose --print-certs $out
+    if ($LASTEXITCODE -ne 0) { throw "Signature verification failed" }
+    $sig | Select-String "Verified using v[23]|Number of signers|Signer #1 certificate (DN|SHA-256)" | ForEach-Object Line
+    if ($Official) {
+        $pin = Get-Content (Join-Path $root "config\release\signing-cert-sha256.txt") |
+            Where-Object { $_ -match '^[0-9a-f]{64}$' } | Select-Object -First 1
+        $line = $sig | Where-Object { $_ -match '^Signer #1 certificate SHA-256 digest: [0-9a-f]{64}$' } |
+            Select-Object -First 1
+        $cert = if ($line) { $line.Substring($line.Length - 64) } else { "" }
+        if (-not ($sig -contains "Number of signers: 1")) { throw "Expected exactly one signer" }
+        if (-not $pin -or $cert -ne $pin) { throw "Signed by '$cert', expected the pinned '$pin'" }
+    }
+} catch {
+    # Never leave an APK behind that failed its checks.
+    Remove-Item $out, $apk -ErrorAction SilentlyContinue
+    throw
 }
 $sha = (Get-FileHash $out -Algorithm SHA256).Hash.ToLowerInvariant()
 $kind = if ($Official) { "OFFICIAL key, updater on" } else { "local key, updater off" }

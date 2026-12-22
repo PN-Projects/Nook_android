@@ -682,7 +682,8 @@ Status: Accepted (2026-12-22). Supersedes ADR-056 item 5. Context: the three-job
 Decision:
 1. **One job** in the `release` environment: decode the key from the environment's secrets (umask 077, runner temp dir), run `verify` with `-PnookOfficialBuild=true` while Gradle signs through the existing NOOK_RELEASE_* variables (ADR-052), delete the key in an always() step, check that the signer equals the pin, then publish the APK, `nook-update.txt` and `SHA256SUMS.txt` with `contents: write`.
 2. **Unchanged:** the signing secrets stay environment secrets of `release` (main only); repository and organisation secrets stay empty; the signer pin, `persist-credentials: false`, SHA-pinned actions, no shared Gradle cache and verified dependency checksums. The signer check uses build-tools 36.1.0, not the runner's newest.
-3. **Local parity:** `tools/release/build-release.ps1 -Version X.Y.Z -Official` builds the same signed official APK locally and checks the pin. Such an APK can update official installs, so it is not shared.
+3. **Local parity:** `tools/release/build-release.ps1 -Version X.Y.Z -Official` builds the same signed official APK locally and checks the pin. It needs the official key restored from the offline backup (removed again afterwards), writes the APK outside OneDrive (%LOCALAPPDATA%\Nook\release) and deletes it if the check fails. Such an APK can update official installs, so it is not shared.
+4. **Gradle in the release job** runs with `--no-daemon --no-configuration-cache`, so the signing passwords are neither written to the configuration cache nor kept by a daemon that outlives the step.
 
 Consequences (weakened controls, accepted by the owner):
 - The release key is present while Gradle, its plugins and dependencies run. A compromised build dependency could read it. Mitigated by verified dependency checksums and a clean-room build, but not removed.

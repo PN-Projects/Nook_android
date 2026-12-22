@@ -120,6 +120,13 @@ class FoundationSmokeTest {
             @Suppress("DEPRECATION") Manifest.permission.USE_FINGERPRINT,
             // In-app updates (ADR-057); a special-access permission the person grants in system settings.
             Manifest.permission.REQUEST_INSTALL_PACKAGES,
+            // Calls (M4, ADR-061): microphone and camera are runtime permissions asked at the first call.
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.CAMERA,
+            Manifest.permission.MODIFY_AUDIO_SETTINGS,
+            Manifest.permission.FOREGROUND_SERVICE,
+            Manifest.permission.FOREGROUND_SERVICE_MICROPHONE,
+            Manifest.permission.FOREGROUND_SERVICE_CAMERA,
             "${context.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
         )
         assertEquals(expected, info.requestedPermissions.orEmpty().toSet())

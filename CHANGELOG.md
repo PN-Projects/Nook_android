@@ -2,6 +2,51 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## M4 — Peer Session and Calls (2026-12-23)
+
+### Added
+- **Peer session** (ADR-060, core:rtc PeerSessionManager):
+  - a SIGMA-style signed Diffie-Hellman handshake on the control channel, bound to the signaling nonce, both DTLS fingerprints, both identities and the pairing secret;
+  - mutual key confirmation (Ready), with media gated until it completes;
+  - a 12-byte framed XChaCha20-Poly1305 channel layer with per-channel, per-direction keys and replay protection;
+  - known-answer vectors frozen in tests and reproduced by an independent script (tools/vectors/session_m4.py).
+- **Session state machine**:
+  - consent by Hello on both phones;
+  - glare resolved by fingerprint order, with one symmetric 30-second timestamp rule on both phones, a bounded Offer re-send, and a return to the phone's own call when an adopted call is withdrawn;
+  - a sealed Ping/Pong probe for a new Hello during a call;
+  - ICE restart with exponential back-off and jitter, where one outage counts once;
+  - bounded queues everywhere and typed failures with security notices;
+  - secrets zeroed first on teardown, and the identity keys zeroed as soon as the session is established.
+- **Calls** (ADR-061, feature:call):
+  - a Call button and an incoming-call card in the room;
+  - a full-screen call with Mute, Camera, Flip, Speaker, Low data, Cover and End;
+  - the call duration and a Direct/Relayed indicator;
+  - a draggable self-view.
+- **Call service**: a foreground service (microphone, plus camera when permitted) with a neutral, low-importance notification hidden on the lock screen. Its only action is End call.
+- **Settings → Connection**:
+  - an optional TURN server, TLS (`turns:`) only, stored only in the encrypted database and written atomically;
+  - relay-only mode, which fails a call rather than going direct when the relay can't be used;
+  - diagnostics: brokers, signaling counters and the last calls, without addresses.
+- **Network**:
+  - public STUN servers (Cloudflare, Google, Nextcloud) are on the egress allowlist;
+  - TURN joins only when the person saves one;
+  - no TCP host candidates, so a call never opens a listening socket;
+  - native WebRTC logging is off.
+- **Tests**: 66 core:rtc tests (51 session tests, including two-peer, glare in every reviewed interleaving, replay, tamper, oversize, stale ICE generations, overflow, close mid-call and a throwing port; mutation-checked for the review fixes) and 11 feature:call tests (call notices, connection settings and the room listening policy). The E2E runner gains a `call` scenario, and its egress gate allows UDP only inside the call window.
+
+### Changed
+- The room no longer says that calls arrive in a later build. It shows the call panel and says honestly that calls work while both phones have Nook open.
+- Permissions: RECORD_AUDIO and CAMERA (asked at the first call, never at install), MODIFY_AUDIO_SETTINGS, and the foreground-service permissions, each allow-listed with a reason.
+- APKs carry only the arm64-v8a, armeabi-v7a and x86_64 native libraries.
+- Every call starts with the camera off; mute, camera and Cover choices carry over to the next call.
+- Locking Nook ends an active call (its keys are zeroed with everything else).
+- Call video surfaces are marked secure.
+
+### Known limitations
+- A phone whose app is closed does not ring. That needs the Companion Link (a later milestone).
+- Calls between two physical phones on different networks (NAT types, a real TURN relay, a network switch during a call) still need manual verification.
+- The full list is in PROTOCOL.md section 3 and ADR-060.
+
 ## Open source, releases and in-app updates (2026-12-21)
 
 From now on, each release's notes are on GitHub Releases, generated from merged pull request titles. This file keeps the milestone history.

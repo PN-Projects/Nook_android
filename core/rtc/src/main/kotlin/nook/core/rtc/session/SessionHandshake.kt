@@ -58,12 +58,14 @@ class EstablishedSession(val cipher: ChannelCipher, val partnerMinor: Int) {
  * 1. Init (initiator): version, ephemeral key e_i, nonce n_i.
  * 2. Response (responder): version, e_r, n_r, Sig_r(TH). TH binds the version, session nonce, both DTLS fingerprints,
  *    both identities and every ephemeral value.
- * 3. Finish (initiator): Sig_i(TH2), TH2 = H(TH ‖ Sig_r).
+ * 3. Finish (initiator): Sig_i(TH2), TH2 = H(TH ‖ Sig_r ‖ responder major ‖ responder minor), so the responder's
+ *    version is authenticated too.
  *
  * Both sides then derive ms from DH(e_i,e_r), DH(e_i,S_r), DH(S_i,e_r) and the relationship secret, and the
- * directional keys from ms and TH2. The responder confirms with a sealed Ready (handled by the session), so each side
- * has proof the other holds the same keys before any application data. Any unexpected, malformed or unverifiable
- * message fails closed with CRYPTO_HANDSHAKE_FAILED (or PEER_INCOMPATIBLE_VERSION) and the session is torn down.
+ * directional keys from ms and TH2. Each side then sends a sealed Ready and waits for the partner's (handled by the
+ * session), so both have proof the other holds the same keys before any application data or media. Any unexpected,
+ * malformed or unverifiable message fails closed with CRYPTO_HANDSHAKE_FAILED (or PEER_INCOMPATIBLE_VERSION) and
+ * the session is torn down.
  *
  * Not thread-safe: driven by the session's single serial scope. O(1) per step. Takes ownership of the parameters:
  * closing zeroes the ephemeral key and the parameters' copy of the relationship secret.
@@ -138,7 +140,7 @@ class SessionHandshake(
         )
         val signature = response.signature.toByteArray()
         if (!SessionKeySchedule.verifyResponder(params.partnerSigningKey, th, signature)) return fail()
-        val th2 = SessionKeySchedule.transcriptFinal(th, signature)
+        val th2 = SessionKeySchedule.transcriptFinal(th, signature, response.major, response.minor)
         val finishSignature = SessionKeySchedule.signInitiator(params.local.signing.seed, th2).orFail { return it }
         val session = establish(pair, responderEphemeral, th, th2, response.minor) ?: return fail()
         phase = Phase.Done
@@ -148,7 +150,12 @@ class SessionHandshake(
     private fun onFinish(finish: HandshakeMessage.Finish): Outcome<HandshakeStep> {
         val pair = ephemeral ?: return fail()
         val th = transcript ?: return fail()
-        val th2 = SessionKeySchedule.transcriptFinal(th, responderSignature ?: return fail())
+        val th2 = SessionKeySchedule.transcriptFinal(
+            th,
+            responderSignature ?: return fail(),
+            ProtocolVersion.MAJOR,
+            ProtocolVersion.MINOR,
+        )
         if (!SessionKeySchedule.verifyInitiator(params.partnerSigningKey, th2, finish.signature.toByteArray())) {
             return fail()
         }
@@ -160,8 +167,8 @@ class SessionHandshake(
     private var partnerMinor = 0
 
     /**
-     * The transcript's minor is the initiator's (it speaks first); the responder's own minor travels in Response and
-     * gates optional types only, so a downgrade of the minor cannot weaken anything the transcript protects.
+     * TH holds the initiator's minor (it speaks first); the responder's major and minor are bound by TH2, which the
+     * initiator signs and from which the session keys derive.
      */
     private fun inputs(
         initiatorEphemeral: ByteArray,

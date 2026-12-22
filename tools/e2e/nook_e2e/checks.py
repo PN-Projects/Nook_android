@@ -16,6 +16,13 @@ EXPECTED_PERMISSIONS = {
     "android.permission.USE_FINGERPRINT",
     # In-app updates (ADR-057): an app-op the person grants in system settings; never granted by installation.
     "android.permission.REQUEST_INSTALL_PACKAGES",
+    # Calls (M4, ADR-061): microphone and camera are asked when the person first calls; the rest are install-time.
+    "android.permission.RECORD_AUDIO",
+    "android.permission.CAMERA",
+    "android.permission.MODIFY_AUDIO_SETTINGS",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+    "android.permission.FOREGROUND_SERVICE_CAMERA",
 }
 IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 HEX_TOKEN = re.compile(r"(?<![\w:.])[0-9a-f:]{2,39}(?![\w:.])", re.IGNORECASE)

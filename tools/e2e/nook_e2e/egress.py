@@ -6,8 +6,13 @@ brokers' (host, port) pairs from core/signaling's Brokers.kt, whose host names c
 list. Everything else fails the run:
 - a TCP connection, or an attempt, to any other address or port;
 - any listening socket;
-- any UDP socket (Nook has no UDP before M4's STUN), except DNS: the platform resolver (netd) charges its query sockets
-  to the asking app's UID, so queries to the network's own DNS servers (port 53, or 853 for private DNS) are allowed.
+- any UDP socket outside a call, except DNS: the platform resolver (netd) charges its query sockets to the asking
+  app's UID, so queries to the network's own DNS servers (port 53, or 853 for private DNS) are allowed.
+- during a call (M4, ADR-061; the runner opens the window with [EgressMonitor.calling]), UDP is allowed only as
+  WebRTC uses it: connected sockets to the default STUN endpoints from core/rtc's IceServers.kt (each host on the
+  allowlist), and unconnected sockets, which WebRTC uses for ICE checks and media with the partner. Their destination
+  is not visible in /proc/net, so the call window must be as short as the call; the runtime EgressPolicy (STUN and
+  TURN only from the policy) and the in-process tests are the layers that check where those packets go.
 
 The gate also fails closed when it cannot watch: a /proc/net file that cannot be read, a reader that stopped, or a run
 that never saw a single broker connection although it paired (the caller's positive control).
@@ -48,11 +53,24 @@ def dns_servers(device: Device) -> set[str]:
                 servers.add(item)
     return servers
 BROKER = re.compile(r'EgressEndpoint\(\s*"([^"]+)"\s*,\s*(\d+)\s*,\s*EgressPurpose\.Broker\s*\)')
+STUN = re.compile(r'EgressEndpoint\(\s*"([^"]+)"\s*,\s*([\d_]+)\s*,\s*EgressPurpose\.Stun\s*\)')
 
 
 def read_allowlist(path: str) -> list[str]:
     with open(path, encoding="utf-8") as f:
         return [line.strip() for line in f if line.strip() and not line.startswith("#")]
+
+
+def stun_endpoints(ice_kt: str, allowlist: str) -> set[tuple[str, int]]:
+    """(host, port) of the default STUN servers; each host must also be on the egress allowlist."""
+    with open(ice_kt, encoding="utf-8") as f:
+        found = {(host, int(port.replace("_", ""))) for host, port in STUN.findall(f.read())}
+    if not found:
+        raise RuntimeError(f"no STUN endpoints found in {ice_kt}")
+    missing = {h for h, _ in found} - set(read_allowlist(allowlist))
+    if missing:
+        raise RuntimeError(f"STUN servers not on the egress allowlist: {sorted(missing)}")
+    return found
 
 
 def broker_endpoints(brokers_kt: str, allowlist: str) -> set[tuple[str, int]]:
@@ -119,11 +137,15 @@ class EgressReport:
 class EgressMonitor:
     """Context manager: start sampling on enter, stop on exit; read [report] afterwards."""
 
-    def __init__(self, device: Device, package: str, endpoints: set[tuple[str, int]]):
+    def __init__(self, device: Device, package: str, endpoints: set[tuple[str, int]],
+                 stun: set[tuple[str, int]] | None = None):
         self.device = device
         self.package = package
         self.endpoints = endpoints
-        self.hosts = {h for h, _ in endpoints}
+        self.stun = stun or set()
+        # Set by the runner for exactly the length of a call (plus a short grace while sockets close).
+        self.calling = threading.Event()
+        self.hosts = {h for h, _ in endpoints} | {h for h, _ in self.stun}
         self.known = resolve(self.hosts)
         self.dns = dns_servers(device)
         self.report = EgressReport()
@@ -188,7 +210,7 @@ class EgressMonitor:
             self.report.allowed.setdefault("dns (device resolver)", set()).add(endpoint)
             return
         if endpoint.proto == "udp":
-            self.report.violations.add(endpoint)
+            self._classify_udp(endpoint)
             return
         if endpoint.port == 0:
             return  # A TCP socket that has not been given a destination yet.
@@ -200,6 +222,24 @@ class EgressMonitor:
             self.report.violations.add(endpoint)
         else:
             self.report.allowed.setdefault(host, set()).add(endpoint)
+
+
+    def _classify_udp(self, endpoint: Endpoint) -> None:
+        if not self.calling.is_set():
+            self.report.violations.add(endpoint)
+            return
+        if endpoint.port == 0:
+            # Unconnected: WebRTC's ICE and media sockets (sendto); the destination is not in /proc/net.
+            self.report.allowed.setdefault("webrtc (unconnected UDP, during a call)", set()).add(endpoint)
+            return
+        host = self.known.get(endpoint.ip)
+        if host is None:
+            self.known.update(resolve(self.hosts))
+            host = self.known.get(endpoint.ip)
+        if host is not None and (host, endpoint.port) in self.stun:
+            self.report.allowed.setdefault(f"{host} (STUN)", set()).add(endpoint)
+        else:
+            self.report.violations.add(endpoint)
 
 
 def wait_for_samples(monitor: EgressMonitor, count: int, timeout: float = 15) -> None:

@@ -52,7 +52,9 @@ class SessionTranscriptInputs(
     )
 
     init {
-        require(major in 0..BYTE_MAX && minor in 0..BYTE_MAX) { "Invariant: version bytes" }
+        require(major in 0..SessionKeySchedule.BYTE_MAX && minor in 0..SessionKeySchedule.BYTE_MAX) {
+            "Invariant: version bytes"
+        }
         require(
             sessionNonce.size == SessionKeySchedule.SESSION_NONCE_SIZE &&
                 fields.drop(1).all { it.size == SessionKeySchedule.FIELD_SIZE },
@@ -60,10 +62,6 @@ class SessionTranscriptInputs(
     }
 
     override fun toString(): String = "SessionTranscriptInputs(redacted)"
-
-    private companion object {
-        const val BYTE_MAX = 0xFF
-    }
 }
 
 /** The two directional keys of one session. Closing zeroes both. */
@@ -95,6 +93,7 @@ class SessionKeys internal constructor(
 object SessionKeySchedule {
     const val FIELD_SIZE = 32
     const val SESSION_NONCE_SIZE = 16
+    internal const val BYTE_MAX = 0xFF
     const val KEY_SIZE = 32
     const val SIGNATURE_SIZE = 64
 
@@ -111,12 +110,25 @@ object SessionKeySchedule {
         return Sha256.digest(DomainLabel.SessionTranscript.associatedData(body))
     }
 
-    /** TH2 = SHA-256(L(session/transcript-final, TH ‖ responder signature)): the initiator signs over the reply. */
-    fun transcriptFinal(transcript: ByteArray, responderSignature: ByteArray): ByteArray {
+    /**
+     * TH2 = SHA-256(L(session/transcript-final, TH ‖ responder signature ‖ responder major ‖ responder minor)). The
+     * initiator signs over the reply, including the responder's version, which TH (built before the responder
+     * speaks) cannot hold; the session keys derive from TH2, so a changed version also breaks key confirmation.
+     */
+    fun transcriptFinal(
+        transcript: ByteArray,
+        responderSignature: ByteArray,
+        responderMajor: Int,
+        responderMinor: Int,
+    ): ByteArray {
         require(transcript.size == FIELD_SIZE && responderSignature.size == SIGNATURE_SIZE) {
             "Invariant: transcript sizes"
         }
-        return Sha256.digest(DomainLabel.SessionTranscriptFinal.associatedData(transcript + responderSignature))
+        require(responderMajor in 0..BYTE_MAX && responderMinor in 0..BYTE_MAX) { "Invariant: version bytes" }
+        val version = byteArrayOf(responderMajor.toByte(), responderMinor.toByte())
+        return Sha256.digest(
+            DomainLabel.SessionTranscriptFinal.associatedData(transcript + responderSignature + version),
+        )
     }
 
     fun signResponder(signingSeed: SecretBytes, transcript: ByteArray): Outcome<ByteArray> =

@@ -20,6 +20,7 @@ import nook.core.common.platform.SecureRandomSource
 import nook.core.common.platform.SystemNookClock
 import nook.core.common.result.getOrElse
 import nook.core.crypto.identity.IdentityKeyManager
+import nook.core.rtc.IceDefaults
 import nook.core.signaling.BrokerFanout
 import nook.core.signaling.Brokers
 import nook.core.storage.StorageSession
@@ -63,14 +64,15 @@ abstract class CoreBindings {
 @InstallIn(SingletonComponent::class)
 object CoreProviders {
     /**
-     * The runtime egress gate (FR-SEC-8): exactly the configured rendezvous brokers and, in official builds, the
-     * GitHub release hosts (ADR-057). STUN and TURN endpoints join with the peer session (M4), and user overrides
-     * with the settings milestone; EgressPolicy.update replaces the whole set, so those must keep the release hosts.
+     * The runtime egress gate (FR-SEC-8): exactly the configured rendezvous brokers, the public STUN servers (M4,
+     * ADR-061; they learn only this phone's public address) and, in official builds, the GitHub release hosts
+     * (ADR-057). A TURN server joins only when the person saves one (ConnectionSettingsStore), which keeps every
+     * other endpoint: EgressPolicy.update replaces the whole set.
      */
     @Provides
     @Singleton
     fun egressPolicy(): EgressPolicy = EgressPolicy(
-        Brokers.defaults.toSet() +
+        Brokers.defaults.toSet() + IceDefaults.stun +
             // GitHub release hosts only in official builds, where the updater is on (ADR-057).
             if (BuildConfig.UPDATES_ENABLED) ReleaseHosts.egressEndpoints else emptySet(),
     )

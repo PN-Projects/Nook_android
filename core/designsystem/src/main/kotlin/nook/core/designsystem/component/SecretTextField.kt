@@ -5,10 +5,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.contextmenu.data.TextContextMenuKeys
 import androidx.compose.foundation.text.contextmenu.modifier.filterTextContextMenuComponents
 import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.maxLengthTrim
 import androidx.compose.material3.OutlinedSecureTextField
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -93,6 +95,49 @@ private fun SecretField(
             .excludedFromAutofill()
             .filterTextContextMenuComponents { it.key == TextContextMenuKeys.PasteKey },
     )
+}
+
+/**
+ * The only plain text field: for configuration the person types and may read back, such as a TURN server address
+ * or user name. Visible, but otherwise as careful as [NookSecretTextField]: never offered to autofill, no
+ * personalised keyboard learning, no autocorrect, Paste as the only menu item, and bounded at [maxLength].
+ */
+@Composable
+fun NookTextField(
+    state: TextFieldState,
+    label: String,
+    maxLength: Int,
+    modifier: Modifier = Modifier,
+    keyboardType: KeyboardType = KeyboardType.Uri,
+    imeAction: ImeAction = ImeAction.Next,
+) {
+    InterceptPlatformTextInput(NoPersonalizedLearning) {
+        OutlinedTextField(
+            state = state,
+            inputTransformation = InputTransformation.maxLengthTrim(maxLength),
+            label = { Text(label, style = Nook.type.label) },
+            textStyle = Nook.type.body,
+            lineLimits = TextFieldLineLimits.SingleLine,
+            keyboardOptions = KeyboardOptions(
+                autoCorrectEnabled = false,
+                keyboardType = keyboardType,
+                imeAction = imeAction,
+            ),
+            shape = Nook.shapes.input,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = Nook.colors.textPrimary,
+                unfocusedTextColor = Nook.colors.textPrimary,
+                focusedBorderColor = Nook.colors.textPrimary,
+                unfocusedBorderColor = Nook.colors.hairline,
+                focusedLabelColor = Nook.colors.textPrimary,
+                unfocusedLabelColor = Nook.colors.textSecondary,
+                cursorColor = Nook.colors.textPrimary,
+            ),
+            modifier = modifier
+                .excludedFromAutofill()
+                .filterTextContextMenuComponents { it.key == TextContextMenuKeys.PasteKey },
+        )
+    }
 }
 
 /** Adds IME_FLAG_NO_PERSONALIZED_LEARNING to every input session the secret field starts (threat model section 5). */

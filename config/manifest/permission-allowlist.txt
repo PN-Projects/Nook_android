@@ -20,3 +20,15 @@ android.permission.ACCESS_NETWORK_STATE
 # In-app updates (ADR-057): hand Nook's own verified update to Android's package installer. The person grants it in
 # system settings ("Install unknown apps") and confirms every install; Android refuses an update with another key.
 android.permission.REQUEST_INSTALL_PACKAGES
+
+# M4 calls (ADR-061). RECORD_AUDIO and CAMERA are runtime permissions asked only when the person first calls or joins;
+# without CAMERA calls are voice-only. MODIFY_AUDIO_SETTINGS (normal) switches the speakerphone and call audio mode.
+android.permission.RECORD_AUDIO
+android.permission.CAMERA
+android.permission.MODIFY_AUDIO_SETTINGS
+
+# M4 calls (ADR-061): a foreground service keeps an active call alive in the background, with a neutral notification
+# that is hidden on the lock screen. Normal protection; the typed permissions match the service's declared types.
+android.permission.FOREGROUND_SERVICE
+android.permission.FOREGROUND_SERVICE_MICROPHONE
+android.permission.FOREGROUND_SERVICE_CAMERA

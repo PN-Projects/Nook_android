@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Calls (M4, ADR-061). Every permission is allow-listed with its reason in config/manifest/permission-allowlist.txt.
+  Microphone and camera are runtime permissions asked only when the person first calls or joins, never at install.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Security: runtime (dangerous) permissions, granted by the person; audio is required for a call. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Video calls only; without it calls are voice-only and the camera is never opened. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Normal protection: speakerphone and the call audio mode. No access to other apps' audio. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Normal protection: keep an active call alive in the background, with a visible notification. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+
+    <!-- Phones without a camera can still install Nook and make voice calls. -->
+    <uses-feature
+        android:name="android.hardware.camera.any"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
+
+    <application>
+        <!--
+          Security: not exported, so only Nook's own intents and its notification's immutable pending intents reach it.
+          Holds no keys; the room connection owns the call.
+        -->
+        <service
+            android:name="nook.feature.call.CallService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|camera" />
+    </application>
+</manifest>

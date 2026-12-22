@@ -6,6 +6,7 @@ import nook.core.common.result.failure
 import nook.core.protocol.ProtocolVersion
 import nook.core.protocol.WireBytes
 import nook.core.protocol.wire.WireException
+import nook.core.protocol.wire.WireReader
 import nook.core.protocol.wire.WireWriter
 import nook.core.protocol.wire.parseWire
 
@@ -151,17 +152,21 @@ object HandshakeCodec {
             .u8(message.type).bytes(message.signature.raw()).toByteArray()
     }
 
-    /** Total; fixed sizes only, so nothing is allocated from a length on the wire. */
+    /**
+     * Total; fixed sizes only, so nothing is allocated from a length on the wire. Init and Response from another
+     * major version fail with PROTOCOL_UNSUPPORTED_VERSION before their size is checked, so a future layout is
+     * reported as a version mismatch (update both phones), never as a security failure.
+     */
     fun decode(bytes: ByteArray): Outcome<HandshakeMessage> = parseWire(bytes) { reader ->
         when (reader.u8()) {
             HandshakeMessage.TYPE_INIT -> HandshakeMessage.Init(
-                reader.u8(),
+                reader.major(),
                 reader.u8(),
                 WireBytes.adopt(reader.fixed(KEY_SIZE)),
                 WireBytes.adopt(reader.fixed(NONCE_SIZE)),
             )
             HandshakeMessage.TYPE_RESPONSE -> HandshakeMessage.Response(
-                reader.u8(),
+                reader.major(),
                 reader.u8(),
                 WireBytes.adopt(reader.fixed(KEY_SIZE)),
                 WireBytes.adopt(reader.fixed(NONCE_SIZE)),
@@ -173,7 +178,7 @@ object HandshakeCodec {
     }
 }
 
-/** What the partner's app can do (PROTOCOL.md section 5); later minors add fields at the end. */
+/** What the partner's app can do (PROTOCOL.md section 5); later minors may add fields at the end. */
 data class Capabilities(val appVersionCode: Long, val protocolMinor: Int, val features: Long)
 
 /** Media state the partner shows in the call UI (camera off, muted). */
@@ -181,7 +186,7 @@ data class CallMediaState(val microphoneOn: Boolean, val cameraOn: Boolean)
 
 /** Sealed control-channel messages after the handshake (PROTOCOL.md section 5). */
 sealed interface ControlMessage {
-    /** Responder → initiator, first sealed frame: key confirmation; nothing else is sent before it. */
+    /** Each side's first sealed frame: key confirmation; nothing else is sent or accepted before it. */
     data object Ready : ControlMessage
 
     data class Caps(val capabilities: Capabilities) : ControlMessage
@@ -234,31 +239,33 @@ object ControlCodec {
     }
 
     /**
-     * Total. Known types must have exactly their size (trailing bytes rejected); unknown types from a newer minor
-     * are reported, not failed, so old phones keep working (PROTOCOL.md section 10).
+     * Total. From a sender on this minor or older, known types must have exactly their size and defined bits
+     * (anything else is rejected). From a newer minor (PROTOCOL.md section 10), known types may carry extra
+     * trailing fields and Media extra flag bits, which are ignored, and unknown types are reported, not failed, so
+     * old phones keep working. The ignored bytes are skipped, never copied.
      */
-    fun decode(bytes: ByteArray, senderMinor: Int): Outcome<DecodedControl> = parseWire(bytes) { reader ->
-        when (val type = reader.u8()) {
-            READY -> DecodedControl.Message(ControlMessage.Ready)
-            HANGUP -> DecodedControl.Message(ControlMessage.Hangup)
-            CAPS -> DecodedControl.Message(
-                ControlMessage.Caps(Capabilities(reader.u32(), reader.u8(), reader.u32())),
-            )
-            MEDIA -> {
-                val bits = reader.u8()
-                if (bits and (MICROPHONE or CAMERA).inv() != 0) throw fieldError()
-                DecodedControl.Message(
-                    ControlMessage.Media(CallMediaState(bits and MICROPHONE != 0, bits and CAMERA != 0)),
+    fun decode(bytes: ByteArray, senderMinor: Int): Outcome<DecodedControl> {
+        val newer = senderMinor > ProtocolVersion.MINOR
+        return parseWire(bytes) { reader ->
+            val decoded = when (val type = reader.u8()) {
+                READY -> DecodedControl.Message(ControlMessage.Ready)
+                HANGUP -> DecodedControl.Message(ControlMessage.Hangup)
+                CAPS -> DecodedControl.Message(
+                    ControlMessage.Caps(Capabilities(reader.u32(), reader.u8(), reader.u32())),
                 )
+                MEDIA -> {
+                    val bits = reader.u8()
+                    if (!newer && bits and (MICROPHONE or CAMERA).inv() != 0) throw fieldError()
+                    DecodedControl.Message(
+                        ControlMessage.Media(CallMediaState(bits and MICROPHONE != 0, bits and CAMERA != 0)),
+                    )
+                }
+                PING -> DecodedControl.Message(ControlMessage.Ping(reader.i64()))
+                PONG -> DecodedControl.Message(ControlMessage.Pong(reader.i64()))
+                else -> if (newer) DecodedControl.IgnoredUnknown(type) else throw typeError()
             }
-            PING -> DecodedControl.Message(ControlMessage.Ping(reader.i64()))
-            PONG -> DecodedControl.Message(ControlMessage.Pong(reader.i64()))
-            else -> if (senderMinor > ProtocolVersion.MINOR) {
-                reader.fixed(reader.remaining)
-                DecodedControl.IgnoredUnknown(type)
-            } else {
-                throw typeError()
-            }
+            if (newer) reader.skip(reader.remaining)
+            decoded
         }
     }
 
@@ -266,6 +273,9 @@ object ControlCodec {
 }
 
 private fun versionError() = WireException(ErrorCode.PROTOCOL_UNSUPPORTED_VERSION)
+
+/** A major version byte; anything but this build's major ends decoding as a version mismatch. */
+private fun WireReader.major(): Int = u8().also { if (it != ProtocolVersion.MAJOR) throw versionError() }
 
 private fun typeError() = WireException(ErrorCode.PROTOCOL_UNKNOWN_TYPE)
 

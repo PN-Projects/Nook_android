@@ -12,12 +12,13 @@ This is test tooling. It is never shipped and has no part in the app build.
 |---|---|
 | `install` | Exact permission set; INTERNET and ACCESS_NETWORK_STATE granted; audio playback capture refused (F4); onboarding |
 | `pair` | QR read by an independent decoder; **no autofill session for the invitation field** (F1); both phones reach the comparison; identical safety words; both verified; accessibility (labels, 48 dp) on every pairing screen |
+| `call` | A calls, B rings and joins (runtime permission dialogs on first use), both connect over public STUN with the signed handshake, the call runs in the foreground service, B sees A's camera and microphone state, A's hang-up ends B's call and both services stop. The egress gate allows UDP only inside this call window |
 | `logs` | The app UID's log lines since install contain no IPv4, IPv6 or hardware address, invitation, safety words or Netty/HiveMQ line (D3, F9). The release build must log no transport words at all |
 | `negatives` | Used, truncated, non-invitation and own invitations refused; "It does not match" stops both phones and saves nothing |
 | `offline` | The joiner, offline, says "Offline." (F2); no false failure during a 20 s outage; recovery under 20 s (F3) |
 | `unreachable` | With DNS broken by an unresolvable private-DNS host, the joiner says it cannot reach the helpers (F2); pairing continues once DNS works |
 | `block` | A blocked phone's new invitation is refused |
-| (always) | Egress gate on both phones from right after installation (before first launch) to the end of the run (F8). Only the brokers' (host, port) pairs from Brokers.kt are allowed. It fails closed if it cannot read /proc/net, its reader stops, or a run that paired never saw a broker |
+| (always) | Egress gate on both phones from right after installation (before first launch) to the end of the run (F8). Only the brokers' (host, port) pairs from Brokers.kt are allowed, and during `call` the STUN endpoints from IceServers.kt plus WebRTC's unconnected UDP sockets. It fails closed if it cannot read /proc/net, its reader stops, or a run that paired never saw a broker |
 
 ## Set-up
 

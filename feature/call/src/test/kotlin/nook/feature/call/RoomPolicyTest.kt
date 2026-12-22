@@ -1,0 +1,39 @@
+package nook.feature.call
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** ADR-061: when the room listens and when a call is ended, over every combination of the four inputs. */
+class RoomPolicyTest {
+    private val flags = listOf(false, true)
+
+    @Test
+    fun aLockedPhoneNeverListensAndEndsAnyCall() {
+        for (verified in flags) for (foreground in flags) for (active in flags) {
+            val wanted = RoomPolicy.wanted(unlocked = false, verified, foreground, active)
+            assertFalse(wanted.listen)
+            assertEquals(active, wanted.endCall)
+        }
+    }
+
+    @Test
+    fun anUnverifiedPartnerIsNeverListenedForAndEndsAnyCall() {
+        for (unlocked in flags) for (foreground in flags) for (active in flags) {
+            val wanted = RoomPolicy.wanted(unlocked, verified = false, foreground, active)
+            assertFalse(wanted.listen)
+            assertEquals(active, wanted.endCall)
+        }
+    }
+
+    @Test
+    fun anUnlockedVerifiedPhoneListensInTheForegroundOrDuringACall() {
+        assertTrue(RoomPolicy.wanted(unlocked = true, verified = true, foreground = true, callActive = false).listen)
+        assertTrue(RoomPolicy.wanted(unlocked = true, verified = true, foreground = false, callActive = true).listen)
+        assertFalse(RoomPolicy.wanted(unlocked = true, verified = true, foreground = false, callActive = false).listen)
+        for (foreground in flags) for (active in flags) {
+            assertFalse(RoomPolicy.wanted(unlocked = true, verified = true, foreground, active).endCall)
+        }
+    }
+}

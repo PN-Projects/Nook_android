@@ -19,6 +19,12 @@ import nook.core.signaling.VerifiedSignal
  */
 class FakeNetwork {
     var connectable = true
+
+    /** A man in the middle presents its own DTLS certificate: ICE works, DTLS fails. */
+    var dtlsAttack = false
+
+    /** Real stacks usually stay "connected" through an ICE restart: no new Connected event after a restart. */
+    var silentRestart = false
     var path = PathKind.Direct
 
     /** Every frame on a channel passes through here; return null to drop it. */
@@ -33,10 +39,17 @@ class FakeNetwork {
     internal fun peerOf(connection: FakeConnection): FakeConnection? =
         connections.lastOrNull { it !== connection && !it.closed && it.engine !== connection.engine }
 
-    internal fun negotiated(offerer: FakeConnection) {
+    internal fun negotiated(offerer: FakeConnection, restart: Boolean) {
         val answerer = peerOf(offerer) ?: return
         if (!connectable) return
+        if (dtlsAttack) return listOf(offerer, answerer).forEach { it.dtlsFailed() }
+        if (restart && silentRestart) return
         listOf(offerer, answerer).forEach { it.up() }
+    }
+
+    /** The path comes back on its own (no restart needed). */
+    fun recover() {
+        connections.filter { !it.closed }.forEach { it.up() }
     }
 
     /** Delivers [frame] to the live connection opened by [engine], as a replaying attacker on the path would. */
@@ -54,10 +67,13 @@ class FakeRtcEngine(private val network: FakeNetwork) : RtcEngine {
         private set
     var failOpen = false
 
+    /** False models a phone without camera access: its connections cannot capture. */
+    var cameraAvailable = true
+
     override fun open(config: IceConfig, media: MediaOptions, events: RtcEvents): Outcome<RtcConnection> {
         if (failOpen) return failure(ErrorCode.PEER_CONNECTION_FAILED)
         opened++
-        val connection = FakeConnection(this, network, events, network.nextFingerprint())
+        val connection = FakeConnection(this, network, events, network.nextFingerprint(), media.video)
         network.connections += connection
         return Outcome.Success(connection)
     }
@@ -68,12 +84,14 @@ class FakeConnection(
     private val network: FakeNetwork,
     private val events: RtcEvents,
     private val fingerprint: ByteArray,
+    private val videoRequested: Boolean = true,
 ) : RtcConnection {
     var closed = false
         private set
     var microphone = true
     var camera = true
     var speaker = false
+    var lowDataOn = false
     var cameraSwitches = 0
     var restartOffers = 0
     val remoteCandidates = ArrayList<IceCandidate>()
@@ -106,18 +124,35 @@ class FakeConnection(
 
     override suspend fun setRemoteDescription(isOffer: Boolean, sdp: String): Outcome<Unit> {
         if (closed) return failure(ErrorCode.PEER_CONNECTION_FAILED)
-        if (!isOffer) network.negotiated(this)
+        if (!isOffer) network.negotiated(this, restart = generation > 0)
         return Outcome.Success(Unit)
     }
 
     private fun gather() {
-        events.onLocalCandidate(IceCandidate("0", 0, "candidate:1 1 udp 2122260223 192.0.2.$generation 4000 typ host"))
-        events.onLocalCandidate(IceCandidate("0", 0, "candidate:2 1 udp 1686052607 198.51.100.1 4001 typ srflx"))
+        // Real candidate lines carry their ICE generation's ufrag; the session drops stale generations by it.
+        val ufrag = "ufrag g$generation"
+        val host = "candidate:1 1 udp 2122260223 192.0.2.$generation 4000 typ host $ufrag"
+        val reflexive = "candidate:2 1 udp 1686052607 198.51.100.1 4001 typ srflx $ufrag"
+        events.onLocalCandidate(IceCandidate("0", 0, host))
+        events.onLocalCandidate(IceCandidate("0", 0, reflexive))
         events.onGatheringComplete()
     }
 
     override fun addRemoteCandidate(candidate: IceCandidate) {
         remoteCandidates += candidate
+    }
+
+    var receivingOn = true
+    var canSendControl = true
+    var cameraAvailable = engine.cameraAvailable
+
+    /** As the real connection: a camera only when video was asked for and capture is possible. */
+    override val hasCamera: Boolean get() = videoRequested && cameraAvailable
+
+    override fun canSend(channel: SessionChannel): Boolean = !closed && connected && canSendControl
+
+    override fun setReceiving(enabled: Boolean) {
+        receivingOn = enabled
     }
 
     override fun send(channel: SessionChannel, frame: ByteArray): Boolean {
@@ -143,6 +178,31 @@ class FakeConnection(
         }
     }
 
+    internal fun dtlsFailed() {
+        events.onTransportState(TransportState.DtlsFailed)
+    }
+
+    /** A duplicate or late open callback for the control channel. */
+    fun reopenControl() {
+        events.onChannelOpen(SessionChannel.Control)
+    }
+
+    /** A short interruption that recovers by itself. */
+    fun blip() {
+        events.onTransportState(TransportState.Disconnected)
+        events.onTransportState(TransportState.Connected)
+    }
+
+    /** The path drops; Failed follows only when [fail] is called (real stacks report it seconds later). */
+    fun disconnect() {
+        connected = false
+        events.onTransportState(TransportState.Disconnected)
+    }
+
+    fun failNow() {
+        events.onTransportState(TransportState.Failed)
+    }
+
     internal fun down() {
         connected = false
         events.onTransportState(TransportState.Disconnected)
@@ -165,11 +225,18 @@ class FakeConnection(
         speaker = enabled
     }
 
+    override fun setLowData(enabled: Boolean) {
+        lowDataOn = enabled
+    }
+
     override suspend fun selectedPath(): PathKind = if (connected) network.path else PathKind.Unknown
 
+    /** Closing releases capture, as the real connection does. */
     override fun close() {
         closed = true
         connected = false
+        microphone = false
+        camera = false
     }
 }
 
@@ -182,16 +249,51 @@ class FakeSignaling : SignalingPort {
     lateinit var peer: FakeSignaling
     val sent = ArrayList<SignalingMessage>()
     var tamper: (SignalingMessage) -> SignalingMessage? = { it }
-    private var counter = 0L
+
+    /** Messages matching this are held back (a slower broker) until [release]. */
+    var hold: (SignalingMessage) -> Boolean = { false }
+
+    /** Every send waits this long first (a slow or half-open broker). */
+    var delayMillis = 0L
+
+    /** A broken port (a bug below the session): every send throws. */
+    var throwOnSend = false
+
+    /** Stamps signals with the sender's time, as the real envelope does; null stamps 0. */
+    var clock: nook.core.common.platform.NookClock? = null
+    val delivered = ArrayList<VerifiedSignal>()
+    private val held = ArrayList<VerifiedSignal>()
+    private var counter = 1_000L
     private val inbox = MutableSharedFlow<VerifiedSignal>(extraBufferCapacity = 256)
 
     override val incoming: Flow<VerifiedSignal> = inbox
 
     override suspend fun send(message: SignalingMessage, nonce: SessionNonce): Outcome<Unit> {
+        if (delayMillis > 0) kotlinx.coroutines.delay(delayMillis)
+        check(!throwOnSend) { "fake port failure" }
         sent += message
-        val delivered = tamper(message) ?: return Outcome.Success(Unit)
-        peer.inbox.emit(VerifiedSignal(DecodedSignal.Message(delivered), nonce, counter++, 0))
+        val changed = tamper(message) ?: return Outcome.Success(Unit)
+        // Counters are time-based and increasing per sender, as SignalingKeyring makes them.
+        val signal = VerifiedSignal(DecodedSignal.Message(changed), nonce, counter++, clock?.nowEpochMillis() ?: 0)
+        if (hold(changed)) held += signal else deliver(signal)
         return Outcome.Success(Unit)
+    }
+
+    private suspend fun deliver(signal: VerifiedSignal) {
+        delivered += signal
+        peer.inbox.emit(signal)
+    }
+
+    /** Delivers the held signals that match [which] (all by default), in order; the rest stay held. */
+    suspend fun release(which: (SignalingMessage) -> Boolean = { true }) {
+        val pending = held.filter { which((it.signal as DecodedSignal.Message).message) }
+        held.removeAll(pending.toSet())
+        pending.forEach { deliver(it) }
+    }
+
+    /** Delivers an earlier signal again, as a replaying broker would (signature and counter unchanged). */
+    suspend fun replay(signal: VerifiedSignal) {
+        peer.inbox.emit(signal)
     }
 
     companion object {

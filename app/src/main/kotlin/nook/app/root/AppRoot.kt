@@ -31,6 +31,12 @@ import nook.core.storage.partner.IdentityStore
 import nook.core.storage.partner.PartnerStatus
 import nook.core.storage.partner.PartnerTrust
 import nook.core.update.UpdateState
+import nook.feature.call.CallPresence
+import nook.feature.call.CallScreen
+import nook.feature.call.CallViewModel
+import nook.feature.call.ConnectionSection
+import nook.feature.call.RoomCallPanel
+import nook.feature.call.presence
 import nook.feature.onboarding.OnboardingRoute
 import nook.feature.pairing.PairingCoordinator
 import nook.feature.pairing.PairingPhase
@@ -84,16 +90,23 @@ class AppRootViewModel @Inject constructor(
  * exists; otherwise the room, with settings on top. Everything here sits behind the lock gate.
  */
 @Composable
-fun AppRoot(viewModel: AppRootViewModel = hiltViewModel(), updates: UpdateViewModel = hiltViewModel()) {
+fun AppRoot(
+    viewModel: AppRootViewModel = hiltViewModel(),
+    updates: UpdateViewModel = hiltViewModel(),
+    call: CallViewModel = hiltViewModel(),
+) {
+    val callView by call.view.collectAsStateWithLifecycle()
     Box(Modifier.fillMaxSize()) {
-        Screens(viewModel, updates)
+        Screens(viewModel, updates, call)
         // ADR-057: the update card sits over every unlocked screen, inside the same secure window.
         UpdateCardHost(updates)
+        // ADR-061: an active call covers everything, so its controls (End above all) are always one tap away.
+        if (callView.presence() == CallPresence.InCall) CallScreen(call)
     }
 }
 
 @Composable
-private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel) {
+private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call: CallViewModel) {
     val hasIdentity by viewModel.hasIdentity.collectAsStateWithLifecycle()
     val partner by viewModel.partner.collectAsStateWithLifecycle()
     val pairing by viewModel.pairing.collectAsStateWithLifecycle()
@@ -113,13 +126,18 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel) {
             if (settings) {
                 SettingsScreen(
                     partner = if (verified) PartnerSummary.Verified else PartnerSummary.Unverified,
+                    connection = { ConnectionSection(hiltViewModel()) },
                     revokePartner = viewModel::revokePartner,
                     updates = updateSettings(updates),
                     privacy = privacySettings(),
                     onBack = { settings = false },
                 )
             } else {
-                RoomScreen(verified = verified, onOpenSettings = { settings = true })
+                RoomScreen(
+                    verified = verified,
+                    onOpenSettings = { settings = true },
+                    callPanel = { RoomCallPanel(call, enabled = verified) },
+                )
             }
         }
         partner is PartnerStatus.None -> PairingRoute()

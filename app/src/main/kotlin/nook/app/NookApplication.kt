@@ -12,6 +12,8 @@ import nook.app.network.AndroidNetworkMonitor
 import nook.core.designsystem.secure.ScreenCapture
 import nook.core.designsystem.secure.SecureWindow
 import nook.core.signaling.SignalingRuntime
+import nook.feature.call.CallCoordinator
+import nook.feature.call.CallLifecycle
 import nook.feature.lock.AppLockController
 import nook.feature.lock.AppLockLifecycle
 import javax.inject.Inject
@@ -24,6 +26,9 @@ class NookApplication : Application() {
 
     @Inject
     lateinit var networkMonitor: AndroidNetworkMonitor
+
+    @Inject
+    lateinit var callCoordinator: CallCoordinator
 
     override fun attachBaseContext(base: Context) {
         // F9: logging and Netty's leak detector off before content providers or any Netty class can load, so no
@@ -48,6 +53,9 @@ class NookApplication : Application() {
         // ADR-051: reconnect signaling on a new network and tell the UI whether the phone is online. Opens no
         // connection itself.
         networkMonitor.start()
+        // ADR-061: room signaling listens only while Nook is in the foreground (or a call is active), and an active
+        // call runs in a foreground service with a neutral notification.
+        CallLifecycle.install(this, callCoordinator)
     }
 
     /**

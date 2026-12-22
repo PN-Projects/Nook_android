@@ -87,6 +87,12 @@ internal class WireReader(private val buffer: ByteArray, start: Int = 0, private
         return text
     }
 
+    /** Advances over [count] bytes without copying them (ignored extensions from a newer minor version). */
+    fun skip(count: Int) {
+        need(count)
+        position += count
+    }
+
     fun skipZeros(count: Int) {
         need(count)
         for (i in position until position + count) {

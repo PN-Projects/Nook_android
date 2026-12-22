@@ -70,7 +70,8 @@ sealed interface SignalingMessage {
 
 enum class HelloIntent(val id: Int) { Connect(1), Reconnect(2) }
 
-enum class ByeReason(val id: Int) { Hangup(1), Busy(2), Declined(3), Failure(4) }
+/** Why a session ended. Incompatible (5, minor 1.1 of signaling, ADR-060): the protocol majors differ. */
+enum class ByeReason(val id: Int) { Hangup(1), Busy(2), Declined(3), Failure(4), Incompatible(5) }
 
 enum class FingerprintAlgorithm(val id: Int, val size: Int) { Sha256(1, SHA256_SIZE) }
 

@@ -1,0 +1,395 @@
+package nook.feature.call
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
+import nook.core.designsystem.component.NookDangerButton
+import nook.core.designsystem.component.NookPrimaryButton
+import nook.core.designsystem.component.NookQuietButton
+import nook.core.designsystem.component.UsMotif
+import nook.core.designsystem.theme.Nook
+import nook.core.rtc.CallView
+import nook.core.rtc.PathKind
+import nook.core.rtc.PeerState
+import nook.core.rtc.webrtc.CallVideo
+import nook.core.rtc.webrtc.CallVideoViews
+import kotlin.math.roundToInt
+
+/**
+ * Asks for the microphone (required) and the camera (optional) before [onReady]; the answer for the camera decides
+ * whether the call starts with it. Only what a call needs, only when the person starts or joins one.
+ */
+@Composable
+fun rememberCallPermissions(onReady: (cameraGranted: Boolean) -> Unit, onDenied: () -> Unit): () -> Unit {
+    val context = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        val granted = { permission: String ->
+            result[permission] == true ||
+                ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+        }
+        if (granted(Manifest.permission.RECORD_AUDIO)) onReady(granted(Manifest.permission.CAMERA)) else onDenied()
+    }
+    return { launcher.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)) }
+}
+
+/** The room's call area (UX_SPEC.md 3.3): the Call button, a ringing call, or how the last call ended. */
+@Composable
+fun RoomCallPanel(viewModel: CallViewModel, enabled: Boolean) {
+    val view by viewModel.view.collectAsStateWithLifecycle()
+    val notice by viewModel.notice.collectAsStateWithLifecycle()
+    var microphoneDenied by remember { mutableStateOf(false) }
+    val start = rememberCallPermissions(
+        onReady = { camera ->
+            microphoneDenied = false
+            viewModel.callOrJoin(camera)
+        },
+        onDenied = { microphoneDenied = true },
+    )
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+        if (view.incomingCall && !view.state.isActive()) {
+            IncomingCall(onJoin = start, onDecline = viewModel::decline)
+        } else {
+            NookPrimaryButton(
+                text = stringResource(R.string.call_start),
+                onClick = start,
+                enabled = enabled && !view.state.isActive(),
+            )
+            Spacer(Modifier.height(Nook.spacing.xs))
+            Text(
+                text = stringResource(R.string.call_waiting_room),
+                style = Nook.type.caption,
+                color = Nook.colors.textSecondary,
+                textAlign = TextAlign.Center,
+            )
+        }
+        if (microphoneDenied) Message(stringResource(R.string.call_permission_microphone), Nook.colors.warning)
+        notice?.let { CallNoticeCard(it, onClose = viewModel::dismissNotice) }
+    }
+}
+
+@Composable
+private fun IncomingCall(onJoin: () -> Unit, onDecline: () -> Unit) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(Nook.shapes.card)
+            .background(Nook.colors.surfaceRaised)
+            .padding(Nook.spacing.lg)
+            .semantics { liveRegion = LiveRegionMode.Assertive },
+    ) {
+        Text(stringResource(R.string.call_incoming_title), style = Nook.type.title, color = Nook.colors.textPrimary)
+        Spacer(Modifier.height(Nook.spacing.md))
+        Row(horizontalArrangement = Arrangement.spacedBy(Nook.spacing.sm)) {
+            NookQuietButton(text = stringResource(R.string.call_decline), onClick = onDecline)
+            NookPrimaryButton(text = stringResource(R.string.call_join), onClick = onJoin)
+        }
+    }
+}
+
+@Composable
+private fun CallNoticeCard(notice: CallNotice, onClose: () -> Unit) {
+    val security = notice == CallNotice.Security
+    Spacer(Modifier.height(Nook.spacing.md))
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(Nook.shapes.card)
+            .background(Nook.colors.surface)
+            .border(1.dp, if (security) Nook.colors.danger else Nook.colors.hairline, Nook.shapes.card)
+            .padding(Nook.spacing.md),
+    ) {
+        if (security) {
+            Text(stringResource(R.string.call_security_title), style = Nook.type.title, color = Nook.colors.danger)
+            Spacer(Modifier.height(Nook.spacing.xs))
+        }
+        Text(stringResource(notice.text()), style = Nook.type.body, color = Nook.colors.textPrimary)
+        Spacer(Modifier.height(Nook.spacing.xs))
+        NookQuietButton(text = stringResource(R.string.call_close), onClick = onClose)
+    }
+}
+
+private fun CallNotice.text(): Int = when (this) {
+    CallNotice.NoAnswer -> R.string.call_end_no_answer
+    CallNotice.Declined -> R.string.call_end_declined
+    CallNotice.Busy -> R.string.call_end_busy
+    CallNotice.Ended -> R.string.call_end_partner_hung_up
+    CallNotice.Incompatible -> R.string.call_end_incompatible
+    CallNotice.Unreachable -> R.string.call_failed_unreachable
+    CallNotice.NoPath -> R.string.call_failed_path
+    CallNotice.Unverified -> R.string.call_failed_unverified
+    CallNotice.Security -> R.string.call_security_body
+    CallNotice.Generic -> R.string.call_failed_generic
+}
+
+@Composable
+private fun Message(text: String, color: Color) {
+    Spacer(Modifier.height(Nook.spacing.sm))
+    Text(text, style = Nook.type.caption, color = color, textAlign = TextAlign.Center)
+}
+
+/**
+ * The call (UX_SPEC.md 3.4): the partner's video full screen (or a calm placeholder when their camera is off or
+ * they covered), this phone's camera as a draggable bubble, the duration and path pill, and the controls. The
+ * screen stays on for the whole call (FR-CALL-3).
+ */
+@Composable
+fun CallScreen(viewModel: CallViewModel) {
+    val view by viewModel.view.collectAsStateWithLifecycle()
+    KeepScreenOn()
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        val partnerVideo = view.state == PeerState.Connected && view.partner?.cameraOn == true
+        if (partnerVideo) {
+            VideoSurface(viewModel.video, local = false, Modifier.fillMaxSize(), R.string.call_partner_video)
+        } else {
+            PartnerPlaceholder(view)
+        }
+        val selfVideo = view.state == PeerState.Connected && view.local.cameraOn && !view.covered
+        if (selfVideo) SelfBubble(viewModel.video)
+        Column(
+            Modifier.fillMaxSize().safeDrawingPadding().padding(Nook.spacing.md),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            StatusPill(view)
+            Spacer(Modifier.weight(1f))
+            if (view.covered) Message(stringResource(R.string.call_covered), Color.White)
+            Spacer(Modifier.height(Nook.spacing.md))
+            Controls(view, viewModel)
+        }
+    }
+}
+
+@Composable
+private fun KeepScreenOn() {
+    val host = LocalView.current
+    DisposableEffect(host) {
+        host.keepScreenOn = true
+        onDispose { host.keepScreenOn = false }
+    }
+}
+
+@Composable
+private fun VideoSurface(video: CallVideo, local: Boolean, modifier: Modifier, description: Int) {
+    val label = stringResource(description)
+    AndroidView(
+        factory = { context -> CallVideoViews.create(context, video, local) },
+        onRelease = { CallVideoViews.release(it, video, local) },
+        modifier = modifier.semantics { contentDescription = label },
+    )
+}
+
+@Composable
+private fun SelfBubble(video: CallVideo) {
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    Box(
+        Modifier
+            .safeDrawingPadding()
+            .padding(Nook.spacing.md)
+            .offset { IntOffset(offset.x.roundToInt(), offset.y.roundToInt()) }
+            .size(width = BUBBLE_WIDTH, height = BUBBLE_HEIGHT)
+            .clip(Nook.shapes.card)
+            .pointerInput(Unit) { detectDragGestures { _, drag -> offset += drag } },
+    ) {
+        VideoSurface(video, local = true, Modifier.fillMaxSize(), R.string.call_self_video)
+    }
+}
+
+@Composable
+private fun PartnerPlaceholder(view: CallView) {
+    Column(
+        Modifier.fillMaxSize().background(Nook.colors.background),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        UsMotif(
+            closeness = if (view.state == PeerState.Connected) 1f else HALF,
+            contentDescription = stringResource(R.string.call_partner_video),
+        )
+        Spacer(Modifier.height(Nook.spacing.lg))
+        val status = statusText(view)
+        Text(
+            text = status,
+            style = Nook.type.title,
+            color = Nook.colors.textPrimary,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
+    }
+}
+
+@Composable
+private fun statusText(view: CallView): String = when (view.state) {
+    PeerState.Preparing -> stringResource(R.string.call_state_preparing)
+    PeerState.Signaling -> stringResource(R.string.call_state_calling)
+    PeerState.Connecting -> stringResource(R.string.call_state_connecting)
+    PeerState.Degraded -> stringResource(R.string.call_state_degraded)
+    PeerState.Reconnecting -> stringResource(R.string.call_state_reconnecting)
+    PeerState.Connected -> listOfNotNull(
+        stringResource(R.string.call_partner_camera_off).takeIf { view.partner?.cameraOn == false },
+        stringResource(R.string.call_partner_muted).takeIf { view.partner?.microphoneOn == false },
+    ).joinToString(" · ")
+    PeerState.Idle, PeerState.Closing, PeerState.Failed -> ""
+}
+
+@Composable
+private fun StatusPill(view: CallView) {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val since = view.connectedAtMillis
+    LaunchedEffect(since) {
+        while (since != null) {
+            now = System.currentTimeMillis()
+            delay(TICK_MILLIS)
+        }
+    }
+    val parts = buildList {
+        if (since != null) add(duration(now - since))
+        when (view.path) {
+            PathKind.Direct -> add(stringResource(R.string.call_path_direct))
+            PathKind.Relayed -> add(stringResource(R.string.call_path_relayed))
+            PathKind.Unknown -> Unit
+        }
+        if (view.state != PeerState.Connected) add(statusText(view))
+    }.filter { it.isNotEmpty() }
+    if (parts.isEmpty()) return
+    Text(
+        text = parts.joinToString(" · "),
+        style = Nook.type.label,
+        color = Color.White,
+        modifier = Modifier
+            .clip(Nook.shapes.pill)
+            .background(Color.Black.copy(alpha = SCRIM))
+            .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.xs),
+    )
+}
+
+private fun duration(millis: Long): String {
+    val seconds = (millis / MILLIS_PER_SECOND).coerceAtLeast(0)
+    val hours = seconds / SECONDS_PER_HOUR
+    val minutes = (seconds % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE
+    val rest = seconds % SECONDS_PER_MINUTE
+    return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, rest) else "%d:%02d".format(minutes, rest)
+}
+
+@Composable
+private fun Controls(view: CallView, viewModel: CallViewModel) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(Nook.spacing.xs),
+        modifier = Modifier.fillMaxWidth().widthIn(max = CONTROLS_MAX_WIDTH),
+    ) {
+        val local = view.local
+        ControlButton(
+            if (local.microphoneOn) R.string.call_mute else R.string.call_unmute,
+            active = !local.microphoneOn,
+            onClick = viewModel::toggleMicrophone,
+        )
+        ControlButton(
+            if (local.cameraOn) R.string.call_camera_off else R.string.call_camera_on,
+            active = !local.cameraOn,
+            onClick = viewModel::toggleCamera,
+        )
+        ControlButton(R.string.call_flip, active = false, onClick = viewModel::switchCamera)
+        ControlButton(
+            if (view.speakerphone) R.string.call_earpiece else R.string.call_speaker,
+            active = !view.speakerphone,
+            onClick = viewModel::toggleSpeaker,
+        )
+        ControlButton(
+            if (view.lowData) R.string.call_low_data_on else R.string.call_low_data_off,
+            active = view.lowData,
+            onClick = viewModel::toggleLowData,
+        )
+    }
+    Spacer(Modifier.height(Nook.spacing.sm))
+    Row(horizontalArrangement = Arrangement.spacedBy(Nook.spacing.sm)) {
+        // Cover is large and unmistakable (UX_SPEC.md 3.4).
+        NookQuietButton(
+            text = stringResource(if (view.covered) R.string.call_uncover else R.string.call_cover),
+            onClick = viewModel::toggleCover,
+            modifier = Modifier.sizeIn(minWidth = LARGE_BUTTON),
+        )
+        NookDangerButton(
+            text = stringResource(R.string.call_end),
+            onClick = viewModel::hangup,
+            modifier = Modifier.sizeIn(minWidth = LARGE_BUTTON),
+        )
+    }
+}
+
+@Composable
+private fun ControlButton(label: Int, active: Boolean, onClick: () -> Unit) {
+    Text(
+        text = stringResource(label),
+        style = Nook.type.label,
+        color = if (active) Color.Black else Color.White,
+        textAlign = TextAlign.Center,
+        modifier = Modifier
+            .sizeIn(minHeight = Nook.spacing.minTouchTarget, minWidth = CONTROL_MIN_WIDTH)
+            .clip(Nook.shapes.pill)
+            .background(if (active) Color.White else Color.White.copy(alpha = CONTROL_ALPHA))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.sm),
+    )
+}
+
+private val BUBBLE_WIDTH = 108.dp
+private val BUBBLE_HEIGHT = 156.dp
+private val CONTROLS_MAX_WIDTH = 520.dp
+private val CONTROL_MIN_WIDTH = 88.dp
+private val LARGE_BUTTON = 140.dp
+private const val HALF = 0.5f
+private const val SCRIM = 0.45f
+private const val CONTROL_ALPHA = 0.18f
+private const val TICK_MILLIS = 1_000L
+private const val MILLIS_PER_SECOND = 1_000L
+private const val SECONDS_PER_MINUTE = 60L
+private const val SECONDS_PER_HOUR = 3_600L

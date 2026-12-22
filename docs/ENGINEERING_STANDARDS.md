@@ -22,11 +22,11 @@ A task is done only when all of these hold:
 2. **Values across boundaries.** Public functions of modules return a result type. Exceptions are for programmer errors only (violated invariants) and are caught at the process edge.
 3. **Catch narrowly, at the right layer.** Never catch the broadest exception type except in the single outermost handler of a coroutine scope, and never swallow cancellation.
 4. **No silent failures.** Every error path either recovers deterministically, retries with policy, or surfaces to the user via the Error Presenter. A bare log line is not handling.
-5. **Retries:** only for errors flagged retryable; exponential back-off with full jitter; maximum attempts and maximum elapsed time; cancellable; idempotent operations only (or guarded by idempotency identifiers).
+5. **Retries:** only for errors flagged retryable; exponential back-off with jitter (full jitter by default; the call reconnect uses equal jitter, ADR-060); maximum attempts and maximum elapsed time; cancellable; idempotent operations only (or guarded by idempotency identifiers).
 6. **Timeouts everywhere.** Every network, disk-wait, and peer-wait operation has an explicit timeout with a distinct error code.
 7. **Resource safety.** Everything closable is closed in all paths using structured resource patterns; native objects (peer connection, factories, codecs, players) have a single owner and a documented disposal order.
 8. **Fail safe.** On any cryptographic, signature, replay, or fingerprint failure the session is torn down and an explicit security event is shown; never fall back to an insecure mode.
-9. **Poison inputs.** A malformed message from the peer increments a counter and is dropped; after a threshold in a window the session is closed with a protocol error.
+9. **Poison inputs.** A malformed message from the peer increments a counter and is dropped; after a threshold in a window the session is closed with a protocol error. Exception: on an authenticated session channel the first frame that fails authentication, replay or decoding closes the session (ADR-060).
 10. **Global handlers.** An uncaught-exception handler records a redacted local crash record and restarts into a safe screen; background coroutine scopes use supervised handlers that map failures to taxonomy errors.
 11. **Invariants.** Use explicit precondition checks for internal assumptions with messages that identify the broken invariant; never use them to validate external input.
 

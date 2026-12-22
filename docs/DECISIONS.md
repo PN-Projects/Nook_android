@@ -768,7 +768,11 @@ Decision:
 1. **Handshake.** A three-message signed Diffie-Hellman handshake in the SIGMA style (Krawczyk, "SIGMA: the 'SIGn-and-MAc' approach to authenticated Diffie-Hellman", CRYPTO 2003), with signatures over the full transcript. The layout is PROTOCOL.md section 3.1.
    - The transcript binds the protocol version, the signaling session nonce, both DTLS fingerprints, both identities and every ephemeral value.
    - The master secret mixes the ephemeral-ephemeral agreement (forward secrecy), both ephemeral-static agreements and the pairing relationship secret. A session therefore needs the identity keys and the pairing secret together.
+   - The final transcript TH2 also covers the responder's major and minor version, so neither version byte can be changed in transit.
+   - Known-answer vectors are frozen in the tests and reproduced by an independent Python implementation (tools/vectors/session_m4.py).
 2. **Mutual key confirmation.** Each side's first sealed frame is Ready. A side is Connected only after opening the partner's Ready. Signatures prove identity; Ready proves that both sides derived the same keys.
+   - Media is gated on confirmation. Before it, the microphone and camera tracks are disabled, the camera does not capture, and received media is not played.
+   - A DTLS failure after ICE connected is treated as a certificate mismatch (CRYPTO_FINGERPRINT_MISMATCH, security notice). The native library does not report the cause, so this is a heuristic.
    - A first version confirmed only from the responder. The two-phone test showed that a responder with a different relationship secret then reached Connected. Confirmation is now mutual, and the test covers this case.
 3. **Frames.** A 12-byte header (version and kind, flags, 64-bit counter, length).
    - XChaCha20-Poly1305 with a random 24-byte nonce, under per-channel, per-direction keys.
@@ -776,10 +780,36 @@ Decision:
    - Replay protection is a strict next counter on ordered reliable channels and a 64-entry window elsewhere.
    - The fixed channel ids and maximum sizes are in PROTOCOL.md section 4.
 4. **Session state machine (core:rtc PeerSessionManager).**
-   - A single serial event queue (bounded at 1,024; overflow fails the attempt) consumes person commands, verified signaling, engine callbacks and timers.
-   - Consent: a session needs a Hello from both phones under one nonce. Glare: the lower identity fingerprint offers.
+   - One serial loop reads three bounded queues in priority order: person commands (64), timers (32), then signaling and engine events (1,024).
+   - Outgoing signaling has its own bounded queue (64), drained by a separate sender, so a slow broker never blocks the loop or a hang-up.
+   - An overflow fails the attempt with PLATFORM_RESOURCE_EXHAUSTED instead of losing events silently.
+   - Timers and rings carry generations, so a stale timeout never ends a newer attempt.
+   - Every transition is logged, without addresses or content.
+   - Consent: a session needs a Hello from both phones under one nonce, or an Offer signed under the nonce this phone called with (implicit join). An Offer under any other nonce is ignored.
+   - Glare: the lower identity fingerprint offers. Both phones use the same timestamp rule for a partner Hello under another nonce (PROTOCOL.md section 3):
+     - within 30 seconds of this phone's attempt: glare;
+     - later: the partner called back, so this call ends quietly and theirs rings;
+     - earlier: a Hello withheld from an abandoned call, ignored.
+     The rule was symmetric after the third review: before that, an offerer and an answerer could reach different verdicts and deadlock.
+   - The offerer never changes its nonce. The answerer re-points to the nonce of the first Offer it receives, among nonces it already owns. A Bye for an adopted nonce before any connection returns the answerer to its own call (third protocol review, M1).
+   - When the offerer's Offer outran its Hello, the answerer drops it. The offerer re-sends the Offer and its candidates every 2 seconds after the answerer's adopting Hello, while unanswered, at most 3 times, and only before confirmation. An earlier design let the answerer adopt the nonce of an Offer that arrived first. Review found that a withheld Offer could then hijack a later call, so that design was removed.
+   - The Hello counter baseline is forgotten after 5 quiet minutes, which is longer than signaling freshness plus skew.
+   - Reconnect back-off uses equal jitter: a uniform draw between half the base and the full base. It differs from the full jitter in ENGINEERING_STANDARDS.md 2.5 on purpose, because a floor stops a restart from firing again at once after a failure.
+   - One outage counts as one recovery cycle. A transport Failed that follows the Degraded grace, or that happens while a restart is in flight, does not count twice.
+   - The loop runs on a single-threaded view of the caller's dispatcher. Ending the owning scope still releases the connection and zeroes the keys (a non-cancellable cleanup).
+   - Teardown zeroes secrets first (handshake, session cipher, identity keys, relationship secret), then closes native objects. Each native step is isolated, so a throwing dispose cannot leave keys in memory.
+   - The attempt's identity keys and relationship secret are zeroed as soon as the session is established. They are not needed again.
+   - The ICE configuration is an Outcome. Unreadable settings, or relay-only without a usable TLS TURN server, fail the attempt before any connection is opened, so relay-only never quietly becomes direct.
+   - The person's mute, camera and Cover choices outlive a call. The camera starts off: the person turns it on.
+   - Extra remote tracks are disabled. Closing a connection releases the microphone and camera, and the native library's logging is switched off (it can print addresses).
+   - Calls are gated by the trust policy (PartnerCapability.Calls): an unverified partner never rings this phone.
+   - Stale signals: Hellos are processed in signaling-counter order, and the last 16 ended nonces are remembered.
+   - A new Hello during a confirmed call is resolved with a sealed Ping/Pong probe, never by tearing the call down at once.
+   - Failure is reported to the partner with Bye (Failure) or Bye (Incompatible). Version mismatches are not security events.
+   - The session layer is stated in PROTOCOL.md section 3.
    - Every signaling and handshake failure fails closed with a typed code. Security failures are flagged for a visible notice and are never retried silently.
-   - An unexpected exception fails only the current attempt (PLATFORM_INTERNAL); the loop keeps running.
+   - An unexpected exception fails only the current attempt (PLATFORM_INTERNAL); the loop keeps running. A signaling port that throws fails the attempt, not the manager.
+   - **Poison inputs.** ENGINEERING_STANDARDS.md 2.9 allows a threshold of malformed messages before closing. Sealed session channels are stricter: the first frame that fails authentication, replay or decoding ends the session. Inside an authenticated channel a malformed frame means a bug or tampering, never ordinary noise. Signaling envelopes keep the threshold model of ADR-040.
 5. **SDP fingerprint rule.** Every `a=fingerprint:` line must be sha-256 and identical, and equal to the signed fingerprint. A description naming two certificates is refused.
 6. **WebRTC engine.** RtcEngine and RtcConnection abstract the native library (stream-webrtc-android, ADR-011), so the state machine is tested in-process against a fake.
 
@@ -787,4 +817,59 @@ Consequences:
 - Two phones on mismatched builds, or with different pairing secrets, cannot connect. The failure is shown, not hidden.
 - A broker or TURN relay that tampers with signaling or frames causes a visible failure, never a silent downgrade.
 - The handshake adds one round trip after the data channels open, typically tens of milliseconds.
-- **Not yet verified:** the handshake and state machine are tested with known-answer, property, tamper and two-peer in-process tests. Calls between two physical phones on real networks (NAT types, TURN) still need manual verification, as TESTING_STRATEGY.md section 7 describes.
+- **Foreground-only listening (v1.0).** Room signaling runs only while Nook is in the foreground and unlocked with a verified partner, or while a call is active. A phone whose app is closed does not ring; that needs the Companion Link in a later milestone. The alternative, a permanently subscribed background service, was rejected for M4: more broker traffic and a persistent notification, before the battery and privacy design of the Companion Link exists.
+- **Known limitations** (listed in PROTOCOL.md section 3):
+  - A delayed restart answer can be taken for the next generation's answer.
+  - When the control buffer is full, Media, Ping and Pong are skipped (stale indicators; a probe can fail).
+  - The sealed Hangup can be lost when the channel closes, and the signaling Bye covers it.
+  - A hang-up waits for an in-flight engine call (at most 10 seconds).
+  - A probe during an outage can end a recoverable call.
+  - Flush timers are not checked against a generation. This is harmless: an early flush only sends a batch sooner.
+  - Bulk priority is enforced from M5.
+  - A network-caused DTLS failure after ICE connected is shown as a security notice (a false positive by design).
+  - With partner clocks more than 30 seconds apart, glare is not recognised and the attempt times out.
+- **Deferred:** replays on lossy channels (overlay, location) currently end the session like every other replay. Whether to drop them instead is decided when those channels carry traffic.
+- **Not yet verified:** the handshake and state machine are tested with known-answer, property, tamper and two-peer in-process tests, including every finding of the M4 protocol and security reviews. Calls between two physical phones on real networks (NAT types, TURN) still need manual verification, as TESTING_STRATEGY.md section 7 describes.
+
+## ADR-061 — Call wiring: room connection lifetime, TURN settings and the call foreground service
+
+Status: accepted (M4).
+
+Context:
+- M4 connects the peer session (ADR-060) to the app.
+- Several choices affect privacy and key lifetime: when the room listens, how long keys stay in memory, where TURN credentials live, and what the call notification shows.
+
+Decision:
+1. **Room connection (feature:call CallCoordinator).** It owns the one PeerSessionManager.
+   - Room signaling listens only while storage is unlocked, the partner is verified and Nook is in the foreground, or while a call is active.
+   - Each listening period has its own unlock of the identity keys and a copy of the relationship secret. Both are zeroed when listening stops.
+   - Each call attempt gets another fresh unlock, which the session manager owns and zeroes.
+   - Start and stop run under one mutex.
+   - If the partner stops being verified, the active call is hung up.
+2. **App lock ends a call.** Locking forgets the partner's trust state, and the room connection then hangs up the call, stops listening and zeroes its keys. "Lock zeroes keys" (SECURITY_AND_THREAT_MODEL.md section 4.5) therefore has no call exception. The foreground service keeps a call alive while Nook is in the background and unlocked, for example while the person uses another app within the lock delay.
+   - An earlier draft let a call outlive the lock. The security review found the code already hangs up, and the safer behaviour was kept. Keeping calls across a lock is a product decision for later: it would need its own key-lifetime design.
+3. **TURN settings.**
+   - The person types the TURN address, username and password in Settings → Connection.
+   - They are stored only in the encrypted database (SQLCipher, ADR-008) and never in preferences, the APK, logs or diagnostics. TurnServer and TurnUri redact themselves in toString.
+   - The URI parser is total and bounded. A TURN host is added to the egress allowlist only when the person saves it, with purpose Turn.
+   - Only `turns:` (TLS) is accepted, and IceConfigs drops any other TURN entry as defence in depth. Plain `turn:` sends the user name, realm and an integrity tag keyed by MD5(user:realm:password) in clear (RFC 8489 section 9.2), so anyone on the path could guess the password offline. It would also break "no cleartext traffic" (CLAUDE.md rule 1). Every TURN server, plain or TLS, sees both phones' addresses; relayed media stays DTLS-SRTP and session-sealed end to end.
+   - The TURN rows are written in one upsert and removed in one statement, so a crash never pairs an old credential with a new host.
+   - Not verified: how libwebrtc validates `turns:` certificates (bundled roots or the platform store) and whether it follows a TURN ALTERNATE-SERVER redirect. Both need a check against the pinned revision before release.
+   - Relay-only mode can be switched on only while a TURN server is set. It hides this phone's address from the partner's network path, at some cost in latency.
+4. **Public STUN.** Cloudflare, Google and Nextcloud STUN endpoints are on the egress allowlist with purpose Stun. They see only the phone's public address, not who it calls. Relay-only mode stops STUN use.
+5. **Foreground service.** While a call is active, a foreground service of type microphone (plus camera, only when the camera is permitted) keeps the call alive in the background.
+   - Its notification is low importance and uses VISIBILITY_SECRET on the lock screen. Its text is neutral ("Call in progress") with no partner name and no content.
+   - The service starts and stops with the coordinator's call state. It holds no keys.
+   - POST_NOTIFICATIONS is not requested. On Android 13 and later the notification then shows only in the Task Manager, without the End action. The system microphone and camera indicators still show, and the call screen ends the call.
+   - The room policy is one pure function (RoomPolicy): listen only when unlocked, verified, and in the foreground or in a call; end a call at once on lock or loss of verification. A fault while applying it stops listening and hangs up (fail closed).
+6. **Permissions and camera.** RECORD_AUDIO and CAMERA are requested when the person first calls or joins, never at install. Every call starts with the camera off, and the person turns it on.
+   - Without the CAMERA permission the engine opens no capturer (PermittedEngine). The phone then sends no video, but can still see the partner's.
+   - MODIFY_AUDIO_SETTINGS is used for the speakerphone.
+7. **Video surfaces.** The call's SurfaceViews are marked secure themselves (setSecure), because a SurfaceView has its own surface that the window's FLAG_SECURE may not cover on every API level (INTIMATE_MEDIA_PROTECTION.md). Once the screenshot choice of ADR-059 is on this branch, the call video follows it like every other screen.
+
+Consequences:
+- A phone whose app is closed does not ring until the Companion Link exists (ADR-060).
+- STUN providers learn that a phone ran Nook-style ICE at a given time. Relay-only mode with a person's own TURN server removes that, at the cost of latency.
+- Not yet verified on two physical phones: real NATs, TURN relays and background behaviour on OEM builds.
+- The CVE status of the libwebrtc revision in stream-webrtc-android 1.3.10 is not verified. libwebrtc's STUN, DTLS, SDP and RTP parsers are reachable by the partner and, for STUN, by anyone on the network. A human must check the revision against the Chrome release security notes before each release.
+- The session log stores either an ErrorCode stable id or a CallEnd ordinal in one column. A later migration should split the two.

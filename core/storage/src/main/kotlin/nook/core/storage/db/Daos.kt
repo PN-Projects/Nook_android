@@ -123,6 +123,14 @@ interface SettingDao {
 
     @Query("DELETE FROM setting WHERE `key` = :key")
     suspend fun remove(key: String)
+
+    /** One statement in one transaction: related settings are never half written. */
+    @Upsert
+    suspend fun putAll(settings: List<SettingEntity>)
+
+    /** One statement: related settings are removed together. */
+    @Query("DELETE FROM setting WHERE `key` IN (:keys)")
+    suspend fun removeAll(keys: List<String>)
 }
 
 @Dao
@@ -136,6 +144,10 @@ interface LogDao {
         """,
     )
     suspend fun pruneSessionLog(cap: Int = SESSION_LOG_CAP)
+
+    /** The newest [limit] calls for the diagnostics screen. Bounded by the session-log cap. */
+    @Query("SELECT * FROM session_log ORDER BY start_at DESC, id DESC LIMIT :limit")
+    suspend fun recentSessionLogs(limit: Int): List<SessionLogEntity>
 
     /** Insert and prune by count in one transaction (DATA_MODEL.md section 3). */
     @Transaction

@@ -118,4 +118,25 @@ class SessionCodecTest {
         assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, ControlCodec.decode(byteArrayOf(3, 4), 0).code())
         assertTrue(ControlCodec.decode(byteArrayOf(1, 0), 0) is Outcome.Failure)
     }
+
+    @Test
+    fun aNewerMinorMayExtendKnownMessagesWithoutBreakingOlderPhones() {
+        val newer = ProtocolVersion.MINOR + 1
+        val pingWithExtra = ControlCodec.encode(ControlMessage.Ping(7)) + byteArrayOf(9, 9, 9)
+        assertEquals(DecodedControl.Message(ControlMessage.Ping(7)), ControlCodec.decode(pingWithExtra, newer).value())
+        val sameMinor = ControlCodec.decode(pingWithExtra, ProtocolVersion.MINOR)
+        assertEquals(ErrorCode.PROTOCOL_TRAILING_BYTES, sameMinor.code())
+        // A future media flag (bit 2) is ignored from a newer minor; the known bits still apply.
+        val media = ControlCodec.decode(byteArrayOf(3, 0b101), newer).value()
+        assertEquals(DecodedControl.Message(ControlMessage.Media(CallMediaState(true, false))), media)
+        // Still total: a truncated known message from a newer minor is an error, not a crash.
+        assertTrue(ControlCodec.decode(byteArrayOf(4, 1), newer) is Outcome.Failure)
+    }
+
+    @Test
+    fun aHandshakeFromAnotherMajorIsAVersionErrorWhateverItsSize() {
+        listOf(byteArrayOf(1, 2), byteArrayOf(1, 2, 0) + ByteArray(64), byteArrayOf(2, 9, 0) + ByteArray(200)).forEach {
+            assertEquals(ErrorCode.PROTOCOL_UNSUPPORTED_VERSION, HandshakeCodec.decode(it).code())
+        }
+    }
 }

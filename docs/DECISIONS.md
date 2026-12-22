@@ -754,3 +754,37 @@ Decision:
 Consequences (weakened control, accepted by the owner):
 - With the default, ordinary chat, call and vault screens can be captured by the phone's owner, by screen-recording apps the owner allowed, and below Android 13 they appear in the recents thumbnail. A person who wants the old behaviour turns the setting off.
 - Sender protection is enforced by the receiver's app. A modified app, a rooted phone or another camera can still capture the item; the send screen says so (honest claims, CLAUDE.md rule 20).
+
+## ADR-060 — Peer session: signed-DH application handshake, framed channels and the session state machine
+
+Status: accepted (M4).
+
+Context:
+- SECURITY_AND_THREAT_MODEL.md section 4.3 and PROTOCOL.md section 3 required an application handshake on the control channel, authenticated by the identity keys, without fixing its exact shape.
+- DTLS alone authenticates only the certificate fingerprint that the signed signaling carried.
+- M4 needs a precise, testable design.
+
+Decision:
+1. **Handshake.** A three-message signed Diffie-Hellman handshake in the SIGMA style (Krawczyk, "SIGMA: the 'SIGn-and-MAc' approach to authenticated Diffie-Hellman", CRYPTO 2003), with signatures over the full transcript. The layout is PROTOCOL.md section 3.1.
+   - The transcript binds the protocol version, the signaling session nonce, both DTLS fingerprints, both identities and every ephemeral value.
+   - The master secret mixes the ephemeral-ephemeral agreement (forward secrecy), both ephemeral-static agreements and the pairing relationship secret. A session therefore needs the identity keys and the pairing secret together.
+2. **Mutual key confirmation.** Each side's first sealed frame is Ready. A side is Connected only after opening the partner's Ready. Signatures prove identity; Ready proves that both sides derived the same keys.
+   - A first version confirmed only from the responder. The two-phone test showed that a responder with a different relationship secret then reached Connected. Confirmation is now mutual, and the test covers this case.
+3. **Frames.** A 12-byte header (version and kind, flags, 64-bit counter, length).
+   - XChaCha20-Poly1305 with a random 24-byte nonce, under per-channel, per-direction keys.
+   - The channel id and the header are authenticated as associated data.
+   - Replay protection is a strict next counter on ordered reliable channels and a 64-entry window elsewhere.
+   - The fixed channel ids and maximum sizes are in PROTOCOL.md section 4.
+4. **Session state machine (core:rtc PeerSessionManager).**
+   - A single serial event queue (bounded at 1,024; overflow fails the attempt) consumes person commands, verified signaling, engine callbacks and timers.
+   - Consent: a session needs a Hello from both phones under one nonce. Glare: the lower identity fingerprint offers.
+   - Every signaling and handshake failure fails closed with a typed code. Security failures are flagged for a visible notice and are never retried silently.
+   - An unexpected exception fails only the current attempt (PLATFORM_INTERNAL); the loop keeps running.
+5. **SDP fingerprint rule.** Every `a=fingerprint:` line must be sha-256 and identical, and equal to the signed fingerprint. A description naming two certificates is refused.
+6. **WebRTC engine.** RtcEngine and RtcConnection abstract the native library (stream-webrtc-android, ADR-011), so the state machine is tested in-process against a fake.
+
+Consequences:
+- Two phones on mismatched builds, or with different pairing secrets, cannot connect. The failure is shown, not hidden.
+- A broker or TURN relay that tampers with signaling or frames causes a visible failure, never a silent downgrade.
+- The handshake adds one round trip after the data channels open, typically tens of milliseconds.
+- **Not yet verified:** the handshake and state machine are tested with known-answer, property, tamper and two-peer in-process tests. Calls between two physical phones on real networks (NAT types, TURN) still need manual verification, as TESTING_STRATEGY.md section 7 describes.

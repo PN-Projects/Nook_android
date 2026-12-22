@@ -42,6 +42,17 @@ enum class DomainLabel(val value: String) {
     // Keystore-wrapped pairing material at rest (ADR-043 item 11, ADR-045).
     WrapPairingState("nook/v1/wrap/pairing-state"),
     WrapRelationshipSecret("nook/v1/wrap/relationship-secret"),
+
+    // Application session handshake and channel sealing (PROTOCOL.md sections 3.1 and 4, ADR-060).
+    SessionTranscript("nook/v1/session/transcript"),
+    SessionTranscriptFinal("nook/v1/session/transcript-final"),
+    SessionHandshake("nook/v1/session/handshake"),
+    SessionSignInitiator("nook/v1/session/sign/initiator"),
+    SessionSignResponder("nook/v1/session/sign/responder"),
+    SessionKeyInitiator("nook/v1/session/key/initiator"),
+    SessionKeyResponder("nook/v1/session/key/responder"),
+    SessionChannelKey("nook/v1/session/channel-key"),
+    SessionFrame("nook/v1/session/frame"),
     ;
 
     val bytes: ByteArray get() = value.toByteArray(Charsets.UTF_8)

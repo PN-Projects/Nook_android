@@ -87,6 +87,11 @@ android {
         // Public repository and asset prefix of the release channel (not secrets; ADR-057).
         buildConfigField("String", "RELEASES_REPO", "\"$releasesRepo\"")
         buildConfigField("String", "RELEASE_ARTIFACT", "\"$releaseArtifact\"")
+        // Only the ABIs real phones (and x86_64 emulators) use: the WebRTC native library is the largest part of the
+        // APK, and a 32-bit x86 copy would only add size.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
     }
 
     buildTypes {
@@ -130,7 +135,9 @@ dependencies {
     implementation(project(":core:designsystem"))
     implementation(project(":core:storage"))
     implementation(project(":core:signaling"))
+    implementation(project(":core:rtc"))
     implementation(project(":core:update"))
+    implementation(project(":feature:call"))
     implementation(project(":feature:lock"))
     implementation(project(":feature:onboarding"))
     implementation(project(":feature:pairing"))

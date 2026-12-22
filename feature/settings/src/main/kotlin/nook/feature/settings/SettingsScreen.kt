@@ -44,6 +44,7 @@ enum class PartnerSummary { None, Unverified, Verified }
 @Composable
 fun SettingsScreen(
     partner: PartnerSummary,
+    connection: @Composable () -> Unit,
     revokePartner: suspend (block: Boolean) -> Boolean,
     updates: UpdateSettings,
     privacy: PrivacySettings,
@@ -118,6 +119,9 @@ fun SettingsScreen(
             PrivacySection(privacy)
             Spacer(Modifier.height(Nook.spacing.md))
             UpdatesSection(updates)
+            Spacer(Modifier.height(Nook.spacing.md))
+            // TURN relay, relay-only mode and diagnostics; owned by feature:call and passed in by the app (ADR-061).
+            connection()
             Spacer(Modifier.height(Nook.spacing.xl))
             NookQuietButton(text = stringResource(R.string.settings_back), onClick = onBack)
         }

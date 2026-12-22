@@ -1,0 +1,1490 @@
+package nook.core.rtc
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withContext
+import nook.core.common.error.ErrorCode
+import nook.core.common.log.LogEvent
+import nook.core.common.log.LogField
+import nook.core.common.log.LogTag
+import nook.core.common.log.NoOpLogger
+import nook.core.common.log.NookLogger
+import nook.core.common.log.debug
+import nook.core.common.platform.NookClock
+import nook.core.common.platform.SecureRandomSource
+import nook.core.common.result.Outcome
+import nook.core.common.result.failure
+import nook.core.crypto.SecretBytes
+import nook.core.crypto.identity.IdentityFingerprint
+import nook.core.crypto.identity.LocalIdentityKeys
+import nook.core.crypto.session.SessionRole
+import nook.core.protocol.ProtocolVersion
+import nook.core.protocol.WireBytes
+import nook.core.protocol.session.CallMediaState
+import nook.core.protocol.session.Capabilities
+import nook.core.protocol.session.ChannelFrames
+import nook.core.protocol.session.ControlCodec
+import nook.core.protocol.session.ControlMessage
+import nook.core.protocol.session.DecodedControl
+import nook.core.protocol.session.FrameKind
+import nook.core.protocol.session.HandshakeCodec
+import nook.core.protocol.session.HandshakeMessage
+import nook.core.protocol.session.SessionChannel
+import nook.core.protocol.signaling.ByeReason
+import nook.core.protocol.signaling.DecodedSignal
+import nook.core.protocol.signaling.FingerprintAlgorithm
+import nook.core.protocol.signaling.HelloIntent
+import nook.core.protocol.signaling.IceCandidate
+import nook.core.protocol.signaling.SessionDescription
+import nook.core.protocol.signaling.SignalingBodies
+import nook.core.protocol.signaling.SignalingMessage
+import nook.core.rtc.session.EstablishedSession
+import nook.core.rtc.session.HandshakeParameters
+import nook.core.rtc.session.SdpFingerprint
+import nook.core.rtc.session.SessionHandshake
+import nook.core.signaling.SessionNonce
+import nook.core.signaling.VerifiedSignal
+import java.io.Closeable
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.ContinuationInterceptor
+import kotlin.math.abs
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * The Peer Session Manager's states (ARCHITECTURE.md section 5). Closing is transient: teardown is synchronous, so
+ * the view goes straight from the call to Idle or Failed.
+ */
+enum class PeerState { Idle, Preparing, Signaling, Connecting, Connected, Degraded, Reconnecting, Closing, Failed }
+
+/** Why the last call ended, for the UI's one-line explanation. */
+enum class CallEnd { None, YouHungUp, PartnerHungUp, PartnerDeclined, PartnerBusy, NoAnswer, Incompatible, Failed }
+
+/** Everything the call UI shows, as one immutable value (UX_SPEC.md sections 3.3 and 3.4). */
+data class CallView(
+    val state: PeerState = PeerState.Idle,
+    /** The partner is calling and waiting for this phone to join. */
+    val incomingCall: Boolean = false,
+    val path: PathKind = PathKind.Unknown,
+    /** What the person chose. Nothing is sent before mutual key confirmation, whatever this says. */
+    val local: CallMediaState = CallMediaState(microphoneOn = true, cameraOn = false),
+    val partner: CallMediaState? = null,
+    val speakerphone: Boolean = true,
+    /** Cover (FR-CALL-4): camera blanked and microphone muted until uncovered; the partner sees a placeholder. */
+    val covered: Boolean = false,
+    /** Low-data mode (FR-CALL-2): video capped, audio untouched. */
+    val lowData: Boolean = false,
+    val connectedAtMillis: Long? = null,
+    val lastEnd: CallEnd = CallEnd.None,
+    val error: ErrorCode? = null,
+    /** A check that protects the session failed (signature, fingerprint, handshake): shown as a security notice. */
+    val securityAlert: Boolean = false,
+)
+
+/** Signed, sealed signaling with the pinned partner (core:signaling's SignalingChannel in the app). */
+interface SignalingPort {
+    val incoming: Flow<VerifiedSignal>
+
+    suspend fun send(message: SignalingMessage, nonce: SessionNonce): Outcome<Unit>
+}
+
+/**
+ * The material one attempt needs: this phone's identity keys, the pinned partner's public keys and the relationship
+ * secret from pairing. The supplier must return a **fresh unlock per attempt** (never an instance shared with
+ * signaling): the manager owns it and zeroes it when the attempt ends.
+ */
+class PeerIdentity(
+    val local: LocalIdentityKeys,
+    partnerSigningKey: ByteArray,
+    partnerAgreementKey: ByteArray,
+    val relationshipSecret: SecretBytes,
+) : Closeable {
+    val partnerSigningKey: ByteArray = partnerSigningKey.copyOf()
+    val partnerAgreementKey: ByteArray = partnerAgreementKey.copyOf()
+
+    /** Glare rule (ARCHITECTURE.md section 5): the phone whose identity sorts lower is the offerer. */
+    val isOfferer: Boolean =
+        local.fingerprint.toHex() < IdentityFingerprint.of(partnerSigningKey, partnerAgreementKey).toHex()
+
+    override fun close() {
+        local.close()
+        relationshipSecret.close()
+    }
+
+    override fun toString(): String = "PeerIdentity(redacted)"
+}
+
+/** Timeouts and limits from PROTOCOL.md section 3. */
+data class SessionTimeouts(
+    val signaling: Duration = 45.seconds,
+    val ice: Duration = 30.seconds,
+    val handshake: Duration = 10.seconds,
+    val ring: Duration = 45.seconds,
+    val degradedGrace: Duration = 5.seconds,
+    val probe: Duration = 3.seconds,
+    val reconnectCap: Duration = 60.seconds,
+    val maxReconnects: Int = 3,
+    val candidateBatchDelay: Duration = 150.milliseconds,
+    /** How much earlier than this attempt a partner's Hello may have been sent to count as a simultaneous call. */
+    val glareWindow: Duration = 30.seconds,
+)
+
+/**
+ * The Peer Session Manager (ARCHITECTURE.md section 5, PROTOCOL.md section 3, ADR-060). It owns the only peer
+ * connection and drives it as a state machine from the person (call, join, decline, hang up, media controls),
+ * verified signaling from the pinned partner, engine callbacks and its own timers.
+ *
+ * - **Consent and trust:** a session starts only when both phones said so (Hello from each under one nonce, or the
+ *   partner's signed Offer under the nonce this phone called with), and only with a partner the trust policy allows
+ *   to call ([callsAllowed], checked before ringing and before every attempt). Stale signals cannot ring or end a
+ *   call: nonces that ended are remembered, a Hello older than the last accepted one is ignored, and a Hello under a
+ *   new nonce during a confirmed call ends it only if the partner fails a sealed liveness probe.
+ * - **Binding:** each description must carry the DTLS fingerprint its signed envelope names; the application
+ *   handshake binds both fingerprints, the nonce, both identities, both versions and the relationship secret. Any
+ *   failure ends the session with [CallView.securityAlert] set and is never retried silently. A version mismatch is
+ *   reported as such on both phones (Bye Incompatible), never as a security alert.
+ * - **Isolation:** only handshake frames on the control channel until the handshake completes; then each side
+ *   sends a sealed Ready and accepts nothing else until it opened the partner's. **No media flows before that:**
+ *   microphone and camera stay off and the partner's media is not played until mutual key confirmation.
+ * - **Timeouts and reconnect:** signaling 45 s, ICE 30 s, handshake 10 s, each with its own code. A lost transport
+ *   is restarted by the offerer with ICE restart, exponential back-off with jitter (half to full of 1, 2, 4 s...,
+ *   capped at 60 s), at most [SessionTimeouts.maxReconnects] times; then the session fails visibly.
+ *
+ * Concurrency: one consumer coroutine in [scope] (a serial dispatcher) owns all state. Inputs arrive through three
+ * bounded queues read in priority order (the person's commands, timers, then signaling and engine events). A full
+ * queue never loses an event silently: it fails the current attempt (PLATFORM_RESOURCE_EXHAUSTED), and hang-up is
+ * also latched in a flag that is checked before every event. Engine callbacks never block, and data-channel
+ * messages are filtered (channel, size) before they are queued. Outbound signaling goes through its own bounded
+ * queue and sender, so a slow broker never delays a hang-up: teardown happens first, Bye follows.
+ */
+// The state machine is one cohesive unit; splitting it would scatter the transitions it has to keep consistent.
+@Suppress("TooManyFunctions", "LargeClass", "LongParameterList")
+class PeerSessionManager(
+    scope: CoroutineScope,
+    private val signaling: SignalingPort,
+    private val engine: RtcEngine,
+    private val callsAllowed: suspend () -> Outcome<Unit>,
+    private val identity: suspend () -> Outcome<PeerIdentity>,
+    private val iceConfig: suspend () -> Outcome<IceConfig>,
+    private val clock: NookClock,
+    private val random: SecureRandomSource,
+    private val appVersionCode: Long,
+    private val timeouts: SessionTimeouts = SessionTimeouts(),
+    private val logger: NookLogger = NoOpLogger(),
+) {
+    private sealed interface Event {
+        data class Command(val command: UserCommand) : Event
+
+        data class Signal(val signal: VerifiedSignal) : Event
+
+        data class Engine(val attempt: Int, val event: EngineEvent) : Event
+
+        data class Timeout(val generation: Long, val kind: TimerKind) : Event
+
+        data class SendFailed(val attempt: Int, val code: ErrorCode) : Event
+
+        data class Path(val attempt: Int, val path: PathKind) : Event
+    }
+
+    private sealed interface UserCommand {
+        data object Call : UserCommand
+        data object Decline : UserCommand
+        data object Hangup : UserCommand
+        data class Microphone(val on: Boolean) : UserCommand
+        data class Camera(val on: Boolean) : UserCommand
+        data object SwitchCamera : UserCommand
+        data class Speaker(val on: Boolean) : UserCommand
+        data class Cover(val on: Boolean) : UserCommand
+        data class LowData(val on: Boolean) : UserCommand
+    }
+
+    private sealed interface EngineEvent {
+        data class Candidate(val candidate: IceCandidate) : EngineEvent
+        data object GatheringDone : EngineEvent
+        data class Transport(val state: TransportState) : EngineEvent
+        data class ChannelOpen(val channel: SessionChannel) : EngineEvent
+        data class ChannelClosed(val channel: SessionChannel) : EngineEvent
+        data class Message(val bytes: ByteArray) : EngineEvent
+        data object OversizeFrame : EngineEvent
+    }
+
+    private enum class TimerKind { Signaling, Ice, Handshake, Ring, Degraded, Restart, Probe, Flush, Resend }
+
+    /** [essential]: a failed send fails [attempt]; a full queue fails it either way (nothing is lost silently). */
+    private class Outbound(
+        val message: SignalingMessage,
+        val nonce: SessionNonce,
+        val attempt: Int?,
+        val essential: Boolean,
+    )
+
+    /** One attempt to establish (and keep) a session under one nonce. */
+    private inner class Attempt(val id: Int, var nonce: SessionNonce, val peer: PeerIdentity, val startedAt: Long) {
+        val offerer = peer.isOfferer
+
+        /** Other nonces the partner used for this attempt (glare): Bye and Candidates are accepted under them. */
+        val aliases = LinkedHashSet<SessionNonce>()
+        var partnerJoined = false
+        var connection: RtcConnection? = null
+        var localFingerprint: ByteArray? = null
+        var remoteFingerprint: ByteArray? = null
+        var remoteUfrag: String? = null
+        var awaitingAnswer = false
+        val pendingRemote = ArrayDeque<IceCandidate>()
+        val outgoing = ArrayDeque<IceCandidate>()
+        var flushScheduled = false
+        var handshake: SessionHandshake? = null
+        var handshakeCounterIn = 0L
+        var handshakeCounterOut = 0L
+        var session: EstablishedSession? = null
+        var confirmed = false
+        var transport = TransportState.New
+        var reconnects = 0
+        var timer: Job? = null
+        var timerKind: TimerKind? = null
+        var timerGeneration = 0L
+        var probe: Job? = null
+        var probeGeneration = 0L
+        var probeToken = 0L
+        var probeNonce: SessionNonce? = null
+        var partnerMinor = 0
+        var partnerCaps: Capabilities? = null
+
+        /** The first offer and its candidates, kept (bounded) to answer a late glare Hello with a re-send. */
+        var lastOffer: SignalingMessage.Offer? = null
+        val sentCandidates = ArrayDeque<IceCandidate>()
+        var gatheringDone = false
+        var offerResends = 0
+        var resendGeneration = 0L
+        var resend: Job? = null
+
+        /** The answerer's own nonce while it has adopted the offerer's after glare; null otherwise. */
+        var adoptedFrom: SessionNonce? = null
+
+        /** Remote ICE generations already applied (bounded); their late candidates are stale and dropped. */
+        val appliedUfrags = LinkedHashSet<String>()
+
+        fun owns(candidate: SessionNonce) = candidate == nonce || candidate in aliases
+
+        /**
+         * Secrets first, then native objects (security review M1): keys are zeroed even if a native dispose throws,
+         * and one throwing step never skips the others.
+         */
+        fun close() {
+            timer?.cancel()
+            probe?.cancel()
+            resend?.cancel()
+            handshake?.close()
+            session?.cipher?.close()
+            peer.close()
+            lastOffer = null
+            sentCandidates.clear()
+            connection?.let { native -> runCatching { native.close() } }
+        }
+    }
+
+    /**
+     * Everything runs here, one at a time, whatever dispatcher the owner's scope uses (handlers, timers, stats reads
+     * and native close never overlap). A child of the owner's job, so cancelling the owner tears the session down.
+     */
+    private val scope: CoroutineScope = CoroutineScope(
+        scope.coroutineContext +
+            (scope.coroutineContext[ContinuationInterceptor] as? CoroutineDispatcher ?: Dispatchers.Default)
+                .limitedParallelism(1),
+    )
+    private var loops: List<Job> = emptyList()
+    private val commands = Channel<UserCommand>(COMMAND_CAPACITY)
+    private val timers = Channel<Event.Timeout>(TIMER_CAPACITY)
+    private val events = Channel<Event>(EVENT_CAPACITY)
+    private val outbound = Channel<Outbound>(OUTBOUND_CAPACITY)
+    private val overflowed = AtomicBoolean(false)
+    private val hangupRequested = AtomicBoolean(false)
+    private val viewState = MutableStateFlow(CallView())
+    private var attempt: Attempt? = null
+    private var attemptIds = 0
+    private var generations = 0L
+    private var incomingNonce: SessionNonce? = null
+    private var ring: Job? = null
+    private var ringGeneration = 0L
+    private var lastHelloCounter = Long.MIN_VALUE
+    private var lastHelloAt = 0L
+    private val endedNonces = LinkedHashSet<SessionNonce>()
+    private var started = false
+
+    val view: StateFlow<CallView> = viewState.asStateFlow()
+
+    /** Starts consuming events and sending signaling. Call once. */
+    fun start() {
+        check(!started) { "Invariant: session manager started once" }
+        started = true
+        loops = listOf(
+            scope.launch { consume() },
+            scope.launch { for (item in outbound) deliver(item) },
+            scope.launch { receive() },
+        )
+    }
+
+    /**
+     * Stops the manager for good (app wipe, partner removal, process teardown): the loops end and the current
+     * attempt is torn down with its keys zeroed and capture released, exactly as when the owner's scope ends.
+     */
+    fun close() {
+        loops.forEach { it.cancel() }
+    }
+
+    fun call() = command(UserCommand.Call)
+
+    fun decline() = command(UserCommand.Decline)
+
+    /** Latched: a hang-up is never lost, even when every queue is full. */
+    fun hangup() {
+        hangupRequested.set(true)
+        commands.trySend(UserCommand.Hangup)
+    }
+
+    fun setMicrophone(on: Boolean) = command(UserCommand.Microphone(on))
+
+    fun setCamera(on: Boolean) = command(UserCommand.Camera(on))
+
+    fun switchCamera() = command(UserCommand.SwitchCamera)
+
+    fun setSpeakerphone(on: Boolean) = command(UserCommand.Speaker(on))
+
+    fun setCovered(on: Boolean) = command(UserCommand.Cover(on))
+
+    fun setLowData(on: Boolean) = command(UserCommand.LowData(on))
+
+    /** A tap that does not fit 64 pending commands is dropped: the person can tap again. */
+    private fun command(command: UserCommand) {
+        commands.trySend(command)
+    }
+
+    private fun post(event: Event) {
+        if (!events.trySend(event).isSuccess) overflowed.set(true)
+    }
+
+    private fun postTimer(event: Event.Timeout) {
+        if (!timers.trySend(event).isSuccess) overflowed.set(true)
+    }
+
+    private suspend fun consume() {
+        try {
+            loop()
+        } finally {
+            // Whatever ends the loop (the owner's scope, close, a bug), no connection, capture or key outlives it.
+            withContext(NonCancellable) {
+                attempt?.let(::retire)
+                clearIncoming(remember = false)
+            }
+        }
+    }
+
+    private suspend fun loop() {
+        while (true) {
+            if (hangupRequested.getAndSet(false)) handleSafely(Event.Command(UserCommand.Hangup))
+            val event = select {
+                commands.onReceive { Event.Command(it) }
+                timers.onReceive { it }
+                events.onReceive { it }
+            }
+            // Checked after waking and before handling: events were lost, so this attempt's view of the session is
+            // incomplete and nothing it does next can be trusted. Its remaining events are ignored by attempt id.
+            if (overflowed.getAndSet(false)) attempt?.let { fail(it, ErrorCode.PLATFORM_RESOURCE_EXHAUSTED) }
+            if (event is Event.Command && event.command == UserCommand.Hangup) hangupRequested.set(false)
+            handleSafely(event)
+        }
+    }
+
+    /**
+     * A bug in one transition must not kill the loop (that would leave the call stuck with no way to hang up): the
+     * current attempt fails closed with PLATFORM_INTERNAL and its keys are zeroed; the manager stays usable. Only
+     * the loop's own cancellation stops it.
+     */
+    // Deliberately broad: any unexpected exception ends only the current attempt.
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun handleSafely(event: Event) {
+        try {
+            handle(event)
+        } catch (cancelled: CancellationException) {
+            if (!currentCoroutineContext().isActive) throw cancelled
+            attempt?.let { fail(it, ErrorCode.PLATFORM_INTERNAL) }
+        } catch (_: Exception) {
+            attempt?.let { fail(it, ErrorCode.PLATFORM_INTERNAL) }
+        }
+    }
+
+    private suspend fun handle(event: Event) {
+        when (event) {
+            is Event.Command -> onCommand(event.command)
+            is Event.Signal -> onSignal(event.signal)
+            is Event.Engine -> attempt?.takeIf { it.id == event.attempt }?.let { onEngine(it, event.event) }
+            is Event.Timeout -> onTimeout(event)
+            is Event.SendFailed -> attempt?.takeIf { it.id == event.attempt }?.let { fail(it, event.code) }
+            is Event.Path -> if (attempt?.id == event.attempt) viewState.update { it.copy(path = event.path) }
+        }
+    }
+
+    // ---- Outbound signaling -------------------------------------------------------------------------------------
+
+    /** Queues a signaling message; [forAttempt] makes a failed send fail that attempt (null: best effort). */
+    private fun send(message: SignalingMessage, nonce: SessionNonce, forAttempt: Attempt?, essential: Boolean = true) {
+        val queued = outbound.trySend(Outbound(message, nonce, forAttempt?.id, essential)).isSuccess
+        if (!queued && forAttempt != null && essential) overflowed.set(true)
+    }
+
+    /** Supervised: a throwing port fails the attempt instead of killing the sender (ENGINEERING_STANDARDS 2.10). */
+    // Deliberately broad: any failure of the port is a failed send.
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun deliver(item: Outbound) {
+        val sent = try {
+            signaling.send(item.message, item.nonce)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            failure(ErrorCode.PLATFORM_INTERNAL)
+        }
+        val id = item.attempt
+        if (sent is Outcome.Failure && id != null && item.essential) post(Event.SendFailed(id, sent.error.code))
+    }
+
+    /** Supervised like [deliver]: a failing port stops incoming signaling, never the session loop. */
+    // Deliberately broad: the port is outside this class.
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun receive() {
+        try {
+            signaling.incoming.collect { post(Event.Signal(it)) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            logger.debug(TAG, RECEIVE_FAILED)
+        }
+    }
+
+    // ---- The person -----------------------------------------------------------------------------------------------
+
+    private suspend fun onCommand(command: UserCommand) {
+        when (command) {
+            UserCommand.Call -> startOrJoin()
+            UserCommand.Decline -> incomingNonce?.let { nonce ->
+                clearIncoming(remember = true)
+                send(SignalingMessage.Bye(ByeReason.Declined), nonce, null)
+            }
+            UserCommand.Hangup -> attempt?.let { current ->
+                if (current.confirmed) sendControl(current, ControlMessage.Hangup)
+                // Every nonce of this attempt, glare alias included (at most one), so a partner whose own call was
+                // merged into this one stops waiting too (protocol review N4).
+                val nonces = listOf(current.nonce) + current.aliases
+                end(current, CallEnd.YouHungUp)
+                nonces.forEach { send(SignalingMessage.Bye(ByeReason.Hangup), it, null) }
+            }
+            is UserCommand.Microphone -> updateLocalMedia { it.copy(microphoneOn = command.on) }
+            is UserCommand.Camera -> updateLocalMedia { it.copy(cameraOn = command.on) }
+            UserCommand.SwitchCamera -> attempt?.takeIf { it.confirmed }?.connection?.switchCamera()
+            is UserCommand.Speaker -> {
+                viewState.update { it.copy(speakerphone = command.on) }
+                attempt?.connection?.setSpeakerphone(command.on)
+            }
+            is UserCommand.Cover -> {
+                viewState.update { it.copy(covered = command.on) }
+                applyMedia()
+            }
+            is UserCommand.LowData -> {
+                viewState.update { it.copy(lowData = command.on) }
+                attempt?.connection?.setLowData(command.on)
+            }
+        }
+    }
+
+    private suspend fun startOrJoin() {
+        if (attempt != null) return
+        val joining = incomingNonce
+        val refused = (callsAllowed() as? Outcome.Failure)?.error?.code
+            ?: return beginAttempt(joining)
+        joining?.let { nonce ->
+            clearIncoming(remember = true)
+            send(SignalingMessage.Bye(ByeReason.Failure), nonce, null)
+        }
+        viewState.update { it.copy(state = PeerState.Failed, error = refused, lastEnd = CallEnd.Failed) }
+    }
+
+    private suspend fun beginAttempt(joining: SessionNonce?) {
+        val peer = when (val loaded = identity()) {
+            is Outcome.Failure -> {
+                // The caller is told at once instead of waiting 45 s for a phone that cannot answer.
+                joining?.let { nonce ->
+                    clearIncoming(remember = true)
+                    send(SignalingMessage.Bye(ByeReason.Failure), nonce, null)
+                }
+                viewState.update {
+                    it.copy(state = PeerState.Failed, error = loaded.error.code, lastEnd = CallEnd.Failed)
+                }
+                return
+            }
+            is Outcome.Success -> loaded.value
+        }
+        val current = Attempt(++attemptIds, joining ?: SessionNonce.random(random), peer, clock.nowEpochMillis())
+        attempt = current
+        clearIncoming(remember = false)
+        viewState.update {
+            CallView(
+                state = PeerState.Preparing,
+                local = it.local,
+                speakerphone = it.speakerphone,
+                covered = it.covered,
+                lowData = it.lowData,
+            )
+        }
+        send(SignalingMessage.Hello(HelloIntent.Connect), current.nonce, current)
+        setState(PeerState.Signaling)
+        if (joining != null) onPartnerJoined(current) else arm(current, TimerKind.Signaling, timeouts.signaling)
+    }
+
+    private suspend fun onPartnerJoined(current: Attempt) {
+        current.partnerJoined = true
+        if (current.offerer) beginOffer(current) else arm(current, TimerKind.Signaling, timeouts.signaling)
+    }
+
+    private fun updateLocalMedia(transform: (CallMediaState) -> CallMediaState) {
+        viewState.update { it.copy(local = transform(it.local)) }
+        applyMedia()
+    }
+
+    /** What actually leaves the phone: nothing before key confirmation, nothing while covered, else the choice. */
+    private fun effectiveMedia(current: Attempt?): CallMediaState {
+        val view = viewState.value
+        val off = CallMediaState(microphoneOn = false, cameraOn = false)
+        if (current?.confirmed != true || view.covered) return off
+        // Never tell the partner the camera is on when this phone cannot capture (no permission or no camera).
+        return view.local.copy(cameraOn = view.local.cameraOn && current.connection?.hasCamera == true)
+    }
+
+    private fun applyMedia() {
+        val current = attempt ?: return
+        val media = effectiveMedia(current)
+        current.connection?.setMicrophoneEnabled(media.microphoneOn)
+        current.connection?.setCameraEnabled(media.cameraOn)
+        if (current.confirmed) sendControl(current, ControlMessage.Media(media))
+    }
+
+    // ---- Signaling ------------------------------------------------------------------------------------------------
+
+    private suspend fun onSignal(verified: VerifiedSignal) {
+        val message = (verified.signal as? DecodedSignal.Message)?.message ?: return
+        val nonce = verified.sessionNonce
+        val current = attempt
+        // Every accepted signal of this attempt moves the ordering baseline, so an older Hello (withheld by a
+        // broker) can never end this attempt or ring after it.
+        if (message !is SignalingMessage.Hello && current != null && current.owns(nonce)) {
+            lastHelloCounter = maxOf(lastHelloCounter, verified.counter)
+            lastHelloAt = clock.bootElapsedMillis()
+        }
+        when (message) {
+            is SignalingMessage.Hello -> onHello(current, verified)
+            is SignalingMessage.Offer -> if (current != null && !current.offerer) onOffer(current, nonce, message)
+            is SignalingMessage.Answer -> if (current != null && current.offerer && current.owns(nonce)) {
+                onAnswer(current, message.description)
+            }
+            is SignalingMessage.Candidates -> if (current != null && current.owns(nonce)) {
+                message.candidates.forEach { candidate -> addRemote(current, candidate) }
+            }
+            is SignalingMessage.Bye -> onBye(current, nonce, message.reason)
+            SignalingMessage.CandidateEnd, SignalingMessage.Nudge -> Unit
+        }
+    }
+
+    private fun onBye(current: Attempt?, nonce: SessionNonce, reason: ByeReason) {
+        // A cancelled restart call must not ring when a running probe times out.
+        if (current?.probeNonce == nonce) current.probeNonce = null
+        when {
+            current != null && nonce == current.nonce && current.adoptedFrom != null && current.connection == null ->
+                revertAdoption(current, nonce)
+            current != null && current.owns(nonce) -> when (reason) {
+                ByeReason.Declined -> end(current, CallEnd.PartnerDeclined)
+                ByeReason.Busy -> end(current, CallEnd.PartnerBusy)
+                ByeReason.Hangup -> end(current, CallEnd.PartnerHungUp)
+                ByeReason.Failure -> fail(current, ErrorCode.PEER_CONNECTION_FAILED, notify = false)
+                ByeReason.Incompatible -> fail(current, ErrorCode.PEER_INCOMPATIBLE_VERSION, notify = false)
+            }
+            nonce == incomingNonce -> clearIncoming(remember = true)
+            // A Bye that overtook its Hello (another broker was faster): the late Hello must not ring.
+            else -> remember(nonce)
+        }
+    }
+
+    /**
+     * The offerer's call this phone adopted in glare has ended before any connection (its Hello was a withheld one
+     * from a call the partner already cancelled): this phone's own call goes on waiting for the partner's join,
+     * instead of ending with it (protocol review M1).
+     */
+    private fun revertAdoption(current: Attempt, adopted: SessionNonce) {
+        val own = current.adoptedFrom ?: return
+        remember(adopted)
+        current.aliases -= own
+        current.nonce = own
+        current.adoptedFrom = null
+        current.partnerJoined = false
+        current.pendingRemote.clear()
+    }
+
+    private suspend fun onHello(current: Attempt?, verified: VerifiedSignal) {
+        val nonce = verified.sessionNonce
+        if (nonce in endedNonces) return
+        // Counters are time-based and increase per sender: an older Hello (delayed or replayed) changes nothing.
+        // A quiet phone forgets the baseline (protocol review L5, security L-4): after the partner's clock stepped
+        // back, or a new pairing, their Hellos would otherwise be ignored. Signals that old are refused by signaling
+        // freshness (ADR-040) before they get here, so this reopens nothing.
+        val now = clock.bootElapsedMillis()
+        if (current == null && incomingNonce == null && now - lastHelloAt > BASELINE_RESET_MILLIS) {
+            lastHelloCounter = Long.MIN_VALUE
+        }
+        lastHelloAt = now
+        if (verified.counter <= lastHelloCounter) return
+        lastHelloCounter = verified.counter
+        when {
+            current == null -> ringFor(nonce)
+            current.owns(nonce) -> if (!current.partnerJoined) onPartnerJoined(current) else scheduleResend(current)
+            !current.partnerJoined -> onUnjoinedHello(current, verified)
+            current.confirmed -> startProbe(current, nonce)
+            // Partner signals move the counter baseline, so this Hello is newer than everything of this attempt the
+            // partner sent: they started over.
+            else -> {
+                // The partner started over during setup (restart): this setup cannot finish; ring for the new one.
+                end(current, CallEnd.Failed)
+                ringFor(nonce)
+            }
+        }
+    }
+
+    /**
+     * Glare (both called): the offerer keeps its nonce and takes the answerer's as an alias; the answerer adopts the
+     * offerer's and says so with another Hello.
+     */
+    private suspend fun glare(current: Attempt, nonce: SessionNonce) {
+        if (current.offerer) {
+            current.aliases += nonce
+        } else {
+            current.adoptedFrom = current.nonce
+            current.aliases += current.nonce
+            current.nonce = nonce
+            send(SignalingMessage.Hello(HelloIntent.Connect), nonce, current)
+        }
+        onPartnerJoined(current)
+    }
+
+    /**
+     * A partner Hello under another nonce while this phone's call is unanswered. The same rule on both phones
+     * (protocol review M2):
+     * - sent within [SessionTimeouts.glareWindow] of this attempt's start, either way: both called, resolve glare;
+     * - sent later: the partner gave up waiting and called back, so this call ends quietly and theirs rings;
+     * - sent earlier: a Hello from an abandoned call that a broker withheld; it changes nothing (review N1).
+     * Timestamps come from the partner's clock; with clocks further apart than the window the cases shift, and the
+     * attempt times out or rings instead, never connecting the wrong call.
+     */
+    private suspend fun onUnjoinedHello(current: Attempt, verified: VerifiedSignal) {
+        val nonce = verified.sessionNonce
+        val offset = verified.timestampMillis - current.startedAt
+        val window = timeouts.glareWindow.inWholeMilliseconds
+        when {
+            abs(offset) <= window -> glare(current, nonce)
+            offset > window -> {
+                val own = current.nonce
+                end(current, CallEnd.None)
+                send(SignalingMessage.Bye(ByeReason.Hangup), own, null)
+                ringFor(nonce)
+            }
+            else -> Unit
+        }
+    }
+
+    /**
+     * The answerer adopted this attempt's nonce with another Hello. If its adoption came after the Offer arrived
+     * (the offerer's Hello was on a slower broker), the answerer dropped the Offer and its candidates. An answer
+     * normally follows at once; if none came within [OFFER_RESEND_DELAY_MILLIS], send them again. Bounded per attempt.
+     */
+    private fun scheduleResend(current: Attempt) {
+        if (!resendable(current) || current.offerResends >= MAX_OFFER_RESENDS) return
+        val generation = ++generations
+        current.resendGeneration = generation
+        current.resend?.cancel()
+        current.resend = scope.launch {
+            delay(OFFER_RESEND_DELAY_MILLIS)
+            postTimer(Event.Timeout(generation, TimerKind.Resend))
+        }
+    }
+
+    /** Only the first offer of an unconfirmed attempt, while its answer is still missing. */
+    private fun resendable(current: Attempt): Boolean = current.offerer && current.lastOffer != null &&
+        current.awaitingAnswer && current.remoteUfrag == null && !current.confirmed && current.reconnects == 0
+
+    /** Re-sends, then re-arms while still unanswered (bounded by [MAX_OFFER_RESENDS]), so one loss is survived. */
+    private fun resendOffer(current: Attempt) {
+        val offer = current.lastOffer ?: return
+        if (!resendable(current) || current.offerResends >= MAX_OFFER_RESENDS) return
+        current.offerResends++
+        send(offer, current.nonce, current)
+        current.sentCandidates.chunked(SignalingBodies.MAX_CANDIDATES).forEach { batch ->
+            send(SignalingMessage.Candidates(batch), current.nonce, current, essential = false)
+        }
+        if (current.gatheringDone) send(SignalingMessage.CandidateEnd, current.nonce, current, essential = false)
+        scheduleResend(current)
+    }
+
+    private suspend fun ringFor(nonce: SessionNonce) {
+        if (nonce in endedNonces) return
+        // Only a partner the trust policy allows to call can make this phone ring (unverified: never).
+        if (callsAllowed() is Outcome.Failure) return
+        incomingNonce = nonce
+        ring?.cancel()
+        val generation = ++generations
+        ringGeneration = generation
+        ring = scope.launch {
+            delay(timeouts.ring)
+            postTimer(Event.Timeout(generation, TimerKind.Ring))
+        }
+        viewState.update { it.copy(incomingCall = true, lastEnd = CallEnd.None) }
+    }
+
+    /**
+     * A Hello under a new nonce during a confirmed call is either a partner who restarted (the live session is
+     * gone on their side) or a stale signal. A sealed Ping over the live control channel decides: a Pong within
+     * [SessionTimeouts.probe] keeps the call and forgets the Hello; silence ends the call and rings.
+     */
+    private fun startProbe(current: Attempt, nonce: SessionNonce) {
+        // A newer Hello while probing replaces the nonce that would ring (protocol review N2); one Ping is enough.
+        val probing = current.probeNonce != null
+        current.probeNonce = nonce
+        if (probing) return
+        current.probeToken = random.nextLong()
+        sendControl(current, ControlMessage.Ping(current.probeToken))
+        val generation = ++generations
+        current.probeGeneration = generation
+        current.probe = scope.launch {
+            delay(timeouts.probe)
+            postTimer(Event.Timeout(generation, TimerKind.Probe))
+        }
+    }
+
+    private suspend fun onOffer(current: Attempt, nonce: SessionNonce, offer: SignalingMessage.Offer) {
+        if (!current.owns(nonce)) return
+        // The offerer never changes its nonce, so the one its first Offer carries is the session's: the Answer and
+        // the handshake use it, even if a stale glare Hello made this phone adopt another (protocol review M1).
+        // Only a nonce this phone already owns can be chosen, so this confers nothing new.
+        if (!current.offerer && current.connection == null && nonce != current.nonce) {
+            // The nonce left behind belongs to no live call (the offerer offers only under its own): drop it, so its
+            // late Bye cannot end this call (protocol review N1). Its buffered candidates go with it (N3).
+            val dead = current.nonce
+            current.aliases -= nonce
+            current.aliases -= dead
+            remember(dead)
+            current.nonce = nonce
+            current.adoptedFrom = null
+            current.pendingRemote.clear()
+        }
+        // Implicit join (PROTOCOL.md section 3 step 2): only the partner can sign an Offer under the nonce this
+        // phone called with, so it proves the join even if the partner's Hello is still on a slower broker.
+        if (!current.partnerJoined) current.partnerJoined = true
+        val description = offer.description
+        val fingerprint = verifiedFingerprint(current, description) ?: return
+        if (description.iceRestart) return onRestartOffer(current, fingerprint, description)
+        if (current.connection != null) return
+        current.remoteFingerprint = fingerprint
+        val connection = openConnection(current) ?: return
+        if (!applyRemote(current, connection, isOffer = true, description.sdp)) return
+        if (!answer(current, connection, iceRestart = false)) return
+        setState(PeerState.Connecting)
+        arm(current, TimerKind.Ice, timeouts.ice)
+    }
+
+    private suspend fun onRestartOffer(current: Attempt, fingerprint: ByteArray, description: SessionDescription) {
+        val connection = current.connection ?: return
+        if (!fingerprint.contentEquals(current.remoteFingerprint)) {
+            return fail(current, ErrorCode.CRYPTO_FINGERPRINT_MISMATCH, security = true)
+        }
+        if (!applyRemote(current, connection, isOffer = true, description.sdp)) return
+        answer(current, connection, iceRestart = true)
+    }
+
+    /** Applies a remote description, then the buffered candidates of its ICE generation. False if the attempt ended. */
+    private suspend fun applyRemote(
+        current: Attempt,
+        connection: RtcConnection,
+        isOffer: Boolean,
+        sdp: String,
+    ): Boolean {
+        val applied = connection.setRemoteDescription(isOffer, sdp)
+        if (!alive(current)) return false
+        if (applied is Outcome.Failure) {
+            fail(current, applied.error.code)
+            return false
+        }
+        val ufrag = IceUfrag.ofSdp(sdp)
+        current.remoteUfrag = ufrag
+        if (ufrag != null) {
+            current.appliedUfrags.remove(ufrag)
+            current.appliedUfrags += ufrag
+            while (current.appliedUfrags.size > MAX_GENERATIONS) {
+                current.appliedUfrags.remove(current.appliedUfrags.first())
+            }
+        }
+        val buffered = current.pendingRemote.toList()
+        current.pendingRemote.clear()
+        buffered.forEach { addRemote(current, it) }
+        return true
+    }
+
+    private suspend fun answer(current: Attempt, connection: RtcConnection, iceRestart: Boolean): Boolean {
+        val created = connection.createAnswer()
+        if (!alive(current)) return false
+        val sdp = when (created) {
+            is Outcome.Failure -> {
+                fail(current, created.error.code)
+                return false
+            }
+            is Outcome.Success -> created.value
+        }
+        val fingerprint = ownFingerprint(current, sdp) ?: return false
+        send(SignalingMessage.Answer(description(iceRestart, fingerprint, sdp)), current.nonce, current)
+        return true
+    }
+
+    private suspend fun beginOffer(current: Attempt) {
+        val connection = openConnection(current) ?: return
+        val created = connection.createOffer(iceRestart = false)
+        if (!alive(current)) return
+        val sdp = when (created) {
+            is Outcome.Failure -> return fail(current, created.error.code)
+            is Outcome.Success -> created.value
+        }
+        val fingerprint = ownFingerprint(current, sdp) ?: return
+        current.awaitingAnswer = true
+        val offer = SignalingMessage.Offer(description(false, fingerprint, sdp))
+        current.lastOffer = offer
+        send(offer, current.nonce, current)
+        arm(current, TimerKind.Signaling, timeouts.signaling)
+    }
+
+    private suspend fun onAnswer(current: Attempt, description: SessionDescription) {
+        val connection = current.connection ?: return
+        if (!current.awaitingAnswer) return
+        val fingerprint = verifiedFingerprint(current, description) ?: return
+        val expected = current.remoteFingerprint
+        if (expected != null && !expected.contentEquals(fingerprint)) {
+            return fail(current, ErrorCode.CRYPTO_FINGERPRINT_MISMATCH, security = true)
+        }
+        current.remoteFingerprint = fingerprint
+        current.awaitingAnswer = false
+        if (!applyRemote(current, connection, isOffer = false, description.sdp)) return
+        if (!description.iceRestart && !current.confirmed) setState(PeerState.Connecting)
+        // A restart answer that arrives after the path recovered on its own must not start an ICE timer that no
+        // Connected event will ever cancel (the aggregate state usually stays connected through a restart).
+        if (!(description.iceRestart && current.transport == TransportState.Connected)) {
+            arm(current, TimerKind.Ice, timeouts.ice)
+        }
+    }
+
+    /** The fingerprint in the signed envelope must be the one inside the SDP itself (section 4.3). */
+    private fun verifiedFingerprint(current: Attempt, description: SessionDescription): ByteArray? {
+        val signed = description.fingerprint.toByteArray()
+        val inSdp = (SdpFingerprint.sha256(description.sdp) as? Outcome.Success)?.value
+        if (description.fingerprintAlgorithm != FingerprintAlgorithm.Sha256 || inSdp == null ||
+            !inSdp.contentEquals(signed)
+        ) {
+            fail(current, ErrorCode.CRYPTO_FINGERPRINT_MISMATCH, security = true)
+            return null
+        }
+        return signed
+    }
+
+    private fun ownFingerprint(current: Attempt, sdp: String): ByteArray? {
+        val fingerprint = (SdpFingerprint.sha256(sdp) as? Outcome.Success)?.value
+        if (fingerprint == null) {
+            fail(current, ErrorCode.PEER_CONNECTION_FAILED)
+            return null
+        }
+        val previous = current.localFingerprint
+        if (previous != null && !previous.contentEquals(fingerprint)) {
+            // The local certificate never changes within a connection; anything else is a bug, so stop.
+            fail(current, ErrorCode.CRYPTO_FINGERPRINT_MISMATCH, security = true)
+            return null
+        }
+        current.localFingerprint = fingerprint
+        return fingerprint
+    }
+
+    /**
+     * Adds a remote candidate when it belongs to the applied description's ICE generation; otherwise buffers it (at
+     * most 64) until the description of its generation arrives, as after an ICE restart.
+     */
+    private fun addRemote(current: Attempt, candidate: IceCandidate) {
+        val connection = current.connection
+        val ufrag = IceUfrag.ofCandidate(candidate.line)
+        val applied = current.remoteUfrag
+        val sameGeneration = ufrag == null || ufrag == applied
+        if (connection != null && applied != null && sameGeneration) {
+            connection.addRemoteCandidate(candidate)
+        } else if (ufrag != null && ufrag in current.appliedUfrags) {
+            // A late candidate of an older generation: stale, never buffered (it would crowd out the new ones).
+            return
+        } else if (current.pendingRemote.size < MAX_PENDING_CANDIDATES) {
+            current.pendingRemote.addLast(candidate)
+        }
+    }
+
+    private suspend fun openConnection(current: Attempt): RtcConnection? {
+        val id = current.id
+        val events = object : RtcEvents {
+            fun emit(event: EngineEvent) = post(Event.Engine(id, event))
+
+            override fun onLocalCandidate(candidate: IceCandidate) = emit(EngineEvent.Candidate(candidate))
+
+            override fun onGatheringComplete() = emit(EngineEvent.GatheringDone)
+
+            override fun onTransportState(state: TransportState) = emit(EngineEvent.Transport(state))
+
+            override fun onChannelOpen(channel: SessionChannel) {
+                if (channel == SessionChannel.Control) emit(EngineEvent.ChannelOpen(channel))
+            }
+
+            override fun onChannelClosed(channel: SessionChannel) {
+                if (channel == SessionChannel.Control) emit(EngineEvent.ChannelClosed(channel))
+            }
+
+            /** Filtered before queueing: only the control channel is read in M4, and never above its maximum. */
+            override fun onChannelMessage(channel: SessionChannel, bytes: ByteArray) {
+                if (channel != SessionChannel.Control) return
+                emit(if (bytes.size > channel.maxFrame) EngineEvent.OversizeFrame else EngineEvent.Message(bytes))
+            }
+
+            override fun onOversizeFrame(channel: SessionChannel) {
+                if (channel == SessionChannel.Control) emit(EngineEvent.OversizeFrame)
+            }
+        }
+        // The camera track always exists (capture stays off until confirmed and while the camera is off), so the
+        // camera can be turned on mid-call. An engine without camera access downgrades to receive-only video.
+        val media = MediaOptions(audio = true, video = true)
+        // Unreadable settings or relay-only without a usable relay fail the attempt: never a quiet direct path.
+        val opened = when (val config = iceConfig()) {
+            is Outcome.Failure -> config
+            is Outcome.Success -> engine.open(config.value, media, events)
+        }
+        if (!alive(current)) {
+            (opened as? Outcome.Success)?.value?.close()
+            return null
+        }
+        return when (opened) {
+            is Outcome.Failure -> {
+                fail(current, opened.error.code)
+                null
+            }
+            is Outcome.Success -> opened.value.also { connection ->
+                current.connection = connection
+                // Nothing is sent or played before mutual key confirmation (ADR-060 item 2).
+                connection.setMicrophoneEnabled(false)
+                connection.setCameraEnabled(false)
+                connection.setReceiving(false)
+                connection.setSpeakerphone(viewState.value.speakerphone)
+                connection.setLowData(viewState.value.lowData)
+            }
+        }
+    }
+
+    private fun description(iceRestart: Boolean, fingerprint: ByteArray, sdp: String) =
+        SessionDescription(iceRestart, FingerprintAlgorithm.Sha256, WireBytes.of(fingerprint), sdp)
+
+    // ---- Engine ---------------------------------------------------------------------------------------------------
+
+    private suspend fun onEngine(current: Attempt, event: EngineEvent) {
+        when (event) {
+            is EngineEvent.Candidate -> {
+                current.outgoing.addLast(event.candidate)
+                if (current.outgoing.size >= SignalingBodies.MAX_CANDIDATES) {
+                    flushCandidates(current)
+                } else if (!current.flushScheduled) {
+                    current.flushScheduled = true
+                    val generation = ++generations
+                    scope.launch {
+                        delay(timeouts.candidateBatchDelay)
+                        postTimer(Event.Timeout(generation, TimerKind.Flush))
+                    }
+                }
+            }
+            EngineEvent.GatheringDone -> {
+                flushCandidates(current)
+                if (current.reconnects == 0) current.gatheringDone = true
+                send(SignalingMessage.CandidateEnd, current.nonce, current, essential = false)
+            }
+            is EngineEvent.Transport -> onTransport(current, event.state)
+            is EngineEvent.ChannelOpen -> startHandshake(current)
+            is EngineEvent.ChannelClosed -> if (current.confirmed) {
+                end(current, CallEnd.PartnerHungUp)
+            } else {
+                fail(current, ErrorCode.PEER_CONNECTION_FAILED)
+            }
+            is EngineEvent.Message -> onControlFrame(current, event.bytes)
+            EngineEvent.OversizeFrame -> fail(current, ErrorCode.PROTOCOL_OVERSIZE, security = true)
+        }
+    }
+
+    /** O(k) per flush, k at most 16 per batch. */
+    private fun flushCandidates(current: Attempt) {
+        current.flushScheduled = false
+        while (current.outgoing.isNotEmpty()) {
+            val batch = ArrayList<IceCandidate>(SignalingBodies.MAX_CANDIDATES)
+            while (batch.size < SignalingBodies.MAX_CANDIDATES && current.outgoing.isNotEmpty()) {
+                batch += current.outgoing.removeFirst()
+            }
+            // Kept for a glare re-send only before the first path exists; bounded like the remote buffer.
+            if (current.reconnects == 0 && !current.confirmed) {
+                batch.forEach { if (current.sentCandidates.size < MAX_PENDING_CANDIDATES) current.sentCandidates += it }
+            }
+            send(SignalingMessage.Candidates(batch), current.nonce, current, essential = false)
+        }
+    }
+
+    private fun onTransport(current: Attempt, state: TransportState) {
+        current.transport = state
+        when (state) {
+            TransportState.Connected -> {
+                if (current.timerKind in RECOVERY_TIMERS) disarm(current)
+                if (current.confirmed) {
+                    current.reconnects = 0
+                    setState(PeerState.Connected)
+                    refreshPath(current)
+                } else if (current.timerKind != TimerKind.Handshake) {
+                    arm(current, TimerKind.Handshake, timeouts.handshake)
+                }
+            }
+            TransportState.Disconnected -> if (current.confirmed && viewState.value.state == PeerState.Connected) {
+                setState(PeerState.Degraded)
+                arm(current, TimerKind.Degraded, timeouts.degradedGrace)
+            }
+            // One outage, one restart: a Failed that follows the Degraded grace (or a restart in flight) is the same
+            // outage, so it does not count again (protocol review N4).
+            TransportState.Failed -> when {
+                !current.confirmed -> fail(current, ErrorCode.PEER_ICE_TIMEOUT)
+                current.timerKind == TimerKind.Restart || current.timerKind == TimerKind.Ice -> Unit
+                else -> reconnect(current)
+            }
+            // DTLS refused the partner's certificate: an attack or a bug, never a network problem (section 4.3).
+            TransportState.DtlsFailed -> fail(current, ErrorCode.CRYPTO_FINGERPRINT_MISMATCH, security = true)
+            TransportState.Closed -> if (current.confirmed) end(current, CallEnd.PartnerHungUp)
+            TransportState.New, TransportState.Connecting -> Unit
+        }
+    }
+
+    /** ICE restart by the offerer with exponential back-off and jitter; the answerer waits for the restart offer. */
+    private fun reconnect(current: Attempt) {
+        if (current.reconnects >= timeouts.maxReconnects) return fail(current, ErrorCode.PEER_CONNECTION_FAILED)
+        current.reconnects++
+        setState(PeerState.Reconnecting)
+        val base = BACKOFF_BASE_MILLIS shl (current.reconnects - 1).coerceAtMost(MAX_BACKOFF_SHIFT)
+        val capped = minOf(base, timeouts.reconnectCap.inWholeMilliseconds)
+        val wait = (capped / 2 + random.nextLong(capped / 2 + 1)).milliseconds
+        if (current.offerer) {
+            arm(current, TimerKind.Restart, wait)
+        } else {
+            arm(current, TimerKind.Ice, timeouts.ice + wait)
+        }
+    }
+
+    private suspend fun restartIce(current: Attempt) {
+        val connection = current.connection ?: return fail(current, ErrorCode.PEER_CONNECTION_FAILED)
+        val created = connection.createOffer(iceRestart = true)
+        if (!alive(current)) return
+        val sdp = when (created) {
+            is Outcome.Failure -> return reconnect(current)
+            is Outcome.Success -> created.value
+        }
+        val fingerprint = ownFingerprint(current, sdp) ?: return
+        current.awaitingAnswer = true
+        // Candidates of the new generation wait for the restart answer (they carry its ufrag, not the old one).
+        // A new offer supersedes any unanswered generation: its buffered candidates go (protocol review L6).
+        current.remoteUfrag = null
+        current.pendingRemote.clear()
+        send(SignalingMessage.Offer(description(true, fingerprint, sdp)), current.nonce, current)
+        arm(current, TimerKind.Ice, timeouts.ice)
+    }
+
+    /** Off the event loop: stats can take up to 2 s and must never delay a hang-up. */
+    private fun refreshPath(current: Attempt) {
+        val connection = current.connection ?: return
+        val id = current.id
+        scope.launch { post(Event.Path(id, connection.selectedPath())) }
+    }
+
+    // ---- Application handshake and control channel ----------------------------------------------------------------
+
+    private fun startHandshake(current: Attempt) {
+        // Idempotent: a duplicate or late channel-open must never start a second handshake.
+        if (current.handshake != null || current.session != null) return
+        val local = current.localFingerprint
+        val remote = current.remoteFingerprint
+        if (local == null || remote == null) return fail(current, ErrorCode.CRYPTO_HANDSHAKE_FAILED, security = true)
+        val role = if (current.offerer) SessionRole.Initiator else SessionRole.Responder
+        val params = HandshakeParameters(
+            role,
+            current.peer.local,
+            current.peer.partnerSigningKey,
+            current.peer.partnerAgreementKey,
+            current.peer.relationshipSecret,
+            current.nonce.bytes.toByteArray(),
+            initiatorDtlsFingerprint = if (current.offerer) local else remote,
+            responderDtlsFingerprint = if (current.offerer) remote else local,
+        )
+        val handshake = SessionHandshake(params, random) // Owns params: closing it zeroes their secret copies.
+        current.handshake = handshake
+        if (current.timerKind != TimerKind.Handshake) arm(current, TimerKind.Handshake, timeouts.handshake)
+        when (val step = handshake.start()) {
+            is Outcome.Failure -> fail(current, step.error.code, security = true)
+            is Outcome.Success -> step.value.send?.let { sendHandshake(current, it) }
+        }
+    }
+
+    private fun sendHandshake(current: Attempt, message: HandshakeMessage) {
+        val frame = ChannelFrames.encode(
+            SessionChannel.Control,
+            FrameKind.Handshake,
+            current.handshakeCounterOut++,
+            HandshakeCodec.encode(message),
+        )
+        val bytes = (frame as? Outcome.Success)?.value
+        if (bytes == null || current.connection?.send(SessionChannel.Control, bytes) != true) {
+            fail(current, ErrorCode.PEER_CONNECTION_FAILED)
+        }
+    }
+
+    private suspend fun onControlFrame(current: Attempt, bytes: ByteArray) {
+        val session = current.session
+        if (session == null) {
+            onHandshakeFrame(current, bytes)
+            return
+        }
+        val message = openControl(current, session, bytes) ?: return
+        if (!current.confirmed && message != ControlMessage.Ready) {
+            return fail(current, ErrorCode.CRYPTO_HANDSHAKE_FAILED, security = true)
+        }
+        when (message) {
+            ControlMessage.Ready -> if (!current.confirmed) onConfirmed(current)
+            is ControlMessage.Caps -> current.partnerCaps = message.capabilities
+            is ControlMessage.Media -> viewState.update { it.copy(partner = message.state) }
+            is ControlMessage.Ping -> sendControl(current, ControlMessage.Pong(message.token))
+            is ControlMessage.Pong -> if (current.probeNonce != null && message.token == current.probeToken) {
+                // The partner is alive in this session: the new Hello was stale.
+                current.probeNonce?.let(::remember)
+                current.probe?.cancel()
+                current.probeNonce = null
+            }
+            ControlMessage.Hangup -> {
+                val nonce = current.nonce
+                end(current, CallEnd.PartnerHungUp)
+                send(SignalingMessage.Bye(ByeReason.Hangup), nonce, null)
+            }
+        }
+    }
+
+    /** Authenticates, replay-checks and decodes a control frame; any failure ends the session (returns null). */
+    private fun openControl(current: Attempt, session: EstablishedSession, bytes: ByteArray): ControlMessage? {
+        val plaintext = when (val opened = session.cipher.open(SessionChannel.Control, bytes)) {
+            is Outcome.Failure -> {
+                // Control is ordered and reliable: a replayed or missing counter is an attack, not loss (section 4).
+                fail(current, opened.error.code, security = true)
+                return null
+            }
+            is Outcome.Success -> opened.value
+        }
+        return when (val decoded = ControlCodec.decode(plaintext, current.partnerMinor)) {
+            is Outcome.Failure -> {
+                fail(current, decoded.error.code, security = true)
+                null
+            }
+            // A type from a newer minor version is ignored (PROTOCOL.md sections 5 and 10).
+            is Outcome.Success -> (decoded.value as? DecodedControl.Message)?.message
+        }
+    }
+
+    private fun onHandshakeFrame(current: Attempt, bytes: ByteArray) {
+        // The answerer may see the initiator's first frame before its own channel-open callback: start lazily.
+        if (current.handshake == null && !current.offerer) startHandshake(current)
+        if (!alive(current)) return
+        val handshake = current.handshake ?: return fail(current, ErrorCode.CRYPTO_HANDSHAKE_FAILED, security = true)
+        val message = decodeHandshake(current, bytes) ?: return
+        val step = when (val received = handshake.receive(message)) {
+            is Outcome.Failure -> return failHandshake(current, received.error.code)
+            is Outcome.Success -> received.value
+        }
+        step.send?.let { sendHandshake(current, it) }
+        val established = step.established ?: return
+        if (!alive(current)) {
+            established.cipher.close() // The attempt ended while sending: never keep keys for a dead session.
+            return
+        }
+        current.session = established
+        current.partnerMinor = established.partnerMinor
+        current.handshake = null
+        handshake.close()
+        // The identity keys and relationship secret did their work: zero this attempt's copy now, not at hang-up.
+        current.peer.close()
+        // Mutual key confirmation: each side's first sealed frame is Ready, and each side counts the session as
+        // established only once it has opened the partner's Ready. Signatures prove identity; this proves both
+        // derived the same keys, which also depend on the relationship secret.
+        sendControl(current, ControlMessage.Ready)
+    }
+
+    /** The handshake message in [bytes], in order; null after failing the attempt. */
+    private fun decodeHandshake(current: Attempt, bytes: ByteArray): HandshakeMessage? {
+        val frame = when (val decoded = ChannelFrames.decode(SessionChannel.Control, bytes)) {
+            is Outcome.Failure -> return null.also { failHandshake(current, decoded.error.code) }
+            is Outcome.Success -> decoded.value
+        }
+        if (frame.kind != FrameKind.Handshake || frame.counter != current.handshakeCounterIn++) {
+            fail(current, ErrorCode.CRYPTO_HANDSHAKE_FAILED, security = true)
+            return null
+        }
+        return when (val decoded = HandshakeCodec.decode(frame.body.toByteArray())) {
+            is Outcome.Failure -> null.also { failHandshake(current, decoded.error.code) }
+            is Outcome.Success -> decoded.value
+        }
+    }
+
+    /** Version mismatches are reported as such on both phones; every other handshake failure is a security event. */
+    private fun failHandshake(current: Attempt, code: ErrorCode) {
+        val version = code == ErrorCode.PROTOCOL_UNSUPPORTED_VERSION || code == ErrorCode.PEER_INCOMPATIBLE_VERSION
+        if (version) {
+            fail(current, ErrorCode.PEER_INCOMPATIBLE_VERSION)
+        } else {
+            fail(current, ErrorCode.CRYPTO_HANDSHAKE_FAILED, security = true)
+        }
+    }
+
+    private fun onConfirmed(current: Attempt) {
+        current.confirmed = true
+        // The initial offer and the candidate addresses are never needed again: not held for the whole call.
+        current.lastOffer = null
+        current.sentCandidates.clear()
+        current.resend?.cancel()
+        disarm(current)
+        viewState.update { it.copy(connectedAtMillis = clock.nowEpochMillis(), error = null, securityAlert = false) }
+        setState(PeerState.Connected)
+        current.connection?.setReceiving(true)
+        sendControl(current, ControlMessage.Caps(Capabilities(appVersionCode, ProtocolVersion.MINOR, features = 0)))
+        if (!alive(current)) return
+        applyMedia()
+        if (alive(current)) refreshPath(current)
+    }
+
+    /**
+     * Seals and sends one control message. Back-pressure is checked before sealing, so a full buffer never burns a
+     * counter: informational messages (Caps, Media, Ping, Pong) are then skipped; Ready failing ends the session.
+     */
+    private fun sendControl(current: Attempt, message: ControlMessage) {
+        val session = current.session ?: return
+        val connection = current.connection ?: return
+        val essential = message == ControlMessage.Ready
+        if (!connection.canSend(SessionChannel.Control)) {
+            if (essential) fail(current, ErrorCode.PEER_CONNECTION_FAILED)
+            return
+        }
+        val sealed = session.cipher.seal(SessionChannel.Control, ControlCodec.encode(message))
+        val frame = (sealed as? Outcome.Success)?.value
+        val sent = frame != null && connection.send(SessionChannel.Control, frame)
+        // A sealed frame that did not leave leaves a counter gap the partner would treat as an attack: stop here.
+        if (!sent && message != ControlMessage.Hangup) fail(current, ErrorCode.PEER_CONNECTION_FAILED)
+    }
+
+    // ---- Timers, ending and failing -------------------------------------------------------------------------------
+
+    private fun arm(current: Attempt, kind: TimerKind, after: Duration) {
+        current.timer?.cancel()
+        val generation = ++generations
+        current.timerKind = kind
+        current.timerGeneration = generation
+        current.timer = scope.launch {
+            delay(after)
+            postTimer(Event.Timeout(generation, kind))
+        }
+    }
+
+    private fun disarm(current: Attempt) {
+        current.timer?.cancel()
+        current.timer = null
+        current.timerKind = null
+        current.timerGeneration = 0
+    }
+
+    private suspend fun onTimeout(event: Event.Timeout) {
+        when (event.kind) {
+            TimerKind.Ring -> if (event.generation == ringGeneration && attempt == null) clearIncoming(remember = true)
+            TimerKind.Probe -> attempt?.takeIf { it.probeGeneration == event.generation }?.let { current ->
+                val nonce = current.probeNonce ?: return
+                end(current, CallEnd.Failed)
+                ringFor(nonce)
+            }
+            TimerKind.Flush -> attempt?.takeIf { it.flushScheduled }?.let(::flushCandidates)
+            TimerKind.Resend -> attempt?.takeIf { it.resendGeneration == event.generation }?.let(::resendOffer)
+            else -> attempt?.takeIf { it.timerGeneration == event.generation && it.timerKind == event.kind }
+                ?.let { onAttemptTimeout(it, event.kind) }
+        }
+    }
+
+    private suspend fun onAttemptTimeout(current: Attempt, kind: TimerKind) {
+        current.timer = null
+        current.timerKind = null
+        when (kind) {
+            TimerKind.Signaling -> if (current.partnerJoined) {
+                fail(current, ErrorCode.SIGNALING_WAIT_TIMEOUT)
+            } else {
+                val nonce = current.nonce
+                end(current, CallEnd.NoAnswer)
+                send(SignalingMessage.Bye(ByeReason.Hangup), nonce, null)
+            }
+            TimerKind.Ice -> when {
+                !current.confirmed -> fail(current, ErrorCode.PEER_ICE_TIMEOUT)
+                // The path recovered without a new Connected event (common during a restart): nothing to do.
+                current.transport == TransportState.Connected -> setState(PeerState.Connected)
+                else -> reconnect(current)
+            }
+            TimerKind.Handshake -> fail(current, ErrorCode.CRYPTO_HANDSHAKE_TIMEOUT)
+            TimerKind.Degraded -> reconnect(current)
+            TimerKind.Restart -> restartIce(current)
+            TimerKind.Ring, TimerKind.Probe, TimerKind.Flush, TimerKind.Resend -> Unit
+        }
+    }
+
+    private fun alive(current: Attempt) = attempt === current
+
+    private fun clearIncoming(remember: Boolean) {
+        if (remember) incomingNonce?.let(::remember)
+        incomingNonce = null
+        ring?.cancel()
+        ring = null
+        ringGeneration = 0
+        viewState.update { it.copy(incomingCall = false) }
+    }
+
+    /** Nonces that ended never ring or start anything again. Bounded: the oldest is forgotten first. */
+    private fun remember(nonce: SessionNonce) {
+        endedNonces.remove(nonce)
+        endedNonces += nonce
+        while (endedNonces.size > ENDED_NONCES) endedNonces.remove(endedNonces.first())
+    }
+
+    private fun retire(current: Attempt) {
+        attempt = null
+        remember(current.nonce)
+        current.aliases.forEach(::remember)
+        current.close()
+    }
+
+    private fun end(current: Attempt, reason: CallEnd) {
+        if (!alive(current)) return
+        retire(current)
+        viewState.update {
+            CallView(
+                state = PeerState.Idle,
+                incomingCall = it.incomingCall,
+                lastEnd = reason,
+                // The person's choices outlive the call (security review M3): a covered or muted phone stays so.
+                local = it.local,
+                covered = it.covered,
+                speakerphone = it.speakerphone,
+                lowData = it.lowData,
+            )
+        }
+        log(PeerState.Idle)
+    }
+
+    /**
+     * Ends the attempt as failed. Teardown first (keys zeroed, capture released); then, unless the partner told us
+     * ([notify] false), a best-effort Bye so the partner stops waiting: Incompatible for a version mismatch, else
+     * Failure.
+     */
+    private fun fail(current: Attempt, code: ErrorCode, security: Boolean = false, notify: Boolean = true) {
+        if (!alive(current)) return
+        val nonce = current.nonce
+        retire(current)
+        val incompatible = code == ErrorCode.PEER_INCOMPATIBLE_VERSION
+        viewState.update {
+            CallView(
+                state = PeerState.Failed,
+                incomingCall = it.incomingCall,
+                lastEnd = if (incompatible) CallEnd.Incompatible else CallEnd.Failed,
+                error = code,
+                securityAlert = security,
+                local = it.local,
+                covered = it.covered,
+                speakerphone = it.speakerphone,
+                lowData = it.lowData,
+            )
+        }
+        log(PeerState.Failed)
+        val reason = if (incompatible) ByeReason.Incompatible else ByeReason.Failure
+        if (notify) send(SignalingMessage.Bye(reason), nonce, null)
+    }
+
+    private fun setState(state: PeerState) {
+        if (viewState.value.state == state) return
+        viewState.update { it.copy(state = state) }
+        log(state)
+    }
+
+    /** Transitions are logged as enum names only (CLAUDE.md rule 2): never a nonce, key, address or SDP. */
+    private fun log(state: PeerState) {
+        logger.debug(TAG, TRANSITION) { listOf(LogField.Name("state", state)) }
+    }
+
+    private companion object {
+        val TAG = LogTag.of("PeerSession")
+        val TRANSITION = LogEvent.of("session.transition")
+        val RECEIVE_FAILED = LogEvent.of("session.receiveFailed")
+        val RECOVERY_TIMERS = setOf(TimerKind.Ice, TimerKind.Degraded, TimerKind.Restart)
+        const val COMMAND_CAPACITY = 64
+        const val TIMER_CAPACITY = 32
+        const val EVENT_CAPACITY = 1_024
+        const val OUTBOUND_CAPACITY = 64
+        const val MAX_PENDING_CANDIDATES = 64
+        const val ENDED_NONCES = 16
+        const val MAX_OFFER_RESENDS = 3
+
+        /** Longer than signaling freshness (120 s) plus the largest skew (60 s), with margin. */
+        const val BASELINE_RESET_MILLIS = 5 * 60_000L
+        const val OFFER_RESEND_DELAY_MILLIS = 2_000L
+        const val MAX_GENERATIONS = 8
+        const val MAX_BACKOFF_SHIFT = 6
+        const val BACKOFF_BASE_MILLIS = 1_000L
+    }
+}
+
+/** ICE username fragments, used only to tell ICE generations apart (never logged). Total; O(n) in the input. */
+internal object IceUfrag {
+    private const val SDP_PREFIX = "a=ice-ufrag:"
+    private const val CANDIDATE_KEY = "ufrag"
+
+    fun ofSdp(sdp: String): String? = sdp.lineSequence()
+        .map { it.trimEnd('\r') }
+        .firstOrNull { it.startsWith(SDP_PREFIX) }
+        ?.substring(SDP_PREFIX.length)
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+
+    fun ofCandidate(line: String): String? {
+        val parts = line.trim().split(' ')
+        val index = parts.indexOf(CANDIDATE_KEY)
+        return if (index >= 0 && index + 1 < parts.size) parts[index + 1].takeIf { it.isNotEmpty() } else null
+    }
+}

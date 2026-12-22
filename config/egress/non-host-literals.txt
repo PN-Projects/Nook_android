@@ -10,3 +10,5 @@ io.netty.versions.properties	# Netty jar metadata file name excluded from packag
 xml.org	# SAX feature URIs (http://xml.org/sax/features/...) in build-logic's coverage report parser, never contacted
 coverage.md	# coverage summary file name written by build-logic (ADR-053)
 version.properties	# major version line file read by app/build.gradle.kts (ADR-056), never contacted
+android.permission.camera	# Android permission name in feature/call's manifest (.camera is also a TLD), never contacted
+relay.example.org	# RFC 2606 example domain in the TURN address hint (feature/call strings), never contacted

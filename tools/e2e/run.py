@@ -22,15 +22,18 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from nook_e2e import checks, flows  # noqa: E402
 from nook_e2e.adb import SECRETS, Device, redact, sdk_root  # noqa: E402
-from nook_e2e.egress import EgressMonitor, broker_endpoints, wait_for_samples  # noqa: E402
+from nook_e2e.egress import EgressMonitor, broker_endpoints, stun_endpoints, wait_for_samples  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 ALLOWLIST = os.path.join(ROOT, "config", "egress", "allowlist.txt")
 BROKERS_KT = os.path.join(ROOT, "core", "signaling", "src", "main", "kotlin", "nook", "core", "signaling", "Brokers.kt")
+ICE_KT = os.path.join(ROOT, "core", "rtc", "src", "main", "kotlin", "nook", "core", "rtc", "IceServers.kt")
 STALE_DNS = "unresolvable.invalid"
 # Scenarios that connect to the brokers: after any of them the gate must have seen a broker (positive control).
-CONNECTING = {"pair", "negatives", "offline", "unreachable", "block"}
-SCENARIOS = ["install", "pair", "logs", "negatives", "offline", "unreachable", "block"]
+CONNECTING = {"pair", "call", "negatives", "offline", "unreachable", "block"}
+SCENARIOS = ["install", "pair", "call", "logs", "negatives", "offline", "unreachable", "block"]
+# Runtime permission dialogs differ by Android version; the first of these that is on screen is tapped.
+ALLOW_LABELS = ("While using the app", "Only this time", "Allow")
 
 
 class Results:
@@ -103,6 +106,7 @@ class Run:
         self.a, self.b = Device(args.serials[0]), Device(args.serials[1])
         self.r = Results()
         self.secrets: list[str] = []  # Invitations and words seen in this run: checked against logs, never printed.
+        self.monitors: list[EgressMonitor] = []  # Set by main; the call scenario opens their call window.
 
     # --- scenarios -----------------------------------------------------------------------------------------------
     def install_apks(self) -> None:
@@ -158,7 +162,73 @@ class Run:
         self.a11y(a, "room")
         a.tap_text("Settings")
         self.a11y(a, "settings")
-        a.tap_text("Back")
+        a.key(4)  # System back: Settings scrolls, so its Back button can be below the fold.
+        time.sleep(1)
+
+    def call(self) -> None:
+        """M4: a call over the real brokers and public STUN, from ringing to hang-up (ADR-060, ADR-061)."""
+        a, b = self.a, self.b
+        for m in self.monitors:
+            m.calling.set()
+        try:
+            self._call(a, b)
+        finally:
+            for d in (a, b):
+                if d.find(text="End") is not None:
+                    d.tap_text("End")
+            time.sleep(4)  # WebRTC's sockets close with the connection; the window covers that, nothing more.
+            for m in self.monitors:
+                m.calling.clear()
+
+    def _call(self, a: Device, b: Device) -> None:
+        for d in (a, b):
+            if d.find(text="Our room") is None:
+                self.app.home(d)
+        a.tap_text("Call")
+        self.allow_permissions(a)
+        ring = self.wait_text(b, "Your partner is calling", 60)
+        if not self.r.check("B rings for A's call (signed Hello over the brokers)", ring is not None):
+            return
+        self.a11y(b, "incoming call")
+        b.tap_text("Join")
+        self.allow_permissions(b)
+        t0 = time.time()
+        connected: dict[str, float] = {}
+        while time.time() - t0 < 60 and len(connected) < 2:
+            for d in (a, b):
+                if d.serial not in connected and any(
+                        d.find(text=p, contains=True) is not None for p in ("Direct", "Relayed")):
+                    connected[d.serial] = time.time() - t0
+            time.sleep(1)
+        if not self.r.check("both phones connect: ICE, signed handshake, mutual key confirmation",
+                            len(connected) == 2, " ".join(f"{k}={v:.1f}s" for k, v in connected.items())
+                            or f"screens={redact(a.texts())[:6]} / {redact(b.texts())[:6]}"):
+            return
+        for d in (a, b):
+            services = d.sh(f"dumpsys activity services {self.app.package}", check=False)
+            self.r.check(f"{d.serial} the call runs in the foreground service", "CallService" in services)
+        self.a11y(a, "call")
+        # Sealed Media messages on the control channel: B sees A's camera and microphone state.
+        a.tap_text("Camera off")
+        self.r.check("B sees A's camera turned off", self.wait_text(b, "Camera off", 15) is not None)
+        a.tap_text("Mute")
+        self.r.check("B sees A muted", self.wait_text(b, "Muted", 15) is not None)
+        a.tap_text("End")
+        self.r.check("A's hang-up ends B's call", self.wait_text(b, "Call ended.", 20) is not None)
+        time.sleep(3)
+        for d in (a, b):
+            services = d.sh(f"dumpsys activity services {self.app.package}", check=False)
+            self.r.check(f"{d.serial} the foreground service stops with the call", "CallService" not in services)
+
+    @staticmethod
+    def allow_permissions(d: Device) -> None:
+        """Microphone, then camera: two system dialogs the first time; none once granted."""
+        for _ in range(2):
+            time.sleep(1.5)
+            label = next((t for t in ALLOW_LABELS if d.find(text=t) is not None), None)
+            if label is None:
+                return
+            d.tap_text(label)
 
     def logs(self) -> None:
         for d in (self.a, self.b):
@@ -370,6 +440,7 @@ def main() -> int:
         parser.error(f"unknown scenarios: {unknown}")
 
     endpoints = broker_endpoints(BROKERS_KT, ALLOWLIST)
+    stun = stun_endpoints(ICE_KT, ALLOWLIST)
     with tempfile.TemporaryDirectory(prefix="nook-e2e-apk-") as workdir:
         run = Run(args, prepare_apk(args.build, args.apk, workdir))
         run.heal_device_settings()
@@ -379,7 +450,8 @@ def main() -> int:
         with ExitStack() as stack:
             # The gate watches from before the app's first launch, on both phones, until the run ends.
             for d in (run.a, run.b):
-                monitors.append(stack.enter_context(EgressMonitor(d, run.app.package, endpoints)))
+                monitors.append(stack.enter_context(EgressMonitor(d, run.app.package, endpoints, stun)))
+            run.monitors = monitors
             for m in monitors:
                 wait_for_samples(m, 2)
             for scenario in chosen:
@@ -403,7 +475,7 @@ def main() -> int:
             # Fail closed: a gate that could not read /proc/net, stopped early, or (after pairing) never saw a broker
             # has not shown anything (security review H1).
             saw_brokers = bool(report.allowed) or not connected
-            run.r.check(f"{m.device.serial} egress: only allowed broker endpoints, gate healthy (F8)",
+            run.r.check(f"{m.device.serial} egress: only allowed broker and STUN endpoints, gate healthy (F8)",
                         not report.violations and m.healthy() and saw_brokers, report.summary())
         r = run.r
         print(f"SUMMARY {len(r.rows) - len(r.failed)}/{len(r.rows)} passed ({args.build})")

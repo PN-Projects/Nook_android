@@ -5,10 +5,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.contextmenu.data.TextContextMenuKeys
 import androidx.compose.foundation.text.contextmenu.modifier.filterTextContextMenuComponents
 import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.maxLengthTrim
 import androidx.compose.material3.OutlinedSecureTextField
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -19,6 +21,7 @@ import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.PlatformTextInputInterceptor
 import androidx.compose.ui.platform.PlatformTextInputMethodRequest
 import androidx.compose.ui.semantics.contentDataType
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.isSensitiveData
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -91,8 +94,53 @@ private fun SecretField(
         ),
         modifier = modifier
             .excludedFromAutofill()
+            .labelledBy(label)
             .filterTextContextMenuComponents { it.key == TextContextMenuKeys.PasteKey },
     )
+}
+
+/**
+ * The only plain text field: for configuration the person types and may read back, such as a TURN server address
+ * or user name. Visible, but otherwise as careful as [NookSecretTextField]: never offered to autofill, no
+ * personalised keyboard learning, no autocorrect, Paste as the only menu item, and bounded at [maxLength].
+ */
+@Composable
+fun NookTextField(
+    state: TextFieldState,
+    label: String,
+    maxLength: Int,
+    modifier: Modifier = Modifier,
+    keyboardType: KeyboardType = KeyboardType.Uri,
+    imeAction: ImeAction = ImeAction.Next,
+) {
+    InterceptPlatformTextInput(NoPersonalizedLearning) {
+        OutlinedTextField(
+            state = state,
+            inputTransformation = InputTransformation.maxLengthTrim(maxLength),
+            label = { Text(label, style = Nook.type.label) },
+            textStyle = Nook.type.body,
+            lineLimits = TextFieldLineLimits.SingleLine,
+            keyboardOptions = KeyboardOptions(
+                autoCorrectEnabled = false,
+                keyboardType = keyboardType,
+                imeAction = imeAction,
+            ),
+            shape = Nook.shapes.input,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = Nook.colors.textPrimary,
+                unfocusedTextColor = Nook.colors.textPrimary,
+                focusedBorderColor = Nook.colors.textPrimary,
+                unfocusedBorderColor = Nook.colors.hairline,
+                focusedLabelColor = Nook.colors.textPrimary,
+                unfocusedLabelColor = Nook.colors.textSecondary,
+                cursorColor = Nook.colors.textPrimary,
+            ),
+            modifier = modifier
+                .excludedFromAutofill()
+                .labelledBy(label)
+                .filterTextContextMenuComponents { it.key == TextContextMenuKeys.PasteKey },
+        )
+    }
 }
 
 /** Adds IME_FLAG_NO_PERSONALIZED_LEARNING to every input session the secret field starts (threat model section 5). */
@@ -111,3 +159,9 @@ fun Modifier.excludedFromAutofill(): Modifier = semantics {
     contentDataType = ContentDataType.None
     isSensitiveData = true
 }
+
+/**
+ * Names the field after its visible label for accessibility services, so an empty field is never announced or
+ * listed without a name. Only the label is exposed; the typed value never is.
+ */
+private fun Modifier.labelledBy(label: String): Modifier = semantics { contentDescription = label }

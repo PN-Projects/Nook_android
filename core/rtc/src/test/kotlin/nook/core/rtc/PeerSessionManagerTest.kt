@@ -1,0 +1,1032 @@
+package nook.core.rtc
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import nook.core.common.error.ErrorCode
+import nook.core.common.result.Outcome
+import nook.core.common.result.failure
+import nook.core.crypto.SecretBytes
+import nook.core.crypto.identity.IdentityKeyManager
+import nook.core.crypto.identity.LocalIdentityKeys
+import nook.core.protocol.WireBytes
+import nook.core.protocol.session.ChannelFrames
+import nook.core.protocol.session.SessionChannel
+import nook.core.protocol.signaling.DecodedSignal
+import nook.core.protocol.signaling.FingerprintAlgorithm
+import nook.core.protocol.signaling.HelloIntent
+import nook.core.protocol.signaling.SessionDescription
+import nook.core.protocol.signaling.SignalingMessage
+import nook.core.signaling.SessionNonce
+import nook.core.testing.FakeClock
+import nook.core.testing.FakeKeyWrapper
+import nook.core.testing.SchedulerClock
+import nook.core.testing.SeededRandomSource
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * The peer session state machine end to end between two in-process phones over a fake engine and fake signaling
+ * (TESTING_STRATEGY.md, M4 acceptance): consent and trust, glare, reordering and replay of signaling, binding of
+ * fingerprints, the application handshake, media gating, timeouts, reconnect and fail-closed behaviour. Each finding
+ * of the M4 protocol and security reviews has a test here.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+@Suppress("LargeClass") // One scenario per test over a shared two-phone fixture.
+class PeerSessionManagerTest {
+
+    private fun <T> Outcome<T>.value(): T = (this as? Outcome.Success)?.value ?: throw AssertionError("$this")
+
+    private fun keys(seed: Long): LocalIdentityKeys {
+        val random = SeededRandomSource(seed)
+        return IdentityKeyManager(FakeKeyWrapper(random), random, FakeClock()).create().value().second
+    }
+
+    private inner class Phone(
+        scope: CoroutineScope,
+        test: TestScope,
+        val signaling: FakeSignaling,
+        private val network: FakeNetwork,
+        private val seed: Long,
+        partnerSeed: Long,
+        private val relationshipSeed: Long = RELATIONSHIP_SEED,
+    ) {
+        val engine = FakeRtcEngine(network)
+        var locked = false
+        var allowed = true
+        var ice: () -> Outcome<IceConfig> = { Outcome.Success(IceConfig(emptyList())) }
+        private val partner = keys(partnerSeed)
+
+        fun peerIdentity() = PeerIdentity(
+            keys(seed),
+            partner.signing.publicKey,
+            partner.agreement.publicKey,
+            SecretBytes.random(32, SeededRandomSource(relationshipSeed)),
+        )
+
+        val manager = PeerSessionManager(
+            scope = scope,
+            signaling = signaling,
+            engine = engine,
+            callsAllowed = { if (allowed) Outcome.Success(Unit) else failure(ErrorCode.PEER_UNVERIFIED) },
+            identity = { if (locked) failure(ErrorCode.CRYPTO_KEY_UNAVAILABLE) else Outcome.Success(peerIdentity()) },
+            iceConfig = { ice() },
+            clock = SchedulerClock(test.testScheduler),
+            random = SeededRandomSource(seed + 100),
+            appVersionCode = 1,
+        )
+
+        val view get() = manager.view.value
+        val isOfferer: Boolean get() = peerIdentity().use { it.isOfferer }
+        val connection: FakeConnection get() = network.connections.last { it.engine === engine }
+    }
+
+    private class World(val a: Phone, val b: Phone, val network: FakeNetwork) {
+        val offerer get() = if (a.isOfferer) a else b
+        val answerer get() = if (a.isOfferer) b else a
+        val both get() = listOf(a, b)
+    }
+
+    private fun TestScope.world(bRelationshipSeed: Long = RELATIONSHIP_SEED): World {
+        val network = FakeNetwork()
+        val (sa, sb) = FakeSignaling.pair()
+        sa.clock = SchedulerClock(testScheduler)
+        sb.clock = SchedulerClock(testScheduler)
+        val a = Phone(backgroundScope, this, sa, network, seed = 1, partnerSeed = 2)
+        val b = Phone(backgroundScope, this, sb, network, 2, partnerSeed = 1, relationshipSeed = bRelationshipSeed)
+        a.manager.start()
+        b.manager.start()
+        runCurrent()
+        return World(a, b, network)
+    }
+
+    private fun TestScope.settle() {
+        advanceTimeBy(1.seconds)
+        runCurrent()
+    }
+
+    private fun TestScope.connect(world: World, caller: Phone, callee: Phone) {
+        caller.manager.call()
+        settle()
+        assertTrue("callee rings", callee.view.incomingCall)
+        assertEquals(PeerState.Signaling, caller.view.state)
+        callee.manager.call()
+        settle()
+        assertConnected(world)
+    }
+
+    private fun TestScope.callBoth(world: World) {
+        world.a.manager.call()
+        settle()
+        world.b.manager.call()
+        settle()
+    }
+
+    private fun assertConnected(world: World) {
+        world.both.forEach {
+            assertEquals("${world.a.view} | ${world.b.view}", PeerState.Connected, it.view.state)
+        }
+    }
+
+    private fun isHello(message: SignalingMessage) = message is SignalingMessage.Hello
+
+    // ---- Calls that work ------------------------------------------------------------------------------------------
+
+    @Test
+    fun eitherPhoneCanCallAndBothConnectThenHangUp() {
+        for (callerIsA in listOf(true, false)) {
+            runTest {
+                val world = world()
+                val (caller, callee) = if (callerIsA) world.a to world.b else world.b to world.a
+                connect(world, caller, callee)
+                world.both.forEach { phone ->
+                    assertFalse(phone.view.incomingCall)
+                    assertEquals(PathKind.Direct, phone.view.path)
+                    assertNotNull(phone.view.connectedAtMillis)
+                    assertEquals(true, phone.view.partner?.microphoneOn)
+                    assertFalse(phone.view.securityAlert)
+                    assertEquals(1, phone.engine.opened)
+                    assertTrue(phone.connection.receivingOn)
+                    assertTrue(phone.connection.microphone)
+                }
+                // No stray timer may end a healthy call.
+                advanceTimeBy(10.minutes)
+                runCurrent()
+                assertConnected(world)
+
+                caller.manager.hangup()
+                settle()
+                assertEquals(PeerState.Idle, caller.view.state)
+                assertEquals(CallEnd.YouHungUp, caller.view.lastEnd)
+                assertEquals(PeerState.Idle, callee.view.state)
+                assertEquals(CallEnd.PartnerHungUp, callee.view.lastEnd)
+                assertTrue(world.network.connections.all { it.closed })
+            }
+        }
+    }
+
+    @Test
+    fun mediaControlsReachTheEngineAndThePartner() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        val connection = world.a.connection
+        world.a.manager.setMicrophone(false)
+        world.a.manager.setCamera(false)
+        world.a.manager.switchCamera()
+        world.a.manager.setSpeakerphone(false)
+        world.a.manager.setLowData(true)
+        settle()
+        assertFalse(connection.microphone)
+        assertFalse(connection.camera)
+        assertFalse(connection.speaker)
+        assertTrue(connection.lowDataOn)
+        assertEquals(1, connection.cameraSwitches)
+        assertEquals(false, world.b.view.partner?.microphoneOn)
+        assertEquals(false, world.b.view.partner?.cameraOn)
+        assertConnected(world)
+    }
+
+    @Test
+    fun coverBlanksAndMutesUntilUncovered() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        world.a.manager.setCamera(true)
+        settle()
+        world.a.manager.setCovered(true)
+        settle()
+        assertTrue(world.a.view.covered)
+        assertFalse(world.a.connection.microphone)
+        assertFalse(world.a.connection.camera)
+        assertEquals(false, world.b.view.partner?.microphoneOn)
+        assertEquals(false, world.b.view.partner?.cameraOn)
+        world.a.manager.setCovered(false)
+        settle()
+        assertTrue(world.a.connection.microphone)
+        assertEquals(true, world.b.view.partner?.cameraOn)
+    }
+
+    @Test
+    fun declineEndsTheCallersAttempt() = runTest {
+        val world = world()
+        world.a.manager.call()
+        settle()
+        world.b.manager.decline()
+        settle()
+        assertEquals(CallEnd.PartnerDeclined, world.a.view.lastEnd)
+        assertEquals(PeerState.Idle, world.a.view.state)
+        assertFalse(world.b.view.incomingCall)
+        assertEquals(0, world.b.engine.opened)
+    }
+
+    @Test
+    fun unansweredCallStopsAfterTheSignalingTimeoutAndStopsRinging() = runTest {
+        val world = world()
+        world.a.manager.call()
+        settle()
+        assertTrue(world.b.view.incomingCall)
+        advanceTimeBy(46.seconds)
+        runCurrent()
+        assertEquals(CallEnd.NoAnswer, world.a.view.lastEnd)
+        assertFalse(world.b.view.incomingCall)
+    }
+
+    @Test
+    fun cancellingBeforeAnswerStopsTheRing() = runTest {
+        val world = world()
+        world.a.manager.call()
+        settle()
+        world.a.manager.hangup()
+        settle()
+        assertFalse(world.b.view.incomingCall)
+        assertEquals(CallEnd.YouHungUp, world.a.view.lastEnd)
+    }
+
+    @Test
+    fun simultaneousCallsResolveToOneSession() = runTest {
+        val world = world()
+        world.a.manager.call()
+        world.b.manager.call()
+        settle()
+        advanceTimeBy(5.seconds)
+        runCurrent()
+        assertConnected(world)
+        assertEquals(1, world.a.engine.opened)
+        assertEquals(1, world.b.engine.opened)
+        val offers = (world.a.signaling.sent + world.b.signaling.sent).count { it is SignalingMessage.Offer }
+        assertEquals(1, offers)
+    }
+
+    @Test
+    fun glareStillConnectsWhenTheOfferersHelloIsLate() = runTest {
+        val world = world()
+        world.offerer.signaling.hold = ::isHello
+        world.a.manager.call()
+        world.b.manager.call()
+        settle()
+        world.offerer.signaling.hold = { false }
+        world.offerer.signaling.release()
+        // The offerer sees the answerer's adopting Hello and no answer, and sends its Offer again.
+        advanceTimeBy(5.seconds)
+        runCurrent()
+        assertConnected(world)
+        val offers = world.offerer.signaling.sent.count { it is SignalingMessage.Offer }
+        assertEquals(2, offers)
+    }
+
+    @Test
+    fun aWithheldHelloFromAnAbandonedGlareCannotTakeOverTheNextCall() = runTest {
+        val world = world()
+        val x = world.offerer
+        val y = world.answerer
+        // X's Hello and Offer are withheld by a broker; Y gives up; later Y calls again and X joins.
+        x.signaling.hold = { it is SignalingMessage.Hello || it is SignalingMessage.Offer }
+        x.manager.call()
+        y.manager.call()
+        settle()
+        y.manager.hangup()
+        settle()
+        advanceTimeBy(40.seconds)
+        runCurrent()
+        y.manager.call()
+        settle()
+        x.signaling.hold = { false }
+        x.signaling.release()
+        settle()
+        assertTrue(x.view.incomingCall)
+        x.manager.call()
+        settle()
+        advanceTimeBy(5.seconds)
+        runCurrent()
+        assertConnected(world)
+    }
+
+    @Test
+    fun aStaleGlareHelloCannotBreakTheCallbackThatFollows() = runTest {
+        // Protocol review M1: X calls and cancels, but its Hello (and Bye) are withheld; Y calls back within the glare
+        // window and X joins. The withheld Hello reaches Y late: Y must still answer under X's join, not a dead nonce.
+        val world = world()
+        val x = world.offerer
+        val y = world.answerer
+        x.signaling.hold = { it is SignalingMessage.Hello || it is SignalingMessage.Bye }
+        x.manager.call()
+        settle()
+        x.manager.hangup()
+        settle()
+        x.signaling.hold = { false }
+        x.signaling.tamper = { if (it is SignalingMessage.Bye) null else it }
+        advanceTimeBy(5.seconds)
+        y.manager.call()
+        settle()
+        assertTrue(x.view.incomingCall)
+        x.signaling.release()
+        settle()
+        x.manager.call()
+        settle()
+        advanceTimeBy(10.seconds)
+        runCurrent()
+        assertConnected(world)
+    }
+
+    @Test
+    fun aLateByeForTheNonceTheAnswererLeftCannotEndTheLiveCall() = runTest {
+        // Protocol review N1: Y adopted X's withheld Nx, then X joined Y's Ny and offered under it (Y re-points).
+        // X's Bye for Nx arrives only after the call connected: it must not end it.
+        val world = world()
+        val x = world.offerer
+        val y = world.answerer
+        x.signaling.hold = ::isHello
+        x.manager.call()
+        settle()
+        x.signaling.hold = { it is SignalingMessage.Hello || it is SignalingMessage.Bye }
+        x.manager.hangup()
+        settle()
+        advanceTimeBy(5.seconds)
+        y.manager.call()
+        settle()
+        assertTrue(x.view.incomingCall)
+        // Only Hello(Nx) reaches Y now; the Bye stays withheld.
+        x.signaling.hold = { it is SignalingMessage.Bye }
+        x.signaling.release(::isHello)
+        settle()
+        x.manager.call()
+        settle()
+        advanceTimeBy(5.seconds)
+        runCurrent()
+        assertConnected(world)
+        x.signaling.hold = { false }
+        x.signaling.release()
+        settle()
+        advanceTimeBy(5.seconds)
+        runCurrent()
+        assertConnected(world)
+    }
+
+    @Test
+    fun hangingUpAGlareCallTellsThePartnerUnderBothNonces() = runTest {
+        // Protocol review N4: X hangs up after a genuine glare, before Y has a connection; Y must not keep calling.
+        val world = world()
+        val x = world.offerer
+        val y = world.answerer
+        // Both Hellos cross (a real glare: X merges Y's nonce, Y adopts X's); X's Offer is still on its way.
+        x.signaling.hold = { it is SignalingMessage.Offer }
+        x.manager.call()
+        y.manager.call()
+        settle()
+        x.manager.hangup()
+        settle()
+        assertEquals(PeerState.Idle, y.view.state)
+        assertEquals(CallEnd.PartnerHungUp, y.view.lastEnd)
+    }
+
+    @Test
+    fun aCallBackAfterTheGlareWindowRingsInsteadOfDeadlocking() = runTest {
+        // Protocol review M2: X's Hello is delayed, Y calls 35 s later. Both phones apply the same rule: Y's newer
+        // call wins, X's quietly ends and rings for it.
+        val world = world()
+        val x = world.offerer
+        val y = world.answerer
+        x.signaling.hold = ::isHello
+        x.manager.call()
+        settle()
+        advanceTimeBy(34.seconds)
+        y.manager.call()
+        settle()
+        assertTrue(x.view.incomingCall)
+        assertEquals(CallEnd.None, x.view.lastEnd)
+        x.signaling.hold = { false }
+        x.signaling.release()
+        settle()
+        x.manager.call()
+        settle()
+        advanceTimeBy(5.seconds)
+        runCurrent()
+        assertConnected(world)
+    }
+
+    @Test
+    fun aLostOfferResendIsRepeatedUpToTheLimit() = runTest {
+        // Protocol review L1: the offerer's Hello is late, so the answerer drops the first Offer; the first re-send
+        // is lost too. The re-send repeats until answered.
+        val world = world()
+        val x = world.offerer
+        var offers = 0
+        x.signaling.hold = ::isHello
+        x.signaling.tamper = { if (it is SignalingMessage.Offer && ++offers == 2) null else it }
+        world.a.manager.call()
+        world.b.manager.call()
+        settle()
+        x.signaling.hold = { false }
+        x.signaling.release()
+        advanceTimeBy(10.seconds)
+        runCurrent()
+        assertConnected(world)
+        assertEquals(3, x.signaling.sent.count { it is SignalingMessage.Offer })
+        advanceTimeBy(1.minutes)
+        runCurrent()
+        assertEquals(3, x.signaling.sent.count { it is SignalingMessage.Offer })
+    }
+
+    @Test
+    fun relayOnlyThatCannotBeHonouredFailsInsteadOfGoingDirect() = runTest {
+        // Security review H1: the ICE settings could not be read (or relay-only has no usable relay): no connection
+        // is opened at all, so no candidate and no STUN request ever leaves the phone.
+        val world = world()
+        world.a.ice = { failure(ErrorCode.NETWORK_EGRESS_DENIED) }
+        world.b.manager.call()
+        settle()
+        world.a.manager.call()
+        settle()
+        assertEquals(PeerState.Failed, world.a.view.state)
+        assertEquals(ErrorCode.NETWORK_EGRESS_DENIED, world.a.view.error)
+        assertEquals(0, world.a.engine.opened)
+    }
+
+    @Test
+    fun coverAndMuteOutliveAFailedCall() = runTest {
+        // Security review M3: a person who covered mid-call stays covered on the next call.
+        val world = world()
+        connect(world, world.a, world.b)
+        world.a.manager.setMicrophone(false)
+        world.a.manager.setCovered(true)
+        settle()
+        world.network.connectable = false
+        world.network.breakLink()
+        advanceTimeBy(10.minutes)
+        runCurrent()
+        assertEquals(PeerState.Failed, world.a.view.state)
+        assertTrue(world.a.view.covered)
+        assertFalse(world.a.view.local.microphoneOn)
+        world.network.connectable = true
+        connect(world, world.a, world.b)
+        assertFalse(world.a.connection.microphone)
+        assertFalse(world.a.connection.camera)
+        assertEquals(false, world.b.view.partner?.microphoneOn)
+    }
+
+    @Test
+    fun theCameraStartsOffAndCanBeTurnedOnMidCall() = runTest {
+        // Protocol review N3 (and security L-12): video is negotiated always, capture starts only when asked.
+        val world = world()
+        connect(world, world.a, world.b)
+        assertFalse(world.a.connection.camera)
+        assertEquals(false, world.b.view.partner?.cameraOn)
+        world.a.manager.setCamera(true)
+        settle()
+        assertTrue(world.a.connection.camera)
+        assertEquals(true, world.b.view.partner?.cameraOn)
+    }
+
+    @Test
+    fun candidatesOfAnOlderIceGenerationNeverCrowdOutTheNextOne() = runTest {
+        // Protocol review N8: delayed candidate batches of generation 0 arrive after a restart. They must be dropped,
+        // not buffered: otherwise they fill the 64-entry buffer and the next restart's early candidates are lost.
+        val world = world()
+        connect(world, world.a, world.b)
+        val old = world.offerer.signaling.delivered.first {
+            (it.signal as? DecodedSignal.Message)?.message is SignalingMessage.Candidates
+        }
+        world.network.breakLink()
+        advanceTimeBy(5.seconds)
+        runCurrent()
+        assertConnected(world)
+        repeat(STALE_REPLAYS) { world.offerer.signaling.replay(old) }
+        settle()
+        // The next restart's Offer is late, so its candidates arrive first and must wait in the buffer.
+        world.offerer.signaling.hold = { it is SignalingMessage.Offer }
+        world.network.breakLink()
+        advanceTimeBy(5.seconds)
+        runCurrent()
+        world.offerer.signaling.hold = { false }
+        world.offerer.signaling.release()
+        settle()
+        assertConnected(world)
+        assertTrue(world.answerer.connection.remoteCandidates.any { "ufrag g2" in it.line })
+    }
+
+    @Test
+    fun anOversizeControlFrameEndsTheSessionAsASecurityEvent() = runTest {
+        // Protocol review N11.
+        val world = world()
+        connect(world, world.a, world.b)
+        world.network.inject(world.b.engine, SessionChannel.Control, ByteArray(SessionChannel.Control.maxFrame + 1))
+        settle()
+        assertEquals(PeerState.Failed, world.b.view.state)
+        assertEquals(ErrorCode.PROTOCOL_OVERSIZE, world.b.view.error)
+        assertTrue(world.b.view.securityAlert)
+    }
+
+    // ---- Consent, trust and stale signals -------------------------------------------------------------------------
+
+    @Test
+    fun anOfferWithoutConsentIsIgnored() = runTest {
+        val world = world()
+        val description = SessionDescription(
+            iceRestart = false,
+            fingerprintAlgorithm = FingerprintAlgorithm.Sha256,
+            fingerprint = WireBytes.of(ByteArray(32) { 1 }),
+            sdp = "a=fingerprint:sha-256 " + List(32) { "01" }.joinToString(":"),
+        )
+        world.offerer.signaling.send(SignalingMessage.Offer(description), SessionNonce.random(SeededRandomSource(9)))
+        settle()
+        assertEquals(PeerState.Idle, world.answerer.view.state)
+        assertFalse(world.answerer.view.incomingCall)
+        assertEquals(0, world.answerer.engine.opened)
+    }
+
+    @Test
+    fun anUnverifiedPartnerNeverRingsAndCannotBeCalled() = runTest {
+        val world = world()
+        world.b.allowed = false
+        world.a.manager.call()
+        settle()
+        assertFalse(world.b.view.incomingCall)
+        world.b.manager.call()
+        settle()
+        assertEquals(PeerState.Failed, world.b.view.state)
+        assertEquals(ErrorCode.PEER_UNVERIFIED, world.b.view.error)
+        assertEquals(0, world.b.engine.opened)
+    }
+
+    @Test
+    fun anOfferThatOvertakesTheJoinIsAnImplicitJoin() = runTest {
+        val world = world()
+        // The answerer calls; the offerer joins, but its Hello takes a slower broker than its Offer.
+        world.offerer.signaling.hold = ::isHello
+        world.answerer.manager.call()
+        settle()
+        world.offerer.manager.call()
+        settle()
+        assertConnected(world)
+        world.offerer.signaling.hold = { false }
+        world.offerer.signaling.release()
+        settle()
+        assertConnected(world)
+    }
+
+    @Test
+    fun aByeThatOvertakesItsHelloDoesNotRing() = runTest {
+        val world = world()
+        world.a.signaling.hold = ::isHello
+        world.a.manager.call()
+        settle()
+        world.a.manager.hangup()
+        settle()
+        world.a.signaling.hold = { false }
+        world.a.signaling.release()
+        settle()
+        assertFalse(world.b.view.incomingCall)
+    }
+
+    @Test
+    fun aReplayedHelloFromAnEndedCallDoesNotRing() = runTest {
+        val world = world()
+        world.a.manager.call()
+        settle()
+        val hello = world.a.signaling.delivered.first {
+            (it.signal as? DecodedSignal.Message)?.message is SignalingMessage.Hello
+        }
+        world.b.manager.decline()
+        settle()
+        world.a.signaling.replay(hello)
+        settle()
+        assertFalse(world.b.view.incomingCall)
+    }
+
+    @Test
+    fun aStaleHelloDuringACallDoesNotEndIt() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        // A Hello under a new nonce arrives late (or is replayed) while the call is healthy: the probe answers it.
+        world.b.signaling.send(SignalingMessage.Hello(HelloIntent.Connect), SessionNonce.random(SeededRandomSource(5)))
+        settle()
+        advanceTimeBy(10.seconds)
+        runCurrent()
+        assertConnected(world)
+        assertFalse(world.a.view.incomingCall)
+    }
+
+    @Test
+    fun aPartnerWhoLostTheCallCanCallAgain() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        // B's session is gone (nothing it sends arrives any more), and B calls again: the probe goes unanswered.
+        world.network.onFrame = { from, _, frame -> if (from.engine === world.b.engine) null else frame }
+        world.b.signaling.send(SignalingMessage.Hello(HelloIntent.Connect), SessionNonce.random(SeededRandomSource(5)))
+        settle()
+        advanceTimeBy(5.seconds)
+        runCurrent()
+        assertTrue(world.a.view.incomingCall)
+        assertTrue(world.a.view.state == PeerState.Idle || world.a.view.state == PeerState.Failed)
+    }
+
+    @Test
+    fun aProbeRingsForTheNewestCallNotForACancelledOne() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        world.network.onFrame = { from, _, frame -> if (from.engine === world.b.engine) null else frame }
+        val n2 = SessionNonce.random(SeededRandomSource(21))
+        val n3 = SessionNonce.random(SeededRandomSource(22))
+        world.b.signaling.send(SignalingMessage.Hello(HelloIntent.Connect), n2)
+        world.b.signaling.send(SignalingMessage.Bye(nook.core.protocol.signaling.ByeReason.Hangup), n2)
+        world.b.signaling.send(SignalingMessage.Hello(HelloIntent.Connect), n3)
+        runCurrent()
+        advanceTimeBy(4.seconds)
+        runCurrent()
+        assertTrue(world.a.view.incomingCall)
+        // Joining reaches B's live call under n3 (B's phone, not the dead session, answers it).
+        val joined = world.a.signaling.sent.size
+        world.a.manager.call()
+        runCurrent()
+        val hello = world.a.signaling.sent.drop(joined).first { it is SignalingMessage.Hello }
+        assertNotNull(hello)
+    }
+
+    @Test
+    fun theCameraIsNeverReportedOnWhenThisPhoneCannotCapture() = runTest {
+        val world = world()
+        world.a.engine.cameraAvailable = false
+        world.a.manager.call()
+        settle()
+        world.b.manager.call()
+        settle()
+        assertConnected(world)
+        assertEquals(false, world.b.view.partner?.cameraOn)
+        assertEquals(true, world.b.view.partner?.microphoneOn)
+    }
+
+    @Test
+    fun closingTheManagerMidCallReleasesEverything() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        val connection = world.a.connection
+        world.a.manager.close()
+        runCurrent()
+        assertTrue(connection.closed)
+        assertFalse(connection.microphone)
+    }
+
+    @Test
+    fun aThrowingSignalingPortFailsTheAttemptButNotTheManager() = runTest {
+        val world = world()
+        world.a.signaling.throwOnSend = true
+        world.a.manager.call()
+        settle()
+        assertEquals(PeerState.Failed, world.a.view.state)
+        world.a.signaling.throwOnSend = false
+        world.a.manager.call()
+        settle()
+        assertTrue(world.b.view.incomingCall)
+    }
+
+    @Test
+    fun oneOutageCountsAsOneReconnect() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        world.network.silentRestart = true
+        world.both.forEach { it.connection.disconnect() }
+        runCurrent()
+        // The Degraded grace expires first, then the stack reports Failed for the same outage.
+        advanceTimeBy(6.seconds)
+        runCurrent()
+        world.both.forEach { it.connection.failNow() }
+        runCurrent()
+        advanceTimeBy(3.seconds)
+        runCurrent()
+        assertEquals(1, world.offerer.connection.restartOffers)
+    }
+
+    @Test
+    fun aLockedIdentityFailsWithoutSignaling() = runTest {
+        val world = world()
+        world.a.locked = true
+        world.a.manager.call()
+        settle()
+        assertEquals(PeerState.Failed, world.a.view.state)
+        assertEquals(ErrorCode.CRYPTO_KEY_UNAVAILABLE, world.a.view.error)
+        assertTrue(world.a.signaling.sent.isEmpty())
+        assertFalse(world.b.view.incomingCall)
+    }
+
+    // ---- Binding and the handshake --------------------------------------------------------------------------------
+
+    @Test
+    fun aDescriptionWhoseSdpFingerprintDiffersFromTheSignedOneIsRejected() = runTest {
+        val world = world()
+        world.offerer.signaling.tamper = { message ->
+            if (message is SignalingMessage.Offer) {
+                val d = message.description
+                // Same signed fingerprint, but the SDP names another certificate (first byte changed).
+                val sdp = d.sdp.replace(Regex("(a=fingerprint:sha-256 )[0-9A-F]{2}"), "\$1EE")
+                SignalingMessage.Offer(d.copy(sdp = sdp))
+            } else {
+                message
+            }
+        }
+        callBoth(world)
+        assertEquals(PeerState.Failed, world.answerer.view.state)
+        assertEquals(ErrorCode.CRYPTO_FINGERPRINT_MISMATCH, world.answerer.view.error)
+        assertTrue(world.answerer.view.securityAlert)
+        // The partner is told and stops waiting.
+        assertEquals(PeerState.Failed, world.offerer.view.state)
+    }
+
+    @Test
+    fun aConsistentlySubstitutedFingerprintIsCaughtByTheHandshake() = runTest {
+        // A forger able to replace both the signed fingerprint and the SDP (signatures make this impossible) still
+        // cannot complete the session: the handshake binds the fingerprints each phone actually uses.
+        val world = world()
+        val forged = ByteArray(32) { 0x77 }
+        world.answerer.signaling.tamper = { message ->
+            if (message is SignalingMessage.Answer) {
+                val d = message.description
+                val hex = forged.joinToString(":") { "%02X".format(it) }
+                val sdp = d.sdp.lines().joinToString("\n") {
+                    if (it.startsWith("a=fingerprint:")) "a=fingerprint:sha-256 $hex" else it
+                }
+                SignalingMessage.Answer(d.copy(fingerprint = WireBytes.of(forged), sdp = sdp))
+            } else {
+                message
+            }
+        }
+        callBoth(world)
+        advanceTimeBy(15.seconds)
+        runCurrent()
+        assertTrue(world.offerer.view.securityAlert || world.answerer.view.securityAlert)
+        world.both.forEach { assertEquals(PeerState.Failed, it.view.state) }
+    }
+
+    @Test
+    fun aDtlsCertificateMismatchIsASecurityEvent() = runTest {
+        val world = world()
+        world.network.dtlsAttack = true
+        callBoth(world)
+        world.both.forEach { assertEquals(PeerState.Failed, it.view.state) }
+        assertTrue(world.both.any { it.view.securityAlert && it.view.error == ErrorCode.CRYPTO_FINGERPRINT_MISMATCH })
+    }
+
+    @Test
+    fun aDifferentRelationshipSecretNeverConnects() = runTest {
+        val world = world(bRelationshipSeed = 99)
+        callBoth(world)
+        advanceTimeBy(15.seconds)
+        runCurrent()
+        world.both.forEach { assertEquals(PeerState.Failed, it.view.state) }
+        assertTrue(world.a.view.securityAlert || world.b.view.securityAlert)
+    }
+
+    @Test
+    fun noMediaFlowsOrPlaysBeforeMutualKeyConfirmation() = runTest {
+        val world = world()
+        // Handshake frames pass but every sealed frame (Ready first) is lost: keys exist, confirmation never comes.
+        world.network.onFrame = { _, _, frame -> if (frame[0].toInt() and LOW_NIBBLE == SEALED) null else frame }
+        callBoth(world)
+        world.both.forEach { phone ->
+            assertFalse(phone.connection.microphone)
+            assertFalse(phone.connection.camera)
+            assertFalse(phone.connection.receivingOn)
+            assertEquals(PeerState.Connecting, phone.view.state)
+        }
+        advanceTimeBy(11.seconds)
+        runCurrent()
+        world.both.forEach {
+            assertEquals(PeerState.Failed, it.view.state)
+            assertFalse(it.connection.microphone)
+        }
+        assertTrue(world.both.any { it.view.error == ErrorCode.CRYPTO_HANDSHAKE_TIMEOUT })
+    }
+
+    @Test
+    fun aDifferentMajorVersionIsReportedOnBothPhonesWithoutASecurityAlert() = runTest {
+        val world = world()
+        // The first handshake frame (Init) claims major 2: type byte, then major, after the 12-byte header.
+        var first = true
+        world.network.onFrame = { _, _, frame ->
+            if (first && frame[0].toInt() and LOW_NIBBLE == HANDSHAKE) {
+                first = false
+                frame.also { it[ChannelFrames.HEADER_SIZE + 1] = 2 }
+            } else {
+                frame
+            }
+        }
+        callBoth(world)
+        world.both.forEach {
+            assertEquals("${world.a.view} | ${world.b.view}", PeerState.Failed, it.view.state)
+            assertEquals(ErrorCode.PEER_INCOMPATIBLE_VERSION, it.view.error)
+            assertEquals(CallEnd.Incompatible, it.view.lastEnd)
+            assertFalse(it.view.securityAlert)
+        }
+    }
+
+    @Test
+    fun aDuplicateControlChannelOpenAfterConfirmationIsHarmless() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        world.both.forEach { it.connection.reopenControl() }
+        settle()
+        advanceTimeBy(30.seconds)
+        runCurrent()
+        assertConnected(world)
+    }
+
+    // ---- Paths, timeouts and reconnect ----------------------------------------------------------------------------
+
+    @Test
+    fun noUsablePathFailsWithTheIceTimeout() = runTest {
+        val world = world()
+        world.network.connectable = false
+        callBoth(world)
+        assertEquals(PeerState.Connecting, world.a.view.state)
+        advanceTimeBy(31.seconds)
+        runCurrent()
+        world.both.forEach {
+            assertEquals(PeerState.Failed, it.view.state)
+            assertFalse(it.view.securityAlert)
+        }
+        assertTrue(world.both.any { it.view.error == ErrorCode.PEER_ICE_TIMEOUT })
+    }
+
+    @Test
+    fun aLostPathIsRestoredWithAnIceRestart() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        val since = world.a.view.connectedAtMillis
+        world.network.breakLink()
+        runCurrent()
+        assertEquals(PeerState.Reconnecting, world.offerer.view.state)
+        advanceTimeBy(5.seconds)
+        runCurrent()
+        assertConnected(world)
+        assertEquals(since, world.a.view.connectedAtMillis)
+        assertEquals(1, world.offerer.connection.restartOffers)
+    }
+
+    @Test
+    fun aShortBlipRecoversWithoutARestart() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        world.both.forEach { it.connection.blip() }
+        settle()
+        advanceTimeBy(2.minutes)
+        runCurrent()
+        assertConnected(world)
+        assertEquals(0, world.offerer.connection.restartOffers)
+    }
+
+    @Test
+    fun aRestartAnswerAfterThePathRecoveredDoesNotCycle() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        world.network.silentRestart = true
+        world.answerer.signaling.hold = { it is SignalingMessage.Answer }
+        world.network.breakLink()
+        advanceTimeBy(5.seconds)
+        runCurrent()
+        assertEquals(1, world.offerer.connection.restartOffers)
+        // The path comes back by itself before the restart answer arrives.
+        world.network.recover()
+        runCurrent()
+        world.answerer.signaling.hold = { false }
+        world.answerer.signaling.release()
+        settle()
+        advanceTimeBy(3.minutes)
+        runCurrent()
+        assertConnected(world)
+        assertEquals(1, world.offerer.connection.restartOffers)
+    }
+
+    @Test
+    fun reconnectGivesUpAfterTheLimit() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        world.network.connectable = false
+        world.network.breakLink()
+        advanceTimeBy(10.minutes)
+        runCurrent()
+        world.both.forEach { assertEquals(PeerState.Failed, it.view.state) }
+        assertEquals(SessionTimeouts().maxReconnects, world.offerer.connection.restartOffers)
+    }
+
+    @Test
+    fun aJoinJustBeforeTheSignalingTimeoutStillConnects() = runTest {
+        val world = world()
+        world.answerer.manager.call()
+        advanceTimeBy(44_000.milliseconds)
+        runCurrent()
+        world.offerer.manager.call()
+        settle()
+        advanceTimeBy(10.seconds)
+        runCurrent()
+        assertConnected(world)
+    }
+
+    // ---- Fail-closed frames, back-pressure, overflow and hang-up --------------------------------------------------
+
+    @Test
+    fun aTamperedControlFrameEndsTheSessionWithASecurityAlert() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        world.network.onFrame = { from, _, frame ->
+            if (from.engine === world.a.engine) {
+                frame.also { it[it.size - 1] = (it[it.size - 1].toInt() xor 1).toByte() }
+            } else {
+                frame
+            }
+        }
+        world.a.manager.setMicrophone(false)
+        settle()
+        assertEquals(PeerState.Failed, world.b.view.state)
+        assertEquals(ErrorCode.CRYPTO_AUTHENTICATION_FAILED, world.b.view.error)
+        assertTrue(world.b.view.securityAlert)
+    }
+
+    @Test
+    fun aReplayedControlFrameEndsTheSession() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        var captured: ByteArray? = null
+        world.network.onFrame = { from, _, frame ->
+            if (from.engine === world.a.engine) captured = frame.copyOf()
+            frame
+        }
+        world.a.manager.setMicrophone(false)
+        settle()
+        assertEquals(PeerState.Connected, world.b.view.state)
+        world.network.inject(world.b.engine, SessionChannel.Control, checkNotNull(captured))
+        settle()
+        assertEquals(PeerState.Failed, world.b.view.state)
+        assertEquals(ErrorCode.SIGNALING_REPLAY_REJECTED, world.b.view.error)
+    }
+
+    @Test
+    fun aFullControlBufferSkipsInformationalMessagesWithoutEndingTheCall() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        world.a.connection.canSendControl = false
+        world.a.manager.setMicrophone(false)
+        settle()
+        assertConnected(world)
+        assertEquals(true, world.b.view.partner?.microphoneOn)
+        world.a.connection.canSendControl = true
+        world.a.manager.setMicrophone(true)
+        world.a.manager.setCamera(false)
+        settle()
+        assertConnected(world)
+        assertEquals(false, world.b.view.partner?.cameraOn)
+    }
+
+    @Test
+    fun aFloodThatOverflowsTheQueueFailsTheAttemptInsteadOfLosingEvents() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        repeat(FLOOD) { world.network.inject(world.b.engine, SessionChannel.Control, ByteArray(20)) }
+        settle()
+        assertEquals(PeerState.Failed, world.b.view.state)
+        assertEquals(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED, world.b.view.error)
+        assertTrue(world.b.connection.closed)
+    }
+
+    @Test
+    fun hangUpTearsDownAtOnceEvenWhenSignalingIsSlow() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        world.a.signaling.delayMillis = 10_000
+        world.a.manager.hangup()
+        runCurrent()
+        assertEquals(PeerState.Idle, world.a.view.state)
+        assertTrue(world.a.connection.closed)
+        advanceTimeBy(11.seconds)
+        runCurrent()
+        assertEquals(CallEnd.PartnerHungUp, world.b.view.lastEnd)
+    }
+
+    @Test
+    fun iceGenerationsAreToldApartByUfrag() {
+        assertEquals("abcd", IceUfrag.ofSdp("v=0\r\na=ice-ufrag:abcd\r\na=ice-pwd:x\r\n"))
+        assertNull(IceUfrag.ofSdp("v=0\r\n"))
+        assertNull(IceUfrag.ofSdp("a=ice-ufrag:\r\n"))
+        assertEquals("Wq3z", IceUfrag.ofCandidate("candidate:1 1 udp 2122 192.0.2.1 4000 typ host ufrag Wq3z"))
+        assertNull(IceUfrag.ofCandidate("candidate:1 1 udp 2122 192.0.2.1 4000 typ host"))
+        assertNull(IceUfrag.ofCandidate("candidate:1 1 udp ufrag"))
+    }
+
+    private companion object {
+        const val RELATIONSHIP_SEED = 3L
+
+        /** 32 replays of a two-candidate batch: exactly enough stale candidates to fill the 64-entry buffer. */
+        const val STALE_REPLAYS = 32
+        const val LOW_NIBBLE = 0x0F
+        const val HANDSHAKE = 0
+        const val SEALED = 1
+        const val FLOOD = 1_100
+    }
+}

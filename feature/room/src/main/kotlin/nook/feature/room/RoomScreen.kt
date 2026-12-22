@@ -18,7 +18,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.component.UnverifiedBanner
@@ -26,11 +25,12 @@ import nook.core.designsystem.component.UsMotif
 import nook.core.designsystem.theme.Nook
 
 /**
- * The room (UX_SPEC.md 3.3), in its M3 form: who is paired and whether the pairing is verified. Presence, Connect
- * and the quick actions arrive with the peer session (M4). The amber banner shows while unverified (UX_SPEC.md 3.2).
+ * The room (UX_SPEC.md 3.3): who is paired, whether the pairing is verified, and the call panel. The panel comes from
+ * the app ([callPanel]), because features never import each other (feature:call owns it). The amber banner shows
+ * while unverified (UX_SPEC.md 3.2).
  */
 @Composable
-fun RoomScreen(verified: Boolean, onOpenSettings: () -> Unit) {
+fun RoomScreen(verified: Boolean, onOpenSettings: () -> Unit, callPanel: @Composable () -> Unit = {}) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -57,19 +57,8 @@ fun RoomScreen(verified: Boolean, onOpenSettings: () -> Unit) {
                 color = Nook.colors.textPrimary,
                 modifier = Modifier.semantics { heading() },
             )
-            Spacer(Modifier.height(Nook.spacing.xs))
-            Text(
-                text = stringResource(R.string.room_presence_offline),
-                style = Nook.type.label,
-                color = Nook.colors.textSecondary,
-            )
-            Spacer(Modifier.height(Nook.spacing.md))
-            Text(
-                text = stringResource(R.string.room_body),
-                style = Nook.type.body,
-                color = Nook.colors.textSecondary,
-                textAlign = TextAlign.Center,
-            )
+            Spacer(Modifier.height(Nook.spacing.lg))
+            callPanel()
             Spacer(Modifier.height(Nook.spacing.xl))
             NookQuietButton(text = stringResource(R.string.room_settings), onClick = onOpenSettings)
         }

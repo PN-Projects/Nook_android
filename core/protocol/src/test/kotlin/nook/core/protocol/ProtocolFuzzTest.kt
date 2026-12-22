@@ -7,6 +7,15 @@ import nook.core.protocol.pairing.Invitation
 import nook.core.protocol.pairing.InvitationCodec
 import nook.core.protocol.pairing.PairingEnvelope
 import nook.core.protocol.pairing.PairingHeader
+import nook.core.protocol.session.CallMediaState
+import nook.core.protocol.session.Capabilities
+import nook.core.protocol.session.ChannelFrames
+import nook.core.protocol.session.ControlCodec
+import nook.core.protocol.session.ControlMessage
+import nook.core.protocol.session.FrameKind
+import nook.core.protocol.session.HandshakeCodec
+import nook.core.protocol.session.HandshakeMessage
+import nook.core.protocol.session.SessionChannel
 import nook.core.protocol.signaling.SignalingBodies
 import nook.core.protocol.signaling.SignalingEnvelope
 import nook.core.protocol.signaling.SignalingHeader
@@ -77,6 +86,37 @@ class ProtocolFuzzTest {
         fuzz("invitation-text", texts, invitationFamilies) { input ->
             InvitationCodec.parseText(String(input, Charsets.ISO_8859_1), 3)
         }
+    }
+
+    @Test
+    fun `session parsers survive mutation`() {
+        val random = Random(seed)
+        SessionChannel.entries.forEach { channel ->
+            val frames = listOf(0, 17, channel.maxFrame - ChannelFrames.HEADER_SIZE).map { size ->
+                val encoded = ChannelFrames.encode(channel, FrameKind.Sealed, size.toLong(), random.nextBytes(size))
+                (encoded as Outcome.Success).value
+            }
+            fuzz("frame-${channel.label}", frames) { ChannelFrames.decode(channel, it) }
+        }
+        val handshakes = listOf(
+            HandshakeMessage.Init(1, 0, WireBytes.of(random.nextBytes(32)), WireBytes.of(random.nextBytes(32))),
+            HandshakeMessage.Response(
+                1,
+                0,
+                WireBytes.of(random.nextBytes(32)),
+                WireBytes.of(random.nextBytes(32)),
+                WireBytes.of(random.nextBytes(64)),
+            ),
+            HandshakeMessage.Finish(WireBytes.of(random.nextBytes(64))),
+        ).map(HandshakeCodec::encode)
+        fuzz("handshake", handshakes) { HandshakeCodec.decode(it) }
+        val controls = listOf(
+            ControlMessage.Ready,
+            ControlMessage.Caps(Capabilities(1, 0, 3)),
+            ControlMessage.Media(CallMediaState(microphoneOn = true, cameraOn = true)),
+            ControlMessage.Ping(5),
+        ).map(ControlCodec::encode)
+        fuzz("control", controls) { input -> ControlCodec.decode(input, input.size and 1) }
     }
 
     @Test

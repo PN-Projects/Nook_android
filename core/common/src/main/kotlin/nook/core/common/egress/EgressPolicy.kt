@@ -33,6 +33,11 @@ class EgressPolicy(initialAllowed: Set<EgressEndpoint> = emptySet()) {
     /** Replaces the allowed set, for example after the user edits brokers or TURN in Settings. */
     fun update(endpoints: Set<EgressEndpoint>) = allowed.set(endpoints.normalized())
 
+    /** Atomic read-modify-write: two writers can never bring back an endpoint the other removed. */
+    fun update(transform: (Set<EgressEndpoint>) -> Set<EgressEndpoint>) {
+        allowed.updateAndGet { transform(it).normalized() }
+    }
+
     /** Immutable snapshot. */
     fun allowedEndpoints(): Set<EgressEndpoint> = allowed.get()
 

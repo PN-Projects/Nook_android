@@ -38,6 +38,9 @@ class AndroidLibraryConventionPlugin : Plugin<Project> {
             configureAndroidCommon(this)
             configureAndroidCoverage(this)
             defaultConfig.testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+            // Netty jar indexes and version stamps (ADR-041), as in :app: duplicated across its jars and unused at
+            // runtime. This only shapes library test APKs; nothing in them ships.
+            packaging.resources.excludes += setOf("META-INF/INDEX.LIST", "META-INF/io.netty.versions.properties")
         }
         configureDetekt()
         addUnitTestDependencies()

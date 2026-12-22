@@ -2,9 +2,7 @@
 <resources>
     <string name="room_title">Our room</string>
     <string name="room_us_description">Two circles, one for each of you</string>
-    <string name="room_presence_offline">Offline</string>
-    <string name="room_body">You are paired. Calls, chat and watching together arrive in the next steps of Nook\'s build.</string>
     <string name="room_unverified_title">Not verified yet</string>
-    <string name="room_unverified_body">Your safety words were not confirmed on both phones. Until then only text chat is open. To start over, remove your partner in Settings (without blocking) and pair again.</string>
+    <string name="room_unverified_body">Your safety words were not confirmed on both phones. Until then calls stay closed. To start over, remove your partner in Settings (without blocking) and pair again.</string>
     <string name="room_settings">Settings</string>
 </resources>

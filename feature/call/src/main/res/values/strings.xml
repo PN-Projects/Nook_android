@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Room actions -->
+    <string name="call_start">Call</string>
+    <string name="call_waiting_room">Calls work while both of you have Nook open.</string>
+
+    <!-- Incoming -->
+    <string name="call_incoming_title">Your partner is calling</string>
+    <string name="call_join">Join</string>
+    <string name="call_decline">Not now</string>
+
+    <!-- States -->
+    <string name="call_state_preparing">Getting ready…</string>
+    <string name="call_state_calling">Calling…</string>
+    <string name="call_state_connecting">Connecting…</string>
+    <string name="call_state_degraded">The connection is unsteady…</string>
+    <string name="call_state_reconnecting">Reconnecting…</string>
+    <string name="call_path_direct">Direct</string>
+    <string name="call_path_relayed">Relayed</string>
+    <string name="call_partner_camera_off">Camera off</string>
+    <string name="call_partner_muted">Muted</string>
+    <string name="call_covered">Covered: your camera and microphone are off</string>
+
+    <!-- Controls -->
+    <string name="call_mute">Mute</string>
+    <string name="call_unmute">Unmute</string>
+    <string name="call_camera_off">Camera off</string>
+    <string name="call_camera_on">Camera on</string>
+    <string name="call_flip">Flip</string>
+    <string name="call_speaker">Speaker</string>
+    <string name="call_earpiece">Earpiece</string>
+    <string name="call_cover">Cover</string>
+    <string name="call_uncover">Uncover</string>
+    <string name="call_low_data_on">Low data: on</string>
+    <string name="call_low_data_off">Low data: off</string>
+    <string name="call_end">End</string>
+    <string name="call_close">Close</string>
+    <string name="call_partner_video">Your partner\'s video</string>
+    <string name="call_self_video">Your camera</string>
+
+    <!-- Endings -->
+    <string name="call_end_no_answer">No answer this time.</string>
+    <string name="call_end_declined">Your partner can\'t talk right now.</string>
+    <string name="call_end_busy">Your partner is busy.</string>
+    <string name="call_end_partner_hung_up">Call ended.</string>
+    <string name="call_end_incompatible">Your Nook versions don\'t match. Update Nook on both phones, then call again.</string>
+    <string name="call_failed_unreachable">Couldn\'t reach your partner. Check that both phones are online and Nook is open, then try again.</string>
+    <string name="call_failed_path">No connection path could be found. A TURN server in Settings → Connection can help on strict networks.</string>
+    <string name="call_failed_generic">The call couldn\'t continue. Try again.</string>
+    <string name="call_failed_unverified">Calls open once you have both confirmed your safety words.</string>
+    <string name="call_security_title">This call was stopped to protect you</string>
+    <string name="call_security_body">Your partner\'s keys couldn\'t be verified on this connection, so Nook ended the call. If this happens again, compare your safety words in person.</string>
+
+    <!-- Permissions -->
+    <string name="call_permission_microphone">Nook needs the microphone for calls. You can allow it in Android settings.</string>
+    <!-- Settings: Connection -->
+    <string name="connection_section">Connection</string>
+    <string name="connection_stun_note">Calls find a path with public STUN servers (Cloudflare, Google, Nextcloud). They see your public network address and when a call starts, never what you say or show.</string>
+    <string name="connection_turn_title">Your own TURN server (optional)</string>
+    <string name="connection_turn_address">Server, for example turns:relay.example.org</string>
+    <string name="connection_turn_username">User name</string>
+    <string name="connection_turn_credential">Password</string>
+    <string name="connection_turn_credential_again">Password (enter it again to change)</string>
+    <string name="connection_turn_save">Save</string>
+    <string name="connection_turn_remove">Remove</string>
+    <string name="connection_turn_saved">Saved. It is used from the next call.</string>
+    <string name="connection_turn_save_failed">Couldn\'t save. Unlock Nook and try again.</string>
+    <string name="connection_turn_bad_address">Use turns: followed by a server name, and optionally :port.</string>
+    <string name="connection_turn_insecure">Use turns: (encrypted). Plain turn: would send your sign-in where others on the network could try to guess your password.</string>
+    <string name="connection_turn_bad_username">Enter the user name your TURN provider gave you.</string>
+    <string name="connection_turn_bad_credential">Enter the password your TURN provider gave you.</string>
+    <string name="connection_relay_only">Relay only</string>
+    <string name="connection_relay_only_note">Calls go only through your TURN server, so your partner\'s phone never sees your network address. Your TURN provider does see it. Your partner\'s address stays hidden from you only if they turn this on too.</string>
+    <string name="connection_relay_needs_turn">Relay only needs your own TURN server.</string>
+    <string name="connection_diagnostics">Diagnostics</string>
+    <string name="connection_listening_on">Listening for your partner now.</string>
+    <string name="connection_listening_off">Not listening (Nook listens while it is open and unlocked).</string>
+    <string name="connection_brokers">Rendezvous helpers connected: %1$d of %2$d</string>
+    <string name="connection_signals">Signals accepted: %1$d · rejected: %2$d · failed checks: %3$d</string>
+    <string name="connection_call_row">%1$s · %2$d min · %3$s · end %4$d</string>
+    <string name="connection_refresh">Refresh</string>
+    <!-- Foreground notification (ADR-061): neutral on purpose, no name and no content; hidden on the lock screen. -->
+    <string name="call_channel_name">Calls</string>
+    <string name="call_notification_title">Call in progress</string>
+    <string name="call_notification_end">End call</string>
+</resources>

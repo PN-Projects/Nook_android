@@ -17,6 +17,11 @@
 # M3 addition (2026-12-21, ADR-046): com.google.zxing:core 3.6.0 for QR encoding and image decoding in feature:pairing.
 #   Jar scanned: no sockets or HTTP; only java.net.URLDecoder and java.net.URI (string utilities, no I/O) in the
 #   client.result parsers, which Nook does not call. SHA-1 cross-checked against Maven Central.
+# M4 addition (2026-12-23, ADR-011, ADR-060): io.getstream:stream-webrtc-android 1.3.10, the prebuilt libwebrtc
+#   (org.webrtc API) for calls in core:rtc. Its own manifest adds only INTERNET and ACCESS_NETWORK_STATE. It opens
+#   sockets only for ICE (STUN, TURN and peer candidates from the IceConfig that EgressPolicy builds) and for media.
+#   Native logging is switched off at initialisation. The libwebrtc revision's CVE status must be re-checked by a
+#   human before each release (ADR-061).
 androidx.activity:activity
 androidx.activity:activity-compose
 androidx.activity:activity-ktx
@@ -153,6 +158,7 @@ com.google.dagger:hilt-core
 com.google.errorprone:error_prone_annotations
 com.google.guava:listenablefuture
 com.google.zxing:core
+io.getstream:stream-webrtc-android
 jakarta.inject:jakarta.inject-api
 javax.inject:javax.inject
 net.zetetic:sqlcipher-android

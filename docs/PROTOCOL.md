@@ -89,7 +89,7 @@ Body layouts, after the u16 length, the session nonce, the counter and the type 
   - m-line index u8;
   - candidate length u16 (1 to 512) and candidate line (UTF-8).
 - **CandidateEnd and Nudge:** empty body.
-- **Bye:** reason u8 (1 Hangup, 2 Busy, 3 Declined, 4 Failure).
+- **Bye:** reason u8 (1 Hangup, 2 Busy, 3 Declined, 4 Failure, 5 Incompatible).
 - **Trailing bytes** after a body are malformed.
 
 ### 2.7 Topic Derivation (ADR-040)
@@ -196,26 +196,149 @@ A phone that fails locally (storage, Keystore) sends PairAbort(Cancelled), not F
 
 ## 3. Session Establishment
 
-1. Both phones are subscribed. Phone X presses Connect: it publishes Hello with a fresh session nonce.
-2. If both published Hello within the glare window, the phone with the lower identity hash is the offerer; the other waits.
-3. The offerer creates the WebRTC offer, wraps it with the DTLS fingerprint signed by its identity key, publishes Offer, then trickles Candidates.
-4. The answerer verifies signature and fingerprint binding, answers likewise.
-5. When the data channels open, the phones run the **application handshake** on the control channel: an ephemeral key exchange authenticated by the identity keys, yielding two directional session keys. Until the handshake completes, nothing other than handshake frames is accepted on any channel.
-6. After the handshake: capability exchange (app version, supported features, device class), clock sync begins, presence set to Connected.
+Implemented by the Peer Session Manager (core:rtc, ADR-060). Only a partner whose verification allows calls (PartnerCapability.Calls) can start or join a session. A Hello from a partner who is not allowed to call never rings, and pressing Call fails with PEER_UNVERIFIED without sending anything. If the trust state changes while a call is ringing, pressing Join fails the same way and sends Bye (Failure), so the caller stops waiting.
 
-Timeouts: signaling wait 45 seconds, ICE 30 seconds, handshake 10 seconds, each with a distinct error code. Reconnect policy: ICE restart first, full new session second, exponential back-off with jitter capped at 60 seconds, user-visible state at every step.
+In v1.0 a phone listens for signaling only while Nook is in the foreground and unlocked, or while a call is active. Ringing a phone whose app is closed needs the Companion Link (section 17, later milestone).
+
+1. **Call.** Phone X's person presses Call. X publishes Hello (intent Connect) under a fresh 16-byte session nonce.
+2. **Consent.** Phone Y rings (incoming-call prompt). Its person either joins, which publishes Hello under the **same** nonce, or declines, which publishes Bye (Declined). A ring stops after 45 seconds, or when X's Bye under that nonce arrives. Without a join, the caller gives up after 45 seconds with Bye (Hangup). After glare the wait restarts when the offer is sent, so an offerer can wait up to about 90 seconds and then ends with SIGNALING_WAIT_TIMEOUT. An Offer under a nonce this phone did not call or join with is ignored.
+   - **Implicit join.** An Offer signed under the nonce this phone called with also counts as the partner's join. Only the partner can sign it, and its Hello may still be on a slower broker.
+   - **Ordering.** The partner's Hellos are processed in signaling-counter order. A Hello older than the last one seen (delayed or replayed) changes nothing. Every signal of the current attempt moves this baseline forward, not only Hellos, so a Hello delayed behind an Offer cannot restart the call. After 5 minutes with no attempt and no ring, the baseline is forgotten, so a partner whose clock stepped back can still ring this phone. Signals that old are already refused by signaling freshness.
+   - **Ended nonces.** The last 16 ended or declined nonces are remembered. A late Hello under one of them does not ring, including a Hello that a faster broker's Bye overtook.
+3. **Roles and glare.** The phone whose identity fingerprint sorts lower (hex) is the offerer.
+   - If both phones called at once, the offerer keeps its nonce and treats the answerer's as an alias. The answerer adopts the offerer's nonce and publishes Hello again under it.
+   - **Glare window.** Both phones apply the same rule to a partner Hello under another nonce while their own call is unanswered. The rule compares the Hello's signed timestamp with the start of this phone's attempt:
+     - within 30 seconds either way: both called, and glare is resolved as above;
+     - more than 30 seconds later: the partner gave up waiting and called back, so this phone's call ends quietly (Bye Hangup, no notice) and the partner's call rings;
+     - more than 30 seconds earlier: the Hello is one a broker withheld from an abandoned call, and it changes nothing.
+     Timestamps come from each phone's own clock. With clocks more than 30 seconds apart, the cases shift: the attempt times out or rings instead, but never connects the wrong call.
+   - **Withdrawn glare.** If the call the answerer adopted ends (its Bye arrives) before any connection exists, the answerer returns to its own call and keeps waiting for the partner's join, instead of ending with it.
+   - **Offer nonce.** The offerer never changes its nonce. When the answerer receives the first Offer under one of its own nonces, that nonce becomes the session's, and the Answer and the handshake use it.
+   - **Offer re-send.** An Offer under a nonce this phone has not called or joined with is ignored, even during glare. If the offerer's Offer reached the answerer before the offerer's Hello did, the answerer drops it. When the answerer's adopting Hello then arrives, the offerer re-sends the same Offer, its candidates and CandidateEnd. It does so every 2 seconds while no answer has come, at most 3 times per attempt, and only before confirmation and before any restart. The initial Offer and the candidate list are forgotten at confirmation.
+   - A new Hello under another nonce **during setup** means the partner started over. The setup ends and the new call rings.
+   - A new Hello under another nonce **during a confirmed call** is either stale or from a partner who lost the session (for example after a restart). The phone sends a sealed Ping on the live control channel. A Pong within 3 seconds keeps the call and ignores the Hello. Silence ends the call, and the new call rings.
+4. **Offer.** The offerer creates the WebRTC offer and publishes Offer. Its SessionDescription carries the DTLS fingerprint (SHA-256) inside the signed, sealed envelope. Candidates trickle in batches of at most 16 (150 ms batching), then CandidateEnd. Remote candidates that arrive before the remote description are buffered, at most 64.
+5. **Binding.** Each receiver extracts every `a=fingerprint:` line of the SDP. All must be sha-256, all must be equal, and they must equal the signed fingerprint. Otherwise the session fails with CRYPTO_FINGERPRINT_MISMATCH and a security notice. An ICE-restart description must keep the same fingerprint.
+6. **Answer.** The answerer verifies, answers likewise and trickles its candidates.
+7. **Data channels** are negotiated with fixed ids (section 4), so nothing about them travels in-band. A channel the partner opens in-band is refused. When the control channel opens, the phones run the application handshake (3.1). Until it completes, only handshake frames on the control channel are accepted.
+8. **Key confirmation.** Each side's first sealed frame is Ready. A side counts the session as Connected only after it has opened the partner's Ready. Before that, any other sealed message ends the session.
+   - **Media gating.** Until confirmation, the microphone and camera tracks are disabled (the camera is not even capturing), and received audio and video are not played. A transport whose DTLS certificate does not match therefore never carries media. A path that ICE connected but whose DTLS then failed is reported as CRYPTO_FINGERPRINT_MISMATCH with a security notice.
+9. **After confirmation:** Caps and Media are exchanged, the call timer starts, and the path (Direct or Relayed) is shown. Clock sync and presence follow in later milestones.
+
+Timeouts, each with its own error code:
+- signaling wait: 45 seconds (SIGNALING_WAIT_TIMEOUT);
+- ICE: 30 seconds (PEER_ICE_TIMEOUT);
+- handshake and key confirmation: 10 seconds (CRYPTO_HANDSHAKE_TIMEOUT).
+
+Reconnect policy, once confirmed:
+- A transport that disconnects shows Degraded for a 5-second grace period. If it reconnects in that time, nothing else happens.
+- If it fails, the offerer performs an ICE restart: a new Offer with `iceRestart`, under the same nonce and fingerprint.
+- Restarts use exponential back-off with jitter. The base is 1, 2, 4 seconds and so on, capped at 60 seconds. The actual wait is drawn uniformly between half the base and the full base ("equal jitter", ADR-060). This keeps a floor on the wait, so a restart is not retried at once.
+- A restart drops any candidates still buffered for an earlier, unanswered generation.
+- Remote candidates are matched to their ICE generation by ufrag. Candidates of a newer generation wait (at most 64) until its description is applied.
+- A restart answer that arrives after the path recovered by itself is applied, but does not start another cycle.
+- One outage counts once: a transport failure that follows the Degraded grace, or that happens while a restart is in flight, does not start a second cycle. A path that comes back resets the count. After 3 recovery cycles in a row without the path returning, the session ends with PEER_CONNECTION_FAILED. The person can call again, which starts a new session with a new nonce.
+- The state is visible at every step: Preparing, Signaling, Connecting, Connected, Degraded, Reconnecting, Failed.
+- Remote candidates of a generation older than the newest applied one (stale ufrag) are dropped.
+- **Known limitations** (v1.0):
+  - A restart answer for generation k that is delayed past offer k+1 cannot be told apart from the answer to k+1. The ICE timeout and the back-off recover from it.
+  - When the control channel's buffer is full, informational messages (Caps, Media, Ping, Pong) are skipped, not queued. A skipped Media leaves a stale indicator on the partner's screen until the next change, and a skipped Ping or Pong can make a probe end the call.
+  - The sealed Hangup is queued on the control channel, and the channel may close before it is flushed. The signaling Bye covers that case.
+  - A hang-up tapped while the engine is creating or applying a description (at most 10 seconds) is handled when that call returns. A hang-up is lost only if 64 person commands are already pending.
+  - A stale Hello that arrives while the path is Degraded or Reconnecting starts a probe that cannot be answered within 3 seconds, so the call ends and the new call rings.
+  - With continual gathering, libwebrtc may never report gathering as complete. CandidateEnd is then not sent, and the partner relies on its ICE timeout. This needs checking on a device.
+  - Bulk-data priority against call audio is enforced from M5 on, when bulk channels first carry traffic.
+  - A DTLS failure after ICE connected is reported as CRYPTO_FINGERPRINT_MISMATCH. A DTLS failure caused by a network fault (for example a middlebox that drops the handshake) is therefore also shown as a security notice. This errs on the side of warning.
+
+Ending:
+- **Hang-up.** When the session is confirmed, the control Hangup is sealed and queued first, while the keys still exist. The local session (media, transport and keys) is then torn down at once, and a signaling Bye (Hangup) follows. Either message ends the partner's session. A slow broker never delays the local teardown.
+- **Best effort.** Bye, Candidates and CandidateEnd are best effort. When the outgoing queue is full or a broker refuses them, they are dropped without failing anything (essential messages that overflow the queue fail the attempt with PLATFORM_RESOURCE_EXHAUSTED). The partner's own timeouts end its side. Hello, Offer and Answer are essential: if one cannot be sent, the attempt fails with the sending error.
+- **Failure.** A phone whose attempt fails tells the partner with Bye (Failure), or with Bye (Incompatible) for a major version mismatch, unless the failure was itself caused by the partner's Bye.
+- **Resource limits.** The session's input queues are bounded: 64 person commands, 32 timers, 1,024 network and engine events, and 64 outgoing signaling messages. An overflow fails the attempt with PLATFORM_RESOURCE_EXHAUSTED instead of losing events silently.
+
+### 3.1 Application Handshake (ADR-060)
+
+The handshake runs as three Handshake frames on the control channel, with frame counters 0, 1 and 2 in each direction:
+
+| Message | Sender | Body |
+|---|---|---|
+| Init (1) | initiator (offerer) | type, major, minor, e_i (X25519, 32 bytes), n_i (32 random bytes) |
+| Response (2) | responder | type, major, minor, e_r, n_r, Sig_r(TH) (Ed25519, 64 bytes) |
+| Finish (3) | initiator | type, Sig_i(TH2) |
+
+- **TH** = SHA-256(L(`nook/v1/session/transcript`, major ‖ initiator minor ‖ session nonce (16) ‖ initiator DTLS fingerprint ‖ responder DTLS fingerprint ‖ S_i signing ‖ S_i agreement ‖ S_r signing ‖ S_r agreement ‖ e_i ‖ n_i ‖ e_r ‖ n_r)). All fields have fixed sizes.
+- **TH2** = SHA-256(L(`nook/v1/session/transcript-final`, TH ‖ Sig_r ‖ responder major ‖ responder minor)). The responder's version is therefore authenticated by the initiator's signature.
+- Signatures are made over L(`nook/v1/session/sign/responder`, TH) and L(`nook/v1/session/sign/initiator`, TH2). They are made with the identity signing keys pinned at pairing.
+- **ms** = HKDF-SHA256(ikm = DH(e_i, e_r) ‖ DH(e_i, S_r) ‖ DH(S_i, e_r) ‖ relationship secret, salt = TH, info = L(`nook/v1/session/handshake`)).
+- The direction keys are HKDF(ms, salt = TH2, info = L(`nook/v1/session/key/initiator`)) and the same with `responder`.
+- Each channel key is HKDF(direction key, info = L(`nook/v1/session/channel-key`, channel id)).
+
+Properties:
+- The session is bound to the signaling exchange (session nonce) and to the exact transport (both DTLS fingerprints). It is bound to both identities and to the pairing (relationship secret).
+- The ephemeral agreement gives forward secrecy.
+- A major version mismatch fails with PEER_INCOMPATIBLE_VERSION on both phones, with no security notice. Init and Response from another major are recognised from their second byte, before their size is checked, so a future layout is reported as a version mismatch.
+- Known-answer vectors are frozen in SessionKeyScheduleTest and reproduced by the independent script tools/vectors/session_m4.py.
+- Any other unexpected, malformed or unverifiable message fails with CRYPTO_HANDSHAKE_FAILED. It is never retried silently.
 
 ## 4. Channel Frame Layout
 
-Every data channel message is one frame: a one-byte frame version and type, a one-byte flags field, a counter, a length-prefixed sealed body. The control channel carries handshake frames in the clear (authenticated) and everything after as sealed frames.
+Every data-channel message is one frame with a 12-byte header:
 
-Maximum single message size: 16 KiB for bulk channels (portable and avoids fragmentation problems), 4 KiB for control, chat and overlay. Larger logical messages are split by the layer above.
+| Byte(s) | Field |
+|---|---|
+| 0 | frame version (1) in the high nibble, kind in the low nibble: 0 = handshake, 1 = sealed |
+| 1 | flags, must be 0 |
+| 2 to 9 | counter, signed 64-bit big-endian, never negative |
+| 10 to 11 | body length, unsigned 16-bit |
+
+A sealed body is XChaCha20-Poly1305 output: a 24-byte random nonce, then the ciphertext and the 16-byte tag. It is sealed under the sender's channel key, with associated data L(`nook/v1/session/frame`, channel id ‖ header).
+
+Counters:
+- Each channel has its own counter in each direction.
+- Handshake frames use 0, 1 and 2. Sealed frames start again at 0 under their own keys.
+
+Receivers authenticate first, then check replay, so a forged counter never moves the window:
+- on ordered, reliable channels the counter must be exactly the next one;
+- on the others a 64-entry sliding window applies.
+
+A failure ends the session: CRYPTO_AUTHENTICATION_FAILED or SIGNALING_REPLAY_REJECTED.
+- In v1.0 only the control channel carries traffic, and any replay on it is fatal.
+- Whether a replay on a lossy channel (overlay, location) should be dropped instead of ending the session will be decided when those channels carry traffic.
+
+Sending:
+- Back-pressure is checked before a frame is sealed, so a full buffer never uses up a counter.
+- The control channel's buffer limit is 256 KiB; bulk channels allow 1 MiB.
+- Informational control messages (Caps, Media, Ping, Pong) are skipped while the buffer is full. If Ready cannot be sent, the attempt fails.
+
+| Channel | Id | Max frame | Ordered | Reliable |
+|---|---|---|---|---|
+| control | 0 | 4 KiB | yes | yes |
+| chat | 1 | 4 KiB | yes | yes |
+| transfer | 2 | 16 KiB | yes | yes |
+| stream | 3 | 16 KiB | no | yes |
+| overlay | 4 | 4 KiB | no | no |
+| location | 5 | 4 KiB | yes | no |
+| history | 6 | 16 KiB | yes | yes |
+
+Larger logical messages are split by the layer above. A frame larger than its channel's maximum is rejected before any allocation (PROTOCOL_OVERSIZE).
 
 ## 5. Control Channel Messages
 
+Implemented in v1.0 (M4), as type byte then body:
+- **Ready (1):** key confirmation (section 3, step 8).
+- **Caps (2):** app version code (u32), protocol minor (u8), feature bits (u32).
+- **Media (3):** flags byte; bit 0 is microphone on, bit 1 is camera on.
+- **Ping (4) / Pong (5):** 64-bit token.
+- **Hangup (6).**
+
+A type unknown to this build is ignored only when the sender's minor version is newer (learned from the handshake). Otherwise it ends the session.
+- From a newer minor, known types may also carry extra trailing fields, and Media may carry extra flag bits. Both are skipped, never copied.
+- From the same or an older minor, a known type must have exactly its size and its defined bits.
+
+Planned for later milestones (types assigned when implemented):
 - **Presence:** foreground, background, in-call, in-movie, cover active.
 - **ClockPing / ClockPong:** four timestamps for offset estimation.
-- **Capabilities:** app version, codecs, supported watch modes, maximum chunk size.
+- **Capabilities extensions:** codecs, supported watch modes, maximum chunk size.
 - **WatchPropose:** file descriptor (display name, size, duration if known, fingerprint, mode Stream or Sync, controller policy).
 - **WatchAccept / WatchDecline / WatchReady:** negotiation and readiness (player prepared, buffer filled to threshold).
 - **WatchCommand:** Play, Pause, Seek, SetSpeed, with command sequence, target media position, target shared-timeline instant, issuer.

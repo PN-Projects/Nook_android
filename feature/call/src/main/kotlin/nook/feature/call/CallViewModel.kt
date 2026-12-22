@@ -1,0 +1,106 @@
+package nook.feature.call
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import nook.core.common.error.ErrorCode
+import nook.core.rtc.CallEnd
+import nook.core.rtc.CallView
+import nook.core.rtc.PeerState
+import nook.core.rtc.webrtc.CallVideo
+import javax.inject.Inject
+
+/** What the room shows about the call: nothing, an incoming call, the call itself, or how the last one ended. */
+enum class CallPresence { None, Incoming, InCall }
+
+/** A calm sentence about how the last attempt ended, or null when there is nothing to say. */
+enum class CallNotice {
+    NoAnswer, Declined, Busy, Ended, Incompatible, Unreachable, NoPath, Unverified, Security, Generic;
+
+    companion object {
+        fun of(view: CallView): CallNotice? = when {
+            view.state.isActive() -> null
+            view.securityAlert -> Security
+            view.lastEnd == CallEnd.Incompatible || view.error == ErrorCode.PEER_INCOMPATIBLE_VERSION -> Incompatible
+            view.state == PeerState.Failed -> failure(view.error)
+            else -> ending(view.lastEnd)
+        }
+
+        private fun failure(error: ErrorCode?): CallNotice = when (error) {
+            ErrorCode.PEER_UNVERIFIED -> Unverified
+            ErrorCode.PEER_ICE_TIMEOUT -> NoPath
+            ErrorCode.SIGNALING_WAIT_TIMEOUT, ErrorCode.SIGNALING_ALL_BROKERS_DOWN,
+            ErrorCode.SIGNALING_RATE_LIMITED -> Unreachable
+            else -> Generic
+        }
+
+        private fun ending(end: CallEnd): CallNotice? = when (end) {
+            CallEnd.NoAnswer -> NoAnswer
+            CallEnd.PartnerDeclined -> Declined
+            CallEnd.PartnerBusy -> Busy
+            CallEnd.PartnerHungUp -> Ended
+            CallEnd.Failed -> Generic
+            CallEnd.Incompatible -> Incompatible
+            CallEnd.None, CallEnd.YouHungUp -> null
+        }
+    }
+}
+
+internal fun PeerState.isActive(): Boolean = this != PeerState.Idle && this != PeerState.Failed
+
+fun CallView.presence(): CallPresence = when {
+    state.isActive() -> CallPresence.InCall
+    incomingCall -> CallPresence.Incoming
+    else -> CallPresence.None
+}
+
+/** The call screen's view model: the room connection's state and the person's actions, nothing else. */
+@HiltViewModel
+class CallViewModel @Inject constructor(
+    private val coordinator: CallCoordinator,
+    val video: CallVideo,
+) : ViewModel() {
+    val view: StateFlow<CallView> = coordinator.view
+    private val dismissed = MutableStateFlow(false)
+
+    /** How the last attempt ended, until the person closes the notice or calls again. */
+    val notice: StateFlow<CallNotice?> = combine(view, dismissed) { current, closed ->
+        if (current.state.isActive()) dismissed.value = false
+        if (closed && !current.state.isActive()) null else CallNotice.of(current)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), null)
+
+    fun dismissNotice() {
+        dismissed.value = true
+    }
+
+    /** Calls, or joins a ringing call. Without the camera permission the call starts with the camera off. */
+    fun callOrJoin(cameraGranted: Boolean) {
+        if (!cameraGranted) coordinator.setCamera(false)
+        coordinator.call()
+    }
+
+    fun decline() = coordinator.decline()
+
+    fun hangup() = coordinator.hangup()
+
+    fun toggleMicrophone() = coordinator.setMicrophone(!view.value.local.microphoneOn)
+
+    fun toggleCamera() = coordinator.setCamera(!view.value.local.cameraOn)
+
+    fun switchCamera() = coordinator.switchCamera()
+
+    fun toggleSpeaker() = coordinator.setSpeakerphone(!view.value.speakerphone)
+
+    fun toggleCover() = coordinator.setCovered(!view.value.covered)
+
+    fun toggleLowData() = coordinator.setLowData(!view.value.lowData)
+
+    private companion object {
+        const val STOP_TIMEOUT_MILLIS = 5_000L
+    }
+}

@@ -53,9 +53,8 @@ val releaseSigningSet = releaseSigning.values.count { !it.isNullOrBlank() }
 check(releaseSigningSet == 0 || releaseSigningSet == releaseSigning.size) {
     "Release signing: set all of ${releaseSigning.keys} or none (ADR-052)."
 }
-// Official builds are built UNSIGNED by CI and signed afterwards in a separate job that runs only apksigner, so the
-// release key is never present while Gradle, its plugins or annotation processors run (ADR-056 item 5). An unsigned
-// APK cannot be installed, so an unsigned official build is harmless.
+// CI's release job and `build-release.ps1 -Official` sign official builds here with the release key (ADR-058); the
+// key is then present while Gradle runs, a trade-off recorded in ADR-058. An unsigned APK cannot be installed.
 
 android {
     namespace = "nook.app"

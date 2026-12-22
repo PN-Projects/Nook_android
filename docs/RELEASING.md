@@ -56,22 +56,25 @@ flowchart LR
     PLAN -->|Dependabot PR or skip-release label| NONE["No release:<br/>ships with the next one"]
     PLAN -->|major bump pending| WAIT["Wait for the manual<br/>Major release workflow"]
     PLAN -->|otherwise| NEXT["Next version from tags<br/>patch +1 or semver:minor"]
-    NEXT --> BUILD["build: verify + unsigned APK<br/>(no secrets)"]
-    BUILD --> SIGN["sign: release environment<br/>(main only, no repo code runs)"]
-    SIGN --> PUB["publish: tag vX.Y.Z + GitHub Release<br/>APK, nook-update.txt, SHA256SUMS"]
+    NEXT --> REL["release environment (main only):<br/>verify, build and sign, check signer"]
+    REL --> PUB["tag vX.Y.Z + GitHub Release<br/>APK, nook-update.txt, SHA256SUMS"]
 ```
 
-The pipeline is [`release-pipeline.yml`](../.github/workflows/release-pipeline.yml). It runs three jobs:
+The pipeline is [`release-pipeline.yml`](../.github/workflows/release-pipeline.yml): one job in the `release`
+environment, which only workflow runs on `main` can use (ADR-058).
 
-1. **build** has a read-only token and no secrets. It re-runs the full `verify` gate on the released commit and
-   builds the APK **unsigned**. It doesn't re-run the PR title check or the Version guard's pull-request checks.
-2. **sign** runs in the `release` environment, which only workflow runs on `main` can use. It checks out no code
-   and runs only `zipalign` (16 KB pages) and `apksigner` (v2 and v3), from build-tools pinned to the version the
-   signing rehearsal used (`BUILD_TOOLS` in `release-pipeline.yml`), not whichever is newest on the runner. It
-   refuses to continue unless the APK has exactly one signer, whose certificate matches the one pinned in
+1. It decodes the signing key from the environment's secrets into the runner's temp folder.
+2. It re-runs the full `verify` gate on the released commit; Gradle builds the official APK and signs it with that
+   key, the same way `tools/release/build-release.ps1 -Version X.Y.Z -Official` does locally. The key is then
+   deleted. The PR title check and the Version guard's pull-request checks are not re-run.
+3. It refuses to publish unless the APK's signer matches the certificate pinned in
    [`config/release/signing-cert-sha256.txt`](../config/release/signing-cert-sha256.txt).
-3. **publish** is the only job with `contents: write`, and it never sees the key. It writes the release notes, the
-   update manifest `nook-update.txt` and `SHA256SUMS.txt`, then creates the tag and the GitHub Release.
+4. It writes the release notes, the update manifest `nook-update.txt` and `SHA256SUMS.txt`, then creates the tag
+   and the GitHub Release.
+
+To check signing before a release, build the same APK locally with
+`.\tools\release\build-release.ps1 -Version X.Y.Z -Official` (needs the official key on this machine). That APK can
+update every official install: don't share it.
 
 ## CI
 

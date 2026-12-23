@@ -199,10 +199,10 @@ A phone that fails locally (storage, Keystore) sends PairAbort(Cancelled), not F
 
 Implemented by the Peer Session Manager (core:rtc, ADR-060). Only a partner whose verification allows calls (PartnerCapability.Calls) can start or join a session. A Hello from a partner who is not allowed to call never rings, and pressing Call fails with PEER_UNVERIFIED without sending anything. If the trust state changes while a call is ringing, pressing Join fails the same way and sends Bye (Failure), so the caller stops waiting.
 
-In v1.0 a phone listens for signaling only while Nook is in the foreground and unlocked, or while a call is active. Ringing a phone whose app is closed needs the Companion Link (section 17, later milestone).
+A phone listens for signaling only while Nook is in the foreground and unlocked, or while a call is active. A phone whose Nook is closed can ring only through the optional Companion Link and the mailbox (section 17, ADR-067).
 
 1. **Call.** Phone X's person presses Call. X publishes Hello (intent Connect) under a fresh 16-byte session nonce.
-2. **Consent.** Phone Y rings (incoming-call prompt). Its person either joins, which publishes Hello under the **same** nonce, or declines, which publishes Bye (Declined). A ring stops after 45 seconds, or when X's Bye under that nonce arrives. Without a join, the caller gives up after 45 seconds with Bye (Hangup). After glare the wait restarts when the offer is sent, so an offerer can wait up to about 90 seconds and then ends with SIGNALING_WAIT_TIMEOUT. An Offer under a nonce this phone did not call or join with is ignored.
+2. **Consent.** Phone Y rings (incoming-call prompt). Its person either joins, which publishes Hello under the **same** nonce, or declines, which publishes Bye (Declined). A ring stops after 45 seconds, or when X's Bye under that nonce arrives. Without a join, the caller gives up after 45 seconds with Bye (Hangup). A call whose mailbox invitation reached a broker waits instead until the invitation ends (17.1), and repeats its Hello every 10 seconds meanwhile. A ring started by a mailbox invitation lasts until that invitation ends (at most 90 seconds), and a repeat of the same Hello does not restart it. After glare the wait restarts when the offer is sent, so an offerer can wait up to about 90 seconds and then ends with SIGNALING_WAIT_TIMEOUT. An Offer under a nonce this phone did not call or join with is ignored.
    - **Implicit join.** An Offer signed under the nonce this phone called with also counts as the partner's join. Only the partner can sign it, and its Hello may still be on a slower broker.
    - **Ordering.** The partner's Hellos are processed in signaling-counter order. A Hello older than the last one seen (delayed or replayed) changes nothing. Every other signal of the current attempt moves this baseline forward too, so a Hello delayed behind an Offer cannot restart the call. A Hello or RoomHello under the attempt's own nonce passes the ordering check itself instead (moving the baseline first would make the partner's join look stale). Five minutes after the last accepted signal the baseline is forgotten, whatever is running, so a partner whose clock stepped back can still reach this phone; only accepted signals refresh that time. Signals that old are already refused by signaling freshness (at most 3 minutes of skew), so the reset reopens nothing.
    - **Ended nonces.** The last 64 ended or declined nonces are remembered (quiet sessions end often, so their nonces pass through this set too). A late Hello under one of them does not ring, including a Hello that a faster broker's Bye overtook.
@@ -210,12 +210,13 @@ In v1.0 a phone listens for signaling only while Nook is in the foreground and u
    - If both phones called at once, the offerer keeps its nonce and treats the answerer's as an alias. The answerer adopts the offerer's nonce and publishes Hello again under it.
    - **Glare window.** Both phones apply the same rule to a partner Hello under another nonce while their own call is unanswered. The rule compares the Hello's signed timestamp with the start of this phone's attempt:
      - within 30 seconds either way: both called, and glare is resolved as above;
-     - more than 30 seconds later: the partner gave up waiting and called back, so this phone's call ends quietly (Bye Hangup, no notice) and the partner's call rings;
+     - more than 30 seconds later: the partner gave up waiting and called back, so this phone's call ends quietly (Bye Hangup, no notice) and the partner's call rings. Exception: while this phone's call is invited through the mailbox it repeats its Hello, so the partner sees it as current and resolves glare, and so does this phone; an invited offerer says Hello again when it glares, in case the partner's call started after its last repeat (ADR-067);
      - more than 30 seconds earlier: the Hello is one a broker withheld from an abandoned call, and it changes nothing.
      Timestamps come from each phone's own clock. With clocks more than 30 seconds apart, the cases shift: the attempt times out or rings instead, but never connects the wrong call.
    - **Withdrawn glare.** If the call the answerer adopted ends (its Bye arrives) before any connection exists, the answerer returns to its own call and keeps waiting for the partner's join, instead of ending with it.
    - **Offer nonce.** The offerer never changes its nonce. When the answerer receives the first Offer under one of its own nonces, that nonce becomes the session's, and the Answer and the handshake use it.
    - **Offer re-send.** An Offer under a nonce this phone has not called or joined with is ignored, even during glare. If the offerer's Offer reached the answerer before the offerer's Hello did, the answerer drops it. When the answerer's adopting Hello then arrives, the offerer re-sends the same Offer, its candidates and CandidateEnd. It does so every 2 seconds while no answer has come, at most 3 times per attempt, and only before confirmation and before any restart. The initial Offer and the candidate list are forgotten at confirmation.
+   - **Join re-send.** An answerer that joined but has no Offer yet sends its join Hello again when the caller repeats its own Hello, at most 3 times per attempt, in case the first was lost.
    - A new Hello under another nonce **during setup** means the partner started over. The setup ends and the new call rings.
    - A new Hello under another nonce **during a confirmed call** is either stale or from a partner who lost the session (for example after a restart). The phone sends a sealed Ping on the live control channel. A Pong within 3 seconds keeps the call and ignores the Hello. Silence ends the call, and the new call rings.
 4. **Offer.** The offerer creates the WebRTC offer and publishes Offer. Its SessionDescription carries the DTLS fingerprint (SHA-256) inside the signed, sealed envelope. Candidates trickle in batches of at most 16 (150 ms batching), then CandidateEnd. Remote candidates that arrive before the remote description are buffered, at most 64.
@@ -611,7 +612,55 @@ Presence adds optional, individually gated fields: time zone identifier, local s
 
 ## 17. Companion Link and Mailbox Kinds
 
-Mailbox frame kinds: Hello (call invitation), Nudge, Pulse, CheckIn, TalkRequest, LocationShareMessages, SosAlert, SafeWalkAlert, SmallChat (optional P1, small text only), SealedReveal reminders. All sealed with the mailbox ratchet and subject to a global rate limit and size cap. The Companion Link service keeps a single long-lived subscription per healthy broker with keep-alive tuned for low power, backs off with jitter on failure, and reports broker health and battery cost.
+Mailbox frame kinds: Hello (call invitation), Cancel (the caller gave up that call), Nudge, Pulse, CheckIn, TalkRequest, LocationShareMessages, SosAlert, SafeWalkAlert, SmallChat (optional P1, small text only), SealedReveal reminders. All are sealed with the mailbox ratchet, signed by the sender, and fixed in size. Inbound frames are rate limited per broker by the fan-out, and the costly fast-forward has its own budget (17.1). The Companion Link service keeps a single long-lived subscription per healthy broker with keep-alive tuned for low power, backs off with jitter on failure, and reports broker health and battery cost.
+
+### 17.1 Implementation and Wire Format (M5B, ADR-067)
+
+Mailbox frames travel on directional mailbox topics, one per generation and UTC day (ADR-067 item 3), as raw MQTT payloads, outside the signaling envelope. Every value is big-endian; the code is core:protocol `MailboxCodec`. As implemented, the listener holds one subscription per listening day (carrying every held generation's topic) rather than the single long-lived subscription described above, and changes subscriptions only by difference.
+
+**Frame** (exactly 377 bytes):
+
+| Field | Size | Rule |
+|-------|------|------|
+| version | u8 | 1; anything else is PROTOCOL_UNSUPPORTED_VERSION |
+| tag | 8 | names the generation for this day only: `HKDF(tag key, label("nook/v1/mailbox/tag") ‖ u32 day)[0..8]` |
+| day | u32 | sender's UTC day |
+| index | u32 | at most 2^31 - 1 |
+| sealed | 296 | XChaCha20-Poly1305: 24-byte nonce, 256-byte ciphertext, 16-byte tag |
+| signature | 64 | Ed25519 over `label("nook/v1/mailbox/signature") ‖ header ‖ sealed`, under the sending direction's signing key |
+
+The associated data is `label("nook/v1/mailbox/frame") ‖ the 17 header bytes`, so the header cannot be moved to another key. The receiving side holds only the sender's public key, so a stolen receiving record cannot make frames anyone accepts. A frame of any other size is dropped before any cryptography.
+
+**Message** (the 256-byte plaintext, one bucket):
+
+| Field | Size | Rule |
+|-------|------|------|
+| kind | u8 | nonzero; 1 Hello, 2 Nudge, 11 Cancel, 3 to 10 reserved, others from newer versions |
+| sent at | i64 | sender's clock, epoch ms; refused when more than 2 minutes away from the receiver's clock |
+| body length | u16 | at most 245 |
+| body | length | Hello and Cancel: the 16-byte session nonce; Nudge: empty; reserved and unknown kinds: skipped |
+| padding | rest | zeros; any nonzero byte is PROTOCOL_MALFORMED |
+
+A reserved or unknown kind is authenticated and then ignored; `Reserved` cannot be built with a defined kind (1, 2 or 11). Golden bytes and the mutation fuzzer cover both parsers (MailboxCodecTest, ProtocolFuzzTest).
+
+**Sending.** One frame per held sending generation (at most two), newest first, each on its own generation's topic for the sender's day, all published at once. The send succeeds when a broker took the newest frame. The receiver delivers the message once.
+
+**Receive order.** Each step runs only if the one before passed:
+1. size, then header decode;
+2. the tag lookup among the held receiving generations (no match: CRYPTO_RATCHET_NO_SESSION);
+3. the day window;
+4. the signature (CRYPTO_AUTHENTICATION_FAILED);
+5. the ratchet, which refuses replays and windows, and fast-forwards a gap above 64 only within a budget of 6 frames a minute (SECURITY_AND_THREAT_MODEL.md section 12);
+6. the state is saved (not cancellable);
+7. the message is decoded, checked for freshness, and de-duplicated by the hash of its plaintext.
+
+A frame under a tag a broker has seen costs one signature check before it is refused; the fan-out limits each broker to 20 frames a second. Every refusal is counted and logged without content.
+
+**Invitation timing.** A Hello is honoured until its send time plus 90 s, by the caller's clock.
+- The caller's call waits until that moment once a broker took the invitation, repeating its signaling Hello every 10 s.
+- The callee rings until the same moment, at most 90 s. A newer invitation replaces an older one still ringing; an older one never does. An invitation that was cancelled, ended here or is older than one already taken shows nothing.
+- A call given up before the partner joined (hang-up, no answer, failure) sends a Cancel under its nonce, after its Hello and only if that went out. The callee then drops the held invitation, stops ringing, remembers the nonce and removes the notification. One the partner ended sends none.
+- While the callee's storage is locked, the invitation is held and the trust policy is applied when it rings.
 
 ## 18. Game and Activity Messages
 

@@ -105,6 +105,15 @@ class SessionHandshakeTest {
         assertTrue(initiator.media.sending.contentEquals(responder.media.receiving))
         assertTrue(responder.media.sending.contentEquals(initiator.media.receiving))
         assertFalse(initiator.media.sending.contentEquals(initiator.media.receiving))
+        // ADR-067: both phones derive one mailbox seed and generation from the session, with opposite roles.
+        val mine = initiator.takeMailbox()!!
+        val theirs = responder.takeMailbox()!!
+        assertEquals(mine.generation, theirs.generation)
+        assertTrue(mine.seed.contentEquals(theirs.seed))
+        assertTrue(mine.initiator)
+        assertFalse(theirs.initiator)
+        assertNull("handed on exactly once", initiator.takeMailbox())
+        assertFalse(mine.seed.contentEquals(initiator.media.sending))
     }
 
     @Test

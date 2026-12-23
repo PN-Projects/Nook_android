@@ -243,6 +243,23 @@ object SessionKeySchedule {
     fun mediaKey(directionKey: SecretBytes): Outcome<SecretBytes> =
         Hkdf.sha256(directionKey, ByteArray(0), DomainLabel.SessionMediaKey.associatedData(), KEY_SIZE)
 
+    /**
+     * The mailbox ratchet's seed (ADR-067): exported from the session's master secret and salted with TH2, so the
+     * mailbox is reseeded only by a confirmed session and is as post-quantum as that session's handshake.
+     */
+    fun mailboxSeed(masterSecret: SecretBytes, transcriptFinal: ByteArray): Outcome<SecretBytes> =
+        Hkdf.sha256(masterSecret, transcriptFinal, DomainLabel.MailboxSeed.associatedData(), KEY_SIZE)
+
+    /** The seed's generation: the first 8 bytes of a labelled hash of TH2, the same on both phones. */
+    fun mailboxGeneration(transcriptFinal: ByteArray): Long {
+        val digest = Sha256.digest(DomainLabel.MailboxGeneration.associatedData(transcriptFinal))
+        var value = 0L
+        for (i in 0 until Long.SIZE_BYTES) {
+            value = (value shl Byte.SIZE_BITS) or (digest[i].toInt() and BYTE_MASK).toLong()
+        }
+        return value
+    }
+
     private const val AGREEMENT_COUNT = 3
     private const val BYTE_MASK = 0xFF
 

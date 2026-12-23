@@ -69,7 +69,11 @@ data class FanoutConfig(
     val inboundRatePerSecond: Double = 20.0,
     val inboundBurst: Int = 50,
     val subscriptionCapacity: Int = 64,
-    val maxSubscriptions: Int = 4,
+    /**
+     * Room signaling (2 around midnight), the mailbox inbox (2) and a generation change replacing one of those (2),
+     * a short-lived mailbox send and pairing (ADR-067).
+     */
+    val maxSubscriptions: Int = 8,
     val maxTopicsPerSubscription: Int = 4,
     val dedupeCapacity: Int = 512,
     val reconnect: RetryPolicy = RetryPolicy.Reconnect,

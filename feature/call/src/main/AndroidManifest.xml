@@ -21,6 +21,14 @@
          the quality ceiling. Already declared by the app (ADR-051); declared here so this module stands alone. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!--
+      Companion Link (M5B, ADR-067), off by default. Normal protection: a foreground service that keeps the mailbox
+      subscription while Nook is closed (type remoteMessaging on Android 14+), and a full-screen "Incoming call"
+      notification for an invitation. POST_NOTIFICATIONS (runtime) is already declared by the app for chat.
+    -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+
     <!-- Phones without a camera can still install Nook and make voice calls. -->
     <uses-feature
         android:name="android.hardware.camera.any"
@@ -38,5 +46,13 @@
             android:name="nook.feature.call.CallService"
             android:exported="false"
             android:foregroundServiceType="microphone|camera" />
+        <!--
+          Security: not exported. Holds no session key and no PeerConnection; reads only the mailbox key tier. Its
+          invitations reach the room connection in-process, never through an intent.
+        -->
+        <service
+            android:name="nook.feature.call.companion.CompanionService"
+            android:exported="false"
+            android:foregroundServiceType="remoteMessaging" />
     </application>
 </manifest>

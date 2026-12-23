@@ -252,7 +252,7 @@ Decision: epochs are UTC days, and no connection ever carries two days' topics.
 - **No linking bytes in frames:** a call that spans midnight must not be linkable through frame contents either. The first revision still sent the session nonce in the clear, so the frames of one call on day d's and day d + 1's connections (or before and after a network change) shared 16 visible bytes (re-review finding N-M1). The session nonce now travels sealed, and each frame carries a fresh random salt instead (ADR-039). Apart from the per-day sender tag, a frame header holds nothing constant: the counter is sealed too (ADR-039 item 5), and the timestamp follows the clock. The residual is the timestamp's offset from true time, a weak clock fingerprint (ADR-039 consequences). A test seals one session's frames on both sides of midnight and checks that no salt repeats and that the nonce never appears in any frame.
 
 Consequences:
-- Around midnight a phone briefly holds two connections per broker (three while pairing); bounded by the fan-out's limit of 4 subscriptions.
+- Around midnight a phone briefly holds two connections per broker (three while pairing); bounded by the fan-out's limit of 4 subscriptions (raised to 8 by ADR-067).
 - **Residual:** brokers see the phone's network address. A broker that sees the same address on day d's and day d + 1's connections can still link them. Rotation removes protocol-level linkage (topics, client identifiers, connections), not network-level linkage; the threat model already lists addresses as visible to helpers.
 
 ## ADR-041 — MQTT transport configuration
@@ -1201,3 +1201,151 @@ Status: Accepted (M5A, 2026-12-23).
   - A first summary in a fresh run is not answered. If the partner's run started after this phone's summary went out, that run waits for one watchdog period (60 seconds) and then restarts. Exact run identifiers would remove the wait; this is left for a later format.
 - Feature modules register their collection types from the milestones that build them (lists, countdowns, planner, packs, journal). M5A ships the engine and the test types only.
 - Values are sealed by the database key at rest and by the ratchet in transit. Item identifiers and counts are visible to nobody but the two phones.
+
+## ADR-067 — Mailbox ratchet, mailbox key tiers and the Companion Link (M5B)
+
+Status: Accepted (M5B, 2026-12-23). Revised twice the same day after the security and protocol reviews. The first round found no Critical and two High (protocol). The second found no Critical and one High (protocol: a locked phone refused invitations). It also found that the receiving tier could forge frames, which this revision closes with sender signatures.
+
+**Context.** A call should ring a phone whose Nook is closed (FR-CONN-6), and small asynchronous messages (pulses, alerts, location updates in later milestones) need a path that does not need a live session (rule 19). There is no push provider, so the phone must hold a light broker subscription itself. Today room signaling listens only while storage is unlocked and Nook is in the foreground, or during a call (ADR-061), because its keys are zeroed on lock.
+
+**Decision.**
+1. **Mailbox ratchet** (core:ratchet `MailboxRatchet`, SECURITY_AND_THREAT_MODEL.md section 12).
+   - **Seeding.** Every confirmed Nook session (a call or a quiet session, after both Ready messages) seeds a new mailbox generation from the hybrid post-quantum session handshake.
+     - The seed is `HKDF(ikm = master secret, salt = TH2, info = "nook/v1/mailbox/seed")`.
+     - The generation is the first 8 bytes of `SHA-256(label("nook/v1/mailbox/generation") ‖ TH2)`.
+     - Each direction's root is `HKDF(seed, "…/direction/initiator")` or `"…/direction/responder"`, by the roles in the seeding session.
+     - From a root come the direction's topic key `HKDF(root, "…/topic-key")`, its tag key `HKDF(root, "…/tag-key")`, its signing seed `HKDF(root, "…/sign-key")` and its day tree.
+     - The symmetric mailbox keys are therefore as post-quantum as the session that seeded them. The frame signature (below) is classical Ed25519.
+   - **Day seeds: a puncturable tree.** A root is the root of a binary tree over the 32-bit UTC day number: a child is `HKDF(parent, "…/next-day" ‖ bit)`, and the leaf for day d is that day's seed. A phone keeps only nodes covering the days it may still need:
+     - moving the floor forward replaces the covering node with the later siblings on the path;
+     - once a day's chain is started, that day is **punctured**: its covering node is replaced by the siblings beside its path, so its seed can no longer be derived;
+     - at most 33 + 3 × 32 = 129 nodes (a receiver holds at most three day chains, so at most three punctured days in its window); deriving a day costs at most 32 HKDF calls;
+     - no anchor: both phones derive the same seed for a day whenever each was seeded;
+     - the root itself is never kept: seeding always splits it, even on day 0, and a stored node of depth 0 is refused as corrupt (it is the direction root, which also derives the signing seed).
+   - **Messages.** Day d's chain starts at `HKDF(seed_d, "…/chain")`. Index i takes the one-time key `HKDF(chain_i, "…/message-key")`; the chain moves on with `HKDF(chain_i, "…/next-chain")`. The AEAD is XChaCha20-Poly1305 under that key with a random 192-bit nonce and associated data `label("nook/v1/mailbox/frame") ‖ header`.
+   - **Sender signatures (second security review M-1).** The sender signs `label("nook/v1/mailbox/signature") ‖ header ‖ sealed` with Ed25519 under its direction's signing seed.
+     - The receiving side keeps only the public key; the seed is zeroed when the direction is derived.
+     - A frame whose signature does not verify is refused before any key is derived or any budget spent.
+     - So the receiving tier can derive every message key it can open, yet it cannot produce a frame its own phone, or the partner's, would accept.
+     - The signature is classical. Someone who both extracted a receiving record and could break Ed25519 could forge frames into that phone until the next session. Mailbox frames only prompt; nothing they carry is trusted without the session handshake.
+   - **Tags, not generations, on the wire.** The header carries `tag = HKDF(tag key, label("nook/v1/mailbox/tag") ‖ u32 day)[0..8]` instead of the generation. It names the generation for one day only, so a broker cannot link two days, or two sessions, of the same couple through the header. The receiver finds the generation by computing the tag of each held generation (at most two HKDFs).
+   - **Sending.**
+     - The sender keeps the newest two sending generations and seals every message under each, newest first (one frame per generation). A partner whose phone did not confirm the newest session (its Ready was lost, its storage was locked) still receives under the one before. The receiver delivers the message once (below).
+     - The sender saves its advanced state before any frame leaves, so a key is never used twice, even across process death. A sender whose clock steps back keeps its later day.
+   - **Receiving.**
+     - A frame's day must be no earlier than the floor and no later than tomorrow on the receiver's clock. The floor moves to yesterday **by the clock** (`expire`, run before every open and hourly while the inbox runs) and to the day before any authentic frame's day. Expiry by the clock runs only while the inbox runs, and it trusts the phone's clock: a phone whose time is set back (by the person or a spoofed time source) keeps older days readable for that long.
+     - An index may skip ahead of the next expected one: the keys of the last 64 indices crossed are kept (at most 256 a generation, each for **5 minutes**, which covers the 2-minute freshness window and reordering).
+     - A larger gap, up to 1,024, is crossed without keeping keys, and only within a budget of 6 such frames a minute (each costs up to 2,048 HKDFs). Because the signature is checked first, only the partner's own frames can spend this budget.
+     - An index already used, or skipped and expired, is a replay.
+     - Opening computes into temporaries (no copy of the whole state; a day's first frame copies only the seeds) and commits only on success, so a forged, tampered or replayed frame changes nothing. A floor that cannot move (a derivation failure) shreds that generation's seeds rather than keep older days.
+     - Two receiving generations are kept, the newest and the one before. The first frame that opens under the newest closes the older one: the sender holds the newest and seals every message under it from then on, so the older generation could carry only copies of messages already read or messages older than the session that seeded the newest (stale). Failure never falls back to another key.
+   - **Known answers.** tools/vectors/mailbox_m5b.py recomputes the following with an independent HKDF; MailboxRatchetTest freezes the same values:
+     - the seed and the generation;
+     - a direction's topic, tag and signing keys, and the public key of the signing seed;
+     - a day's tag and topic;
+     - a day seed and the first message keys.
+2. **Two mailbox key tiers** (feature:call `KeystoreMailboxVault`).
+   - **Sending tier.** The sending direction, in its own record sealed by a Keystore key that requires an unlocked device (`WrappingPolicy(unlockedDeviceRequired = true)`). It is loaded only for one send or one seeding and never held in memory. A thief of a locked phone cannot send mailbox frames. Android enforces this from API 28; on API 26 and 27 the key works while the device is locked, so there the sending tier is protected only like the receiving tier (security review L-5).
+   - **Receiving tier.** The receiving direction, in its own record sealed by a Keystore key that requires neither user authentication nor an unlocked device. The Companion Link can then open invitations while the phone is locked; the key is usable after the first unlock since boot.
+     - It exists **only while "Ring when Nook is closed" is on**.
+     - Turning it off crypto-shreds it at once. The switch itself starts the shred, with retries, so a quick off-and-on cannot skip it.
+     - Seeding skips it while off; turning it on again takes effect after the next session.
+   - **What they hold.** Ratchet state only (day-tree nodes, day chains, skipped keys, topic and tag keys, and the signing seed or, on the receiving side, the partner's public key). No identity key, relationship secret, chat, history, vault or Intimacy Mode key.
+   - **A deliberate exception** to "lock zeroes keys" (SECURITY_AND_THREAT_MODEL.md section 4.5), limited to the receiving tier.
+   - **Worst case if extracted.** Someone who extracts the receiving tier from a running phone:
+     - can read mailbox messages addressed to it until the next session seeds a new generation;
+     - cannot open frames already opened (punctured seeds, moved chains), nor days before yesterday (with the clock caveat above). One exception: until the first frame arrives under the newest generation, each message also has a copy under the other generation, and a copy a broker withheld stays readable to stolen state until that chain moves on;
+     - cannot produce frames either phone accepts, because the signing seed is only on the sender.
+   - **Removal.**
+     - Both tiers are crypto-shredded (Keystore key first, then the file), with retries and back-off, when any of these happens:
+       - the partner is removed or no longer verified;
+       - a pairing appears under a different partner identity (a status flow can skip a short-lived "no partner");
+       - the whole phone is wiped (with everything else).
+     - A wipe bumps an in-memory **epoch**. A seeding captures the epoch when its session confirms and is refused if a wipe came in between, so a session confirmed just before unpairing cannot resurrect the mailbox.
+     - A record that can never open again (its key destroyed, an impossible size, failed authentication) or that decodes as corrupt is deleted and reads as none. Any other failure (for example a locked device) is temporary and never overwrites the record.
+     - Writes are atomic renames or fail.
+3. **Mailbox topics.** Directional, per session and per day: `HKDF(topic key, label("nook/v1/topic/mailbox") ‖ u32 day)`, the first 20 bytes as a topic.
+   - A topic changes with every session and every day, and a broker cannot link a mailbox topic to a room topic. The relationship secret is not used and never leaves the encrypted database.
+   - The listener follows UtcDays (today, plus the neighbouring day near midnight) with one fan-out subscription per day carrying every held generation's topic for that day.
+   - It changes subscriptions by difference: a day whose topics stay keeps its subscription (re-seeding a held generation changes nothing), and a changed day's new subscription opens before its old one closes.
+   - A send borrows the inbox's current subscription, read again on every try, so a subscription closed at midnight is never retried. Without one, a short-lived subscription on the outbound topics carries the frames.
+   - The fan-out's subscription limit rises from 4 (ADR-040) to 8. Room signaling uses up to 2 around midnight, the inbox 2, replacements during a change up to 2 (every changed day opens before any closes), a short-lived send 1 and pairing 1: 8 at most.
+4. **Frames** (PROTOCOL.md section 17). The frame is 377 bytes:
+
+   | Part | Bytes |
+   |---|---|
+   | version | 1 |
+   | tag | 8 |
+   | day (u32) | 4 |
+   | index (u32) | 4 |
+   | sealed message | 296 |
+   | signature | 64 |
+
+   Inside the ciphertext are the kind, the send time (ms) and a body, padded with zeros to 256 bytes.
+   - **Kinds.**
+     - Hello (1): a call invitation carrying the caller's session nonce.
+     - Nudge (2).
+     - Cancel (11): the caller gave up the invited call under this nonce.
+     - Kinds 3 to 10 are reserved for their milestones; a reserved or unknown kind is authenticated and ignored. `Reserved` cannot be built with a defined kind.
+   - **Receiver order.** Each step runs only if the one before passed:
+     1. exact size, then the header;
+     2. the tag lookup: a frame under no held tag costs two HKDFs and is refused;
+     3. the day window;
+     4. the signature;
+     5. the ratchet (fast-forward budgeted);
+     6. the save. It cannot be cancelled. A frame whose state cannot be saved is dropped, so it can never be accepted twice;
+     7. the message: dropped when its send time is more than 2 minutes from the receiver's clock (a range check, so no hostile value overflows it);
+     8. de-duplication by the hash of the plaintext (the copy sealed under the previous generation).
+   - **Junk on a topic.** A frame under a tag a broker has seen costs one Ed25519 verification, and the fan-out already limits each broker to 20 frames a second. Junk therefore cannot make the phone accept anything or spend the fast-forward budget. A sustained flood above that rate (from a broker, or anyone who learns the topic, for example a wildcard subscriber on a public broker) can still crowd out genuine frames, because the per-broker limit is shared; a broker can also spend that much CPU on the receiving phone, and it can drop frames.
+5. **Companion Link** (feature:call `CompanionService`; ADR-023).
+   - **What it is.** An optional foreground service, off by default, in Settings → Connection with an explanation of its cost. It lives in feature:call, next to CallService and the room connection it hands invitations to, rather than in app as ARCHITECTURE.md first said.
+   - Foreground service type remoteMessaging on Android 14 and later. Its notification is neutral, minimum importance and secret on the lock screen. It is started only while Nook is in the foreground (each time Nook opens) and is never restarted by the system. It never owns the peer connection or a session key. A failure in its inbox loop restarts the loop after 30 s; no failure ends the process.
+   - **On a valid Hello.** It hands the nonce and send time to the room connection in-process. Nothing travels in an intent, because Nook's launcher activity is exported and any app could forge one. The room connection takes the invitation only if all of these hold:
+     - it is not over: the send time plus 90 s, by the caller's clock;
+     - no call is running;
+     - the partner is not known to be removed or unverified, and calls are allowed.
+
+     - the call was not cancelled, and has not ended or been declined here;
+     - no newer invitation was taken already.
+
+     While storage is locked the partner's status is unknown: the invitation is held, and the trust policy is applied when it rings (second protocol review High). It keeps the newest held invitation by send time. Once storage is unlocked and the partner verified, it rings exactly as if the signaling Hello had arrived (the trust policy and the ended-call list apply), until the same moment. A quiet session gives way, as for a signaled Hello. A newer mailbox invitation replaces an older one still ringing, without the ring stopping in between; an older one never does. A mailbox ring never lasts more than 90 s, whatever the send time claims, and a repeat of the caller's signaling Hello does not extend it.
+   - **On a valid Cancel.** The held invitation for that nonce is dropped, a ring for it stops, the nonce is remembered so it never rings again, and the notification goes.
+   - With Nook closed, and only for an invitation the room connection took, the service posts a neutral "Incoming call — Open Nook to answer" notification with a full-screen intent that only opens Nook. It is private on the lock screen. It goes when the invitation ends, when a Cancel arrives, when the ring ends in Nook (answered, declined, timed out), or when a call is running. The service posts nothing for an invitation the room connection refused. If the room connection took it but another call was already ringing, the notification still shows until that ring ends: it only opens Nook.
+   - Answering sends the Hello under the caller's nonce, and the call is set up exactly as before: signed signaling, verified identities, the hybrid handshake. A forged invitation therefore cannot start a call without both partners answering, and cannot join one. Dismissing the notification is the only "decline" while Nook is closed; the caller's call ends when the invitation does.
+   - **Health and cost.** Settings shows whether the link runs, the connected brokers, the time of the last mailbox message, and a measured battery figure: the phone-wide drop in the charge counter per hour while the link ran unplugged, shown after an hour of data and labelled as whole-phone.
+   - **Vendor guidance.** Settings links to the system battery-optimization list. Nook never asks for an exemption in a dialog.
+6. **Calling.**
+   - Every call this phone places also sends a mailbox Hello carrying the attempt's nonce and its send time.
+   - Once a broker took it, the call waits until the invitation ends: 90 s after the send by this phone's clock, at most 90 s. Meanwhile it repeats its signaling Hello every 10 s, so a partner who opens Nook from the notification hears the live call, and later its end, on room signaling (protocol review H2). Both phones measure from the same send time (second protocol review M-B).
+   - **Glare while invited.** A partner who calls back while an invited call still repeats its Hello sees that call as current and resolves glare. So does this phone, even when the partner's call started more than the 30 s glare window after this one (second protocol review M-A).
+   - **Lost join.** An answerer whose join Hello was lost sends it again when the caller repeats its own, at most 3 times (L-I).
+   - **Glare as offerer.** An invited offerer that glares says Hello again at once, because the partner's call may have started after its last repeat (third protocol review H1). An answerer whose adopted call is withdrawn returns to its own invited wait: the same deadline, and the repeats resume.
+   - **Cancel.** A call this phone placed and gave up before the partner joined (hang-up, no answer, failure) sends a mailbox Cancel. That includes a call given up before a broker took its invitation. The Cancel is sent only after its Hello went out, and only if it did. One the partner ended (declined, busy, hung up) sends none. A hang-up while the phone is locked sends none either, because the sending tier needs an unlocked device; the partner's ring still ends when the invitation does.
+   - Without a seeded mailbox nothing is sent and the call works as before.
+7. **Notifications.** POST_NOTIFICATIONS is requested when the person turns the Companion Link on; refusing it means the link can still ring an open Nook but shows no notification. USE_FULL_SCREEN_INTENT and FOREGROUND_SERVICE_REMOTE_MESSAGING are declared and allow-listed.
+8. **Modules.** core:signaling hosts the mailbox engine (`Mailbox`) and depends on core:ratchet for the ratchet. core:rtc hands seeds, placed-call nonces, cancelled invitations and invitation results through constructor callbacks and commands, so it stays free of the mailbox.
+
+**Consequences.**
+- A closed Nook can ring only when all of these hold: the Companion Link is on; Nook was opened since boot and the device unlocked once; a session completed since the link was turned on; at least one broker is reachable on both phones.
+- Delivery is never guaranteed (RISKS R3). An invited call waits up to 90 s from its invitation.
+- The receiving tier widens what a locked phone holds, by design and only for receiving mailbox frames, and only while the link is on.
+- **Metadata.**
+  - Brokers see fixed-size frames, their timing and the phone's address.
+  - The header's day and index are in the clear: within one day and generation, a broker can count how many mailbox messages were sent.
+  - A phone's address links its own subscriptions regardless of topic rotation.
+  - Each placed call sends one invitation, and each call given up unanswered sends one Cancel.
+- **Forward secrecy, precisely.** Stolen state cannot open frames it already opened (see the withheld-copy exception in item 2), nor frames of days before yesterday (by the phone's clock, while the inbox runs). It can open frames sent to it under the held generations until the next session, and it cannot sign frames. Mailbox keys are not "reseeded daily": each day's seed comes from the generation's root, and recovery comes only with the next session.
+- **Clock.** A receiver clock that jumps ahead moves its floors, and frames from a correct-clock sender are refused until the sender's day catches up or a new session seeds. A sender clock that jumps far ahead makes its frames unreadable until the next session. Both recover with any session. Invitation timing is by the caller's clock, so a skew between the phones lengthens or shortens the ring by that skew.
+- **Delivery edge.** A frame whose state was saved but whose message could not be handed on (the inbox was cancelled at that moment) is lost, never delivered twice (protocol review L-D).
+- **Glare edge.** While a call is invited, the glare window for a partner's later call grows from 30 s to the invitation's 90 s. A late Bye from a call the partner abandoned in that window ends this phone's call as hung up (third protocol review L4).
+- **Locked ringing after a failed wipe.** A locked phone does not know the partner's status, so it holds an authentic invitation and shows the neutral notification. A failed wipe is retried at every later partner status, and pairing a different partner after a removal counts as a replacement, within one process. If the wipe failed three times and the process then restarted, the removed partner's invitation can show that notification, and after unlock it may prompt in Nook; it can never connect, because signaling and the handshake are bound to the current partner's identity (third and fourth security review L-1).
+- **Signing keys in memory.** The platform Ed25519 signer keeps its expanded private key in a Java object that cannot be zeroed; it lasts until garbage collection, as for the identity key.
+- Battery cost depends on the device and the brokers. It is measured on the person's own phone, not claimed; emulators cannot measure it.
+- **Not done here:**
+  - starting at boot (the person opens Nook once after a reboot);
+  - the UnifiedPush relay (P1);
+  - SmallChat and the other reserved kinds;
+  - a Decline action in the notification that tells the caller;
+  - a capability bit telling the caller whether the partner's link is on (the caller always sends; an unseeded partner ignores it);
+  - the full phone wipe (StorageWiper) destroys both tiers' Keystore keys and files with every other Nook key and the key directory, but does not call the engine: its in-memory receiving state lasts until the process ends (security review L6);
+  - which exception a Keystore key that requires an unlocked device throws while the device is locked is checked on real phones only (security review L-6). KeyWrapper maps UserNotAuthenticatedException to CRYPTO_USER_AUTHENTICATION_REQUIRED and other Keystore failures to CRYPTO_KEYSTORE_FAILURE; the vault treats both as temporary. Only a permanently invalidated key or failed authentication deletes the record.

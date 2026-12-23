@@ -1,5 +1,13 @@
 package nook.feature.call
 
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -27,10 +36,12 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,6 +53,10 @@ import nook.core.designsystem.component.NookTextField
 import nook.core.designsystem.theme.Nook
 import nook.core.rtc.TurnServer
 import nook.core.rtc.TurnUri
+import nook.feature.call.companion.CompanionLink
+import nook.feature.call.companion.CompanionSettings
+import nook.feature.call.companion.CompanionState
+import nook.feature.call.companion.CompanionStatus
 import java.text.DateFormat
 import java.util.Date
 import javax.inject.Inject
@@ -60,12 +75,24 @@ data class ConnectionUi(
 
 @HiltViewModel
 class ConnectionViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val store: ConnectionSettingsStore,
     private val coordinator: CallCoordinator,
+    private val companionSettings: CompanionSettings,
 ) : ViewModel() {
     private val state = MutableStateFlow(ConnectionUi())
     val ui: StateFlow<ConnectionUi> = state.asStateFlow()
     val diagnostics: StateFlow<CallDiagnostics> = coordinator.diagnostics
+
+    /** The Companion Link (ADR-067): off by default. */
+    val companionEnabled: StateFlow<Boolean> = companionSettings.enabled
+    val companion: StateFlow<CompanionStatus> = CompanionState.status
+
+    fun setCompanion(on: Boolean) {
+        CompanionLink.setEnabled(context, companionSettings, on)
+        // Off erases the receiving keys now, not only when a flow observes the switch (security review L-7).
+        if (!on) coordinator.stopMailboxReceiving()
+    }
 
     init {
         viewModelScope.launch { reload() }
@@ -168,6 +195,8 @@ fun ConnectionSection(viewModel: ConnectionViewModel) {
         Spacer(Modifier.height(Nook.spacing.md))
         RelayOnly(ui, viewModel::setRelayOnly)
         Spacer(Modifier.height(Nook.spacing.lg))
+        CompanionLinkSettings(viewModel)
+        Spacer(Modifier.height(Nook.spacing.lg))
         Diagnostics(diagnostics, onRefresh = viewModel::refreshDiagnostics)
     }
 }
@@ -213,6 +242,80 @@ private fun RelayOnly(ui: ConnectionUi, onChange: (Boolean) -> Unit) {
     Secondary(
         stringResource(if (ui.turnSaved) R.string.connection_relay_only_note else R.string.connection_relay_needs_turn),
     )
+}
+
+/**
+ * Ring when Nook is closed (ADR-067, UX_SPEC.md 3.8). Turning it on asks for notifications on Android 13+ (refusing
+ * only means no notification); the status lines are counts and times, never addresses.
+ */
+@Composable
+private fun CompanionLinkSettings(viewModel: ConnectionViewModel) {
+    val enabled by viewModel.companionEnabled.collectAsStateWithLifecycle()
+    val status by viewModel.companion.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        viewModel.setCompanion(true)
+    }
+    val toggle: (Boolean) -> Unit = { on ->
+        val ask = on && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        if (ask) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS) else viewModel.setCompanion(on)
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .toggleable(value = enabled, role = Role.Switch, onValueChange = toggle),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Nook.spacing.sm),
+    ) {
+        Text(
+            text = stringResource(R.string.companion_title),
+            style = Nook.type.body,
+            color = Nook.colors.textPrimary,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(checked = enabled, onCheckedChange = null)
+    }
+    Secondary(stringResource(R.string.companion_note))
+    if (!enabled) return
+    Spacer(Modifier.height(Nook.spacing.xs))
+    CompanionStatusLines(status, context)
+    NookQuietButton(
+        text = stringResource(R.string.companion_battery_settings),
+        onClick = {
+            val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { context.startActivity(intent) }
+        },
+    )
+}
+
+@Composable
+private fun CompanionStatusLines(status: CompanionStatus, context: Context) {
+    val notificationsOff = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+        PackageManager.PERMISSION_GRANTED
+    if (notificationsOff) Secondary(stringResource(R.string.companion_notifications_off))
+    Secondary(
+        if (status.running) {
+            stringResource(R.string.companion_running, status.brokersConnected, status.brokersTotal)
+        } else {
+            stringResource(R.string.companion_stopped)
+        },
+    )
+    if (!status.mailbox.seeded) Secondary(stringResource(R.string.companion_not_seeded))
+    val format = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
+    Secondary(
+        status.mailbox.lastFrameAt?.let { stringResource(R.string.companion_last_message, format.format(Date(it))) }
+            ?: stringResource(R.string.companion_no_message),
+    )
+    Secondary(
+        status.batteryPercentPerHour?.let { stringResource(R.string.companion_battery, "%.1f".format(it)) }
+            ?: stringResource(R.string.companion_battery_unknown),
+    )
+    Secondary(stringResource(R.string.companion_battery_note))
+    Spacer(Modifier.height(Nook.spacing.xs))
 }
 
 @Composable

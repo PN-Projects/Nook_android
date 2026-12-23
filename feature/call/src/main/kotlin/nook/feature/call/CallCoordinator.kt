@@ -2,7 +2,9 @@ package nook.feature.call
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -16,10 +18,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import nook.core.common.collections.BoundedRecentSet
 import nook.core.common.error.ErrorCode
 import nook.core.common.log.LogEvent
 import nook.core.common.log.LogField
@@ -33,7 +37,10 @@ import nook.core.common.result.failure
 import nook.core.crypto.DomainLabel
 import nook.core.crypto.identity.IdentityFingerprint
 import nook.core.crypto.identity.LocalIdentityKeys
+import nook.core.protocol.WireBytes
+import nook.core.protocol.mailbox.MailboxMessage
 import nook.core.protocol.shared.ProtocolFeatures
+import nook.core.protocol.signaling.SignalingEnvelope
 import nook.core.protocol.signaling.SignalingMessage
 import nook.core.rtc.CallEnd
 import nook.core.rtc.CallView
@@ -54,6 +61,7 @@ import nook.core.rtc.quality.DeviceState
 import nook.core.rtc.quality.QualityControls
 import nook.core.rtc.quality.QualityView
 import nook.core.rtc.quality.VideoPreset
+import nook.core.rtc.session.MailboxSeedMaterial
 import nook.core.signaling.BrokerFanout
 import nook.core.signaling.BrokerState
 import nook.core.signaling.RoomTopics
@@ -64,6 +72,7 @@ import nook.core.signaling.SignalingOpener
 import nook.core.signaling.SignalingSealer
 import nook.core.signaling.SignalingStats
 import nook.core.signaling.VerifiedSignal
+import nook.core.signaling.mailbox.Mailbox
 import nook.core.storage.StorageSession
 import nook.core.storage.db.PartnerEntity
 import nook.core.storage.db.SessionLogEntity
@@ -102,8 +111,9 @@ data class CallRecord(val startedAtMillis: Long, val durationMillis: Long?, val 
  *
  * All listening changes run under one mutex, so start and stop never interleave. Thread-safe.
  */
-// Every argument is a distinct collaborator of the room connection.
-@Suppress("LongParameterList")
+// Every argument is a distinct collaborator of the room connection; its functions are the room connection's one
+// confinement domain (listening, the session manager's callbacks and the mailbox hand-offs).
+@Suppress("LongParameterList", "TooManyFunctions")
 class CallCoordinator(
     private val session: StorageSession,
     private val records: PartnerRecords,
@@ -120,6 +130,8 @@ class CallCoordinator(
     private val logger: NookLogger,
     /** Whether this person shares that Nook is open (COUPLE_FEATURES.md section 4); off until known. */
     private val presenceShared: Flow<Boolean>,
+    /** The asynchronous mailbox (ADR-067): seeded by every confirmed session, invites a closed partner app. */
+    private val mailbox: Mailbox? = null,
 ) : QualityControls, ChatTransport {
     /** The signaling stack of one listening period; everything here is zeroed or closed by [close]. */
     private class Listening(
@@ -152,6 +164,18 @@ class CallCoordinator(
     private val listeningState = MutableStateFlow(false)
     private val chatOpen = MutableStateFlow(false)
     private val diagnosticsState = MutableStateFlow(CallDiagnostics())
+    private val pendingRing = MutableStateFlow<PendingRing?>(null)
+
+    /** Each placed call's invitation send, so its Cancel follows it and only when it went out (review M1, L6). */
+    private val invites = object : LinkedHashMap<SessionNonce, Deferred<Boolean>>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<SessionNonce, Deferred<Boolean>>) =
+            size > RECENT_INVITES
+    }
+
+    /** Invitations the caller cancelled, and the newest send time taken: guarded by [invitations]. */
+    private val cancelled = BoundedRecentSet<SessionNonce>(RECENT_INVITES)
+    private var newestInvitation = Long.MIN_VALUE
+    private val invitations = Any()
 
     @Volatile private var listening: Listening? = null
     private var callStartedAt: Long? = null
@@ -171,6 +195,9 @@ class CallCoordinator(
         device = device?.state ?: MutableStateFlow(DeviceState()),
         // This build carries shared collections sync in the chat ratchet (ADR-066); announced so the partner uses it.
         localFeatures = ProtocolFeatures.SHARED_SYNC,
+        mailboxSeeds = ::adoptMailboxSeed,
+        placedCalls = ::invite,
+        cancelledInvitations = ::cancelInvitation,
     )
 
     val view: StateFlow<CallView> = manager.view
@@ -186,6 +213,20 @@ class CallCoordinator(
             }.distinctUntilChanged().collect { wanted -> apply(wanted) }
         }
         scope.launch { manager.view.collect(::record) }
+        scope.launch {
+            combine(session.isUnlocked, trust.status, pendingRing) { unlocked, status, ring ->
+                ring.takeIf { unlocked && (status as? PartnerStatus.Paired)?.verified == true }
+            }.collect { ring ->
+                if (ring == null) return@collect
+                pendingRing.compareAndSet(ring, null)
+                // Rings only for what is left of the caller's wait, measured from when the caller sent it (H2, M-B).
+                val remaining = ring.untilMillis - clock.nowEpochMillis()
+                if (remaining > 0) manager.ringFromMailbox(ring.nonce, remaining.milliseconds, ring.sentAt)
+            }
+        }
+        // A removed, unverified or replaced partner can no longer reach this phone through the mailbox (ADR-067). A
+        // status flow may skip a short-lived None, so a pairing under another identity wipes too (security review L7).
+        mailbox?.let { box -> scope.launch { wipeMailboxOnTrustLoss(box) } }
         // The quiet chat session (ADR-065): kept while Nook is open and listening and no call is active; left at
         // once otherwise. A call carries chat itself. A quiet session shows the partner that Nook is open, so it is
         // kept only while presence is shared or the chat itself is on screen (rule 11, COUPLE_FEATURES.md 4).
@@ -425,6 +466,153 @@ class CallCoordinator(
         }
     }
 
+    /**
+     * ADR-067: a confirmed session reseeds the mailbox, only for a verified partner. The wipe epoch is captured here,
+     * on the session loop, so an unpairing after this point refuses the seeding (security review M3). Runs off the
+     * session loop; the seed is zeroed whatever happens, even if the launch is cancelled before it runs (L8).
+     */
+    private fun adoptMailboxSeed(material: MailboxSeedMaterial) {
+        val box = mailbox ?: return material.close()
+        if ((trust.status.value as? PartnerStatus.Paired)?.verified != true) return material.close()
+        val epoch = box.epoch()
+        scope.launch {
+            material.use { seed ->
+                val adopted = box.adopt(seed.generation, seed.seed, seed.initiator, epoch)
+                if (adopted is Outcome.Failure) logger.debug(TAG, MAILBOX_SEED_FAILED)
+            }
+        }.invokeOnCompletion { material.close() }
+    }
+
+    /**
+     * The Companion Link was turned off: crypto-shreds the mailbox's receiving tier on this coordinator's scope, so
+     * leaving the screen cannot cancel it (ADR-067, security review L-7).
+     */
+    fun stopMailboxReceiving() {
+        val box = mailbox ?: return
+        scope.launch {
+            if (box.stopReceiving() is Outcome.Failure) logger.debug(TAG, MAILBOX_WIPE_FAILED)
+        }
+    }
+
+    /**
+     * Wipes the mailbox whenever the partner is removed, unverified or replaced by another identity. The last partner
+     * is remembered through a "no partner" state, so pairing someone else after it still counts as a replacement, and
+     * a wipe that failed is tried again at every later status (security review round 4, L-1).
+     */
+    private suspend fun wipeMailboxOnTrustLoss(box: Mailbox) {
+        var pairedWith: String? = null
+        var wipeOwed = false
+        trust.status.collect { status ->
+            val replaced = status is PartnerStatus.Paired && pairedWith != null && pairedWith != status.identityHash
+            if (status is PartnerStatus.Paired) pairedWith = status.identityHash
+            if (replaced || wipeOwed || !mayReachByMailbox(status)) wipeOwed = !wipeMailbox(box)
+        }
+    }
+
+    /** Crypto-shreds the mailbox, retrying a failed wipe with back-off (security review M3). True when it worked. */
+    private suspend fun wipeMailbox(box: Mailbox): Boolean {
+        repeat(WIPE_ATTEMPTS) { attempt ->
+            if (box.wipe() is Outcome.Success) return true
+            delay(WIPE_BACKOFF * (attempt + 1))
+        }
+        logger.debug(TAG, MAILBOX_WIPE_FAILED)
+        return false
+    }
+
+    /**
+     * ADR-067: a call this phone places also goes to the partner's mailbox, for a Nook that is closed there. Once a
+     * broker took it, the call waits longer and repeats its signaling Hello (protocol review H2).
+     */
+    private fun invite(nonce: SessionNonce) {
+        val box = mailbox ?: return
+        val bytes = nonce.bytes.toByteArray()
+        val sending = scope.async {
+            val sentAt = clock.nowEpochMillis()
+            when (box.send(MailboxMessage.Hello(sentAt, bytes))) {
+                is Outcome.Failure -> false.also { logger.debug(TAG, MAILBOX_SEND_FAILED) }
+                // The call waits exactly as long as the invitation rings on the partner's phone (protocol review M-B).
+                is Outcome.Success -> true.also {
+                    val left = sentAt + INVITATION_LIFETIME.inWholeMilliseconds - clock.nowEpochMillis()
+                    manager.invitationSent(nonce, left.milliseconds)
+                }
+            }
+        }
+        synchronized(invites) { invites[nonce] = sending }
+    }
+
+    /**
+     * An invited call this phone gave up before the partner joined (ADR-067): the mailbox tells a partner whose Nook
+     * is closed, so the notification stops ringing there (protocol review M-B).
+     */
+    private fun cancelInvitation(nonce: SessionNonce) {
+        val box = mailbox ?: return
+        val sending = synchronized(invites) { invites.remove(nonce) } ?: return
+        val bytes = nonce.bytes.toByteArray()
+        scope.launch {
+            // After the invitation itself, and only if it went out: never a Cancel ahead of its Hello (review L6).
+            if (!sending.await()) return@launch
+            if (box.send(MailboxMessage.Cancel(clock.nowEpochMillis(), bytes)) is Outcome.Failure) {
+                logger.debug(TAG, MAILBOX_SEND_FAILED)
+            }
+        }
+    }
+
+    /**
+     * The caller gave up the invited call under [nonce] (a mailbox Cancel, ADR-067): a held invitation for it is
+     * dropped, and it stops ringing and never rings again.
+     */
+    fun cancelFromMailbox(nonce: ByteArray) {
+        if (nonce.size != SignalingEnvelope.SESSION_NONCE_SIZE) return
+        val session = SessionNonce.of(WireBytes.of(nonce))
+        synchronized(invitations) { cancelled.add(session) }
+        pendingRing.update { held -> held?.takeUnless { it.nonce == session } }
+        manager.cancelMailboxRing(session)
+    }
+
+    /**
+     * A call invitation from the mailbox (ADR-067), sent at [sentAt] by the caller's clock. Kept (one, the newest)
+     * until storage is unlocked and the partner verified, then rings under the caller's nonce if nothing else is going
+     * on, for what is left of the caller's wait. Returns when the invitation ends (epoch milliseconds), or null when
+     * it is malformed, already over, or this phone may not ring for the partner now: the Companion Link then posts no
+     * notification.
+     */
+    fun ringFromMailbox(nonce: ByteArray, sentAt: Long): Long? {
+        if (nonce.size != SignalingEnvelope.SESSION_NONCE_SIZE) return null
+        val now = clock.nowEpochMillis()
+        // Overflow-safe: a sentAt near Long.MAX_VALUE is refused rather than wrapping (protocol review L-F).
+        if (sentAt > now + INVITATION_LIFETIME.inWholeMilliseconds) return null
+        val until = sentAt + INVITATION_LIFETIME.inWholeMilliseconds
+        if (until <= now || view.value.state.isActive()) return null
+        // While storage is locked the partner's status reads Unknown: the invitation is held, and the session manager
+        // checks the Calls capability again before it rings (security review M-2, protocol review H-new). A known
+        // status refuses at once when the partner is gone or unverified, or calls are not allowed.
+        val status = trust.status.value
+        if (status !is PartnerStatus.Unknown) {
+            if (!mayReachByMailbox(status) || trust.check(PartnerCapability.Calls) is Outcome.Failure) return null
+        }
+        val session = SessionNonce.of(WireBytes.of(nonce))
+        // Never a notification for a call that is over: cancelled (a Cancel can overtake its Hello), ended or
+        // declined here, or older than an invitation already taken (protocol review M3, security review L-5).
+        val taken = synchronized(invitations) {
+            // Ordering matters only against an invitation still held or ringing, so a partner clock corrected back
+            // never blocks later calls (protocol review N5).
+            if (pendingRing.value == null && !view.value.incomingCall) newestInvitation = Long.MIN_VALUE
+            val over = session in cancelled || manager.hasEnded(session) || sentAt < newestInvitation
+            if (!over) newestInvitation = sentAt
+            !over
+        }
+        if (!taken) return null
+        // One held invitation, the newest by the caller's clock.
+        pendingRing.value = PendingRing(session, sentAt, until)
+        return until
+    }
+
+    private class PendingRing(val nonce: SessionNonce, val sentAt: Long, val untilMillis: Long)
+
+    /** The mailbox serves only a verified partner; [PartnerStatus.Unknown] (storage locked) is decided later. */
+    private fun mayReachByMailbox(status: PartnerStatus): Boolean =
+        status is PartnerStatus.Unknown || (status as? PartnerStatus.Paired)?.verified == true
+
     /** Appends one session-log row per connected call (DATA_MODEL.md: no addresses, path kind only). */
     private suspend fun record(view: CallView) {
         val started = callStartedAt
@@ -458,9 +646,25 @@ class CallCoordinator(
         const val RELAY_CAPACITY = 64
         const val RECENT_CALLS = 20
         val QUIET_START = 5.seconds
+
+        /**
+         * How long a mailbox invitation lives after it was sent: the caller waits until then (at most
+         * [nook.core.rtc.SessionTimeouts.invitedWait]) and the partner's phone rings until then, both measured from
+         * the send (protocol review M-B). By the caller's clock, so a skew between the phones shortens or lengthens
+         * the ring by that skew (normally seconds).
+         */
+        val INVITATION_LIFETIME = 90.seconds
+        const val WIPE_ATTEMPTS = 3
+
+        /** Recent invitations remembered for Cancel ordering and refusal; a couple places a few calls at most. */
+        const val RECENT_INVITES = 8
+        val WIPE_BACKOFF = 2.seconds
         val TAG = LogTag.of("RoomConnection")
         val LISTENING = LogEvent.of("room.listening")
         val FAULT = LogEvent.of("room.fault")
+        val MAILBOX_SEED_FAILED = LogEvent.of("mailbox.seedFailed")
+        val MAILBOX_SEND_FAILED = LogEvent.of("mailbox.sendFailed")
+        val MAILBOX_WIPE_FAILED = LogEvent.of("mailbox.wipeFailed")
     }
 }
 

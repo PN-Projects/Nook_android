@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -30,8 +31,8 @@ BROKERS_KT = os.path.join(ROOT, "core", "signaling", "src", "main", "kotlin", "n
 ICE_KT = os.path.join(ROOT, "core", "rtc", "src", "main", "kotlin", "nook", "core", "rtc", "IceServers.kt")
 STALE_DNS = "unresolvable.invalid"
 # Scenarios that connect to the brokers: after any of them the gate must have seen a broker (positive control).
-CONNECTING = {"pair", "call", "chat", "negatives", "offline", "unreachable", "block"}
-SCENARIOS = ["install", "pair", "call", "chat", "logs", "negatives", "offline", "unreachable", "block"]
+CONNECTING = {"pair", "call", "chat", "ring", "negatives", "offline", "unreachable", "block"}
+SCENARIOS = ["install", "pair", "call", "chat", "ring", "logs", "negatives", "offline", "unreachable", "block"]
 # Runtime permission dialogs differ by Android version; the first of these that is on screen is tapped.
 ALLOW_LABELS = ("While using the app", "Only this time", "Allow")
 
@@ -222,6 +223,11 @@ class Run:
         self.r.check("B sees A's camera turned off", self.wait_text(b, "Camera off", 15) is not None)
         a.tap_text("Mute")
         self.r.check("B sees A muted", self.wait_text(b, "Muted", 15) is not None)
+        # The person's choices outlive the call (security review M3): put A back as it was, or the next scenario's
+        # call has A sending nothing and the partner can never prove a decrypted frame.
+        a.tap_text("Unmute")
+        a.tap_text("Camera on")
+        time.sleep(1)
         a.tap_text("End")
         self.r.check("A's hang-up ends B's call", self.wait_text(b, "Call ended.", 20) is not None)
         time.sleep(3)
@@ -260,6 +266,117 @@ class Run:
                          d.find(text="did not come from the phone you verified", contains=True) is None)
             d.key("KEYCODE_BACK")
             time.sleep(1)
+
+    def ring(self) -> None:
+        """M5B (ADR-067): with the Companion Link on, a call rings B while Nook is closed there, through the mailbox.
+
+        The receiving tier is seeded only while the link is on, so a short call after turning it on seeds B's mailbox.
+        """
+        a, b = self.a, self.b
+        for d in (a, b):
+            if d.find(text="Our room") is None:
+                self.app.home(d)
+        b.tap_text("Settings")
+        toggle = b.scroll_to_text("Ring when Nook is closed")
+        if not self.r.check("Settings offers the Companion Link (off by default)", toggle is not None):
+            return
+        b.tap_node(toggle)
+        self.allow_permissions(b)  # Notifications, asked when the link is turned on.
+        time.sleep(3)
+        services = b.sh(f"dumpsys activity services {self.app.package}", check=False)
+        self.r.check("the Companion Link runs as a foreground service", "CompanionService" in services)
+        self.r.check("Settings shows the link's health", self.wait_text(b, "Brokers connected", 30) is not None)
+        b.key(4)
+        time.sleep(1)
+        for d in (a, b):
+            if d.find(text="Our room") is None:
+                self.app.home(d)
+        # One confirmed session with the link on seeds B's receiving tier (ADR-067 item 2).
+        a.tap_text("Call")
+        self.allow_permissions(a)
+        rang = self.wait_text(b, "Your partner is calling", 60) is not None
+        if rang:
+            b.tap_text("Join")
+            self.allow_permissions(b)
+        verified = {d.serial: self.wait_text(d, "Post-quantum encrypted", 60) is not None for d in (a, b)}
+        seeded = all(verified.values())
+        self.r.check("a call with the link on seeds the mailbox", seeded,
+                     "" if seeded else f"rang={rang} verified={verified} "
+                                       f"screens={redact(a.texts())[-8:]} / {redact(b.texts())[-8:]}")
+        for d in (a, b):
+            if d.find(text="End") is not None:
+                d.tap_text("End")
+        time.sleep(5)
+        b.key("KEYCODE_HOME")  # Nook closed on B: room signaling stops listening; the link stays.
+        time.sleep(8)
+        try:
+            if a.find(text="Our room") is None:
+                self.app.home(a)
+            call = a.wait(text="Call", timeout=60)
+            t0 = time.time()  # The host's clock, taken just before the tap itself.
+            a.tap_node(call)
+            self.allow_permissions(a)
+            seen, posted = None, None
+            while time.time() - t0 < 60 and seen is None:
+                notes = b.sh("dumpsys notification --noredact", check=False)
+                posted = self._incoming_posted_at(notes)
+                if posted is not None:
+                    seen = time.time() - t0
+                time.sleep(0.5)
+            self.r.check("B's closed Nook shows Incoming call from the mailbox", seen is not None,
+                         f"{seen:.1f}s after A's tap" if seen is not None else "")
+            if seen is not None and posted is not None:
+                # The poll above adds its own seconds (dumpsys on an emulator is slow). The notification's own post
+                # time, moved onto the host's clock by B's measured offset, is the delivery time itself.
+                latency = posted - self._clock_offset_ms(b) / 1000 - t0
+                # Acceptance is 5 s on healthy brokers; public brokers vary, so the time is reported either way.
+                self.r.check("the invitation arrived within 5 s (ROADMAP M5B)", latency <= 5.0,
+                             f"{latency:.1f}s posted after A's tap (poll saw it at {seen:.1f}s)")
+            self.app.launch(b)  # Opening Nook: the invitation (already handed over) rings once unlocked.
+            ring = self.wait_text(b, "Your partner is calling", 30)
+            if not self.r.check("opening Nook rings for A's call (mailbox Hello handed over)", ring is not None):
+                return
+            b.tap_text("Join")
+            self.allow_permissions(b)
+            verified = {d.serial: self.wait_text(d, "Post-quantum encrypted", 60) is not None for d in (a, b)}
+            joined = all(verified.values())
+            self.r.check("answering joins A's call (signed signaling and handshake as usual)", joined,
+                         "" if joined else f"verified={verified} "
+                                           f"screens={redact(a.texts())[-8:]} / {redact(b.texts())[-8:]}")
+        finally:
+            for d in (a, b):
+                if d.find(text="End") is not None:
+                    d.tap_text("End")
+            time.sleep(3)
+            # Back to the default: the link off.
+            self.app.home(b)
+            b.tap_text("Settings")
+            toggle = b.scroll_to_text("Ring when Nook is closed")
+            if toggle is not None:
+                b.tap_node(toggle)
+            time.sleep(2)
+            self.r.check("turning the link off stops it",
+                         "CompanionService" not in b.sh(f"dumpsys activity services {self.app.package}", check=False))
+            b.key(4)
+            time.sleep(1)
+
+    def _incoming_posted_at(self, notes: str) -> float | None:
+        """The post time (device clock, seconds) of Nook's incoming-call notification in a dumpsys, or None."""
+        for record in notes.split("NotificationRecord(")[1:]:
+            if f"pkg={self.app.package} " not in record or "Incoming call" not in record:
+                continue
+            found = re.search(r"when=(\d+)", record)
+            if found:
+                return int(found.group(1)) / 1000
+        return None
+
+    @staticmethod
+    def _clock_offset_ms(d: Device) -> float:
+        """The device's clock minus the host's, in milliseconds; the adb round trip is split evenly."""
+        before = time.time() * 1000
+        device = int(d.sh("date +%s%3N", check=False).strip() or "0")
+        after = time.time() * 1000
+        return device - (before + after) / 2
 
     @staticmethod
     def _send_message(d: Device, text: str) -> None:

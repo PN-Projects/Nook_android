@@ -180,8 +180,14 @@ object CoreProviders {
         val scope = CoroutineScope(
             SupervisorJob() + dispatchers.default + CoroutineExceptionHandler { _, _ -> logger.debug(SHARED, FAULT) },
         )
-        return SharedEngine(RoomSharedStore(session, dispatchers), SharedTypes(emptyList()), random, clock, scope, logger)
-            .also { it.start() }
+        return SharedEngine(
+            RoomSharedStore(session, dispatchers),
+            SharedTypes(emptyList()),
+            random,
+            clock,
+            scope,
+            logger,
+        ).also { it.start() }
     }
 
     @Provides

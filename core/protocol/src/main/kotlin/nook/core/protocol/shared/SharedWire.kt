@@ -170,9 +170,18 @@ data class SummaryEntry(
 sealed interface SharedMessage {
     /**
      * Part of this phone's summary. [types]: the collection types this phone's version knows (the partner sends only
-     * those). [last] ends the summary; the receiver starts sending only after it.
+     * those). [last] ends the summary; the receiver starts sending only after it. [answer] marks a summary sent in
+     * answer to the partner's restart: a phone that already holds a complete summary restarts its own run and answers
+     * a plain one, but never answers an answer, so two restarts that cross end after one exchange. [first] opens a
+     * summary: the receiver drops any part it holds of an earlier one, and ignores later parts without a first.
      */
-    data class Summary(val types: List<Int>, val entries: List<SummaryEntry>, val last: Boolean) : SharedMessage {
+    data class Summary(
+        val types: List<Int>,
+        val entries: List<SummaryEntry>,
+        val last: Boolean,
+        val answer: Boolean = false,
+        val first: Boolean = true,
+    ) : SharedMessage {
         init {
             require(types.size <= SharedCodec.MAX_TYPES && types.all { it in 1..CollectionId.MAX_TYPE }) {
                 "Invariant: types"
@@ -232,33 +241,39 @@ object SharedCodec {
     private const val OPS = 2
     private const val ACK = 3
     private const val LAST = 1
+    private const val ANSWER = 2
+    private const val FIRST = 4
     private const val ENTRY_SIZE = CollectionId.SIZE + 4 + 4
+
+    /** Type, batch, collection, operation count. */
+    private const val OPS_HEADER = 1 + 4 + CollectionId.SIZE + 1
+    private const val ACK_SIZE = 1 + 4 + ENTRY_SIZE
 
     fun encode(message: SharedMessage): ByteArray {
         val bytes = when (message) {
             is SharedMessage.Summary -> {
                 val writer = WireWriter(1 + 1 + 1 + message.types.size * 2 + 2 + message.entries.size * ENTRY_SIZE)
-                    .u8(SUMMARY).u8(if (message.last) LAST else 0).u8(message.types.size)
+                    .u8(SUMMARY).u8(message.flags())
+                    .u8(message.types.size)
                 message.types.forEach { writer.u16(it) }
                 writer.u16(message.entries.size)
                 message.entries.forEach { writer.entry(it) }
                 writer.toByteArray()
             }
             is SharedMessage.Ops -> {
-                val writer = WireWriter(1 + 4 + CollectionId.SIZE + 1 + message.ops.sumOf { it.size })
+                val writer = WireWriter(OPS_HEADER + message.ops.sumOf { it.size })
                     .u8(OPS).u32(message.batch).collection(message.collection).u8(message.ops.size)
                 message.ops.forEach { writer.op(it) }
                 writer.toByteArray()
             }
-            is SharedMessage.Ack -> WireWriter(1 + 4 + ENTRY_SIZE).u8(ACK).u32(message.batch).entry(message.entry)
-                .toByteArray()
+            is SharedMessage.Ack -> WireWriter(ACK_SIZE).u8(ACK).u32(message.batch).entry(message.entry).toByteArray()
         }
         require(bytes.size <= MAX_MESSAGE) { "Invariant: shared message size" }
         return bytes
     }
 
     /** Bytes [ops] take inside an Ops message, to pack batches under [MAX_MESSAGE]. */
-    fun opsOverhead(): Int = 1 + 4 + CollectionId.SIZE + 1
+    fun opsOverhead(): Int = OPS_HEADER
 
     private fun WireWriter.collection(id: CollectionId): WireWriter = u16(id.type).bytes(id.instance)
 
@@ -293,9 +308,10 @@ object SharedCodec {
         }
     }
 
+    @Suppress("ThrowsCount") // A total parser: each bound is its own typed refusal.
     private fun readSummary(reader: WireReader): SharedMessage.Summary {
         val flags = reader.u8()
-        if (flags and LAST.inv() != 0) throw fieldError()
+        if (flags and (LAST or ANSWER or FIRST).inv() != 0) throw fieldError()
         val typeCount = reader.u8()
         if (typeCount > MAX_TYPES) throw fieldError()
         val types = List(typeCount) { reader.u16().also { if (it == 0) throw fieldError() } }
@@ -304,7 +320,15 @@ object SharedCodec {
         if (count > MAX_SUMMARY_ENTRIES) throw fieldError()
         val entries = List(count) { reader.entry() }
         if (entries.map { it.collection }.toSet().size != entries.size) throw fieldError()
-        return SharedMessage.Summary(types, entries, flags and LAST != 0)
+        return SharedMessage.Summary(types, entries, flags and LAST != 0, flags and ANSWER != 0, flags and FIRST != 0)
+    }
+
+    private fun SharedMessage.Summary.flags(): Int {
+        var flags = 0
+        if (last) flags = flags or LAST
+        if (answer) flags = flags or ANSWER
+        if (first) flags = flags or FIRST
+        return flags
     }
 
     private fun WireReader.collection(): CollectionId {
@@ -322,6 +346,7 @@ object SharedCodec {
         return value
     }
 
+    @Suppress("ThrowsCount") // A total parser: each bound is its own typed refusal.
     private fun WireReader.op(): WireOp {
         val counter = counter(allowZero = false)
         val seen = counter(allowZero = true)

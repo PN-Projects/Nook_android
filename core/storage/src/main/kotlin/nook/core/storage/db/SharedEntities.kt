@@ -19,6 +19,9 @@ object SharedAuthor {
  * the partner's operations applied, 1 to [held] contiguous; [partnerSeen]: the causal context of the partner's latest
  * operation (it never goes down); [acked]: the partner holds this phone's operations up to it; [clock]: the
  * collection's Lamport clock; [opCount] and [itemCount] enforce the collection bounds without counting rows.
+ * [origin]: who created the collection (the partner may create at most half of the collection limit); [bytes]: the
+ * stored size of its operations, for the storage budget of all shared tables together; [partnerClock]: the clock of
+ * the partner's latest operation (an honest author's clocks only rise).
  */
 @Entity(tableName = "shared_collection", primaryKeys = ["collection"])
 data class SharedCollectionEntity(
@@ -31,6 +34,9 @@ data class SharedCollectionEntity(
     val clock: Long,
     @ColumnInfo(name = "op_count") val opCount: Int,
     @ColumnInfo(name = "item_count") val itemCount: Int,
+    val origin: Int,
+    val bytes: Long,
+    @ColumnInfo(name = "partner_clock") val partnerClock: Long,
 )
 
 /**
@@ -43,6 +49,7 @@ data class SharedCollectionEntity(
     primaryKeys = ["collection", "author", "counter"],
     indices = [Index(value = ["collection", "item"], name = "index_shared_op_collection_item")],
 )
+@Suppress("LongParameterList") // One value per column.
 class SharedOpEntity(
     val collection: String,
     val author: Int,
@@ -62,7 +69,8 @@ class SharedOpEntity(
  * One item's current state (DATA_MODEL.md SharedItem), derived from the operations and rebuildable from them. The
  * value and position registers keep the (clock, author) of the operation that set them; [addMine], [addPartner]: the
  * highest Add counter of each author; [clearedMine], [clearedPartner]: every operation at or below these counters
- * was cleared by a Remove. [deleted] is "no Add survives"; [gcPending]: tombstoned operations may still be collected.
+ * was cleared by a Remove. [deleted] is "no Add survives"; [gcPending]: tombstoned operations may still be collected;
+ * [ops]: operations stored for the item after its last compaction (the per-item bound).
  */
 @Entity(
     tableName = "shared_item",
@@ -70,9 +78,10 @@ class SharedOpEntity(
     indices = [
         Index(value = ["collection", "deleted", "position", "item"], name = "index_shared_item_order"),
         Index(value = ["collection", "type"], name = "index_shared_item_type"),
-        Index(value = ["collection", "gc_pending"], name = "index_shared_item_gc"),
+        Index(value = ["collection", "gc_pending", "item"], name = "index_shared_item_gc"),
     ],
 )
+@Suppress("LongParameterList") // One value per column.
 class SharedItemEntity(
     val collection: String,
     val item: String,
@@ -89,6 +98,7 @@ class SharedItemEntity(
     @ColumnInfo(name = "cleared_partner") val clearedPartner: Long,
     val deleted: Boolean,
     @ColumnInfo(name = "gc_pending") val gcPending: Boolean,
+    val ops: Int,
 ) {
     fun copy(
         type: Int = this.type,
@@ -104,9 +114,10 @@ class SharedItemEntity(
         clearedPartner: Long = this.clearedPartner,
         deleted: Boolean = this.deleted,
         gcPending: Boolean = this.gcPending,
+        ops: Int = this.ops,
     ) = SharedItemEntity(
         collection, item, type, value, valueClock, valueAuthor, position, positionClock, positionAuthor, addMine,
-        addPartner, clearedMine, clearedPartner, deleted, gcPending,
+        addPartner, clearedMine, clearedPartner, deleted, gcPending, ops,
     )
 
     /** Same materialized state (for rebuild checks); value bytes compared by content. */

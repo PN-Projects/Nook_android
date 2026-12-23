@@ -52,7 +52,8 @@ class SharedOverChatTest {
 
         /** A fresh process: new engines over the same databases. */
         fun boot() {
-            job = Job()
+            // A child of the background scope, so the test ends the engines (and their watchdog) when it finishes.
+            job = Job(test.backgroundScope.coroutineContext[Job])
             val scope = CoroutineScope(test.backgroundScope.coroutineContext + job)
             val clock = SchedulerClock(test.testScheduler)
             shared = SharedEngine(sharedStore, TYPES, SeededRandomSource(seed * 7_919 + incarnation), clock, scope)
@@ -78,7 +79,9 @@ class SharedOverChatTest {
             (list.insert(text, after = last(), before = null) as Outcome.Success).value
 
         fun idOf(text: String): MessageId = checkNotNull(
-            sharedStore.visible(COLLECTION.text).first { it.value?.decodeToString() == text }.let { MessageId.parse(it.item) },
+            sharedStore.visible(
+                COLLECTION.text
+            ).first { it.value?.decodeToString() == text }.let { MessageId.parse(it.item) },
         )
 
         fun last(): MessageId? = sharedStore.visible(COLLECTION.text).lastOrNull()?.let { MessageId.parse(it.item) }
@@ -166,6 +169,27 @@ class SharedOverChatTest {
         assertTrue("the sync travelled in batches", world.a.end.frames - chatFramesBefore > BIG / 64)
     }
 
+    @Test
+    fun syncSurvivesAChatLoopBlockedLongerThanASharedSendWaits() = runTest {
+        // Protocol review H1: a shared send that times out while the chat loop is blocked is never sent twice, and the
+        // sync recovers once the channel drains.
+        val world = world()
+        world.pipe.connect()
+        settle()
+        world.a.append("before")
+        settle()
+        world.pipe.offerer.busy = BLOCKED
+        world.a.chat.send("\u00e9".repeat(LONG_TEXT))
+        repeat(DURING) { world.a.append("during $it") }
+        world.b.append("from b")
+        repeat(BLOCKED_ROUNDS) { settle() }
+        assertTrue(world.pipe.offerer.aborted.isEmpty() && world.pipe.responder.aborted.isEmpty())
+        assertEquals(world.a.texts(), world.b.texts())
+        assertEquals(DURING + 2, world.b.texts().size)
+        // No operation arrived twice: the partner's log holds each write once.
+        assertEquals(world.a.sharedStore.allOps(COLLECTION.text).size, world.b.sharedStore.allOps(COLLECTION.text).size)
+    }
+
     private object Utf8 : ValueCodec<String> {
         override fun encode(value: String): ByteArray = value.toByteArray(Charsets.UTF_8)
 
@@ -176,6 +200,10 @@ class SharedOverChatTest {
         const val LIST = 1
         const val ENTRY = 1
         const val BIG = 600
+        const val BLOCKED = 400
+        const val DURING = 80
+        const val BLOCKED_ROUNDS = 4
+        const val LONG_TEXT = 6000
         val TYPES = SharedTypes(listOf(SharedType(LIST, setOf(ENTRY))))
         val COLLECTION = CollectionId.singleton(LIST)
         val SETTLE = 60.seconds

@@ -121,7 +121,8 @@ object Migration3To4 : androidx.room.migration.Migration(CHAT_SCHEMA, SHARED_SCH
             "CREATE TABLE IF NOT EXISTS `shared_collection` (`collection` TEXT NOT NULL, `type` INTEGER NOT NULL, " +
                 "`own_counter` INTEGER NOT NULL, `held` INTEGER NOT NULL, `partner_seen` INTEGER NOT NULL, " +
                 "`acked` INTEGER NOT NULL, `clock` INTEGER NOT NULL, `op_count` INTEGER NOT NULL, " +
-                "`item_count` INTEGER NOT NULL, PRIMARY KEY(`collection`))",
+                "`item_count` INTEGER NOT NULL, `origin` INTEGER NOT NULL, `bytes` INTEGER NOT NULL, " +
+                "`partner_clock` INTEGER NOT NULL, PRIMARY KEY(`collection`))",
         )
         db.execSQL(
             "CREATE TABLE IF NOT EXISTS `shared_op` (`collection` TEXT NOT NULL, `author` INTEGER NOT NULL, " +
@@ -138,14 +139,16 @@ object Migration3To4 : androidx.room.migration.Migration(CHAT_SCHEMA, SHARED_SCH
                 "`value_author` INTEGER NOT NULL, `position` TEXT, `position_clock` INTEGER NOT NULL, " +
                 "`position_author` INTEGER NOT NULL, `add_mine` INTEGER NOT NULL, `add_partner` INTEGER NOT NULL, " +
                 "`cleared_mine` INTEGER NOT NULL, `cleared_partner` INTEGER NOT NULL, `deleted` INTEGER NOT NULL, " +
-                "`gc_pending` INTEGER NOT NULL, PRIMARY KEY(`collection`, `item`))",
+                "`gc_pending` INTEGER NOT NULL, `ops` INTEGER NOT NULL, PRIMARY KEY(`collection`, `item`))",
         )
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS `index_shared_item_order` ON `shared_item` " +
                 "(`collection`, `deleted`, `position`, `item`)",
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_shared_item_type` ON `shared_item` (`collection`, `type`)")
-        db.execSQL("CREATE INDEX IF NOT EXISTS `index_shared_item_gc` ON `shared_item` (`collection`, `gc_pending`)")
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_shared_item_gc` ON `shared_item` (`collection`, `gc_pending`, `item`)",
+        )
     }
 }
 

@@ -55,11 +55,14 @@ class MaterializerTest {
         val store = MemorySharedStore()
         val applied = HashSet<Pair<Int, Long>>()
         store.transaction { tx ->
-            val state = CollectionState.empty(collection, TestTypes.LIST).also { it.acked = acked }
+            val state = CollectionState.empty(collection, TestTypes.LIST, SharedAuthor.MINE).also { it.acked = acked }
             val materializer = Materializer(tx, rank = 0)
             for (op in ops) {
-                val stored = SharedOpEntity(op.collection, if (op.author == 0) SharedAuthor.MINE else SharedAuthor.PARTNER,
-                    op.counter, op.seen, op.clock, op.kind, op.item, op.itemType, op.value, op.position)
+                val stored =
+                    SharedOpEntity(
+                        op.collection, if (op.author == 0) SharedAuthor.MINE else SharedAuthor.PARTNER,
+                        op.counter, op.seen, op.clock, op.kind, op.item, op.itemType, op.value, op.position
+                    )
                 if (!applied.add(op.author to op.counter)) continue
                 check(tx.insertOp(stored))
                 state.opCount++

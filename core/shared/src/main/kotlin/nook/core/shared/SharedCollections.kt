@@ -93,7 +93,11 @@ class SharedList<T>(
      */
     suspend fun insert(value: T, after: MessageId?, before: MessageId?): Outcome<MessageId> {
         val id = engine.newItemId()
-        return when (val written = place(id, after, before) { add(id, itemType); setValue(id, codec.encode(value)) }) {
+        val written = place(id, after, before) {
+            add(id, itemType)
+            setValue(id, codec.encode(value))
+        }
+        return when (written) {
             is Outcome.Failure -> written
             is Outcome.Success -> Outcome.Success(id)
         }
@@ -124,18 +128,20 @@ class SharedList<T>(
             val high = before?.let { item(it) ?: throw MissingItem() }?.position
             first()
             // Neighbours whose keys are equal or crossed (both phones placed items at one spot at the same time) leave
-            // no key between them: the item then goes just after its anchor, which is where the person put it.
+            // no key between them: the item then goes just after its anchor and before the next distinct key, which
+            // is where the person put it (protocol review M5).
             val crossed = low != null && high != null && low >= high
-            val key = engine.positionBetween(low, if (crossed) null else high) ?: throw NoRoom()
+            val upper = if (crossed) positionAfter(checkNotNull(low)) else high
+            val key = engine.positionBetween(low, upper) ?: throw NoRoom()
             setPosition(id, key)
         }
     }
 
     private suspend fun guarded(block: suspend () -> Outcome<Unit>): Outcome<Unit> = try {
         block()
-    } catch (missing: MissingItem) {
+    } catch (_: MissingItem) {
         failure(ErrorCode.PROTOCOL_INVALID_FIELD)
-    } catch (full: NoRoom) {
+    } catch (_: NoRoom) {
         failure(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED)
     }
 

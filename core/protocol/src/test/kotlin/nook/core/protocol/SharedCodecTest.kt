@@ -27,7 +27,6 @@ import nook.core.protocol.shared.SharedCodec
 import nook.core.protocol.shared.SharedMessage
 import nook.core.protocol.shared.SummaryEntry
 import nook.core.protocol.shared.WireOp
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -62,8 +61,10 @@ class SharedCodecTest {
     fun `shared messages match the frozen corpus in both directions`() {
         val corpus = listOf(
             SharedMessage.Summary(listOf(1, 2), listOf(SummaryEntry(first, 3, 5)), last = true) to
-                "01010200010002000100010102030405060708090a0b0c0d0e0f100000000300000005",
-            SharedMessage.Summary(emptyList(), emptyList(), last = false) to "0100000000",
+                "01050200010002000100010102030405060708090a0b0c0d0e0f100000000300000005",
+            SharedMessage.Summary(emptyList(), emptyList(), last = false, first = false) to "0100000000",
+            SharedMessage.Summary(emptyList(), emptyList(), last = true, answer = true) to "0107000000",
+            SharedMessage.Summary(emptyList(), emptyList(), last = false) to "0104000000",
             SharedMessage.Ops(
                 7,
                 second,
@@ -73,10 +74,11 @@ class SharedCodecTest {
                     WireOp(3, 1, 5, OpKind.SetPosition, item, position = "V"),
                     WireOp(4, 2, 9, OpKind.Remove, item),
                 ),
-            ) to "0200000007000222222222222222222222222222222222040000000100000000000000000000000101111111111111111111" +
-                "1111111111111101000000020000000000000000000000020311111111111111111111111111111111000268690000000300" +
-                "0000010000000000000005041111111111111111111111111111111101560000000400000002000000000000000902111111" +
-                "11111111111111111111111111",
+            ) to
+                "020000000700022222222222222222222222222222222204000000010000000000000000000000010111111111111111" +
+                "111111111111111111010000000200000000000000000000000203111111111111111111111111111111110002686900" +
+                "000003000000010000000000000005041111111111111111111111111111111101560000000400000002000000000000" +
+                "00090211111111111111111111111111111111",
             SharedMessage.Ack(7, SummaryEntry(second, 2, 4)) to
                 "03000000070002222222222222222222222222222222220000000200000004",
         )
@@ -102,25 +104,26 @@ class SharedCodecTest {
         val ops = SharedCodec.encode(
             SharedMessage.Ops(1, second, listOf(WireOp(1, 0, 1, OpKind.Add, item, itemType = 1))),
         )
+        val bad = ErrorCode.PROTOCOL_INVALID_FIELD
         val cases = mapOf(
             "empty" to (ByteArray(0) to ErrorCode.PROTOCOL_TRUNCATED),
             "unknown type" to (byteArrayOf(9) to ErrorCode.PROTOCOL_UNKNOWN_TYPE),
             "trailing byte" to (ops + 0 to ErrorCode.PROTOCOL_TRAILING_BYTES),
             "truncated" to (ops.copyOf(ops.size - 1) to ErrorCode.PROTOCOL_TRUNCATED),
             "oversize" to (ByteArray(SharedCodec.MAX_MESSAGE + 1) to ErrorCode.PROTOCOL_OVERSIZE),
-            "summary flags" to ("0102000000".fromHex() to ErrorCode.PROTOCOL_INVALID_FIELD),
-            "type zero" to ("010001" + "0000" + "0000").fromHex().let { it to ErrorCode.PROTOCOL_INVALID_FIELD },
-            "duplicate types" to ("010002" + "00010001" + "0000").fromHex().let { it to ErrorCode.PROTOCOL_INVALID_FIELD },
+            "summary flags" to ("0108000000".fromHex() to ErrorCode.PROTOCOL_INVALID_FIELD),
+            "type zero" to ("010001" + "0000" + "0000").fromHex().let { it to bad },
+            "duplicate types" to ("010002" + "00010001" + "0000").fromHex().let { it to bad },
             "too many types" to (("0100" + "41") + "0001".repeat(65) + "0000").fromHex()
-                .let { it to ErrorCode.PROTOCOL_INVALID_FIELD },
-            "zero ops" to ops.copyOf().also { it[OPS_COUNT] = 0 }.let { it to ErrorCode.PROTOCOL_INVALID_FIELD },
-            "zero counter" to ops.patch(OPS_FIRST, 0, 0, 0, 0).let { it to ErrorCode.PROTOCOL_INVALID_FIELD },
-            "counter above 31 bits" to ops.patch(OPS_FIRST, 0x80, 0, 0, 1).let { it to ErrorCode.PROTOCOL_INVALID_FIELD },
-            "zero clock" to ops.patch(OPS_FIRST + 15, 0).let { it to ErrorCode.PROTOCOL_INVALID_FIELD },
-            "clock above 48 bits" to ops.patch(OPS_FIRST + 9, 1).let { it to ErrorCode.PROTOCOL_INVALID_FIELD },
-            "unknown kind" to ops.patch(OPS_FIRST + 16, 9).let { it to ErrorCode.PROTOCOL_INVALID_FIELD },
-            "item type zero" to ops.patch(ops.size - 1, 0).let { it to ErrorCode.PROTOCOL_INVALID_FIELD },
-            "collection type zero" to ops.patch(5, 0, 0).let { it to ErrorCode.PROTOCOL_INVALID_FIELD },
+                .let { it to bad },
+            "zero ops" to ops.copyOf().also { it[OPS_COUNT] = 0 }.let { it to bad },
+            "zero counter" to ops.patch(OPS_FIRST, 0, 0, 0, 0).let { it to bad },
+            "counter above 31 bits" to ops.patch(OPS_FIRST, 0x80, 0, 0, 1).let { it to bad },
+            "zero clock" to ops.patch(OPS_FIRST + 15, 0).let { it to bad },
+            "clock above 48 bits" to ops.patch(OPS_FIRST + 9, 1).let { it to bad },
+            "unknown kind" to ops.patch(OPS_FIRST + 16, 9).let { it to bad },
+            "item type zero" to ops.patch(ops.size - 1, 0).let { it to bad },
+            "collection type zero" to ops.patch(5, 0, 0).let { it to bad },
         )
         cases.forEach { (name, case) ->
             assertEquals(name, case.second, SharedCodec.decode(case.first).code())
@@ -133,7 +136,8 @@ class SharedCodecTest {
             val valid = SharedCodec.encode(
                 SharedMessage.Ops(1, second, listOf(WireOp(1, 0, 1, OpKind.SetPosition, item, position = "V"))),
             )
-            return valid.copyOf(valid.size - 2) + byteArrayOf(key.length.toByte()) + key.toByteArray(Charsets.ISO_8859_1)
+            val encoded = key.toByteArray(Charsets.ISO_8859_1)
+            return valid.copyOf(valid.size - 2) + byteArrayOf(key.length.toByte()) + encoded
         }
         listOf("", "V0", "V-", "\u00e9", "V".repeat(PositionKeys.MAX_LENGTH + 1)).forEach { key ->
             assertEquals(key, ErrorCode.PROTOCOL_INVALID_FIELD, SharedCodec.decode(withPosition(key)).code())
@@ -170,8 +174,13 @@ class SharedCodecTest {
         val text = first.text
         assertEquals("0001.", text.substring(0, 5))
         listOf(
-            "", CollectionId(10, ByteArray(16)).text.uppercase(), text.replaceFirst('.', '-'), "0000" + text.substring(4), text + "0",
-            "g001" + text.substring(4), text.dropLast(1),
+            "",
+            CollectionId(10, ByteArray(16)).text.uppercase(),
+            text.replaceFirst('.', '-'),
+            "0000" + text.substring(4),
+            text + "0",
+            "g001" + text.substring(4),
+            text.dropLast(1),
         ).forEach { assertNull(it, CollectionId.parse(it)) }
         assertEquals(CollectionId(3, ByteArray(16)), CollectionId.singleton(3))
     }
@@ -188,7 +197,10 @@ class SharedCodecTest {
             if (key != null) {
                 assertTrue("$low < $key < $high", PositionKeys.isValid(key) && low < key && key < high)
             } else {
-                assertTrue("only refused near the length limit", maxOf(low.length, high.length) + 2 >= PositionKeys.MAX_LENGTH)
+                assertTrue(
+                    "only refused near the length limit",
+                    maxOf(low.length, high.length) + 2 >= PositionKeys.MAX_LENGTH
+                )
             }
             assertNull(PositionKeys.between(high, low) { 1 })
             assertNull(PositionKeys.between(low, low) { 1 })
@@ -301,7 +313,11 @@ object SharedGenerators {
             OpKind.Add -> WireOp(counter, seen, clock, OpKind.Add, item, itemType = Arb.int(1..255).bind())
             OpKind.Remove -> WireOp(counter, seen, clock, OpKind.Remove, item)
             OpKind.SetValue -> WireOp(
-                counter, seen, clock, OpKind.SetValue, item,
+                counter,
+                seen,
+                clock,
+                OpKind.SetValue,
+                item,
                 value = ByteArray(rs.random.nextInt(0, 300)).also { rs.random.nextBytes(it) },
             )
             OpKind.SetPosition -> WireOp(counter, seen, clock, OpKind.SetPosition, item, position = position.bind())
@@ -318,12 +334,17 @@ object SharedGenerators {
                 Arb.list(Arb.int(1..CollectionId.MAX_TYPE), 0..SharedCodec.MAX_TYPES).bind().distinct(),
                 Arb.list(entry, 0..40).bind().distinctBy { it.collection },
                 Arb.boolean().bind(),
+                Arb.boolean().bind(),
+                Arb.boolean().bind(),
             )
         },
         arbitrary {
             val ops = Arb.list(op, 1..SharedCodec.MAX_BATCH_OPS).bind()
             var size = SharedCodec.opsOverhead()
-            val fitting = ops.takeWhile { size += it.size; size <= SharedCodec.MAX_MESSAGE }.ifEmpty { ops.take(1) }
+            val fitting = ops.takeWhile {
+                size += it.size
+                size <= SharedCodec.MAX_MESSAGE
+            }.ifEmpty { ops.take(1) }
             SharedMessage.Ops(Arb.long(0L..SharedCodec.MAX_COUNTER).bind(), collection.bind(), fitting)
         },
         arbitrary {

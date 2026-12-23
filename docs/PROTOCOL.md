@@ -526,7 +526,7 @@ All integers are big-endian. Counters and batch numbers are u32 at most 2^31 - 1
 
 | Type | Name | Fields |
 |------|------|--------|
-| 1 | Summary | flags (u8: bit 0 last part; other bits zero), type count (u8, at most 64), types (u16 each, nonzero, distinct), entry count (u16, at most 256), entries |
+| 1 | Summary | flags (u8: bit 0 last part, bit 1 answer to the partner's restart, bit 2 first part; other bits zero), type count (u8, at most 64), types (u16 each, nonzero, distinct), entry count (u16, at most 256), entries |
 | 2 | Ops | batch (u32), collection, op count (u8, 1 to 64), operations |
 | 3 | Ack | batch (u32), entry |
 
@@ -540,17 +540,40 @@ All integers are big-endian. Counters and batch numbers are u32 at most 2^31 - 1
 
 **Sync.**
 - Each phone sends its Summary, in parts, on link-up. After the partner's last part, it sends its own operations from the partner's held + 1, in batches (at most 64 operations, 8,000 bytes and 4 unacknowledged batches). A batch goes only for types both phones listed.
-- Each batch is answered by an Ack carrying the receiver's entry for that collection. Live edits go out the same way.
+- Each batch is answered by an Ack carrying the receiver's entry for that collection. Live edits go out the same way. Only an Ack for an unacknowledged batch of the current run counts, and only once.
+- Ops that arrive before the partner's summary is complete are ignored without an Ack (the partner's previous run sent them, and it sends them again).
+
+**Restarts.** A run starts again from fresh summaries over the same session when messages may have been lost. Triggers:
+- the chat layer asks for it: a new ratchet session, storage locked while opening a frame, or a decrypt failure other than a duplicate;
+- no progress while waiting for the partner's summary or an Ack: after 1 minute, then 2, 4, 8 and every 16 minutes (these watchdog restarts are not counted, and only an Ack that advances resets the backoff);
+- a summary that arrives after a complete one (the partner restarted).
+
+How a phone answers a restart:
+- A plain summary after a complete one: this phone restarts and sends its summary with the answer bit set.
+- An answer after a complete one: this phone restarts silently.
+- An answer is never answered, so crossing restarts settle after one exchange.
+- Restart requests queued together count once. A phone answers at most once per run.
+- A restart the partner can cause (its summary, or a frame the chat layer could not open) costs it 1,000 tokens from its bucket, and a restart never refills the bucket.
+- After 16 counted restarts in a row without progress, sync stops for the session. Progress is a complete summary or an Ack that advances. Restarts of a run halted because storage was locked do not count, so sync resumes after an unlock.
+- A halt is final for the session, except one caused by locked storage: no restart brings a halted run back.
+- A session sends at most 64 MiB of operations and summaries (twice the shared store), across all its runs.
+
+**Summary parts.** A first part drops any part held of an earlier summary. A later part counts only after a first part in the same run, and is otherwise ignored.
 
 **Checks on receipt.** Unknown message types and malformed messages end the session as a security failure. Within an Ops batch, the following stop that collection for the session (PEER_STATE_DIVERGED), and nothing more from it is applied:
-- a gap in the counters;
+- a gap in the counters, within a batch or between batches;
 - `seen` beyond what this phone wrote, or lower than an earlier `seen`;
-- a clock that jumps by more than 2^32;
-- an unknown item type or collection type;
+- a clock not above that author's previous clock in the collection, or more than one above the highest clock this phone holds there;
+- an unknown item type;
 - a duplicate that is not byte-identical (equivocation);
-- a summary claiming impossible numbers.
+- a summary or Ack claiming impossible numbers.
 
-Partner operations are paced at 1,000 a second with bursts of 2,000, and at most 32 messages wait to be applied.
+Other outcomes:
+- At a bound, the collection stops for the session with PLATFORM_RESOURCE_EXHAUSTED. The bounds are the per-collection limits, 256 operations per item, 32 MiB of shared data in all, and 512 collections created by the partner; partner limits have twice the local headroom.
+- An Ops batch for a collection type this phone never listed stops sync for the session (PROTOCOL_INVALID_FIELD).
+- A batch arriving after the pairing was reset under the session stops sync for the session (PEER_REVOKED), and nothing from it is stored.
+
+Partner messages are paced at 1,000 operations a second with bursts of 2,000 (a Summary part counts one plus one per entry, an Ack one plus the operations of the batch it acknowledges), and at most 32 messages wait to be applied; a full inbox ends the session plainly.
 
 ## 13. Sticker Messages and Pack Sharing
 

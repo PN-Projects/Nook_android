@@ -65,13 +65,13 @@ Content hash (unique per stored file), vault file reference, wrapped file key, f
 Pack identifier, sticker hash, position key (fractional ordering), added time. Unique on (pack, sticker hash). A sticker file is shared by reference across packs; the file and key are destroyed when the last membership is removed and the sticker is not a favorite.
 
 ### SharedCollection (M5A, ADR-066)
-Collection identifier (text, primary key), type, own counter (highest operation this phone wrote), held (the partner's operations held, contiguous from 1), partner seen (the highest `seen` the partner sent), acked (own operations the partner acknowledged), Lamport clock, operation count and item count (for the limits).
+Collection identifier (text, primary key), type, own counter (highest operation this phone wrote), held (the partner's operations held, contiguous from 1), partner seen (the highest `seen` the partner sent), acked (own operations the partner acknowledged), Lamport clock, the partner's highest clock (a partner clock must rise), origin (which phone created the collection: the partner may create at most 512), stored bytes (towards the 32 MiB shared budget), operation count and item count (for the limits).
 
 ### SharedOp
 Collection identifier, author (relative: 0 this phone, 1 the partner), per-collection counter, seen (causal context), logical clock, kind, target item identifier, item type (Add), value (SetValue, at most 2,048 bytes), position key (SetPosition). Primary key (collection, author, counter): the summary, the resend of missed operations (a range on the key) and duplicate detection all use it. An index on (collection, item) serves recomputation and compaction. This differs from the original (author, counter) key and (collection, clock) index; ADR-066 explains why. Dead operations are compacted away, and the partner must have acknowledged this phone's own dead operations first.
 
 ### SharedItem (materialized state)
-Collection identifier, item identifier (primary key together), type, value with its clock and author, position key with its clock and author, the newest Add counter and the cleared counter per author, deleted flag, and a pending-compaction flag. Indexes: (collection, deleted, position, item) for the list order, (collection, type), and (collection, gc pending). Updated in the same transaction as the operations it reflects. It can be rebuilt by applying the log in causal order.
+Collection identifier, item identifier (primary key together), type, value with its clock and author, position key with its clock and author, the newest Add counter and the cleared counter per author, the number of stored operations (at most 256 per item), deleted flag, and a pending-compaction flag. Indexes: (collection, deleted, position, item) for the list order and for the first key after a tied one, (collection, type), and (collection, gc pending, item) so that a compaction pass resumes after the last item it looked at. Updated in the same transaction as the operations it reflects. It can be rebuilt by applying the log in causal order.
 
 Removing or replacing the partner deletes all three tables' rows and the stored rank (`shared.rank`) in the same transaction as the ratchet records.
 
@@ -132,7 +132,9 @@ A separate encrypted database file and attachment area under the intimacy key ti
 | Sticker tag search | Prefix index on tags | O(log n + matches) |
 | Missing shared operations on connect | Primary key range (collection, author, counter) | O(d + c) for d missed operations and c collections |
 | Shared list render | Index on (collection, deleted, position key, item) | O(page size + log n) |
-| Apply one shared operation | Primary keys and the (collection, item) index | O(log n + k) for k operations of that item |
+| Apply one shared operation | Primary keys and the (collection, item) index | O(log n + k) for k operations of that item (k at most 256) |
+| Shared compaction pass | Index on (collection, gc pending, item), resuming after a cursor | O(64 log n) a pass; an item waiting for an Ack is visited once per Ack or summary |
+| Shared storage budget and partner quota | Sum over shared_collection.bytes; count where origin is the partner | O(c) per accepted batch, c at most 1,024 |
 | History day digest compare | Index on day | O(days) steady state, O(differences) repair |
 | Restore page read | Keyset on message identifier descending | O(page size + log n) |
 | Game move replay | Ordered log by sequence | O(moves) on repair only |

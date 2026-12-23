@@ -10,9 +10,11 @@ import nook.core.common.result.Outcome
 import nook.core.common.result.failure
 import nook.core.shared.SharedStore
 import nook.core.shared.SharedTx
+import nook.core.storage.db.SharedAuthor
 import nook.core.storage.db.SharedCollectionEntity
 import nook.core.storage.db.SharedItemEntity
 import nook.core.storage.db.SharedOpEntity
+import nook.core.storage.db.SharedSettingKeys
 import java.util.TreeMap
 
 /**
@@ -28,19 +30,25 @@ class MemorySharedStore : SharedStore {
     private val changes = MutableStateFlow(0)
     var locked = false
 
+    /** Transactions run (committed or not): lets tests bound the engine's work. */
+    var transactions = 0
+        private set
+
     override suspend fun <T> transaction(block: (SharedTx) -> T): Outcome<T> = mutex.withLock {
+        transactions++
         if (locked) return@withLock failure(ErrorCode.STORAGE_LOCKED)
-        val saved = listOf(TreeMap(collections), TreeMap(ops), TreeMap(items), HashMap(settings))
+        val savedCollections = TreeMap(collections)
+        val savedOps = TreeMap(ops)
+        val savedItems = TreeMap(items)
+        val savedSettings = HashMap(settings)
         try {
             Outcome.Success(block(Tx())).also { changes.value++ }
-        } catch (error: RuntimeException) {
-            @Suppress("UNCHECKED_CAST")
-            run {
-                collections = saved[0] as TreeMap<String, SharedCollectionEntity>
-                ops = saved[1] as TreeMap<Triple<String, Int, Long>, SharedOpEntity>
-                items = saved[2] as TreeMap<Pair<String, String>, SharedItemEntity>
-                settings = saved[3] as HashMap<String, String>
-            }
+        } catch (@Suppress("TooGenericExceptionCaught") error: RuntimeException) {
+            // As a database transaction: whatever the block throws (a Refused write included) rolls everything back.
+            collections = savedCollections
+            ops = savedOps
+            items = savedItems
+            settings = savedSettings
             throw error
         }
     }
@@ -61,6 +69,18 @@ class MemorySharedStore : SharedStore {
 
     fun setting(key: String): String? = settings[key]
 
+    /** As PairingDao.resetPairingData does for the shared tables: everything shared, and the rank, are gone. */
+    suspend fun wipe() = mutex.withLock {
+        collections.clear()
+        ops.clear()
+        items.clear()
+        settings.remove(SharedSettingKeys.RANK)
+        changes.value++
+    }
+
+    /** Writes a collection row directly (tests that need a store already near a limit). */
+    suspend fun seed(row: SharedCollectionEntity) = mutex.withLock { collections[row.collection] = row }
+
     @Suppress("TooManyFunctions")
     private inner class Tx : SharedTx {
         override fun collection(collection: String) = collections[collection]
@@ -73,6 +93,10 @@ class MemorySharedStore : SharedStore {
             collections.tailMap(after, false).values.take(limit)
 
         override fun collectionCount() = collections.size
+
+        override fun partnerCollectionCount() = collections.values.count { it.origin == SharedAuthor.PARTNER }
+
+        override fun totalBytes() = collections.values.sumOf { it.bytes }
 
         override fun insertOp(op: SharedOpEntity): Boolean {
             val key = Triple(op.collection, op.author, op.counter)
@@ -104,8 +128,12 @@ class MemorySharedStore : SharedStore {
             items.remove(collection to item)
         }
 
-        override fun gcPending(collection: String, limit: Int) =
-            items.values.filter { it.collection == collection && it.gcPending }.take(limit)
+        override fun gcPending(collection: String, after: String, limit: Int) =
+            items.values.filter { it.collection == collection && it.gcPending && it.item > after }.take(limit)
+
+        override fun positionAfter(collection: String, after: String) = items.values
+            .filter { it.collection == collection && !it.deleted && it.position != null && it.position!! > after }
+            .minOfOrNull { it.position!! }
 
         override fun setting(key: String) = settings[key]
 

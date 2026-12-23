@@ -23,7 +23,8 @@ object PositionKeys {
     private val VALUES = IntArray(128) { -1 }.also { table -> DIGITS.forEachIndexed { i, c -> table[c.code] = i } }
 
     fun isValid(key: String): Boolean =
-        key.length in 1..MAX_LENGTH && key.last() != DIGITS[0] && key.all { it.code < VALUES.size && VALUES[it.code] >= 0 }
+        key.length in 1..MAX_LENGTH && key.last() != DIGITS[0] &&
+            key.all { it.code < VALUES.size && VALUES[it.code] >= 0 }
 
     /**
      * A key strictly after [before] and strictly before [after] (null: open end), or null when they are not in order

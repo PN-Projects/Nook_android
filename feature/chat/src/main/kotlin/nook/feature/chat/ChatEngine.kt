@@ -51,6 +51,7 @@ import nook.core.storage.db.MessageEntity
 import nook.core.storage.db.MessageKind
 import nook.core.storage.db.MessageState
 import nook.core.storage.db.ReactionEntity
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -117,7 +118,10 @@ class ChatEngine(
 
         class Features(val features: PartnerFeatures?) : Input
 
-        class SharedOut(val epoch: Int, val payload: ByteArray, val reply: CompletableDeferred<LinkSend>) : Input
+        class SharedOut(val epoch: Int, val payload: ByteArray, val reply: CompletableDeferred<LinkSend>) : Input {
+            /** Exactly one of the loop and a timed-out sender claims it, so a message given up on never leaves. */
+            val claimed = AtomicBoolean(false)
+        }
 
         class SharedAbort(val epoch: Int, val security: Boolean) : Input
     }
@@ -213,7 +217,7 @@ class ChatEngine(
         } catch (_: Exception) {
             logger?.debug(TAG, FAULT)
             (input as? Input.Command)?.reply?.complete(failure(ErrorCode.PLATFORM_INTERNAL))
-            (input as? Input.SharedOut)?.reply?.complete(LinkSend.Closed)
+            (input as? Input.SharedOut)?.takeIf { it.claimed.get() }?.reply?.complete(LinkSend.Closed)
         }
         linkShared()
     }
@@ -251,7 +255,7 @@ class ChatEngine(
             is Input.Command -> input.reply.complete(onCommand(input.command))
             Input.Flush -> flush()
             is Input.Features -> partnerFeatures = input.features
-            is Input.SharedOut -> {
+            is Input.SharedOut -> if (input.claimed.compareAndSet(false, true)) {
                 var result = LinkSend.Closed
                 try {
                     result = sendShared(input.epoch, input.payload)
@@ -265,7 +269,7 @@ class ChatEngine(
         }
     }
 
-    // ---- Shared collections sync (ADR-066) ---------------------------------------------------------------------------
+    // ---- Shared collections sync (ADR-066) --------------------------------------------------------------------------
 
     /**
      * Keeps shared sync linked to the session whose ratchet is ready, while the partner announced the feature in it;
@@ -304,6 +308,11 @@ class ChatEngine(
         }
     }
 
+    /** Shared messages of this session may have been lost: sync starts over from fresh summaries (bounded there). */
+    private fun resyncShared(current: LinkState) {
+        if (sharedEpoch == current.link.epoch) shared?.resync(current.link.epoch)
+    }
+
     private suspend fun sendShared(epoch: Int, payload: ByteArray): LinkSend {
         val current = state?.takeIf { it.link.epoch == epoch && sharedEpoch == epoch && !it.halted }
             ?: return LinkSend.Closed
@@ -319,8 +328,13 @@ class ChatEngine(
     private inner class ChatSharedLink(override val epoch: Int, override val rank: Int) : SharedLink {
         override suspend fun send(payload: ByteArray): LinkSend {
             val reply = CompletableDeferred<LinkSend>()
-            inputs.send(Input.SharedOut(epoch, payload, reply))
-            return withTimeoutOrNull(SHARED_SEND_TIMEOUT) { reply.await() } ?: LinkSend.Busy
+            val out = Input.SharedOut(epoch, payload, reply)
+            val answer = withTimeoutOrNull(SHARED_SEND_TIMEOUT) {
+                inputs.send(out)
+                reply.await()
+            }
+            // Given up on: Busy only if the loop never took it; if it did, its answer always comes (never twice sent).
+            return answer ?: if (out.claimed.compareAndSet(false, true)) LinkSend.Busy else reply.await()
         }
 
         override fun abort(security: Boolean) {
@@ -433,6 +447,7 @@ class ChatEngine(
                 current.wantRestart = false
                 current.ready = true
                 current.sentUpTo = "" // Everything undelivered goes again under the new session.
+                resyncShared(current)
                 // The first message establishes the session on the partner's phone even with an empty outbox.
                 transmit(current, ChatMessage.Typing(false))
                 flush()
@@ -576,8 +591,11 @@ class ChatEngine(
             }
         }
         val received = when (val result = (outcome as? Outcome.Success)?.value) {
-            null -> return // Storage locked: the partner sends it again.
-            is Opened.Refused -> return onDecryptFailure(current, result.code)
+            // Storage locked: the partner sends chat again; shared sync starts over to recover what this frame held.
+            null -> return resyncShared(current)
+            is Opened.Refused -> return onDecryptFailure(current, result.code).also {
+                if (result.code != ErrorCode.CRYPTO_RATCHET_DUPLICATE) resyncShared(current)
+            }
             is Opened.Malformed -> return abort(current.link.epoch, result.code)
             is Opened.Applied -> result.received
         }
@@ -601,6 +619,7 @@ class ChatEngine(
                 // The partner started a new session: what this phone sent under the old one may be lost. Once.
                 current.resent = true
                 current.sentUpTo = ""
+                resyncShared(current)
                 flush()
             }
         }

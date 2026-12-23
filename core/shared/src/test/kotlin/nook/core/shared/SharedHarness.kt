@@ -5,6 +5,11 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import nook.core.common.error.ErrorCode
+import nook.core.common.log.LogEvent
+import nook.core.common.log.LogField
+import nook.core.common.log.LogLevel
+import nook.core.common.log.LogTag
+import nook.core.common.log.NookLogger
 import nook.core.common.result.Outcome
 import nook.core.protocol.chat.MessageId
 import nook.core.protocol.shared.CollectionId
@@ -40,10 +45,31 @@ object StringCodec : ValueCodec<String> {
 }
 
 /** One phone: its store (which survives restarts) and its engine. */
-class Phone(val name: String, val rank: Int, private val test: TestScope, seed: Long, types: SharedTypes = TestTypes.ALL) {
+class Phone(
+    val name: String,
+    val rank: Int,
+    private val test: TestScope,
+    seed: Long,
+    types: SharedTypes = TestTypes.ALL
+) {
     val store = MemorySharedStore()
+
+    /** The engine's debug log events (codes only), for failure messages. */
+    val log = ArrayDeque<String>()
     val engine = SharedEngine(
-        store, types, SeededRandomSource(seed), SchedulerClock(test.testScheduler), test.backgroundScope,
+        store,
+        types,
+        SeededRandomSource(seed),
+        SchedulerClock(test.testScheduler),
+        test.backgroundScope,
+        object : NookLogger {
+            override fun isEnabled(level: LogLevel) = true
+
+            override fun log(level: LogLevel, tag: LogTag, event: LogEvent, fields: List<LogField>) {
+                if (log.size == LOG) log.removeFirst()
+                log += event.name + fields.joinToString(",", "(", ")")
+            }
+        },
     ).also { it.start() }
 
     /** Visible state of [collection]: (id, type, value, position) per present item, in list order. */
@@ -64,7 +90,10 @@ class TestWire(private val a: Phone, private val b: Phone) {
     val messagesSent = intArrayOf(0, 0)
     val aborts = mutableListOf<Boolean>()
 
-    inner class Session(val epoch: Int, val cutAfter: Int?, val busyEvery: Int?) {
+    /** What crossed the wire, in order, for failure messages: direction, kind, and the batch or answer flag. */
+    val trace = ArrayDeque<String>()
+
+    inner class Session(val epoch: Int, val cutAfter: Int?, val busyEvery: Int?, val loseEvery: Int?) {
         var sent = 0
         var closed = false
         val ends = arrayOf(End(this, a, b, 0), End(this, b, a, 1))
@@ -85,8 +114,20 @@ class TestWire(private val a: Phone, private val b: Phone) {
             val busy = session.busyEvery
             if (busy != null && ++attempts % busy == 0) return LinkSend.Busy
             messagesSent[direction]++
+            val lose = session.loseEvery
+            if (lose != null && messagesSent[direction] % lose == 0) {
+                // A frame the receiver's ratchet could not open: the chat layer asks its sync to start again.
+                to.engine.resync(session.epoch)
+                return LinkSend.Sent
+            }
             (SharedCodec.decode(payload) as? Outcome.Success)?.value?.let { message ->
                 if (message is SharedMessage.Ops) opsSent[direction] += message.ops.size
+                if (trace.size == TRACE) trace.removeFirst()
+                trace += "${from.name}:" + when (message) {
+                    is SharedMessage.Summary -> "S${if (message.answer) "a" else ""}"
+                    is SharedMessage.Ops -> "O${message.batch}"
+                    is SharedMessage.Ack -> "A${message.batch}"
+                }
             }
             if (!to.engine.receive(session.epoch, payload)) aborts += false
             session.sent++
@@ -100,12 +141,21 @@ class TestWire(private val a: Phone, private val b: Phone) {
         }
     }
 
-    fun connect(cutAfter: Int? = null, busyEvery: Int? = null) {
+    fun connect(cutAfter: Int? = null, busyEvery: Int? = null, loseEvery: Int? = null) {
         disconnect()
-        val session = Session(++epochs, cutAfter, busyEvery)
+        val session = Session(++epochs, cutAfter, busyEvery, loseEvery)
         live = session
         a.engine.linkUp(session.ends[0])
         b.engine.linkUp(session.ends[1])
+    }
+
+    /** The chat layer asks [phone] to start its run again (a new ratchet session, a decrypt failure). */
+    fun resync(phone: Phone) {
+        live?.let { phone.engine.resync(it.epoch) }
+    }
+
+    private companion object {
+        const val TRACE = 200
     }
 
     fun disconnect() {
@@ -120,7 +170,9 @@ class TestWire(private val a: Phone, private val b: Phone) {
 /** Random edits of the kinds features make, over a few collections and a small pool of items. */
 class Editor(private val random: Random, private val collections: List<CollectionId>) {
     private val ids = List(ITEMS) { index ->
-        checkNotNull(MessageId.fromBytes(ByteArray(MessageId.SIZE) { if (it == MessageId.SIZE - 1) index.toByte() else 0 }))
+        checkNotNull(
+            MessageId.fromBytes(ByteArray(MessageId.SIZE) { if (it == MessageId.SIZE - 1) index.toByte() else 0 })
+        )
     }
 
     suspend fun edit(phone: Phone) {
@@ -173,6 +225,7 @@ fun TestScope.settle() {
 }
 
 private val SETTLE = 60.seconds
+private const val LOG = 50
 
 /**
  * A random linear extension of the causal order of two authors' operations: an operation comes after its author's

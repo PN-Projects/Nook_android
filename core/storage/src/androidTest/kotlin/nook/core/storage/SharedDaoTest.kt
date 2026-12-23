@@ -54,6 +54,8 @@ class SharedDaoTest {
         val order = dao.visibleItems(LIST, 100).first().map { it.item }
         assertEquals(listOf("i5", "i3", "i2", "i6", "i1", "i4"), order)
         assertEquals(2, dao.visibleItems(LIST, 2).first().size)
+        assertEquals("Zz", dao.positionAfter(LIST, "Z"))
+        assertNull(dao.positionAfter(LIST, "a"))
     }
 
     @Test
@@ -73,8 +75,11 @@ class SharedDaoTest {
     @Test
     fun collectionsPageInTextOrder() {
         val dao = database.sharedDao()
-        listOf(OTHER, LIST).forEach { dao.putCollection(collection(it)) }
+        dao.putCollection(collection(OTHER, origin = SharedAuthor.PARTNER, bytes = 100))
+        dao.putCollection(collection(LIST, bytes = 20))
         assertEquals(2, dao.collectionCount())
+        assertEquals(1, dao.partnerCollectionCount())
+        assertEquals(120L, dao.totalBytes())
         assertEquals(listOf(LIST), dao.collectionsAfter("", 1).map { it.collection })
         assertEquals(listOf(OTHER), dao.collectionsAfter(LIST, 10).map { it.collection })
         dao.putCollection(collection(LIST).copy(ownCounter = 7))
@@ -89,7 +94,8 @@ class SharedDaoTest {
         shared.putItem(item("i1", "V", gcPending = true))
         shared.putSetting(SettingEntity(SharedSettingKeys.RANK, "0"))
         assertNotNull(shared.setting(SharedSettingKeys.RANK))
-        assertEquals(1, shared.gcPending(LIST, 10).size)
+        assertEquals(1, shared.gcPending(LIST, "", 10).size)
+        assertTrue(shared.gcPending(LIST, "i1", 10).isEmpty())
 
         database.pairingDao().resetPairingData(now = 42)
 
@@ -100,16 +106,19 @@ class SharedDaoTest {
         assertEquals("42", shared.setting(ChatSettingKeys.CHANGES_SENT_AT))
     }
 
-    private fun collection(id: String) = SharedCollectionEntity(id, 1, 0, 0, 0, 0, 0, 0, 0)
+    private fun collection(id: String, origin: Int = SharedAuthor.MINE, bytes: Long = 0) =
+        SharedCollectionEntity(id, 1, 0, 0, 0, 0, 0, 0, 0, origin, bytes, 0)
 
     private fun op(author: Int, counter: Long, value: ByteArray? = null) =
         SharedOpEntity(LIST, author, counter, 0, counter, 3, "i1", 0, value, null)
 
     private fun item(id: String, position: String?, deleted: Boolean = false, gcPending: Boolean = false) =
-        SharedItemEntity(LIST, id, 1, null, 0, 0, position, 1, 0, 1, 0, 0, 0, deleted, gcPending)
+        SharedItemEntity(LIST, id, 1, null, 0, 0, position, 1, 0, 1, 0, 0, 0, deleted, gcPending, 0)
 
     private fun nook.core.storage.db.SharedDao.putItem(item: SharedItemEntity, collection: String) =
-        putItem(SharedItemEntity(collection, item.item, 1, null, 0, 0, item.position, 1, 0, 1, 0, 0, 0, false, false))
+        putItem(
+            SharedItemEntity(collection, item.item, 1, null, 0, 0, item.position, 1, 0, 1, 0, 0, 0, false, false, 0),
+        )
 
     private companion object {
         const val LIST = "0001.00000000000000000000000000"

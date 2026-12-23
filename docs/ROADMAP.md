@@ -68,6 +68,21 @@ Still open:
 
 Deliverables: core:shared per PROTOCOL.md section 12: operations, logical clock, register, add-wins set and ordered list types, summaries, batched sync with acknowledgments, tombstone collection, compaction, flood limits; typed collection helpers; in-process two-peer tests.
 Acceptance: concurrent offline edits on both peers converge deterministically after reconnect across the chaos matrix; property tests prove convergence, idempotency and order independence; sync cost is proportional to missed operations.
+Status (2026-12-23, ADR-066):
+- core:shared syncs inside the chat ratchet, gated by Caps feature bit 16.
+- Property tests pass:
+  - 60 seeds of offline and live edits converge over cut sessions, busy channels and process death;
+  - 300 causal histories converge in 6 interleavings each, with repeats;
+  - sync sends exactly the missed operations.
+- Hostile-partner tests and a mutation fuzzer cover the receive path. The security and protocol reviews' findings are fixed: rising clocks, superseded writes compacted, storage budget and partner quota, per-item cap, Ack window tracking, the restart handshake, and the rank check under a pairing reset.
+- Restarts on one or both phones, crossing or not, converge and then go quiet (30 seeds); compaction does not rescan items waiting for an Ack.
+- Two ChatEngines with real ratchets converge a shared list across offline edits and process death. A 600-item sync does not hold chat back, and a chat loop blocked for longer than a shared send waits never sends an operation twice.
+- Storage tests pass on the emulator: migration 3 to 4 on the encrypted file, list order and the pairing wipe.
+
+Still open:
+- no feature uses it yet (lists, countdowns and the rest arrive with their milestones);
+- restore of shared state is left to the restore milestone;
+- two physical phones.
 
 ## M5B — Mailbox Ratchet and Companion Link
 

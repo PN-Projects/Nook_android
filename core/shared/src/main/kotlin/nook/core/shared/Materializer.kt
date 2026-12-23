@@ -17,14 +17,29 @@ internal class CollectionState(row: SharedCollectionEntity) {
     var clock = row.clock
     var opCount = row.opCount
     var itemCount = row.itemCount
+    val origin = row.origin
+    var bytes = row.bytes
+    var partnerClock = row.partnerClock
 
     fun toEntity() = SharedCollectionEntity(
-        collection, type, ownCounter, held, partnerSeen, acked, clock, opCount, itemCount,
+        collection, type, ownCounter, held, partnerSeen, acked, clock, opCount, itemCount, origin, bytes, partnerClock,
     )
 
+    /** Counts a stored operation. */
+    fun added(op: SharedOpEntity) {
+        opCount++
+        bytes += op.storedSize()
+    }
+
+    /** Uncounts a deleted operation. */
+    fun removed(op: SharedOpEntity) {
+        opCount--
+        bytes -= op.storedSize()
+    }
+
     companion object {
-        fun empty(collection: String, type: Int) =
-            CollectionState(SharedCollectionEntity(collection, type, 0, 0, 0, 0, 0, 0, 0))
+        fun empty(collection: String, type: Int, origin: Int) =
+            CollectionState(SharedCollectionEntity(collection, type, 0, 0, 0, 0, 0, 0, 0, origin, 0, 0))
     }
 }
 
@@ -46,7 +61,12 @@ internal class CollectionState(row: SharedCollectionEntity) {
  * acknowledged them, because the partner may still need them; the partner's are never needed back. A deleted item
  * row with no operations left is gone; every later operation is above its cleared counters, so nothing is lost.
  */
-internal class Materializer(private val tx: SharedTx, private val rank: Int) {
+internal class Materializer(
+    private val tx: SharedTx,
+    private val rank: Int,
+    /** This phone's own writes stop at [SharedLimits.MAX_ITEMS]; the partner's get headroom (ADR-066 item 8). */
+    private val itemLimit: Int = SharedLimits.MAX_ITEMS,
+) {
     sealed interface Result {
         data object Applied : Result
 
@@ -65,7 +85,7 @@ internal class Materializer(private val tx: SharedTx, private val rank: Int) {
     /** Applies [op], which the caller has just stored (and counted). */
     fun apply(state: CollectionState, op: SharedOpEntity): Result {
         val existing = tx.item(state.collection, op.item)
-        if (existing == null && state.itemCount >= SharedLimits.MAX_ITEMS) return Result.ItemLimit
+        if (existing == null && state.itemCount >= itemLimit) return Result.ItemLimit
         var item = existing ?: emptyItem(state.collection, op.item)
         item = when (OpKind.entries.first { it.id == op.kind }) {
             OpKind.Add -> {
@@ -79,8 +99,12 @@ internal class Materializer(private val tx: SharedTx, private val rank: Int) {
             OpKind.Remove -> {
                 val mine = if (op.author == SharedAuthor.MINE) op.counter else op.seen
                 val partner = if (op.author == SharedAuthor.MINE) op.seen else op.counter
-                recompute(item.copy(clearedMine = maxOf(item.clearedMine, mine),
-                    clearedPartner = maxOf(item.clearedPartner, partner)))
+                recompute(
+                    item.copy(
+                        clearedMine = maxOf(item.clearedMine, mine),
+                        clearedPartner = maxOf(item.clearedPartner, partner)
+                    )
+                )
             }
             OpKind.SetValue -> if (survives(item, op) &&
                 newer(op.clock, op.author, item.valueClock, item.valueAuthor)
@@ -112,19 +136,23 @@ internal class Materializer(private val tx: SharedTx, private val rank: Int) {
         val ops = tx.itemOps(state.collection, itemId)
         val valueWinner = winner(ops, OpKind.SetValue, item.valueClock, item.valueAuthor)
         val positionWinner = winner(ops, OpKind.SetPosition, item.positionClock, item.positionAuthor)
+        // Each author's newest write per register: an older one by the same author can never win again (it happened
+        // before the newer one, so any Remove clearing the newer one clears it too). This bounds what one item keeps,
+        // whatever clocks a partner chooses (security review H1).
+        val newest = HashMap<Pair<Int, Int>, Long>()
+        for (op in ops) newest.merge(op.kind to op.author, op.counter, ::maxOf)
         var remaining = ops.size
         var pending = false
         for (op in ops) {
-            val dead = !survives(item, op) || when (op.kind) {
-                OpKind.Add.id -> op.counter < (if (op.author == SharedAuthor.MINE) item.addMine else item.addPartner)
-                OpKind.SetValue.id -> valueWinner != null && op !== valueWinner && before(op, valueWinner)
-                OpKind.SetPosition.id -> positionWinner != null && op !== positionWinner && before(op, positionWinner)
-                else -> false
+            val winner = when (op.kind) {
+                OpKind.SetValue.id -> valueWinner
+                OpKind.SetPosition.id -> positionWinner
+                else -> null
             }
-            if (!dead) continue
+            if (!dead(item, op, newest, winner)) continue
             if (op.author == SharedAuthor.PARTNER || op.counter <= state.acked) {
                 tx.deleteOp(state.collection, op.author, op.counter)
-                state.opCount--
+                state.removed(op)
                 remaining--
             } else {
                 pending = true
@@ -133,15 +161,36 @@ internal class Materializer(private val tx: SharedTx, private val rank: Int) {
         if (remaining == 0 && item.deleted) {
             tx.deleteItem(state.collection, itemId)
             state.itemCount--
-        } else if (item.gcPending != pending) {
-            tx.putItem(item.copy(gcPending = pending))
+        } else if (item.gcPending != pending || item.ops != remaining) {
+            tx.putItem(item.copy(gcPending = pending, ops = remaining))
         }
+    }
+
+    /**
+     * True when [op] can never matter again: cleared, superseded by a newer write of its author and kind, or beaten by
+     * the register's [winner]. A Remove is never superseded here: it stays until survives() says it clears nothing.
+     */
+    private fun dead(
+        item: SharedItemEntity,
+        op: SharedOpEntity,
+        newest: Map<Pair<Int, Int>, Long>,
+        winner: SharedOpEntity?,
+    ): Boolean {
+        val superseded = op.kind != OpKind.Remove.id && op.counter < (newest[op.kind to op.author] ?: 0)
+        val beaten = winner != null && op !== winner && before(op, winner)
+        return !survives(item, op) || superseded || beaten
     }
 
     /** Recomputes both registers from the surviving operations (after a Remove cleared some). */
     private fun recompute(item: SharedItemEntity): SharedItemEntity {
-        var result = item.copy(value = null, valueClock = 0, valueAuthor = 0, position = null, positionClock = 0,
-            positionAuthor = 0)
+        var result = item.copy(
+            value = null,
+            valueClock = 0,
+            valueAuthor = 0,
+            position = null,
+            positionClock = 0,
+            positionAuthor = 0
+        )
         for (op in tx.itemOps(item.collection, item.item)) {
             if (!survives(result, op)) continue
             if (op.kind == OpKind.SetValue.id && newer(op.clock, op.author, result.valueClock, result.valueAuthor)) {
@@ -173,7 +222,11 @@ internal class Materializer(private val tx: SharedTx, private val rank: Int) {
         fun emptyItem(collection: String, item: String) = SharedItemEntity(
             collection = collection, item = item, type = 0, value = null, valueClock = 0, valueAuthor = 0,
             position = null, positionClock = 0, positionAuthor = 0, addMine = 0, addPartner = 0, clearedMine = 0,
-            clearedPartner = 0, deleted = true, gcPending = false,
+            clearedPartner = 0, deleted = true, gcPending = false, ops = 0,
         )
     }
 }
+
+/** Bytes an operation takes in storage, for the shared storage budget (an estimate with a fixed row overhead). */
+internal fun SharedOpEntity.storedSize(): Long =
+    SharedLimits.OP_OVERHEAD_BYTES + (value?.size ?: 0) + (position?.length ?: 0)

@@ -39,6 +39,14 @@ interface SharedDao {
     @Query("SELECT COUNT(*) FROM shared_collection")
     fun collectionCount(): Int
 
+    /** Collections the partner created. O(c), c bounded by the collection limit. */
+    @Query("SELECT COUNT(*) FROM shared_collection WHERE origin = 1")
+    fun partnerCollectionCount(): Int
+
+    /** Stored size of every shared operation. O(c), c bounded by the collection limit. */
+    @Query("SELECT COALESCE(SUM(bytes), 0) FROM shared_collection")
+    fun totalBytes(): Long
+
     /** O(log n). -1 when the operation exists already. */
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     fun insertOp(op: SharedOpEntity): Long
@@ -79,9 +87,26 @@ interface SharedDao {
     @Query("DELETE FROM shared_item WHERE collection = :collection AND item = :item")
     fun deleteItem(collection: String, item: String): Int
 
-    /** Items whose tombstoned operations may still be collected: the gc index, O(limit + log n). */
-    @Query("SELECT * FROM shared_item WHERE collection = :collection AND gc_pending = 1 LIMIT :limit")
-    fun gcPending(collection: String, limit: Int): List<SharedItemEntity>
+    /**
+     * Items after [after] whose tombstoned operations may still be collected, in identifier order (a cursor, so a pass
+     * that cannot collect some never sees them again): the gc index, O(limit + log n).
+     */
+    @Query(
+        """
+        SELECT * FROM shared_item WHERE collection = :collection AND gc_pending = 1 AND item > :after
+        ORDER BY item LIMIT :limit
+        """,
+    )
+    fun gcPending(collection: String, after: String, limit: Int): List<SharedItemEntity>
+
+    /** The smallest position key after [after] among present items: the order index, O(log n). */
+    @Query(
+        """
+        SELECT position FROM shared_item INDEXED BY index_shared_item_order
+        WHERE collection = :collection AND deleted = 0 AND position > :after ORDER BY position LIMIT 1
+        """,
+    )
+    fun positionAfter(collection: String, after: String): String?
 
     /** Every item of a collection, deleted ones too (rebuild and tests): O(n). */
     @Query("SELECT * FROM shared_item WHERE collection = :collection ORDER BY item")

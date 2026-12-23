@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 4,
-    "identityHash": "6aab05ebdbde6609a92c72ec1709164c",
+    "identityHash": "e81374a77fa9b0f815471ed3c324ce65",
     "entities": [
       {
         "tableName": "local_identity",
@@ -921,7 +921,7 @@
       },
       {
         "tableName": "shared_collection",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`collection` TEXT NOT NULL, `type` INTEGER NOT NULL, `own_counter` INTEGER NOT NULL, `held` INTEGER NOT NULL, `partner_seen` INTEGER NOT NULL, `acked` INTEGER NOT NULL, `clock` INTEGER NOT NULL, `op_count` INTEGER NOT NULL, `item_count` INTEGER NOT NULL, PRIMARY KEY(`collection`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`collection` TEXT NOT NULL, `type` INTEGER NOT NULL, `own_counter` INTEGER NOT NULL, `held` INTEGER NOT NULL, `partner_seen` INTEGER NOT NULL, `acked` INTEGER NOT NULL, `clock` INTEGER NOT NULL, `op_count` INTEGER NOT NULL, `item_count` INTEGER NOT NULL, `origin` INTEGER NOT NULL, `bytes` INTEGER NOT NULL, `partner_clock` INTEGER NOT NULL, PRIMARY KEY(`collection`))",
         "fields": [
           {
             "fieldPath": "collection",
@@ -974,6 +974,24 @@
           {
             "fieldPath": "itemCount",
             "columnName": "item_count",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "origin",
+            "columnName": "origin",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "bytes",
+            "columnName": "bytes",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "partnerClock",
+            "columnName": "partner_clock",
             "affinity": "INTEGER",
             "notNull": true
           }
@@ -1071,7 +1089,7 @@
       },
       {
         "tableName": "shared_item",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`collection` TEXT NOT NULL, `item` TEXT NOT NULL, `type` INTEGER NOT NULL, `value` BLOB, `value_clock` INTEGER NOT NULL, `value_author` INTEGER NOT NULL, `position` TEXT, `position_clock` INTEGER NOT NULL, `position_author` INTEGER NOT NULL, `add_mine` INTEGER NOT NULL, `add_partner` INTEGER NOT NULL, `cleared_mine` INTEGER NOT NULL, `cleared_partner` INTEGER NOT NULL, `deleted` INTEGER NOT NULL, `gc_pending` INTEGER NOT NULL, PRIMARY KEY(`collection`, `item`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`collection` TEXT NOT NULL, `item` TEXT NOT NULL, `type` INTEGER NOT NULL, `value` BLOB, `value_clock` INTEGER NOT NULL, `value_author` INTEGER NOT NULL, `position` TEXT, `position_clock` INTEGER NOT NULL, `position_author` INTEGER NOT NULL, `add_mine` INTEGER NOT NULL, `add_partner` INTEGER NOT NULL, `cleared_mine` INTEGER NOT NULL, `cleared_partner` INTEGER NOT NULL, `deleted` INTEGER NOT NULL, `gc_pending` INTEGER NOT NULL, `ops` INTEGER NOT NULL, PRIMARY KEY(`collection`, `item`))",
         "fields": [
           {
             "fieldPath": "collection",
@@ -1160,6 +1178,12 @@
             "columnName": "gc_pending",
             "affinity": "INTEGER",
             "notNull": true
+          },
+          {
+            "fieldPath": "ops",
+            "columnName": "ops",
+            "affinity": "INTEGER",
+            "notNull": true
           }
         ],
         "primaryKey": {
@@ -1197,17 +1221,18 @@
             "unique": false,
             "columnNames": [
               "collection",
-              "gc_pending"
+              "gc_pending",
+              "item"
             ],
             "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_shared_item_gc` ON `${TABLE_NAME}` (`collection`, `gc_pending`)"
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_shared_item_gc` ON `${TABLE_NAME}` (`collection`, `gc_pending`, `item`)"
           }
         ]
       }
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '6aab05ebdbde6609a92c72ec1709164c')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'e81374a77fa9b0f815471ed3c324ce65')"
     ]
   }
 }

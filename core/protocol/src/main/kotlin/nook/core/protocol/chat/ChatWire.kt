@@ -511,6 +511,7 @@ object ChatCodec {
         return BUCKETS.pad(body)
     }
 
+    @Suppress("CyclomaticComplexMethod") // One branch per message type, each with its own bounds.
     private fun encodeBody(message: ChatMessage): ByteArray = when (message) {
         is ChatMessage.Text -> {
             val text = utf8(message.body, 1, MAX_TEXT_BYTES)

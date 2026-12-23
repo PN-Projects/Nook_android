@@ -35,6 +35,12 @@ interface SharedTx {
 
     fun collectionCount(): Int
 
+    /** Collections the partner created. O(c). */
+    fun partnerCollectionCount(): Int
+
+    /** Stored size of all shared operations (the storage budget). O(c). */
+    fun totalBytes(): Long
+
     /** False when the operation exists already. O(log n). */
     fun insertOp(op: SharedOpEntity): Boolean
 
@@ -55,7 +61,10 @@ interface SharedTx {
     fun deleteItem(collection: String, item: String)
 
     /** Items with collectable tombstones. O(limit + log n). */
-    fun gcPending(collection: String, limit: Int): List<SharedItemEntity>
+    fun gcPending(collection: String, after: String, limit: Int): List<SharedItemEntity>
+
+    /** The smallest position key after [after] among present items, or null. O(log n). */
+    fun positionAfter(collection: String, after: String): String?
 
     fun setting(key: String): String?
 
@@ -108,6 +117,10 @@ private class RoomSharedTx(database: NookDatabase) : SharedTx {
 
     override fun collectionCount() = dao.collectionCount()
 
+    override fun partnerCollectionCount() = dao.partnerCollectionCount()
+
+    override fun totalBytes() = dao.totalBytes()
+
     override fun insertOp(op: SharedOpEntity) = dao.insertOp(op) != -1L
 
     override fun op(collection: String, author: Int, counter: Long) = dao.op(collection, author, counter)
@@ -128,7 +141,9 @@ private class RoomSharedTx(database: NookDatabase) : SharedTx {
         dao.deleteItem(collection, item)
     }
 
-    override fun gcPending(collection: String, limit: Int) = dao.gcPending(collection, limit)
+    override fun gcPending(collection: String, after: String, limit: Int) = dao.gcPending(collection, after, limit)
+
+    override fun positionAfter(collection: String, after: String) = dao.positionAfter(collection, after)
 
     override fun setting(key: String) = dao.setting(key)
 

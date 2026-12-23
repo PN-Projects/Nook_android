@@ -221,13 +221,29 @@ interface PairingDao {
     @Query("DELETE FROM ratchet_record")
     suspend fun deleteRatchetRecords()
 
-    /** Chat belongs to one pairing (M5): its secrets, queue and markers end with it. Run inside a transaction. */
-    suspend fun resetChat(now: Long) {
+    /**
+     * What belongs to one pairing ends with it; run inside a transaction. Chat (M5): its secrets, queue and markers.
+     * Shared collections (M5A, ADR-066): the whole log and its state, because counters, ranks and the partner's
+     * progress are this pairing's, and nothing shared with one partner may ever sync to another.
+     */
+    suspend fun resetPairingData(now: Long) {
         deleteRatchetRecords()
         failUnsentMessages(ErrorCode.PEER_REVOKED.stableId)
-        deleteSettings(ChatSettingKeys.PAIRING_SCOPED)
+        deleteSettings(ChatSettingKeys.PAIRING_SCOPED + SharedSettingKeys.PAIRING_SCOPED)
         upsertSetting(SettingEntity(ChatSettingKeys.CHANGES_SENT_AT, now.toString()))
+        deleteSharedOps()
+        deleteSharedItems()
+        deleteSharedCollections()
     }
+
+    @Query("DELETE FROM shared_op")
+    suspend fun deleteSharedOps()
+
+    @Query("DELETE FROM shared_item")
+    suspend fun deleteSharedItems()
+
+    @Query("DELETE FROM shared_collection")
+    suspend fun deleteSharedCollections()
 
     /** O(q + log n) on the state index. */
     @Query(
@@ -328,7 +344,7 @@ interface PairingDao {
      */
     @Transaction
     suspend fun rollBackVerification(identityHash: String, now: Long) {
-        if (deletePartnerWithHash(identityHash) > 0) resetChat(now)
+        if (deletePartnerWithHash(identityHash) > 0) resetPairingData(now)
         deletePairingSession()
     }
 
@@ -342,7 +358,7 @@ interface PairingDao {
         deletePairingSession()
         // Chat belongs to one pairing (M5): the ratchet's secrets go now, not at the next session; nothing queued for
         // the old partner can reach a new one; and the markers restart, so no old change or read position is sent.
-        resetChat(now)
+        resetPairingData(now)
         if (block) {
             upsertRevoked(RevokedIdentityEntity(identityHash, now))
             pruneRevoked()

@@ -8,11 +8,16 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import nook.app.BuildConfig
 import nook.app.network.AndroidNetworkMonitor
 import nook.core.common.egress.EgressPolicy
+import nook.core.common.log.LogEvent
+import nook.core.common.log.LogTag
+import nook.core.common.log.NookLogger
+import nook.core.common.log.debug
 import nook.core.common.platform.DefaultDispatcherProvider
 import nook.core.common.platform.DispatcherProvider
 import nook.core.common.platform.JvmSecureRandomSource
@@ -23,6 +28,10 @@ import nook.core.common.platform.SystemNookClock
 import nook.core.common.result.getOrElse
 import nook.core.crypto.identity.IdentityKeyManager
 import nook.core.rtc.IceDefaults
+import nook.core.shared.RoomSharedStore
+import nook.core.shared.SharedEngine
+import nook.core.shared.SharedSyncPort
+import nook.core.shared.SharedTypes
 import nook.core.signaling.BrokerFanout
 import nook.core.signaling.Brokers
 import nook.core.storage.StorageSession
@@ -152,4 +161,32 @@ object CoreProviders {
         random: SecureRandomSource,
         clock: NookClock,
     ): IdentityStore = IdentityStore(records, IdentityKeyManager(session.identityWrapper, random, clock))
+
+    /**
+     * The one shared collections engine (M5A, ADR-066), carried by chat's ratchet. Features register their collection
+     * types here as they arrive (COUPLE_FEATURES.md section 2); none is registered yet, so the engine only exchanges
+     * empty summaries with the partner.
+     */
+    @Provides
+    @Singleton
+    fun sharedEngine(
+        session: StorageSession,
+        dispatchers: DispatcherProvider,
+        random: SecureRandomSource,
+        clock: NookClock,
+        logger: NookLogger,
+    ): SharedEngine {
+        // ENGINEERING_STANDARDS 2.10: a fault is logged by code only and never takes the app down.
+        val scope = CoroutineScope(
+            SupervisorJob() + dispatchers.default + CoroutineExceptionHandler { _, _ -> logger.debug(SHARED, FAULT) },
+        )
+        return SharedEngine(RoomSharedStore(session, dispatchers), SharedTypes(emptyList()), random, clock, scope, logger)
+            .also { it.start() }
+    }
+
+    @Provides
+    fun sharedSyncPort(engine: SharedEngine): SharedSyncPort = engine
+
+    private val SHARED = LogTag.of("Shared")
+    private val FAULT = LogEvent.of("shared.fault")
 }

@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import nook.core.common.error.ErrorCode
 import nook.core.common.log.LogEvent
 import nook.core.common.log.LogField
@@ -32,12 +33,17 @@ import nook.core.protocol.chat.DecodedChatFrame
 import nook.core.protocol.chat.MessageId
 import nook.core.protocol.chat.RatchetBundle
 import nook.core.protocol.chat.ReceiptKind
+import nook.core.protocol.shared.ProtocolFeatures
 import nook.core.protocol.text.StrictUtf8
 import nook.core.ratchet.ChatRatchet
 import nook.core.rtc.ChatInbound
 import nook.core.rtc.ChatLink
 import nook.core.rtc.ChatSend
 import nook.core.rtc.ChatTransport
+import nook.core.rtc.PartnerFeatures
+import nook.core.shared.LinkSend
+import nook.core.shared.SharedLink
+import nook.core.shared.SharedSyncPort
 import nook.core.storage.db.Author
 import nook.core.storage.db.ChatSettingKeys
 import nook.core.storage.db.Direction
@@ -97,6 +103,8 @@ class ChatEngine(
     /** Called with the number of new incoming messages stored (for the neutral notification). */
     private val onIncoming: (Int) -> Unit = {},
     private val logger: NookLogger? = null,
+    /** Shared collections sync, carried inside this ratchet (ADR-066); null: not part of this build. */
+    private val shared: SharedSyncPort? = null,
 ) {
     private sealed interface Input {
         class Link(val link: ChatLink?) : Input
@@ -106,6 +114,12 @@ class ChatEngine(
         class Command(val command: ChatCommand, val reply: CompletableDeferred<Outcome<String>>) : Input
 
         data object Flush : Input
+
+        class Features(val features: PartnerFeatures?) : Input
+
+        class SharedOut(val epoch: Int, val payload: ByteArray, val reply: CompletableDeferred<LinkSend>) : Input
+
+        class SharedAbort(val epoch: Int, val security: Boolean) : Input
     }
 
     /** Per Nook session; discarded with it. */
@@ -165,6 +179,12 @@ class ChatEngine(
     private var lastId: MessageId? = null
     private var started = false
 
+    /** The partner's feature bits for the newest session it announced them in. */
+    private var partnerFeatures: PartnerFeatures? = null
+
+    /** The session shared sync is linked to, if any. */
+    private var sharedEpoch: Int? = null
+
     /** The partner is typing (cleared after [TYPING_TIMEOUT] without a refresh, or when the session ends). */
     val partnerTyping: StateFlow<Boolean> = typingState.asStateFlow()
 
@@ -179,6 +199,7 @@ class ChatEngine(
             transport.link.distinctUntilChangedBy { it?.epoch }.collect { inputs.send(Input.Link(it)) }
         }
         scope.launch { transport.inbound.collect { inputs.send(Input.Frame(it)) } }
+        scope.launch { transport.partnerFeatures.collect { inputs.send(Input.Features(it)) } }
         scope.launch { for (input in inputs) safely(input) }
     }
 
@@ -192,7 +213,9 @@ class ChatEngine(
         } catch (_: Exception) {
             logger?.debug(TAG, FAULT)
             (input as? Input.Command)?.reply?.complete(failure(ErrorCode.PLATFORM_INTERNAL))
+            (input as? Input.SharedOut)?.reply?.complete(LinkSend.Closed)
         }
+        linkShared()
     }
 
     /** Queues a text for the partner; the identifier, or a typed error (empty, too long, not UTF-8, locked). */
@@ -227,6 +250,81 @@ class ChatEngine(
             is Input.Frame -> onFrame(input.inbound)
             is Input.Command -> input.reply.complete(onCommand(input.command))
             Input.Flush -> flush()
+            is Input.Features -> partnerFeatures = input.features
+            is Input.SharedOut -> {
+                var result = LinkSend.Closed
+                try {
+                    result = sendShared(input.epoch, input.payload)
+                } finally {
+                    input.reply.complete(result)
+                }
+            }
+            is Input.SharedAbort -> if (sharedEpoch == input.epoch) {
+                abort(input.epoch, if (input.security) ErrorCode.PROTOCOL_MALFORMED else OVERFLOW, input.security)
+            }
+        }
+    }
+
+    // ---- Shared collections sync (ADR-066) ---------------------------------------------------------------------------
+
+    /**
+     * Keeps shared sync linked to the session whose ratchet is ready, while the partner announced the feature in it;
+     * unlinks it when that session ends or halts. Runs after every input. O(1).
+     */
+    private fun linkShared() {
+        val port = shared ?: return
+        val current = state?.takeIf { it.ready && !it.halted }
+        sharedEpoch?.let { epoch ->
+            if (current?.link?.epoch == epoch) return
+            port.linkDown(epoch)
+            sharedEpoch = null
+        }
+        val announced = partnerFeatures?.takeIf { it.epoch == current?.link?.epoch }?.features ?: return
+        if (current != null && ProtocolFeatures.has(announced, ProtocolFeatures.SHARED_SYNC)) startShared(port, current)
+    }
+
+    private fun startShared(port: SharedSyncPort, current: LinkState) {
+        sharedEpoch = current.link.epoch
+        port.linkUp(ChatSharedLink(current.link.epoch, if (current.link.offerer) 0 else 1))
+    }
+
+    /**
+     * A Shared message from the partner, authenticated by the ratchet. Its sending proves the partner read this
+     * phone's feature bit, so sync links now even if the partner's own bits have not arrived yet.
+     */
+    private fun onShared(current: LinkState, message: ChatMessage.Shared) {
+        val port = shared ?: return // Never announced, so never sent by an honest partner: ignored.
+        if (sharedEpoch != current.link.epoch) {
+            sharedEpoch?.let(port::linkDown)
+            startShared(port, current)
+        }
+        if (!port.receive(current.link.epoch, message.payload)) {
+            // More waiting than the window allows: a bound of this phone's, so the session ends plainly.
+            abort(current.link.epoch, OVERFLOW, security = false)
+        }
+    }
+
+    private suspend fun sendShared(epoch: Int, payload: ByteArray): LinkSend {
+        val current = state?.takeIf { it.link.epoch == epoch && sharedEpoch == epoch && !it.halted }
+            ?: return LinkSend.Closed
+        if (!current.ready) return LinkSend.Busy
+        return when (transmit(current, ChatMessage.Shared(payload))) {
+            Tx.Sent -> LinkSend.Sent
+            Tx.Busy -> LinkSend.Busy
+            Tx.Unsendable, Tx.Closed -> LinkSend.Closed
+        }
+    }
+
+    /** Shared sync's view of one session: sends queue behind chat's own work on this engine's single loop. */
+    private inner class ChatSharedLink(override val epoch: Int, override val rank: Int) : SharedLink {
+        override suspend fun send(payload: ByteArray): LinkSend {
+            val reply = CompletableDeferred<LinkSend>()
+            inputs.send(Input.SharedOut(epoch, payload, reply))
+            return withTimeoutOrNull(SHARED_SEND_TIMEOUT) { reply.await() } ?: LinkSend.Busy
+        }
+
+        override fun abort(security: Boolean) {
+            inputs.trySend(Input.SharedAbort(epoch, security))
         }
     }
 
@@ -444,6 +542,7 @@ class ChatEngine(
         val stored: Boolean = false,
         val typing: Boolean? = null,
         val firstContact: Boolean = false,
+        val shared: ChatMessage.Shared? = null,
     )
 
     /** What one opened envelope turned out to be. */
@@ -488,6 +587,7 @@ class ChatEngine(
             flush()
         }
         received.typing?.let(::setTyping)
+        received.shared?.let { onShared(current, it) }
         received.delivered?.let { id ->
             transmit(current, ChatMessage.Receipt(ReceiptKind.Delivered, listOf(id.toId())))
         }
@@ -561,6 +661,7 @@ class ChatEngine(
             }
         }
         is ChatMessage.Typing -> Received(typing = message.active)
+        is ChatMessage.Shared -> Received(shared = message)
     }
 
     /** The partner may change only messages of this pairing: never a previous partner's (security review H1). */
@@ -954,6 +1055,7 @@ class ChatEngine(
         private const val MAX_BUSY_DOUBLINGS = 6
         private val MAX_BUSY_WAIT = 5.seconds
         private val LINK_RETRY = 2.seconds
+        private val SHARED_SEND_TIMEOUT = 30.seconds
         private const val ID_RANDOM_BYTES = 10
         private const val MAX_CLOCK_AHEAD_MILLIS = 60_000L
         private val UNSENDABLE = ErrorCode.PROTOCOL_INVALID_FIELD

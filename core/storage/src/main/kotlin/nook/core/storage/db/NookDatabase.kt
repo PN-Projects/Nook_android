@@ -30,6 +30,9 @@ import nook.core.crypto.SecretBytes
         RevokedIdentityEntity::class,
         UsedInvitationEntity::class,
         RatchetRecordEntity::class,
+        SharedCollectionEntity::class,
+        SharedOpEntity::class,
+        SharedItemEntity::class,
     ],
     version = NookDatabase.VERSION,
     exportSchema = true,
@@ -45,13 +48,14 @@ abstract class NookDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
     abstract fun ratchetDao(): RatchetDao
     abstract fun reactionDao(): ReactionDao
+    abstract fun sharedDao(): SharedDao
 
     companion object {
-        const val VERSION = 3
+        const val VERSION = 4
         const val FILE_NAME = "nook.db"
 
         /** Every migration, in order. Destructive fallback is forbidden (DATA_MODEL.md section 4). */
-        val MIGRATIONS = arrayOf<androidx.room.migration.Migration>(Migration1To2, Migration2To3)
+        val MIGRATIONS = arrayOf<androidx.room.migration.Migration>(Migration1To2, Migration2To3, Migration3To4)
     }
 }
 
@@ -104,6 +108,44 @@ object Migration2To3 : androidx.room.migration.Migration(2, CHAT_SCHEMA) {
                 "(`direction`, `created_at`, `id`)",
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_reaction_author_time` ON `reaction` (`author`, `time`)")
+    }
+}
+
+/** The schema version that added shared collections (M5A). */
+private const val SHARED_SCHEMA = 4
+
+/** M5A (ADR-066): shared collections, their operations and materialized items. Adds tables only. */
+object Migration3To4 : androidx.room.migration.Migration(CHAT_SCHEMA, SHARED_SCHEMA) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `shared_collection` (`collection` TEXT NOT NULL, `type` INTEGER NOT NULL, " +
+                "`own_counter` INTEGER NOT NULL, `held` INTEGER NOT NULL, `partner_seen` INTEGER NOT NULL, " +
+                "`acked` INTEGER NOT NULL, `clock` INTEGER NOT NULL, `op_count` INTEGER NOT NULL, " +
+                "`item_count` INTEGER NOT NULL, PRIMARY KEY(`collection`))",
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `shared_op` (`collection` TEXT NOT NULL, `author` INTEGER NOT NULL, " +
+                "`counter` INTEGER NOT NULL, `seen` INTEGER NOT NULL, `clock` INTEGER NOT NULL, " +
+                "`kind` INTEGER NOT NULL, `item` TEXT NOT NULL, `item_type` INTEGER NOT NULL, `value` BLOB, " +
+                "`position` TEXT, PRIMARY KEY(`collection`, `author`, `counter`))",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_shared_op_collection_item` ON `shared_op` (`collection`, `item`)",
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `shared_item` (`collection` TEXT NOT NULL, `item` TEXT NOT NULL, " +
+                "`type` INTEGER NOT NULL, `value` BLOB, `value_clock` INTEGER NOT NULL, " +
+                "`value_author` INTEGER NOT NULL, `position` TEXT, `position_clock` INTEGER NOT NULL, " +
+                "`position_author` INTEGER NOT NULL, `add_mine` INTEGER NOT NULL, `add_partner` INTEGER NOT NULL, " +
+                "`cleared_mine` INTEGER NOT NULL, `cleared_partner` INTEGER NOT NULL, `deleted` INTEGER NOT NULL, " +
+                "`gc_pending` INTEGER NOT NULL, PRIMARY KEY(`collection`, `item`))",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_shared_item_order` ON `shared_item` " +
+                "(`collection`, `deleted`, `position`, `item`)",
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_shared_item_type` ON `shared_item` (`collection`, `type`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_shared_item_gc` ON `shared_item` (`collection`, `gc_pending`)")
     }
 }
 

@@ -20,6 +20,7 @@ import nook.core.protocol.session.FrameKind
 import nook.core.protocol.session.HandshakeCodec
 import nook.core.protocol.session.HandshakeMessage
 import nook.core.protocol.session.SessionChannel
+import nook.core.protocol.shared.SharedCodec
 import nook.core.protocol.signaling.SignalingBodies
 import nook.core.protocol.signaling.SignalingEnvelope
 import nook.core.protocol.signaling.SignalingHeader
@@ -146,6 +147,11 @@ class ProtocolFuzzTest {
         } + ChatFrames.fragments(ByteArray(9000) { it.toByte() }).map(ChatFrames::encode)
         fuzz("chat-frames", frames) { input -> ChatFrames.decode(input, minorFor(input)) }
         fuzz("chat-envelopes", frames) { input -> ChatEnvelope.decode(input) }
+    }
+
+    @Test
+    fun `shared sync parser survives mutation`() {
+        fuzz("shared", SharedGenerators.seeds(seed, 32)) { input -> SharedCodec.decode(input) }
     }
 
     @Test

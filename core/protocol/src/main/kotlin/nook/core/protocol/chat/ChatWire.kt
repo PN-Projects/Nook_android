@@ -449,6 +449,20 @@ sealed interface ChatMessage {
     data class Receipt(val kind: ReceiptKind, val ids: List<MessageId>) : ChatMessage
 
     data class Typing(val active: Boolean) : ChatMessage
+
+    /**
+     * A shared collections sync message (PROTOCOL.md section 12.4, ADR-066), opaque here. Sent only to a partner whose
+     * session capabilities include the shared sync feature: an older partner would refuse the type.
+     */
+    class Shared(payload: ByteArray) : ChatMessage {
+        val payload: ByteArray = payload.copyOf()
+
+        override fun equals(other: Any?): Boolean = other is Shared && other.payload.contentEquals(payload)
+
+        override fun hashCode(): Int = payload.contentHashCode()
+
+        override fun toString(): String = "Shared(size=${payload.size})"
+    }
 }
 
 sealed interface DecodedChat {
@@ -466,6 +480,9 @@ object ChatCodec {
     const val MAX_EMOJI_BYTES = 32
     const val MAX_RECEIPT_IDS = 64
 
+    /** The largest shared sync message (SharedCodec.MAX_MESSAGE). */
+    const val MAX_SHARED_BYTES = 8000
+
     /** Four weeks: the longest disappearing timer. */
     const val MAX_DISAPPEAR_SECONDS = 28 * 24 * 3600
 
@@ -477,6 +494,7 @@ object ChatCodec {
     private const val REACTION = 4
     private const val RECEIPT = 5
     private const val TYPING = 6
+    private const val SHARED = 7
     private const val CAPTURE_PROTECTED = 1
     private const val HAS_REPLY = 1
 
@@ -534,6 +552,12 @@ object ChatCodec {
                 .toByteArray()
         }
         is ChatMessage.Typing -> byteArrayOf(TYPING.toByte(), if (message.active) 1 else 0)
+        is ChatMessage.Shared -> {
+            if (message.payload.isEmpty()) throw fieldError()
+            if (message.payload.size > MAX_SHARED_BYTES) throw WireException(ErrorCode.PROTOCOL_OVERSIZE)
+            WireWriter(1 + 2 + message.payload.size).u8(SHARED).u16(message.payload.size).bytes(message.payload)
+                .toByteArray()
+        }
     }
 
     private fun utf8(text: String, min: Int, max: Int): ByteArray {
@@ -561,6 +585,7 @@ object ChatCodec {
                     ChatMessage.Reaction(reader.id(), reader.i64(), reader.utf8(reader.u8(), 0, MAX_EMOJI_BYTES)),
                 )
                 RECEIPT -> DecodedChat.Message(readReceipt(reader))
+                SHARED -> DecodedChat.Message(ChatMessage.Shared(reader.bytes(reader.u16(), 1, MAX_SHARED_BYTES)))
                 TYPING -> DecodedChat.Message(
                     ChatMessage.Typing(
                         when (reader.u8()) {

@@ -21,6 +21,7 @@ import nook.core.common.platform.SecureRandomSource
 import nook.core.common.result.Outcome
 import nook.core.crypto.identity.IdentityFingerprint
 import nook.core.rtc.ChatTransport
+import nook.core.shared.SharedSyncPort
 import nook.core.storage.StorageSession
 import nook.core.storage.db.VerificationState
 import nook.core.storage.partner.PartnerRecords
@@ -61,6 +62,7 @@ object ChatModule {
         dispatchers: DispatcherProvider,
         logger: NookLogger,
         sharing: SharingSettings,
+        shared: SharedSyncPort,
     ): ChatEngine {
         // ENGINEERING_STANDARDS 2.10: a fault is logged by code only and never takes the app down.
         val scope = CoroutineScope(
@@ -84,6 +86,7 @@ object ChatModule {
             shareTypingAndRead = { sharing.shared(SharedItem.TypingAndRead).value },
             onIncoming = notifier::onIncoming,
             logger = logger,
+            shared = shared,
         ).also { it.start() }
     }
 

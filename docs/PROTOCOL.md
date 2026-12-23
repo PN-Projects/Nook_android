@@ -372,7 +372,7 @@ Larger logical messages are split by the layer above. A frame larger than its ch
 
 Implemented in v1.0 (M4), as type byte then body:
 - **Ready (1):** key confirmation (section 3, step 8).
-- **Caps (2):** app version code (u32), protocol minor (u8), feature bits (u32). Feature bits (ADR-063): bit 0 means this phone encodes and decodes AV1 in hardware (stated but unused: AV1 is refused under frame encryption), and bit 1 means the same for VP9. All other bits are reserved: they are sent as 0 and ignored on receipt. The partner's bits order the next call's video codecs (CALL_QUALITY.md section 4.2); an older build sends 0, which counts as software.
+- **Caps (2):** app version code (u32), protocol minor (u8), feature bits (u32). Feature bits (ADR-063): bit 0 means this phone encodes and decodes AV1 in hardware (stated but unused: AV1 is refused under frame encryption), and bit 1 means the same for VP9. Bits 2 to 15 are reserved for video codecs. Bit 16 (ADR-066) means this phone speaks shared sync format 1 (section 12.4): the partner sends Shared chat messages only on a session where it was announced, and the bit belongs to that session. All other bits are reserved: they are sent as 0 and ignored on receipt. The partner's bits order the next call's video codecs (CALL_QUALITY.md section 4.2); an older build sends 0, which counts as software.
 - **Media (3):** flags byte; bit 0 is microphone on, bit 1 is camera on.
 - **Ping (4) / Pong (5):** 64-bit token.
 - **Hangup (6).**
@@ -439,6 +439,7 @@ Plaintexts are padded to the buckets 256, 1,024, 4,096 or 10,240 bytes (u16 leng
 | 4 | Reaction | target id (16), time (i64), emoji (u8 length, at most 32 bytes; empty removes) |
 | 5 | Receipt | kind (1 Delivered, 2 Read), count (u8), ids (16 each). Delivered: 1 to 64 ids. Read: exactly 1, cumulative. |
 | 6 | Typing | active (u8 0 or 1) |
+| 7 | Shared | payload (u16 length, 1 to 8,000 bytes): one shared sync message (section 12.4). Sent only on a session where the partner announced Caps feature bit 16 (ADR-066). |
 
 Identifiers are 48 bits of the sender's clock in milliseconds, then 80 random bits. Each phone keeps its own identifiers strictly increasing. They are stored as 26 characters of Crockford base32, which sort like the bytes.
 
@@ -510,6 +511,46 @@ Used by collaborative sticker packs, countdowns, anniversaries, lists, the date 
 
 ### 12.3 Safety
 Every operation is sealed with the session keys when streamed and stored sealed under the database key at rest. Operations from a phone are accepted only for collections the partner is allowed to edit (both for shared collections; read-only for built-in content). Maximum operation size, batch size and collection size are constants; a flood from the partner is rate limited and closes the session if abusive.
+
+### 12.4 Implementation and Wire Format (M5A, ADR-066)
+
+As built, the model above is refined as follows. ADR-066 has the reasons.
+- **Collections.** A collection is a type (u16, 1 to 65,535, registered by a feature) and a 16-byte instance (all zero for a singleton). It is stored as four lowercase hex digits, a dot, and the instance's 26-character Crockford form.
+- **Operations.**
+  - Counters are per collection and author. The author is the sender and is never on the wire.
+  - Each operation carries `seen`: how many of the receiver's operations in that collection its author had applied. This gives the exact causal order between two writers.
+  - Kinds are Add (the item's type, fixed by its first Add; presence is add-wins), Remove (clears everything that happened before it), SetValue and SetPosition (last-writer-wins registers by clock, then rank: the offerer is 0).
+- **Carriage.** Shared sync messages ride in the chat ratchet as chat message type 7 (section 6.2).
+
+All integers are big-endian. Counters and batch numbers are u32 at most 2^31 - 1. Clocks are i64, 1 to 2^48 - 1. A message is at most 8,000 bytes, and nothing may follow it.
+
+| Type | Name | Fields |
+|------|------|--------|
+| 1 | Summary | flags (u8: bit 0 last part; other bits zero), type count (u8, at most 64), types (u16 each, nonzero, distinct), entry count (u16, at most 256), entries |
+| 2 | Ops | batch (u32), collection, op count (u8, 1 to 64), operations |
+| 3 | Ack | batch (u32), entry |
+
+- **Collection:** type (u16, nonzero), instance (16).
+- **Entry:** collection, held (u32: the receiver's operations the sender holds, 1 to held), own (u32: the sender's highest own counter). Distinct collections within one Summary.
+- **Operation:** counter (u32, from 1), seen (u32), clock (i64), kind (u8), item (16), then by kind:
+  - Add (1): item type (u8, nonzero);
+  - Remove (2): nothing;
+  - SetValue (3): value (u16 length, at most 2,048 bytes);
+  - SetPosition (4): key (u8 length, 1 to 64 ASCII characters `0-9A-Za-z`, not ending in `0`).
+
+**Sync.**
+- Each phone sends its Summary, in parts, on link-up. After the partner's last part, it sends its own operations from the partner's held + 1, in batches (at most 64 operations, 8,000 bytes and 4 unacknowledged batches). A batch goes only for types both phones listed.
+- Each batch is answered by an Ack carrying the receiver's entry for that collection. Live edits go out the same way.
+
+**Checks on receipt.** Unknown message types and malformed messages end the session as a security failure. Within an Ops batch, the following stop that collection for the session (PEER_STATE_DIVERGED), and nothing more from it is applied:
+- a gap in the counters;
+- `seen` beyond what this phone wrote, or lower than an earlier `seen`;
+- a clock that jumps by more than 2^32;
+- an unknown item type or collection type;
+- a duplicate that is not byte-identical (equivocation);
+- a summary claiming impossible numbers.
+
+Partner operations are paced at 1,000 a second with bursts of 2,000, and at most 32 messages wait to be applied.
 
 ## 13. Sticker Messages and Pack Sharing
 

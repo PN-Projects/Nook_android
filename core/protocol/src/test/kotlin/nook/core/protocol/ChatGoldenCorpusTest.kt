@@ -37,6 +37,8 @@ class ChatGoldenCorpusTest {
             "0501020102030405060708090a0b0c0d0e0f1011111111111111111111111111111111",
         ChatMessage.Receipt(ReceiptKind.Read, listOf(id)) to "0502010102030405060708090a0b0c0d0e0f10",
         ChatMessage.Typing(true) to "0601",
+        // Added with ADR-066 (shared sync, gated by a Caps feature bit rather than a minor version).
+        ChatMessage.Shared(byteArrayOf(0xAA.toByte(), 0xBB.toByte(), 0xCC.toByte())) to "070003aabbcc",
     )
 
     @Test

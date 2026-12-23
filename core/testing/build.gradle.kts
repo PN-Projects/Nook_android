@@ -8,6 +8,8 @@ dependencies {
     api(project(":core:protocol"))
     api(project(":core:crypto"))
     api(project(":core:signaling"))
+    api(project(":core:shared"))
+    api(project(":core:storage"))
     api(libs.kotlinx.coroutines.test)
     api(libs.junit4)
 }

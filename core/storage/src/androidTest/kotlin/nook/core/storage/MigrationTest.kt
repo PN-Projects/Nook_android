@@ -40,8 +40,9 @@ class MigrationTest {
         SupportOpenHelperFactory(key.passphrase, null, false),
     )
 
-    // 1 -> 2 adds the M3 pairing tables; 2 -> 3 the M5 ratchet records and two message columns.
-    private val historicVersions = listOf(1, 2)
+    // 1 -> 2 adds the M3 pairing tables; 2 -> 3 the M5 ratchet records and two message columns; 3 -> 4 the M5A
+    // shared collection tables.
+    private val historicVersions = listOf(1, 2, 3)
 
     @After
     fun tearDown() {
@@ -86,6 +87,27 @@ class MigrationTest {
             db.query("SELECT COUNT(*) FROM ratchet_record").use { cursor ->
                 assertTrue(cursor.moveToFirst())
                 assertEquals(0, cursor.getInt(0))
+            }
+        }
+    }
+
+    /** M5A adds empty shared tables and leaves the chat as it was. */
+    @Test
+    fun theSharedMigrationKeepsTheChat() {
+        context.deleteDatabase(name)
+        helper.createDatabase(name, 3).use { db ->
+            db.execSQL("INSERT INTO setting (`key`, value) VALUES ('chat.kept', 'yes')")
+        }
+        helper.runMigrationsAndValidate(name, 4, true, *NookDatabase.MIGRATIONS).use { db ->
+            db.query("SELECT value FROM setting WHERE `key` = 'chat.kept'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("yes", cursor.getString(0))
+            }
+            listOf("shared_collection", "shared_op", "shared_item").forEach { table ->
+                db.query("SELECT COUNT(*) FROM $table").use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    assertEquals(0, cursor.getInt(0))
+                }
             }
         }
     }

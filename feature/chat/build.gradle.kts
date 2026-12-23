@@ -8,6 +8,7 @@ dependencies {
     implementation(project(":core:protocol"))
     implementation(project(":core:ratchet"))
     implementation(project(":core:rtc"))
+    implementation(project(":core:shared"))
     implementation(project(":core:storage"))
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.activity.compose)

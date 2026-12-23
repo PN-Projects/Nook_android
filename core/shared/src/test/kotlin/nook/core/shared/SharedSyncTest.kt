@@ -1,0 +1,258 @@
+package nook.core.shared
+
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runTest
+import nook.core.common.error.ErrorCode
+import nook.core.common.result.Outcome
+import nook.core.protocol.shared.CollectionId
+import nook.core.testing.MemorySharedStore
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.random.Random
+
+/**
+ * Two phones syncing in process (M5A acceptance): concurrent offline edits converge after reconnect across a chaos
+ * matrix of partitions in mid-sync and full channels; sync cost follows the missed operations; compaction keeps
+ * state while it deletes operations.
+ */
+class SharedSyncTest {
+    private val list = collection(TestTypes.LIST)
+    private val register = collection(TestTypes.REGISTER)
+    private val set = collection(TestTypes.SET)
+    private val secondList = collection(TestTypes.LIST, instance = 1)
+    private val all = listOf(list, register, set, secondList)
+
+    private fun TestScope.phones(seed: Long): Pair<Phone, Phone> =
+        Phone("a", rank = 0, test = this, seed = seed) to Phone("b", rank = 1, test = this, seed = seed + 1)
+
+    private fun assertConverged(a: Phone, b: Phone, context: String) {
+        for (c in all) assertEquals("$context: ${c.type}", a.state(c), b.state(c))
+    }
+
+    @Test
+    fun `offline edits on both phones converge after reconnect, through partitions and full channels`() {
+        var items = 0
+        var crossed = 0
+        repeat(SEEDS) { seed ->
+            runTest {
+                val random = Random(seed)
+                val (a, b) = phones(seed.toLong() * 2)
+                val wire = TestWire(a, b)
+                val editor = Editor(random, all)
+                repeat(ROUNDS) {
+                    repeat(random.nextInt(EDITS)) { editor.edit(if (random.nextBoolean()) a else b) }
+                    // A session that may break part-way and may find the channel full now and then.
+                    val cut = if (random.nextInt(3) == 0) 1 + random.nextInt(CUT) else null
+                    val busy = if (random.nextInt(3) == 0) 2 + random.nextInt(BUSY) else null
+                    wire.connect(cutAfter = cut, busyEvery = busy)
+                    // Live edits while connected stream at once.
+                    repeat(random.nextInt(3)) { editor.edit(if (random.nextBoolean()) a else b) }
+                    settle()
+                    wire.disconnect()
+                    settle()
+                }
+                wire.connect()
+                settle()
+                assertConverged(a, b, "seed $seed")
+                assertTrue("no session aborted: ${wire.aborts}", wire.aborts.isEmpty())
+                items += all.sumOf { a.state(it).size }
+                if (wire.opsSent[0] > 0 && wire.opsSent[1] > 0) crossed++
+                // What each phone shows can be rebuilt from what its log still holds (compaction lost nothing).
+                for (phone in listOf(a, b)) {
+                    for (c in all) assertEquals("rebuild $seed", phone.state(c), rebuild(phone, c))
+                }
+            }
+        }
+        // Not vacuous: most runs end with content, and operations crossed in both directions.
+        assertTrue("items $items", items > SEEDS)
+        assertTrue("crossed $crossed", crossed > SEEDS / 2)
+    }
+
+    @Test
+    fun `sync sends exactly the operations the partner missed`() = runTest {
+        val (a, b) = phones(SEED)
+        val wire = TestWire(a, b)
+        val shared = SharedList(a.engine, list, TestTypes.ENTRY, StringCodec)
+        repeat(INITIAL) { shared.insert("item $it", null, null) }
+        wire.connect()
+        settle()
+        assertEquals(INITIAL * OPS_PER_INSERT, wire.opsSent[0])
+        wire.disconnect()
+
+        // Offline, A writes a few more; the next session carries only those, whatever the history size.
+        repeat(MISSED) { shared.insert("late $it", null, null) }
+        wire.connect()
+        settle()
+        assertEquals((INITIAL + MISSED) * OPS_PER_INSERT, wire.opsSent[0])
+        assertEquals(0, wire.opsSent[1])
+        assertConverged(a, b, "after catch-up")
+
+        // A session with nothing missed carries summaries only.
+        val before = wire.opsSent[0]
+        wire.connect()
+        settle()
+        assertEquals(before, wire.opsSent[0])
+    }
+
+    @Test
+    fun `concurrent add and remove of one member keeps it, and the later value write wins`() = runTest {
+        val (a, b) = phones(SEED)
+        val wire = TestWire(a, b)
+        val id = a.engine.newItemId()
+        SharedSet(a.engine, set, TestTypes.ENTRY, StringCodec).put(id, "first")
+        wire.connect()
+        settle()
+        wire.disconnect()
+
+        // Offline: A removes the member while B, concurrently, writes it again.
+        SharedSet(a.engine, set, TestTypes.ENTRY, StringCodec).remove(id)
+        SharedSet(b.engine, set, TestTypes.ENTRY, StringCodec).put(id, "kept")
+        wire.connect()
+        settle()
+        assertConverged(a, b, "add wins")
+        val members = SharedSet(a.engine, set, TestTypes.ENTRY, StringCodec).members.first()
+        assertEquals(listOf(Entry(id, "kept")), members)
+    }
+
+    @Test
+    fun `equal clocks are broken by rank the same way on both phones`() = runTest {
+        val (a, b) = phones(SEED)
+        val wire = TestWire(a, b)
+        // Both phones write the register once from clock 0: both writes carry clock 2 (add, then value).
+        SharedRegister(a.engine, register, TestTypes.ENTRY, StringCodec).set("from a")
+        SharedRegister(b.engine, register, TestTypes.ENTRY, StringCodec).set("from b")
+        wire.connect()
+        settle()
+        assertConverged(a, b, "tie")
+        // Rank 1 (B, the higher identity) wins a tie.
+        assertEquals("from b", SharedRegister(a.engine, register, TestTypes.ENTRY, StringCodec).value.first())
+    }
+
+    @Test
+    fun `a removed item's operations are collected once the partner has them, on both phones`() = runTest {
+        val (a, b) = phones(SEED)
+        val wire = TestWire(a, b)
+        val shared = SharedList(a.engine, list, TestTypes.ENTRY, StringCodec)
+        val id = (shared.insert("draft", null, null) as Outcome.Success).value
+        repeat(EDITS) { shared.update(id, "draft $it") }
+        // Superseded own writes wait for the partner's acknowledgment before they go.
+        assertTrue(a.store.allOps(list.text).size > OPS_PER_INSERT)
+        shared.remove(id)
+        wire.connect()
+        settle()
+        assertConverged(a, b, "removed")
+        assertEquals(emptyList<Any>(), a.store.allOps(list.text))
+        assertEquals(emptyList<Any>(), a.store.allItems(list.text))
+        assertEquals(emptyList<Any>(), b.store.allOps(list.text))
+        assertEquals(emptyList<Any>(), b.store.allItems(list.text))
+        assertEquals(0, a.store.row(list.text)?.opCount)
+        assertEquals(0, b.store.row(list.text)?.itemCount)
+    }
+
+    @Test
+    fun `register writes are compacted to the latest once acknowledged`() = runTest {
+        val (a, b) = phones(SEED)
+        val wire = TestWire(a, b)
+        val shared = SharedRegister(a.engine, register, TestTypes.ENTRY, StringCodec)
+        repeat(EDITS) { shared.set("value $it") }
+        wire.connect()
+        settle()
+        // One Add and the winning write remain on each phone.
+        assertEquals(2, a.store.allOps(register.text).size)
+        assertEquals(2, b.store.allOps(register.text).size)
+        assertEquals("value ${EDITS - 1}", SharedRegister(b.engine, register, TestTypes.ENTRY, StringCodec).value.first())
+    }
+
+    @Test
+    fun `list inserts and moves keep their order on both phones`() = runTest {
+        val (a, b) = phones(SEED)
+        val wire = TestWire(a, b)
+        val onA = SharedList(a.engine, list, TestTypes.ENTRY, StringCodec)
+        val first = (onA.insert("one", null, null) as Outcome.Success).value
+        val third = (onA.insert("three", first, null) as Outcome.Success).value
+        onA.insert("two", first, third)
+        onA.move(first, third, null)
+        wire.connect()
+        settle()
+        val onB = SharedList(b.engine, list, TestTypes.ENTRY, StringCodec)
+        assertEquals(listOf("two", "three", "one"), onB.entries.first().map { it.value })
+        assertConverged(a, b, "order")
+    }
+
+    @Test
+    fun `local writes are bounded and typed`() = runTest {
+        val (a, _) = phones(SEED)
+        val unknown = CollectionId.singleton(UNKNOWN_TYPE)
+        assertEquals(ErrorCode.PROTOCOL_UNKNOWN_TYPE, a.engine.change(unknown) { add(a.engine.newItemId(), 1) }.code())
+        val id = a.engine.newItemId()
+        assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, a.engine.change(list) { add(id, UNKNOWN_ITEM_TYPE) }.code())
+        assertEquals(Outcome.Success(Unit), a.engine.change(list) { add(id, TestTypes.ENTRY) })
+        // One item has one type forever.
+        assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, a.engine.change(list) { add(id, TestTypes.HEADER) }.code())
+        assertEquals(ErrorCode.PROTOCOL_OVERSIZE, a.engine.change(list) { setValue(id, ByteArray(OVERSIZE)) }.code())
+        val tooMany = a.engine.change(list) { repeat(SharedLimits.MAX_CHANGE_OPS + 1) { setValue(id, byteArrayOf(1)) } }
+        assertEquals(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED, tooMany.code())
+        // A refused change wrote nothing at all.
+        assertEquals(1L, a.store.row(list.text)?.ownCounter)
+        a.store.locked = true
+        assertEquals(ErrorCode.STORAGE_LOCKED, a.engine.change(list) { remove(id) }.code())
+    }
+
+    @Test
+    fun `a change made while locked is not lost, and the next session carries everything written`() = runTest {
+        val (a, b) = phones(SEED)
+        val wire = TestWire(a, b)
+        a.store.locked = true
+        wire.connect()
+        settle()
+        a.store.locked = false
+        val id = a.engine.newItemId()
+        a.engine.change(set) {
+            add(id, TestTypes.ENTRY)
+            setValue(id, "x".toByteArray())
+        }
+        wire.connect()
+        settle()
+        assertConverged(a, b, "after lock")
+        assertNotNull(b.store.visible(set.text).singleOrNull())
+    }
+
+    /** Replays a phone's remaining log into a fresh store: the materialized state is derived, not stored truth. */
+    private suspend fun rebuild(phone: Phone, c: CollectionId): List<String> {
+        val fresh = MemorySharedStore()
+        val ops = causalOrder(phone.store.allOps(c.text), Random(c.type))
+        val acked = phone.store.row(c.text)?.acked ?: 0
+        fresh.transaction { tx ->
+            tx.putSetting(nook.core.storage.db.SharedSettingKeys.RANK, phone.rank.toString())
+            val state = CollectionState.empty(c.text, c.type).also { it.acked = acked }
+            val materializer = Materializer(tx, phone.rank)
+            for (op in ops) {
+                tx.insertOp(op)
+                state.opCount++
+                materializer.apply(state, op)
+            }
+        }
+        return fresh.visible(c.text).map {
+            "${it.item}/${it.type}/${it.value?.toString(Charsets.UTF_8)}/${it.position}"
+        }
+    }
+
+
+    private companion object {
+        const val SEEDS = 60
+        const val ROUNDS = 6
+        const val EDITS = 8
+        const val CUT = 6
+        const val BUSY = 4
+        const val SEED = 7L
+        const val INITIAL = 40
+        const val MISSED = 3
+        const val OPS_PER_INSERT = 3
+        const val UNKNOWN_TYPE = 99
+        const val UNKNOWN_ITEM_TYPE = 9
+        const val OVERSIZE = 4096
+    }
+}

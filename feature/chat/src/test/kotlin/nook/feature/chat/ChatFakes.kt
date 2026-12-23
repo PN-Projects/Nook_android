@@ -10,12 +10,14 @@ import nook.core.common.error.ErrorCode
 import nook.core.common.result.Outcome
 import nook.core.common.result.failure
 import nook.core.protocol.ProtocolVersion
+import nook.core.protocol.shared.ProtocolFeatures
 import nook.core.ratchet.MemoryRatchetRecords
 import nook.core.ratchet.RatchetRecords
 import nook.core.rtc.ChatInbound
 import nook.core.rtc.ChatLink
 import nook.core.rtc.ChatSend
 import nook.core.rtc.ChatTransport
+import nook.core.rtc.PartnerFeatures
 import nook.core.rtc.RoomView
 import nook.core.storage.db.Author
 import nook.core.storage.db.Direction
@@ -200,22 +202,30 @@ class FakeChatPipe {
         responder.peer = offerer
     }
 
+    /** The feature bits each phone announces to the other on [connect]. */
+    var features = ProtocolFeatures.SHARED_SYNC
+
     fun connect() {
         epochs++
         // Each phone numbers its sessions itself; different epochs on the two sides are normal.
         offerer.link.value = ChatLink(epochs, offerer = true, partnerMinor = ProtocolVersion.MINOR, call = false)
         responder.link.value = ChatLink(epochs + EPOCH_SKEW, offerer = false, ProtocolVersion.MINOR, call = false)
+        offerer.partnerFeatures.value = PartnerFeatures(epochs, features)
+        responder.partnerFeatures.value = PartnerFeatures(epochs + EPOCH_SKEW, features)
     }
 
     fun disconnect() {
         offerer.link.value = null
         responder.link.value = null
+        offerer.partnerFeatures.value = null
+        responder.partnerFeatures.value = null
     }
 
     inner class End(val isOfferer: Boolean) : ChatTransport {
         lateinit var peer: End
         override val link = MutableStateFlow<ChatLink?>(null)
         override val room = MutableStateFlow(RoomView())
+        override val partnerFeatures = MutableStateFlow<PartnerFeatures?>(null)
         private val inbox = Channel<ChatInbound>(Channel.UNLIMITED)
         override val inbound: Flow<ChatInbound> = inbox.receiveAsFlow()
         var drop: (ByteArray) -> Boolean = { false }

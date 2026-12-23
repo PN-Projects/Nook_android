@@ -111,7 +111,7 @@ class InMemoryPartnerRecords : PartnerRecords {
         }
     }
 
-    override suspend fun rollBackVerification(identityHash: String): Outcome<Unit> = flatten {
+    override suspend fun rollBackVerification(identityHash: String, nowMillis: Long): Outcome<Unit> = flatten {
         open {
             if (failDiscards > 0) {
                 failDiscards--

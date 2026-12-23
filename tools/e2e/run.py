@@ -30,8 +30,8 @@ BROKERS_KT = os.path.join(ROOT, "core", "signaling", "src", "main", "kotlin", "n
 ICE_KT = os.path.join(ROOT, "core", "rtc", "src", "main", "kotlin", "nook", "core", "rtc", "IceServers.kt")
 STALE_DNS = "unresolvable.invalid"
 # Scenarios that connect to the brokers: after any of them the gate must have seen a broker (positive control).
-CONNECTING = {"pair", "call", "negatives", "offline", "unreachable", "block"}
-SCENARIOS = ["install", "pair", "call", "logs", "negatives", "offline", "unreachable", "block"]
+CONNECTING = {"pair", "call", "chat", "negatives", "offline", "unreachable", "block"}
+SCENARIOS = ["install", "pair", "call", "chat", "logs", "negatives", "offline", "unreachable", "block"]
 # Runtime permission dialogs differ by Android version; the first of these that is on screen is tapped.
 ALLOW_LABELS = ("While using the app", "Only this time", "Allow")
 
@@ -153,6 +153,9 @@ class Run:
         if wa:
             self.secrets.append(wa)
         self.r.check("safety words identical on both phones", wa is not None and wa == wb)
+        # Paired and open, the phones keep a quiet chat session (ADR-065): WebRTC UDP is legitimate from here on.
+        for m in self.monitors:
+            m.peer.set()
         self.confirm_both()
         for d in (a, b):
             d.tap_text("Continue")
@@ -226,6 +229,44 @@ class Run:
             services = d.sh(f"dumpsys activity services {self.app.package}", check=False)
             self.r.check(f"{d.serial} the foreground service stops with the call", "CallService" not in services)
             self.r.check(f"{d.serial} releases the call's wake lock", "nook:call" not in self.held_wake_locks(d))
+
+    def chat(self) -> None:
+        """M5: messages over a quiet session, without ringing (ADR-064, ADR-065): presence, delivery, Read, a reply."""
+        a, b = self.a, self.b
+        for d in (a, b):
+            if d.find(text="Our room") is None:
+                self.app.home(d)
+            d.tap_text("Messages")
+            self.allow_permissions(d)  # Notifications, asked when chat first opens.
+        for d in (a, b):
+            self.r.check(f"{d.serial} sees the partner here (a quiet session, no ringing)",
+                         self.wait_text(d, "Here now", 120) is not None)
+            self.r.check(f"{d.serial} never rings for a quiet session", d.find(text="calling", contains=True) is None)
+        self.a11y(a, "chat")
+        tag = f"{int(time.time()) % 1_000_000:06d}"
+        to_b, to_a = f"hello from A {tag}", f"hello from B {tag}"
+        # Message text is content: the log scan looks for it like any secret (rule 2).
+        self.secrets.extend([to_b, to_a])
+        self._send_message(a, to_b)
+        self.r.check("B stores and shows A's message (ratchet over the quiet session)",
+                     self.wait_text(b, to_b, 45) is not None)
+        # The state is the last part of the message's caption ("10:31 · Read").
+        self.r.check("A sees it Read (B has the chat open, receipts shared)",
+                     self.wait_text(a, "\u00b7 Read", 30) is not None)
+        self._send_message(b, to_a)
+        self.r.check("A shows B's reply", self.wait_text(a, to_a, 45) is not None)
+        for d in (a, b):
+            self.r.check(f"{d.serial} shows no safety notice",
+                         d.find(text="did not come from the phone you verified", contains=True) is None)
+            d.key("KEYCODE_BACK")
+            time.sleep(1)
+
+    @staticmethod
+    def _send_message(d: Device, text: str) -> None:
+        d.tap_text("Message")
+        d.type_text(text)
+        time.sleep(0.5)
+        d.tap_text("Send")
 
     # "Not enough to judge" is not a verdict: ten seconds of a live call must be judged (protocol review).
     VERDICTS = ("Excellent.", "Good.", "Fair.", "Weak.")

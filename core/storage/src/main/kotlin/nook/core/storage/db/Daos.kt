@@ -6,6 +6,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
+import nook.core.common.error.ErrorCode
 
 /** Complexity targets from DATA_MODEL.md section 2 are stated on each query. */
 @Dao
@@ -217,6 +218,32 @@ interface PairingDao {
     @Query("DELETE FROM partner")
     suspend fun deletePartner()
 
+    @Query("DELETE FROM ratchet_record")
+    suspend fun deleteRatchetRecords()
+
+    /** Chat belongs to one pairing (M5): its secrets, queue and markers end with it. Run inside a transaction. */
+    suspend fun resetChat(now: Long) {
+        deleteRatchetRecords()
+        failUnsentMessages(ErrorCode.PEER_REVOKED.stableId)
+        deleteSettings(ChatSettingKeys.PAIRING_SCOPED)
+        upsertSetting(SettingEntity(ChatSettingKeys.CHANGES_SENT_AT, now.toString()))
+    }
+
+    /** O(q + log n) on the state index. */
+    @Query(
+        """
+        UPDATE message SET state = 'Failed', failure_code = :code
+        WHERE state IN ('Queued', 'Sending', 'Sent') AND direction = 'Outgoing'
+        """,
+    )
+    suspend fun failUnsentMessages(code: Int)
+
+    @Query("DELETE FROM setting WHERE `key` IN (:keys)")
+    suspend fun deleteSettings(keys: List<String>)
+
+    @Upsert
+    suspend fun upsertSetting(setting: SettingEntity)
+
     @Query(
         """
         UPDATE partner SET verification_state = 'Verified'
@@ -296,11 +323,12 @@ interface PairingDao {
 
     /**
      * Rolls back a verification during the linger (ADR-047 item 10): removes only the partner with [identityHash],
-     * whatever its state, never blocks, and deletes the linger row. Idempotent.
+     * whatever its state, never blocks, and deletes the linger row. Idempotent. Chat may already have run with that
+     * partner, so its state goes too, as on removal (ADR-064 item 3); a repeat that removes nothing leaves chat alone.
      */
     @Transaction
-    suspend fun rollBackVerification(identityHash: String) {
-        deletePartnerWithHash(identityHash)
+    suspend fun rollBackVerification(identityHash: String, now: Long) {
+        if (deletePartnerWithHash(identityHash) > 0) resetChat(now)
         deletePairingSession()
     }
 
@@ -312,6 +340,9 @@ interface PairingDao {
     suspend fun revoke(identityHash: String, now: Long, block: Boolean) {
         deletePartner()
         deletePairingSession()
+        // Chat belongs to one pairing (M5): the ratchet's secrets go now, not at the next session; nothing queued for
+        // the old partner can reach a new one; and the markers restart, so no old change or read position is sent.
+        resetChat(now)
         if (block) {
             upsertRevoked(RevokedIdentityEntity(identityHash, now))
             pruneRevoked()

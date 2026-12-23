@@ -29,6 +29,7 @@ import nook.core.crypto.SecretBytes
         PairingSessionEntity::class,
         RevokedIdentityEntity::class,
         UsedInvitationEntity::class,
+        RatchetRecordEntity::class,
     ],
     version = NookDatabase.VERSION,
     exportSchema = true,
@@ -41,13 +42,16 @@ abstract class NookDatabase : RoomDatabase() {
     abstract fun logDao(): LogDao
     abstract fun watchDao(): WatchDao
     abstract fun pairingDao(): PairingDao
+    abstract fun chatDao(): ChatDao
+    abstract fun ratchetDao(): RatchetDao
+    abstract fun reactionDao(): ReactionDao
 
     companion object {
-        const val VERSION = 2
+        const val VERSION = 3
         const val FILE_NAME = "nook.db"
 
         /** Every migration, in order. Destructive fallback is forbidden (DATA_MODEL.md section 4). */
-        val MIGRATIONS = arrayOf<androidx.room.migration.Migration>(Migration1To2)
+        val MIGRATIONS = arrayOf<androidx.room.migration.Migration>(Migration1To2, Migration2To3)
     }
 }
 
@@ -72,6 +76,34 @@ object Migration1To2 : androidx.room.migration.Migration(1, 2) {
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS `index_used_invitation_expires` ON `used_invitation` (`expires_at`)",
         )
+    }
+}
+
+/** The schema version that added chat (M5). */
+private const val CHAT_SCHEMA = 3
+
+/**
+ * M5 (ADR-064): the chat ratchet's records, and two message columns (the sender's capture protection and the time of
+ * the last edit). Adds a table and nullable or defaulted columns only, so every existing row stays valid.
+ */
+object Migration2To3 : androidx.room.migration.Migration(2, CHAT_SCHEMA) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `ratchet_record` (`kind` INTEGER NOT NULL, `id` INTEGER NOT NULL, " +
+                "`record` BLOB NOT NULL, PRIMARY KEY(`kind`, `id`))",
+        )
+        db.execSQL("ALTER TABLE `message` ADD COLUMN `capture_protected` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `message` ADD COLUMN `edited_at` INTEGER")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_message_edited_at` ON `message` (`edited_at`)")
+        db.execSQL("DROP INDEX IF EXISTS `index_message_state`")
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_message_state_direction_id` ON `message` (`state`, `direction`, `id`)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_message_direction_created_id` ON `message` " +
+                "(`direction`, `created_at`, `id`)",
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_reaction_author_time` ON `reaction` (`author`, `time`)")
     }
 }
 

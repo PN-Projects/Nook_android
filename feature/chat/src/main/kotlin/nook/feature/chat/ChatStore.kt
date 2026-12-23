@@ -1,0 +1,154 @@
+package nook.feature.chat
+
+import kotlinx.coroutines.withContext
+import nook.core.common.platform.DispatcherProvider
+import nook.core.common.result.Outcome
+import nook.core.ratchet.RatchetRecords
+import nook.core.ratchet.RecordKind
+import nook.core.storage.StorageSession
+import nook.core.storage.db.Author
+import nook.core.storage.db.Direction
+import nook.core.storage.db.MessageEntity
+import nook.core.storage.db.NookDatabase
+import nook.core.storage.db.RatchetDao
+import nook.core.storage.db.RatchetRecordEntity
+import nook.core.storage.db.ReactionEntity
+import nook.core.storage.db.SettingEntity
+
+/**
+ * One atomic piece of chat storage work, run by the chat engine's single writer. Every call is blocking and runs
+ * inside the transaction [ChatStore.transaction] opened, together with the ratchet [records]: a decryption and the
+ * message it carried commit together or not at all (HISTORY_AND_RESTORE.md: delivered means persisted).
+ */
+// One storage seam for the engine: splitting it would split the transaction.
+@Suppress("TooManyFunctions")
+interface ChatTx {
+    val records: RatchetRecords
+
+    /** False when the identifier exists already (a duplicate): acknowledged, never applied twice. O(log n). */
+    fun insert(message: MessageEntity): Boolean
+
+    fun find(id: String): MessageEntity?
+
+    /** Outgoing messages the partner has not stored, after [afterId] in identifier order. O(limit + log n). */
+    fun undelivered(afterId: String, limit: Int): List<MessageEntity>
+
+    fun requeueSending()
+
+    fun markSent(id: String, at: Long)
+
+    /** An own message that can never be sent (it does not encode): Failed with [code], out of the outbox. */
+    fun markFailed(id: String, code: Int)
+
+    /** Only messages of the current pairing (created at or after [since]) move. */
+    fun markDelivered(ids: List<String>, at: Long, since: Long)
+
+    /** Only Delivered messages of the current pairing (created at or after [since]) become Read. */
+    fun markReadUpTo(upTo: String, at: Long, since: Long)
+
+    fun edit(id: String, direction: Direction, body: String, at: Long): Boolean
+
+    fun delete(id: String, direction: Direction, at: Long): Boolean
+
+    /** This phone's edits and deletions after [at]. O(limit + log n). */
+    fun changedSince(at: Long, limit: Int): List<MessageEntity>
+
+    fun reaction(messageId: String, author: Author): ReactionEntity?
+
+    fun putReaction(reaction: ReactionEntity)
+
+    /** This phone's reaction changes after [at]. O(limit + log n). */
+    fun myReactionsSince(at: Long, limit: Int): List<ReactionEntity>
+
+    /** The newest incoming message of the current pairing (created at or after [since]), or null. O(log n). */
+    fun newestIncoming(since: Long): String?
+
+    /** The largest own identifier ever stored, or null. O(log n). */
+    fun newestOutgoing(): String?
+
+    fun setting(key: String): String?
+
+    fun putSetting(key: String, value: String)
+}
+
+/** Where chat lives. STORAGE_LOCKED while storage is locked; a throwing block rolls the transaction back. */
+interface ChatStore {
+    suspend fun <T> transaction(block: (ChatTx) -> T): Outcome<T>
+}
+
+/** The encrypted database (SQLCipher through Room): one Room transaction per call, on the IO dispatcher. */
+class RoomChatStore(private val session: StorageSession, private val dispatchers: DispatcherProvider) : ChatStore {
+    override suspend fun <T> transaction(block: (ChatTx) -> T): Outcome<T> = session.withStorage { storage ->
+        withContext(dispatchers.io) {
+            val database = storage.database
+            database.runInTransaction<T> { block(RoomChatTx(database)) }
+        }
+    }
+}
+
+// Mirrors ChatTx one to one.
+@Suppress("TooManyFunctions")
+private class RoomChatTx(database: NookDatabase) : ChatTx {
+    private val chat = database.chatDao()
+    private val reactions = database.reactionDao()
+    override val records: RatchetRecords = RoomRatchetRecords(database.ratchetDao())
+
+    override fun insert(message: MessageEntity): Boolean = chat.insertIgnoring(message) != -1L
+
+    override fun find(id: String): MessageEntity? = chat.find(id)
+
+    override fun undelivered(afterId: String, limit: Int) = chat.undelivered(afterId, limit)
+
+    override fun requeueSending() {
+        chat.requeueSending()
+    }
+
+    override fun markSent(id: String, at: Long) {
+        chat.markSent(id, at)
+    }
+
+    override fun markFailed(id: String, code: Int) {
+        chat.markFailed(id, code)
+    }
+
+    override fun markDelivered(ids: List<String>, at: Long, since: Long) {
+        if (ids.isNotEmpty()) chat.markDelivered(ids, at, since)
+    }
+
+    override fun markReadUpTo(upTo: String, at: Long, since: Long) {
+        chat.markReadUpTo(upTo, at, since)
+    }
+
+    override fun edit(id: String, direction: Direction, body: String, at: Long) = chat.edit(id, direction, body, at) > 0
+
+    override fun delete(id: String, direction: Direction, at: Long) = chat.deleteForBoth(id, direction, at) > 0
+
+    override fun changedSince(at: Long, limit: Int) = chat.changedSince(at, limit)
+
+    override fun reaction(messageId: String, author: Author) = reactions.find(messageId, author)
+
+    override fun putReaction(reaction: ReactionEntity) = reactions.put(reaction)
+
+    override fun myReactionsSince(at: Long, limit: Int) = reactions.mineSince(at, limit)
+
+    override fun newestIncoming(since: Long): String? = chat.newestIncomingId(since)
+
+    override fun newestOutgoing(): String? = chat.newestOutgoingId()
+
+    override fun setting(key: String): String? = chat.setting(key)
+
+    override fun putSetting(key: String, value: String) = chat.putSetting(SettingEntity(key, value))
+}
+
+/** The ratchet's records as rows of the encrypted database (ADR-064): never outside SQLCipher, never logged. */
+private class RoomRatchetRecords(private val dao: RatchetDao) : RatchetRecords {
+    override fun get(kind: RecordKind, id: Int): ByteArray? = dao.get(kind.id, id)
+
+    override fun put(kind: RecordKind, id: Int, record: ByteArray) = dao.put(RatchetRecordEntity(kind.id, id, record))
+
+    override fun delete(kind: RecordKind, id: Int) = dao.delete(kind.id, id)
+
+    override fun ids(kind: RecordKind): List<Int> = dao.ids(kind.id)
+
+    override fun clear() = dao.clear()
+}

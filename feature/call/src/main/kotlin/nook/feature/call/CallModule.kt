@@ -21,6 +21,7 @@ import nook.core.common.log.debug
 import nook.core.common.platform.DispatcherProvider
 import nook.core.common.platform.NookClock
 import nook.core.common.platform.SecureRandomSource
+import nook.core.rtc.ChatTransport
 import nook.core.rtc.quality.QualityControls
 import nook.core.rtc.webrtc.CallVideo
 import nook.core.rtc.webrtc.WebRtcEngine
@@ -29,6 +30,8 @@ import nook.core.storage.StorageSession
 import nook.core.storage.partner.IdentityStore
 import nook.core.storage.partner.PartnerRecords
 import nook.core.storage.partner.PartnerTrust
+import nook.core.storage.sharing.SharedItem
+import nook.core.storage.sharing.SharingSettings
 import javax.inject.Singleton
 
 @Module
@@ -45,6 +48,10 @@ object CallModule {
     /** What the Quality Lab may read and change (feature:qualitylab depends on core:rtc only). */
     @Provides
     fun qualityControls(coordinator: CallCoordinator): QualityControls = coordinator
+
+    /** The chat pipe (feature:chat depends on core modules only, ADR-065). */
+    @Provides
+    fun chatTransport(coordinator: CallCoordinator): ChatTransport = coordinator
 
     @Provides
     @Singleton
@@ -69,6 +76,7 @@ object CallModule {
         random: SecureRandomSource,
         dispatchers: DispatcherProvider,
         logger: NookLogger,
+        sharing: SharingSettings,
     ): CallCoordinator {
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
         return CallCoordinator(
@@ -92,6 +100,7 @@ object CallModule {
             ),
             appVersionCode = PackageInfoCompat.getLongVersionCode(info),
             logger = logger,
+            presenceShared = sharing.shared(SharedItem.Presence),
         ).also { it.start() }
     }
 

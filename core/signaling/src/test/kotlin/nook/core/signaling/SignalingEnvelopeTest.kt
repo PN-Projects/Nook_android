@@ -9,6 +9,7 @@ import nook.core.common.result.Outcome
 import nook.core.crypto.DomainLabel
 import nook.core.crypto.primitive.Ed25519
 import nook.core.crypto.primitive.Sha256
+import nook.core.protocol.ProtocolVersion
 import nook.core.protocol.WireBytes
 import nook.core.protocol.signaling.ByeReason
 import nook.core.protocol.signaling.DecodedSignal
@@ -154,9 +155,9 @@ class SignalingEnvelopeTest {
     @Test
     fun `unknown types from a newer minor are verified then ignored`() {
         val sealer = SignalingSealer(couple.aliceKeyring(), random)
-        val frame = sealer.sealRaw(42, 0, 0, 0, minor = 1)
+        val frame = sealer.sealRaw(42, 0, 0, 0, minor = ProtocolVersion.MINOR + 1)
         assertEquals(DecodedSignal.IgnoredUnknown(42), bobOpener.open(frame).value().signal)
-        val sameMinor = sealer.sealRaw(42, minor = 0)
+        val sameMinor = sealer.sealRaw(42, minor = ProtocolVersion.MINOR)
         assertEquals(ErrorCode.SIGNALING_AUTHENTICATED_FRAME_INVALID, bobOpener.open(sameMinor).code())
     }
 
@@ -200,10 +201,10 @@ class SignalingEnvelopeTest {
     @Test
     fun `a partner-signed frame that does not decode is a security event`() {
         val sealer = SignalingSealer(couple.aliceKeyring(), random)
-        val badIntent = sealer.sealRaw(1, 9, minor = 0)
+        val badIntent = sealer.sealRaw(1, 9, minor = ProtocolVersion.MINOR)
         val opened = bobOpener.open(badIntent)
         assertEquals(ErrorCode.SIGNALING_AUTHENTICATED_FRAME_INVALID, opened.code())
-        val trailing = sealer.sealRaw(7, 0, minor = 0)
+        val trailing = sealer.sealRaw(7, 0, minor = ProtocolVersion.MINOR)
         assertEquals(ErrorCode.SIGNALING_AUTHENTICATED_FRAME_INVALID, bobOpener.open(trailing).code())
         val noType = sealer.sealRaw(minor = 0)
         assertEquals(ErrorCode.SIGNALING_AUTHENTICATED_FRAME_INVALID, bobOpener.open(noType).code())
@@ -257,7 +258,7 @@ class SignalingEnvelopeTest {
 
     @Test
     fun `an authentic frame whose body is invalid still consumes its counter`() {
-        val frame = aliceSealer.sealRaw(1, 9, minor = 0)
+        val frame = aliceSealer.sealRaw(1, 9, minor = ProtocolVersion.MINOR)
         assertEquals(ErrorCode.SIGNALING_AUTHENTICATED_FRAME_INVALID, bobOpener.open(frame).code())
         assertEquals(ErrorCode.SIGNALING_REPLAY_REJECTED, bobOpener.open(frame).code())
     }
@@ -329,6 +330,6 @@ class SignalingEnvelopeTest {
     }
 
     private companion object {
-        const val FROZEN_FRAME_SHA256 = "ccf6aaade861c173cd5ede812f60750197793c69af878bc2595daaf2fc20d89f"
+        const val FROZEN_FRAME_SHA256 = "0fbe97651cc7ab8aa4085999e5b0ca846e38f4e23f6427221ecd1544a680b002"
     }
 }

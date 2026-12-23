@@ -6,9 +6,14 @@ brokers' (host, port) pairs from core/signaling's Brokers.kt, whose host names c
 list. Everything else fails the run:
 - a TCP connection, or an attempt, to any other address or port;
 - any listening socket;
-- any UDP socket outside a call, except DNS: the platform resolver (netd) charges its query sockets to the asking
-  app's UID, so queries to the network's own DNS servers (port 53, or 853 for private DNS) are allowed.
-- during a call (M4, ADR-061; the runner opens the window with [EgressMonitor.calling]), UDP is allowed only as
+- any UDP socket outside a peer session window, except DNS: the platform resolver (netd) charges its query sockets
+  to the asking app's UID, so queries to the network's own DNS servers (port 53, or 853 for private DNS) are allowed.
+- in a peer session window, UDP is allowed only as WebRTC uses it (below). The runner opens the window for a call
+  (M4, ADR-061, [EgressMonitor.calling]) and, from M5, from the moment pairing is confirmed ([EgressMonitor.peer]):
+  paired phones with Nook open keep a quiet chat session, which is a WebRTC connection like a call (ADR-065). Before
+  pairing, UDP stays forbidden. Within the window, libwebrtc's default-route probe (a UDP socket connected to
+  8.8.8.8:53 or [2001:4860:4860::8888]:53 to learn the local address, which sends no packet; this is from the
+  library's source, not from a capture) is also allowed. Otherwise UDP is allowed only as
   WebRTC uses it: connected sockets to the default STUN endpoints from core/rtc's IceServers.kt (each host on the
   allowlist), and unconnected sockets, which WebRTC uses for ICE checks and media with the partner. Their destination
   is not visible in /proc/net, so the call window must be as short as the call; the runtime EgressPolicy (STUN and
@@ -40,6 +45,10 @@ LOOP = ("while :; do for f in /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/n
 TCP_LISTEN = "0A"
 DNS_PORTS = {53, 853}
 DNS_ADDRESSES = re.compile(r"DnsAddresses: \[([^\]]*)\]")
+
+
+# libwebrtc's kPublicIPv4Host / kPublicIPv6Host with kPublicPort (rtc_base/network.cc): the default-route probe.
+WEBRTC_ROUTE_PROBES = {("8.8.8.8", 53), ("2001:4860:4860::8888", 53)}
 
 
 def dns_servers(device: Device) -> set[str]:
@@ -145,6 +154,8 @@ class EgressMonitor:
         self.stun = stun or set()
         # Set by the runner for exactly the length of a call (plus a short grace while sockets close).
         self.calling = threading.Event()
+        # Set by the runner once pairing is confirmed: quiet chat sessions (ADR-065) may run from then on.
+        self.peer = threading.Event()
         self.hosts = {h for h, _ in endpoints} | {h for h, _ in self.stun}
         self.known = resolve(self.hosts)
         self.dns = dns_servers(device)
@@ -225,12 +236,17 @@ class EgressMonitor:
 
 
     def _classify_udp(self, endpoint: Endpoint) -> None:
-        if not self.calling.is_set():
+        if not (self.calling.is_set() or self.peer.is_set()):
             self.report.violations.add(endpoint)
             return
         if endpoint.port == 0:
             # Unconnected: WebRTC's ICE and media sockets (sendto); the destination is not in /proc/net.
-            self.report.allowed.setdefault("webrtc (unconnected UDP, during a call)", set()).add(endpoint)
+            self.report.allowed.setdefault("webrtc (unconnected UDP, in a peer session)", set()).add(endpoint)
+            return
+        if (endpoint.ip, endpoint.port) in WEBRTC_ROUTE_PROBES:
+            # libwebrtc's BasicNetworkManager::QueryDefaultLocalAddress connects a UDP socket to a fixed public
+            # address only to read which local address the OS would use; connecting a UDP socket sends nothing.
+            self.report.allowed.setdefault("webrtc default-route probe (connect only)", set()).add(endpoint)
             return
         host = self.known.get(endpoint.ip)
         if host is None:

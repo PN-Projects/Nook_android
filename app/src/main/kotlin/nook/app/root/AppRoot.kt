@@ -1,5 +1,6 @@
 package nook.app.root
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +31,7 @@ import nook.core.storage.StorageSession
 import nook.core.storage.partner.IdentityStore
 import nook.core.storage.partner.PartnerStatus
 import nook.core.storage.partner.PartnerTrust
+import nook.core.storage.sharing.SharedItem
 import nook.core.update.UpdateState
 import nook.feature.call.CallPresence
 import nook.feature.call.CallScreen
@@ -37,6 +39,9 @@ import nook.feature.call.CallViewModel
 import nook.feature.call.ConnectionSection
 import nook.feature.call.RoomCallPanel
 import nook.feature.call.presence
+import nook.feature.chat.ChatEntry
+import nook.feature.chat.ChatScreen
+import nook.feature.chat.ChatViewModel
 import nook.feature.onboarding.OnboardingRoute
 import nook.feature.pairing.PairingCoordinator
 import nook.feature.pairing.PairingPhase
@@ -114,7 +119,13 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
     val partner by viewModel.partner.collectAsStateWithLifecycle()
     val pairing by viewModel.pairing.collectAsStateWithLifecycle()
     var settings by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(partner) { if (partner !is PartnerStatus.Paired) settings = false }
+    var chat by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(partner) {
+        if (partner !is PartnerStatus.Paired) {
+            settings = false
+            chat = false
+        }
+    }
     val pairingActive = pairing !is PairingPhase.Idle && pairing !is PairingPhase.Locked
     when {
         // The flag stays false through the last onboarding step: onboardingDone re-reads it.
@@ -132,14 +143,19 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
                     connection = { ConnectionSection(hiltViewModel()) },
                     revokePartner = viewModel::revokePartner,
                     updates = updateSettings(updates),
-                    privacy = privacySettings(),
+                    privacy = privacySettings(hiltViewModel()),
                     onBack = { settings = false },
                 )
+            } else if (chat && verified) {
+                BackHandler { chat = false }
+                ChatScreen(hiltViewModel(), onBack = { chat = false })
             } else {
                 RoomScreen(
                     verified = verified,
                     onOpenSettings = { settings = true },
                     callPanel = { RoomCallPanel(call, enabled = verified) },
+                    // Chat runs only with a verified partner, like calls (the ratchet is bound to that pairing).
+                    chatEntry = { if (verified) ChatEntry(onOpen = { chat = true }) },
                 )
             }
         }
@@ -148,14 +164,26 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
     }
 }
 
-/** The Settings "Privacy" section: this phone's screenshot choice (ADR-059). */
+/**
+ * The Settings "Privacy" section: this phone's screenshot choice (ADR-059), message notifications (FR-CHAT-9) and
+ * what is shared with the partner (COUPLE_FEATURES.md section 4).
+ */
 @Composable
-private fun privacySettings(): PrivacySettings {
+private fun privacySettings(chat: ChatViewModel): PrivacySettings {
     val context = LocalContext.current
     val allowed by ScreenCapture.allowed.collectAsState()
+    val hidden by chat.notificationsHidden.collectAsStateWithLifecycle()
+    val typingAndRead by chat.typingAndReadShared.collectAsStateWithLifecycle()
+    val presence by chat.presenceShared.collectAsStateWithLifecycle()
     return PrivacySettings(
         screenCaptureAllowed = allowed,
         onScreenCaptureAllowedChange = { ScreenCapture.setAllowed(context, it) },
+        messageNotificationsShown = !hidden,
+        onMessageNotificationsShownChange = { chat.setNotificationsHidden(!it) },
+        typingAndReadShared = typingAndRead,
+        onTypingAndReadSharedChange = { chat.setShared(SharedItem.TypingAndRead, it) },
+        presenceShared = presence,
+        onPresenceSharedChange = { chat.setShared(SharedItem.Presence, it) },
     )
 }
 

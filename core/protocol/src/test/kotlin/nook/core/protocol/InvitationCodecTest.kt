@@ -44,7 +44,7 @@ class InvitationCodecTest {
         val bytes = InvitationCodec.encode(invitation())
         assertEquals(InvitationCodec.SIZE, bytes.size)
         assertEquals(1, bytes[0].toInt())
-        assertEquals(0, bytes[1].toInt())
+        assertEquals(ProtocolVersion.MINOR, bytes[1].toInt())
         assertEquals("0000019b76daa800", bytes.copyOfRange(2, 10).toHex())
         assertEquals("11".repeat(32), bytes.copyOfRange(10, 42).toHex())
         assertEquals("22".repeat(32), bytes.copyOfRange(42, 74).toHex())

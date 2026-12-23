@@ -2,6 +2,68 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## M5 — Chat and Presence (2026-12-23)
+
+### Added
+- **Messages** between the two phones (FR-CHAT-1, 2, 3, 8 and 9).
+  - Text with replies, emoji reactions and a typing indicator.
+  - Your own messages can be edited, or deleted for both. The partner's phone removes a message if it can; this is stated as best effort.
+  - Messages show Waiting, Sent, Delivered (stored on the partner's phone) and Read.
+  - Long-press a message for reply, react, copy, edit and delete.
+- **Post-quantum chat encryption** (ADR-064).
+  - Every chat session starts with PQXDH (X25519 plus ML-KEM-1024) and runs the Signal Double Ratchet with its sparse post-quantum ratchet. This uses libsignal 0.110.0 from Signal's own repository.
+  - The partner's chat identity is pinned under the pairing's verification. A change fails closed with a safety notice, and a new pairing starts clean.
+  - Everything rides inside the already-encrypted Nook session.
+- **Quiet sessions** (ADR-065).
+  - While Nook is open on both phones, they connect without ringing so that messages flow. A call replaces the quiet session and carries chat itself.
+  - Presence shows Here now, In a call, Connecting or Not in Nook.
+- **Outbox.**
+  - Messages written while the partner is away wait on this phone ("2 messages waiting for your partner"). They are sent when both phones are next in Nook, and again until the partner's phone confirms it stored them.
+  - A repeated message is recognised and applied once.
+  - Read receipts are cumulative.
+- **Notifications.** They only ever say "New message", and are hidden on a secure lock screen. Settings, Privacy can turn them off. This adds the POST_NOTIFICATIONS permission, asked when chat first opens.
+- **Private composer.** The keyboard is asked not to learn from what you type. The composer is never offered to autofill, and Paste is its only menu item.
+- **Sender-chosen screenshot protection** for a text message. It keeps the window secure while that message, or a reply quoting it, can be on screen, and such a message cannot be copied (ADR-059).
+- **Sharing with your partner** (Settings, COUPLE_FEATURES.md section 4). "Typing and read receipts" and "Online presence" each have their own explained switch. With the first off, neither is ever sent. With presence off, Nook connects only while you have the chat open.
+- **Removing or replacing your partner** now also erases the chat encryption state and stops anything queued for them, in the same step. Nothing written before a pairing ever reaches the next partner.
+- **Fail-closed chat.** Input that only a broken or hostile phone would send ends the session with a safety notice. This phone then stops joining quiet sessions until you reopen Nook, so the notice stays. A limit of the phone's own, or the chat channel closing during a call, ends chat without a notice, and the call goes on.
+- **Audio first.** During a call, chat is paced well below the call's own data rate.
+- **Tests.**
+  - The chat engine runs two real ratchets end to end: 100 messages with correct states across process death and reconnects, the offline queue, lost receipts, edits, deletions and reactions, a lost session rebuilt, a new pairing, busy channels and fragmented maximum-size messages. Added after review: deleting before delivery, Read never covering an unstored message, pairing scope, poison input, authentication-failure bounds, a changed identity, sharing switches, a stall in the middle of a message and a clock stepping back.
+  - Chat frames and messages have a golden byte corpus computed independently from PROTOCOL.md, and the fuzz suite covers newer-minor decoding again.
+  - The ratchet has its own tests: sessions, out-of-order messages, duplicates, forward secrecy, post-compromise recovery, pinning, replay of a first message, tampering and bounds.
+  - Chat wire codecs have property and fuzz tests.
+  - The peer session has tests for quiet sessions: joining without ringing whichever phone announces, calls replacing them, refused media descriptions, forged and replayed chat frames, early frames, back-pressure, epochs, no join after leaving, the abort path and call commands never reaching a quiet session.
+  - Added after a second review round:
+    - A send the blocked session loop cannot take is Busy, never a half-sent message.
+    - A send that throws still gets an answer.
+    - No rejoin after a security failure.
+    - A backlog meets an offerer that lost its session.
+    - Chat opens part-way through a session.
+  - Two-emulator end-to-end: a new chat scenario over the real brokers.
+    - Both phones show each other "Here now" without ringing.
+    - Messages go both ways and Read comes back.
+    - No safety notice appears.
+    - The message text never reaches the log.
+    - The egress gate allows WebRTC's UDP from pairing on (quiet sessions), not only during calls. That includes libwebrtc's connect-only default-route probe.
+  - The release run found that R8 renamed classes libsignal's native code looks up by name; core:ratchet now ships keep rules for them.
+  - The 500,000-message fixture ran on the emulator; every query is within 1 to 6 ms apart from the windows (77 to 97 ms). See docs/perf/chat-paging.md.
+
+### Changed
+- Protocol minor version 1. Older builds ignore the new RoomHello signal.
+- Database schema 3, with a tested migration. The message (state) index becomes (state, direction, identifier), and chat queries name their index so the planner cannot fall back to a scan.
+- The app now needs core library desugaring (for libsignal), and pins an NDK only to strip native libraries.
+
+### Known limitations
+- Chat flows only while both phones have Nook open, or during a call. Messages written meanwhile wait on the sender's phone. Delivery while the partner's app is closed needs the Companion Link and mailbox (M5B).
+- Photos, videos, voice notes, files, view-once and disappearing messages come with the vault (M6).
+- The chat screen loads at most the newest 5,000 messages; older history browsing and search come with M9.
+- libsignal is AGPL-3.0-only, and Signal states that its use outside Signal is unsupported (ADR-064). The owner should confirm this choice.
+- Not verified on two physical phones. Chat pacing during calls is not yet measured against CALL_QUALITY.md targets.
+- Pairing scope uses each phone's wall clock (messages created at or after the pairing time). A clock far off at pairing time could let edits or reactions to the previous partner's messages reach the next one; a pairing generation per message would close this.
+- A future protocol minor that adds a value to an existing chat field (a new receipt kind, a new envelope kind) must check the partner's minor first: this build refuses such a value as poison.
+- The 500,000-message paging fixture runs on an emulator only on request; its timings are in docs/perf/chat-paging.md.
+
 ## M4A — Call Quality (2026-12-23)
 
 ### Added

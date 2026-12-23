@@ -117,10 +117,23 @@ android {
         resValues = true
     }
 
+    // Only for stripping prebuilt native libraries; Nook compiles no native code of its own.
+    ndkVersion = libs.versions.ndk.get()
+
+    compileOptions {
+        // libsignal-android (ADR-064) is built against newer Java library APIs; desugaring backports them at build
+        // time (Google's desugar_jdk_libs, Apache-2.0). No runtime downloads, no network.
+        isCoreLibraryDesugaringEnabled = true
+    }
+
     packaging {
         resources.excludes += setOf("META-INF/*.kotlin_module", "META-INF/AL2.0", "META-INF/LGPL2.1", "DebugProbesKt.bin")
         // Netty jar indexes and version stamps (ADR-041): duplicated across its jars and unused at runtime.
         resources.excludes += setOf("META-INF/INDEX.LIST", "META-INF/io.netty.versions.properties")
+        // libsignal (ADR-064): its desktop natives (Windows, macOS, Linux) are for JVM tests only, and its testing
+        // library exposes test-only hooks; neither ships. The Android library itself stays, stripped by AGP.
+        resources.excludes += setOf("libsignal_jni*.dylib", "signal_jni*.dll", "libsignal_jni*.so")
+        jniLibs.excludes += setOf("**/libsignal_jni_testing.so")
     }
 
     dependenciesInfo {
@@ -131,6 +144,7 @@ android {
 }
 
 dependencies {
+    coreLibraryDesugaring(libs.desugar.jdk.libs)
     implementation(project(":core:common"))
     implementation(project(":core:designsystem"))
     implementation(project(":core:storage"))
@@ -138,6 +152,7 @@ dependencies {
     implementation(project(":core:rtc"))
     implementation(project(":core:update"))
     implementation(project(":feature:call"))
+    implementation(project(":feature:chat"))
     implementation(project(":feature:lock"))
     implementation(project(":feature:onboarding"))
     implementation(project(":feature:pairing"))

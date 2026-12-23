@@ -75,6 +75,12 @@ enum class ErrorCode(val family: ErrorFamily, val stableId: Int, val retryable: 
     /** Call audio or video could not be end-to-end encrypted, or kept failing authentication (ADR-062). */
     CRYPTO_MEDIA_PROTECTION_FAILED(ErrorFamily.Crypto, 3011, retryable = false),
 
+    /** A chat ratchet message that was already decrypted (a re-send): applied once, never twice (ADR-064). */
+    CRYPTO_RATCHET_DUPLICATE(ErrorFamily.Crypto, 3012, retryable = false),
+
+    /** No chat ratchet session with the partner yet, or it was lost: a new one is set up (ADR-064). */
+    CRYPTO_RATCHET_NO_SESSION(ErrorFamily.Crypto, 3013, retryable = true),
+
     // Storage
     STORAGE_IO(ErrorFamily.Storage, 4000, retryable = true),
     STORAGE_FULL(ErrorFamily.Storage, 4001, retryable = false),

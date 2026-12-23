@@ -53,7 +53,7 @@ A multi-module Gradle project enforces boundaries. Arrows show allowed dependenc
 - **core:stickers** — sticker conversion pipeline (decode, transform, animated encode, size fitting), format validation, hash identity, animation budget manager; no UI.
 - **core:assets** — generated icon, illustration, sound and haptic resources and the starter packs (output of the asset pipeline).
 - **feature:stickers** (tray, editor, pack manager), **feature:together** (Two Skies, clocks, countdowns, anniversaries, status, pulse, hold hands, touch canvas, date modes), **feature:planner** (lists, date calendar, journal, timeline, boards), **feature:sealed** (sealed deliveries, voice alarm), **feature:play** (decks, daily question, games).
-- **core:ratchet** — Double Ratchet integration for chat and the mailbox symmetric ratchet, with fakes and known-answer tests.
+- **core:ratchet** — the chat ratchet over libsignal (PQXDH with ML-KEM-1024, Double Ratchet with the sparse post-quantum ratchet; ADR-064) behind `ChatRatchet` and a `RatchetRecords` store, and later the mailbox symmetric ratchet. feature:chat's engine is the single writer that calls it inside its database transactions; the chat pipe is core:rtc's `ChatTransport` over a quiet session or a call (ADR-065).
 - **core:location** — platform location manager wrapper, adaptive sampling, precision fuzzing, geofences, offline map data access; no UI.
 - **core:history** — history mirror, daily digests, repair, restore source and requester state machines, buddy backup, encrypted export and import.
 - **core:games** — game registry, reducer contract, move log on top of core:shared, commit-reveal primitive, deck schema and loaders.

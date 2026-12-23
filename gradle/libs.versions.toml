@@ -26,6 +26,11 @@ biometric = "1.4.0"
 media3 = "1.11.1"
 hivemq = "1.4.2"
 webrtc = "1.3.10"
+libsignal = "0.110.0"
+# Required by libsignal-android (ADR-064): backports java.time and friends into the app at build time.
+desugar = "2.1.5"
+# The NDK only strips debug symbols from prebuilt native libraries (libsignal ships them unstripped: 135 MB vs 10 MB).
+ndk = "27.1.12297006"
 zxing = "3.6.0"
 camerax = "1.7.0"
 coil = "3.7.0"
@@ -100,6 +105,9 @@ bouncycastle-prov = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = 
 # Networking and real-time
 hivemq-mqtt-client = { module = "com.hivemq:hivemq-mqtt-client", version.ref = "hivemq" }
 stream-webrtc-android = { module = "io.getstream:stream-webrtc-android", version.ref = "webrtc" }
+libsignal-android = { module = "org.signal:libsignal-android", version.ref = "libsignal" }
+desugar-jdk-libs = { module = "com.android.tools:desugar_jdk_libs", version.ref = "desugar" }
+libsignal-client = { module = "org.signal:libsignal-client", version.ref = "libsignal" }
 
 # Misc
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }

@@ -8,7 +8,7 @@ import nook.core.protocol.wire.WireWriter
 /** Protocol version (PROTOCOL.md sections 1 and 10). A major change breaks compatibility; minors add optional types. */
 object ProtocolVersion {
     const val MAJOR = 1
-    const val MINOR = 0
+    const val MINOR = 1
 }
 
 /**

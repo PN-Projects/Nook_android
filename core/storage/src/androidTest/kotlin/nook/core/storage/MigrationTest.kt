@@ -40,7 +40,8 @@ class MigrationTest {
         SupportOpenHelperFactory(key.passphrase, null, false),
     )
 
-    private val historicVersions = listOf(1) // 1 -> 2 adds the M3 pairing tables
+    // 1 -> 2 adds the M3 pairing tables; 2 -> 3 the M5 ratchet records and two message columns.
+    private val historicVersions = listOf(1, 2)
 
     @After
     fun tearDown() {
@@ -58,6 +59,34 @@ class MigrationTest {
             val opened = DatabaseOpener.openVerified(context, key, name)
             assertTrue(opened is Outcome.Success)
             (opened as Outcome.Success).value.close()
+        }
+    }
+
+    /** A message written before M5 keeps every field and reads as not capture-protected and never edited. */
+    @Test
+    fun messagesSurviveTheChatMigration() {
+        context.deleteDatabase(name)
+        helper.createDatabase(name, 2).use { db ->
+            db.execSQL(
+                "INSERT INTO message (id, direction, kind, body, reply_to, state, failure_code, created_at, sent_at, " +
+                    "delivered_at, read_at, disappear_after_seconds, disappear_deadline, view_once, " +
+                    "view_once_consumed, edited, deleted, attachment_id, retry_count, next_attempt_at) VALUES " +
+                    "('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'Outgoing', 'Text', 'kept', NULL, 'Queued', NULL, 5, NULL, NULL, " +
+                    "NULL, NULL, NULL, 0, 0, 0, 0, NULL, 0, NULL)",
+            )
+        }
+        helper.runMigrationsAndValidate(name, 3, true, *NookDatabase.MIGRATIONS).use { db ->
+            db.query("SELECT body, state, capture_protected, edited_at FROM message").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("kept", cursor.getString(0))
+                assertEquals("Queued", cursor.getString(1))
+                assertEquals(0, cursor.getInt(2))
+                assertTrue(cursor.isNull(3))
+            }
+            db.query("SELECT COUNT(*) FROM ratchet_record").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(0, cursor.getInt(0))
+            }
         }
     }
 

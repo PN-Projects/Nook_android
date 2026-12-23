@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_open">Messages</string>
+    <string name="chat_title">Messages</string>
+    <string name="chat_back">Back</string>
+    <string name="chat_presence_here">Here now</string>
+    <string name="chat_presence_call">In a call with you</string>
+    <string name="chat_presence_connecting">Connecting</string>
+    <string name="chat_presence_offline">Not in Nook right now. Messages wait on this phone until they open it.</string>
+    <string name="chat_typing">Typing</string>
+    <plurals name="chat_waiting">
+        <item quantity="one">%d message waiting for your partner</item>
+        <item quantity="other">%d messages waiting for your partner</item>
+    </plurals>
+    <string name="chat_empty">Nothing here yet. Only your partner\'s phone can read what you write.</string>
+    <string name="chat_security_alert">Nook refused a message that did not come from the phone you verified. Your conversation is still end-to-end encrypted. If this keeps happening, check your partner\'s safety words in Settings.</string>
+    <string name="chat_composer">Message</string>
+    <string name="chat_send">Send</string>
+    <string name="chat_cancel">Cancel</string>
+    <string name="chat_editing">Editing your message</string>
+    <string name="chat_replying">Replying</string>
+    <string name="chat_protect_off">Screenshots: as in Settings</string>
+    <string name="chat_protect_on">Screenshots blocked for this message</string>
+    <string name="chat_actions">Message options</string>
+    <string name="chat_reply">Reply</string>
+    <string name="chat_copy">Copy</string>
+    <string name="chat_edit">Edit</string>
+    <string name="chat_delete">Delete on this phone</string>
+    <string name="chat_delete_both">Delete for both (their phone removes it if it can)</string>
+    <string name="chat_deleted">Message deleted</string>
+    <string name="chat_edited">edited</string>
+    <string name="chat_state_waiting">Waiting</string>
+    <string name="chat_state_sent">Sent</string>
+    <string name="chat_state_delivered">Delivered</string>
+    <string name="chat_state_read">Read</string>
+    <string name="chat_state_failed">Not sent</string>
+    <string name="chat_notification">New message</string>
+    <string name="chat_channel_name">Messages</string>
+</resources>

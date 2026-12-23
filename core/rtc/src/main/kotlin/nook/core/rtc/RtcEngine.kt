@@ -49,8 +49,15 @@ data class MediaOptions(
     val audioProfile: AudioProfile = AudioProfile.SpeechStandard,
     val videoCodecs: List<VideoCodec> = DEFAULT_VIDEO_CODECS,
 ) {
+    /**
+     * A quiet session for chat (ADR-065): data channels only. No audio or video section is negotiated, the
+     * microphone and camera are never touched, and the phone's audio mode is left alone.
+     */
+    val dataOnly: Boolean get() = !audio && !video
+
     companion object {
         val DEFAULT_VIDEO_CODECS = listOf(VideoCodec.Vp8, VideoCodec.Vp9)
+        val DATA_ONLY = MediaOptions(audio = false, video = false)
     }
 }
 

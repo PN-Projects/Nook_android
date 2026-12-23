@@ -43,14 +43,15 @@ sE, aE, eE = pub_ed(e_seed), pub_x(e_agree), pub_x(e_eph)
 eI, nI = h(inp['inviter_ephemeral_pub']), h(inp['inviter_nonce'])
 
 # Invitation (section 2.5).
-body = bytes([1, 0]) + struct.pack('>q', expiry) + sI + aI + ps + struct.pack('>H', 7)
+minor = int(inp['minor'])  # the protocol minor the Kotlin build writes (PROTOCOL.md section 10)
+body = bytes([1, minor]) + struct.pack('>q', expiry) + sI + aI + ps + struct.pack('>H', 7)
 checksum = sha(L('nook/v1/pair/invitation', body))[:4]
 text = 'NOOK1:' + base64.b32encode(body + checksum).decode().rstrip('=')
 assert len(text) == 6 + 180
 
 # Handshake (section 2.8.1).
 commitment = sha(L('nook/v1/pair/commit', nE))
-th1 = sha(L('nook/v1/pair/transcript', bytes([1, 0]) + struct.pack('>q', expiry) + sI + aI + sE + aE + eE + commitment + eI + nI))
+th1 = sha(L('nook/v1/pair/transcript', bytes([1, minor]) + struct.pack('>q', expiry) + sI + aI + sE + aE + eE + commitment + eI + nI))
 assert th1.hex() == inp['th1'], 'TH1'
 th2 = sha(L('nook/v1/pair/transcript-final', th1 + nE))
 assert th2.hex() == inp['th2'], 'TH2'

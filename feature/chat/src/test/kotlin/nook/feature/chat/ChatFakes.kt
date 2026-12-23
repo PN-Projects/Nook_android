@@ -1,0 +1,267 @@
+package nook.feature.chat
+
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import nook.core.common.error.ErrorCode
+import nook.core.common.result.Outcome
+import nook.core.common.result.failure
+import nook.core.protocol.ProtocolVersion
+import nook.core.ratchet.MemoryRatchetRecords
+import nook.core.ratchet.RatchetRecords
+import nook.core.rtc.ChatInbound
+import nook.core.rtc.ChatLink
+import nook.core.rtc.ChatSend
+import nook.core.rtc.ChatTransport
+import nook.core.rtc.RoomView
+import nook.core.storage.db.Author
+import nook.core.storage.db.Direction
+import nook.core.storage.db.MessageEntity
+import nook.core.storage.db.MessageState
+import nook.core.storage.db.ReactionEntity
+import java.util.TreeMap
+
+/**
+ * The chat database in memory with the same rules as the Room queries in ChatDaos.kt (state changes only forward,
+ * latest edit wins, duplicates ignored), and real transactions: a throwing block leaves nothing behind. It survives
+ * a "process death" (a new engine over the same store), as the encrypted database does.
+ */
+class MemoryChatStore : ChatStore {
+    private val mutex = Mutex()
+    var messages = TreeMap<String, MessageEntity>()
+        private set
+    var reactions = HashMap<Pair<String, Author>, ReactionEntity>()
+        private set
+    var settings = HashMap<String, String>()
+        private set
+    var records = MemoryRatchetRecords()
+        private set
+    var locked = false
+
+    override suspend fun <T> transaction(block: (ChatTx) -> T): Outcome<T> = mutex.withLock {
+        if (locked) return@withLock failure(ErrorCode.STORAGE_LOCKED)
+        val saved = Snapshot(TreeMap(messages), HashMap(reactions), HashMap(settings), records.snapshot())
+        try {
+            Outcome.Success(block(Tx()))
+        } catch (error: IllegalStateException) {
+            messages = saved.messages
+            reactions = saved.reactions
+            settings = saved.settings
+            records = saved.records
+            throw error
+        }
+    }
+
+    fun outgoing(): List<MessageEntity> = messages.values.filter { it.direction == Direction.Outgoing }
+
+    fun incoming(): List<MessageEntity> = messages.values.filter { it.direction == Direction.Incoming }
+
+    /** As ChatDao.waitingCount: a message deleted before delivery is not waiting. */
+    fun waiting(): Int = outgoing().count { it.state in UNDELIVERED && !it.deleted }
+
+    private class Snapshot(
+        val messages: TreeMap<String, MessageEntity>,
+        val reactions: HashMap<Pair<String, Author>, ReactionEntity>,
+        val settings: HashMap<String, String>,
+        val records: MemoryRatchetRecords,
+    )
+
+    @Suppress("TooManyFunctions")
+    private inner class Tx : ChatTx {
+        override val records: RatchetRecords get() = this@MemoryChatStore.records
+
+        override fun insert(message: MessageEntity): Boolean {
+            if (messages.containsKey(message.id)) return false
+            messages[message.id] = message
+            return true
+        }
+
+        override fun find(id: String): MessageEntity? = messages[id]
+
+        override fun undelivered(afterId: String, limit: Int): List<MessageEntity> = messages.tailMap(afterId, false)
+            .values.filter { it.direction == Direction.Outgoing && it.state in UNDELIVERED && !it.deleted }.take(limit)
+
+        override fun requeueSending() {
+            messages.replaceAll { _, m ->
+                if (m.state == MessageState.Sending) m.copy(state = MessageState.Queued) else m
+            }
+        }
+
+        override fun markSent(id: String, at: Long) {
+            update(id) {
+                if (it.direction == Direction.Outgoing && it.state in UNDELIVERED) {
+                    it.copy(state = MessageState.Sent, sentAt = it.sentAt ?: at, retryCount = it.retryCount + 1)
+                } else {
+                    it
+                }
+            }
+        }
+
+        override fun markFailed(id: String, code: Int) {
+            update(id) {
+                if (it.direction == Direction.Outgoing && it.state in UNDELIVERED) {
+                    it.copy(state = MessageState.Failed, failureCode = code)
+                } else {
+                    it
+                }
+            }
+        }
+
+        override fun markDelivered(ids: List<String>, at: Long, since: Long) = ids.forEach { id ->
+            update(id) {
+                if (it.direction == Direction.Outgoing && it.state in UNDELIVERED && it.createdAt >= since) {
+                    it.copy(state = MessageState.Delivered, deliveredAt = at)
+                } else {
+                    it
+                }
+            }
+        }
+
+        override fun markReadUpTo(upTo: String, at: Long, since: Long) {
+            messages.headMap(upTo, true).keys.toList().forEach { id ->
+                update(id) {
+                    val read = it.direction == Direction.Outgoing && it.state == MessageState.Delivered
+                    if (read && it.createdAt >= since) {
+                        it.copy(state = MessageState.Read, readAt = at)
+                    } else {
+                        it
+                    }
+                }
+            }
+        }
+
+        override fun edit(id: String, direction: Direction, body: String, at: Long): Boolean {
+            val m = messages[id] ?: return false
+            val newer = (m.editedAt ?: Long.MIN_VALUE) < at
+            if (m.direction != direction || m.deleted || !newer) return false
+            messages[id] = m.copy(body = body, edited = true, editedAt = at)
+            return true
+        }
+
+        override fun delete(id: String, direction: Direction, at: Long): Boolean {
+            val m = messages[id] ?: return false
+            if (m.direction != direction || m.deleted) return false
+            messages[id] = m.copy(body = null, deleted = true, replyTo = null, editedAt = at)
+            return true
+        }
+
+        override fun changedSince(at: Long, limit: Int): List<MessageEntity> = messages.values
+            .filter { it.direction == Direction.Outgoing && (it.editedAt ?: Long.MIN_VALUE) > at }
+            .sortedBy { it.editedAt }
+            .take(limit)
+
+        override fun reaction(messageId: String, author: Author): ReactionEntity? = reactions[messageId to author]
+
+        override fun putReaction(reaction: ReactionEntity) {
+            check(messages.containsKey(reaction.messageId)) { "foreign key" }
+            reactions[reaction.messageId to reaction.author] = reaction
+        }
+
+        override fun myReactionsSince(at: Long, limit: Int): List<ReactionEntity> =
+            reactions.values.filter { it.author == Author.Me && it.time > at }.sortedBy { it.time }.take(limit)
+
+        override fun newestIncoming(since: Long): String? = messages.values
+            .filter { it.direction == Direction.Incoming && it.createdAt >= since }
+            .maxWithOrNull(compareBy<MessageEntity> { it.createdAt }.thenBy { it.id })?.id
+
+        override fun newestOutgoing(): String? = messages.values.filter { it.direction == Direction.Outgoing }
+            .maxOfOrNull { it.id }
+
+        override fun setting(key: String): String? = settings[key]
+
+        override fun putSetting(key: String, value: String) {
+            settings[key] = value
+        }
+
+        private fun update(id: String, change: (MessageEntity) -> MessageEntity) {
+            messages[id]?.let { messages[id] = change(it) }
+        }
+    }
+
+    private companion object {
+        val UNDELIVERED = setOf(MessageState.Queued, MessageState.Sending, MessageState.Sent)
+    }
+}
+
+/**
+ * Two phones' chat pipes joined in memory, as two confirmed Nook sessions are: ordered and reliable while the link
+ * is up, gone when it drops. [drop] loses frames on purpose (a receipt that never arrives, for example).
+ */
+class FakeChatPipe {
+    val offerer = End(isOfferer = true)
+    val responder = End(isOfferer = false)
+    private var epochs = 0
+
+    init {
+        offerer.peer = responder
+        responder.peer = offerer
+    }
+
+    fun connect() {
+        epochs++
+        // Each phone numbers its sessions itself; different epochs on the two sides are normal.
+        offerer.link.value = ChatLink(epochs, offerer = true, partnerMinor = ProtocolVersion.MINOR, call = false)
+        responder.link.value = ChatLink(epochs + EPOCH_SKEW, offerer = false, ProtocolVersion.MINOR, call = false)
+    }
+
+    fun disconnect() {
+        offerer.link.value = null
+        responder.link.value = null
+    }
+
+    inner class End(val isOfferer: Boolean) : ChatTransport {
+        lateinit var peer: End
+        override val link = MutableStateFlow<ChatLink?>(null)
+        override val room = MutableStateFlow(RoomView())
+        private val inbox = Channel<ChatInbound>(Channel.UNLIMITED)
+        override val inbound: Flow<ChatInbound> = inbox.receiveAsFlow()
+        var drop: (ByteArray) -> Boolean = { false }
+        var busy = 0
+        var frames = 0
+            private set
+
+        /** Sessions ended as a security failure. */
+        val aborted = mutableListOf<Int>()
+
+        /** Sessions whose chat ended for a local reason (no safety notice). */
+        val ended = mutableListOf<Int>()
+        var chatOpen = false
+            private set
+
+        override fun abortChat(epoch: Int, security: Boolean) {
+            if (security) aborted += epoch else ended += epoch
+            // As the session manager does: the session ends for both phones.
+            if (link.value?.epoch == epoch) this@FakeChatPipe.disconnect()
+        }
+
+        override fun setChatOpen(open: Boolean) {
+            chatOpen = open
+        }
+
+        /** Delivers [payload] to this phone as if the partner had sent it on the current session. */
+        suspend fun inject(payload: ByteArray) {
+            val mine = link.value ?: return
+            inbox.send(ChatInbound(mine.epoch, payload))
+        }
+
+        override suspend fun sendChat(epoch: Int, payload: ByteArray): ChatSend {
+            val mine = link.value ?: return ChatSend.Closed
+            if (mine.epoch != epoch) return ChatSend.Closed
+            if (busy > 0) {
+                busy--
+                return ChatSend.Busy
+            }
+            val theirs = peer.link.value ?: return ChatSend.Closed
+            frames++
+            if (!drop(payload)) peer.inbox.send(ChatInbound(theirs.epoch, payload))
+            return ChatSend.Sent
+        }
+    }
+
+    private companion object {
+        const val EPOCH_SKEW = 100
+    }
+}

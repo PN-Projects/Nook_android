@@ -8,6 +8,8 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import nook.app.BuildConfig
 import nook.app.network.AndroidNetworkMonitor
 import nook.core.common.egress.EgressPolicy
@@ -28,6 +30,7 @@ import nook.core.storage.partner.IdentityStore
 import nook.core.storage.partner.PartnerRecords
 import nook.core.storage.partner.PartnerTrust
 import nook.core.storage.partner.RoomPartnerRecords
+import nook.core.storage.sharing.SharingSettings
 import nook.core.update.AppUpdates
 import nook.core.update.AppUpdatesFactory
 import nook.core.update.ReleaseHosts
@@ -127,6 +130,13 @@ object CoreProviders {
     @Provides
     @Singleton
     fun partnerRecords(session: StorageSession): PartnerRecords = RoomPartnerRecords(session)
+
+    /** What this person shares with the partner (COUPLE_FEATURES.md section 4); read by chat and calls alike. */
+    @Provides
+    @Singleton
+    fun sharingSettings(session: StorageSession, dispatchers: DispatcherProvider): SharingSettings =
+        // Follows lock and unlock for the life of the process; a fault there leaves every item off (fail private).
+        SharingSettings(session, dispatchers, CoroutineScope(SupervisorJob() + dispatchers.default))
 
     /** The one trust policy every feature checks (ADR-045 item 2). */
     @Provides

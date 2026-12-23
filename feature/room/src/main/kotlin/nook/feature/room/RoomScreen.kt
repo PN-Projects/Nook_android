@@ -30,7 +30,12 @@ import nook.core.designsystem.theme.Nook
  * while unverified (UX_SPEC.md 3.2).
  */
 @Composable
-fun RoomScreen(verified: Boolean, onOpenSettings: () -> Unit, callPanel: @Composable () -> Unit = {}) {
+fun RoomScreen(
+    verified: Boolean,
+    onOpenSettings: () -> Unit,
+    callPanel: @Composable () -> Unit = {},
+    chatEntry: @Composable () -> Unit = {},
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -59,6 +64,8 @@ fun RoomScreen(verified: Boolean, onOpenSettings: () -> Unit, callPanel: @Compos
             )
             Spacer(Modifier.height(Nook.spacing.lg))
             callPanel()
+            Spacer(Modifier.height(Nook.spacing.md))
+            chatEntry()
             Spacer(Modifier.height(Nook.spacing.xl))
             NookQuietButton(text = stringResource(R.string.room_settings), onClick = onOpenSettings)
         }

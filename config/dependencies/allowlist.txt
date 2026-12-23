@@ -189,3 +189,15 @@ io.netty:netty-transport-native-unix-common
 io.reactivex.rxjava2:rxjava
 org.jctools:jctools-core
 org.reactivestreams:reactive-streams
+# M5 addition (2026-12-23, ADR-064): libsignal 0.110.0 for the chat ratchet (PQXDH with ML-KEM-1024, Double Ratchet
+# with the sparse post-quantum ratchet) in core:ratchet. Fetched only from Signal's own Maven repository
+# (exclusiveContent in settings.gradle.kts). libsignal-android carries the Android natives (stripped by AGP);
+# libsignal-client is its Java API, whose desktop natives are excluded from the APK in app/build.gradle.kts.
+# libsignal also contains a client for Signal's servers (org.signal.libsignal.net); Nook never calls it, and
+# checkForbiddenApis rejects any reference to that package. AGPL-3.0-only: see ADR-064 for what that means here.
+org.signal:libsignal-android
+org.signal:libsignal-client
+# M5 addition (2026-12-23, ADR-064): core library desugaring, which libsignal needs. Google's desugar_jdk_libs 2.1.5
+# (Apache-2.0) is not a runtime dependency, but D8 compiles its backported java.* classes into the APK, so it is
+# listed and checked like one (the check also reads the coreLibraryDesugaring declarations). It has no network code.
+com.android.tools:desugar_jdk_libs

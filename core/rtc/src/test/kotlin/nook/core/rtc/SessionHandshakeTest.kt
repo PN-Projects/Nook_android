@@ -7,6 +7,7 @@ import nook.core.crypto.SecretBytes
 import nook.core.crypto.identity.IdentityKeyManager
 import nook.core.crypto.identity.LocalIdentityKeys
 import nook.core.crypto.session.SessionRole
+import nook.core.protocol.ProtocolVersion
 import nook.core.protocol.WireBytes
 import nook.core.protocol.session.HandshakeCodec
 import nook.core.protocol.session.HandshakeMessage
@@ -99,7 +100,7 @@ class SessionHandshakeTest {
         assertArrayEquals("hello".toByteArray(), responder.cipher.open(SessionChannel.Chat, sealed).value())
         val reply = responder.cipher.seal(SessionChannel.Control, byteArrayOf(1)).value()
         assertArrayEquals(byteArrayOf(1), initiator.cipher.open(SessionChannel.Control, reply).value())
-        assertEquals(0, responder.partnerMinor)
+        assertEquals(ProtocolVersion.MINOR, responder.partnerMinor)
         // ADR-062: each phone's media sending key is the other's receiving key, and the two directions differ.
         assertTrue(initiator.media.sending.contentEquals(responder.media.receiving))
         assertTrue(responder.media.sending.contentEquals(initiator.media.receiving))

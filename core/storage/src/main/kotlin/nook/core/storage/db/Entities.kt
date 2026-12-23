@@ -1,6 +1,7 @@
 package nook.core.storage.db
 
 import androidx.room.ColumnInfo
+import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -70,8 +71,16 @@ data class PartnerEntity(
     tableName = "message",
     indices = [
         Index(value = ["created_at", "id"], name = "index_message_created_id"),
-        Index(value = ["state"], name = "index_message_state"),
+        // M5: replaces the single-column state index. The outbox, the waiting count and read receipts filter by
+        // state and direction and walk identifiers, so each is a range seek instead of a scan of every Delivered row
+        // (incoming rows stay Delivered). State-only queries still use the prefix.
+        Index(value = ["state", "direction", "id"], name = "index_message_state_direction_id"),
         Index(value = ["disappear_deadline"], name = "index_message_disappear_deadline"),
+        // M5: own edits and deletions still to send are found by change time, not by scanning the history.
+        Index(value = ["edited_at"], name = "index_message_edited_at"),
+        // M5: the newest incoming message and the unread count in O(log n). Without it SQLite scanned the whole
+        // history for the newest incoming row (1.7 s at 500,000 messages in the paging fixture).
+        Index(value = ["direction", "created_at", "id"], name = "index_message_direction_created_id"),
     ],
 )
 data class MessageEntity(
@@ -97,6 +106,10 @@ data class MessageEntity(
     /** Outbox fields (DATA_MODEL.md: the outbox is this table in state Queued or Sending). */
     @ColumnInfo(name = "retry_count") val retryCount: Int,
     @ColumnInfo(name = "next_attempt_at") val nextAttemptAt: Long?,
+    /** The sender asked for the secure window while this item is shown (ADR-059, M5). */
+    @ColumnInfo(name = "capture_protected", defaultValue = "0") val captureProtected: Boolean = false,
+    /** When the body was last edited by its sender; a later edit wins, an older one is ignored (M5). */
+    @ColumnInfo(name = "edited_at") val editedAt: Long? = null,
 ) {
     /** Bodies are content; they never appear in string conversion. */
     override fun toString(): String = "MessageEntity($kind, $state)"
@@ -151,6 +164,8 @@ data class AttachmentEntity(
 @Entity(
     tableName = "reaction",
     primaryKeys = ["message_id", "author"],
+    // M5: this phone's reactions still to send are found by change time.
+    indices = [Index(value = ["author", "time"], name = "index_reaction_author_time")],
     foreignKeys = [
         ForeignKey(
             entity = MessageEntity::class,
@@ -275,3 +290,36 @@ const val REVOKED_IDENTITY_CAP = 16
 const val USED_INVITATION_CAP = 16
 const val SESSION_LOG_CAP = 200
 const val CRASH_RECORD_CAP = 50
+
+/**
+ * One chat ratchet record (ADR-064): the Signal session, identity and pre-keys, stored as the library serializes
+ * them. Secret material, so it lives only in the encrypted database; kinds and their bounds are core:ratchet's.
+ */
+@Entity(tableName = "ratchet_record", primaryKeys = ["kind", "id"])
+class RatchetRecordEntity(
+    val kind: Int,
+    val id: Int,
+    val record: ByteArray,
+) {
+    override fun toString(): String = "RatchetRecordEntity($kind, redacted)"
+}
+
+/** A chat list row: the message, both reactions and what it replies to, in one indexed query (DATA_MODEL.md). */
+data class ChatRow(
+    @Embedded val message: MessageEntity,
+    @ColumnInfo(name = "my_reaction") val myReaction: String?,
+    @ColumnInfo(name = "partner_reaction") val partnerReaction: String?,
+    @ColumnInfo(name = "reply_body") val replyBody: String?,
+    @ColumnInfo(name = "reply_direction") val replyDirection: Direction?,
+    @ColumnInfo(name = "reply_deleted") val replyDeleted: Boolean?,
+    /** The quoted message is capture-protected: its text shows inside this row's bubble too. */
+    @ColumnInfo(name = "reply_capture_protected") val replyCaptureProtected: Boolean?,
+) {
+    override fun toString(): String = "ChatRow(redacted)"
+}
+
+/** A keyset cursor (created time, identifier). */
+data class ChatCursor(
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+    val id: String,
+)

@@ -2,7 +2,9 @@ package nook.core.rtc
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -13,6 +15,7 @@ import nook.core.common.result.failure
 import nook.core.crypto.SecretBytes
 import nook.core.crypto.identity.IdentityKeyManager
 import nook.core.crypto.identity.LocalIdentityKeys
+import nook.core.protocol.ProtocolVersion
 import nook.core.protocol.WireBytes
 import nook.core.protocol.session.ChannelFrames
 import nook.core.protocol.session.SessionChannel
@@ -1494,8 +1497,349 @@ class PeerSessionManagerTest {
         assertNull(IceUfrag.ofCandidate("candidate:1 1 udp ufrag"))
     }
 
+    // ---- Quiet chat sessions and the chat pipe (M5, ADR-065) -----------------------------------------------------
+
+    private fun TestScope.inbound(phone: Phone): MutableList<ChatInbound> {
+        val received = ArrayList<ChatInbound>()
+        backgroundScope.launch { phone.manager.chatInbound.collect { received += it } }
+        runCurrent()
+        return received
+    }
+
+    /**
+     * As in the app: the joining phone wants quiet sessions too (Nook is open there), but its own announcement went
+     * unanswered and ended; then [announcer] announces and the other phone joins without ringing.
+     */
+    private fun TestScope.wantRooms(joiner: Phone) {
+        joiner.manager.connectRoom()
+        advanceTimeBy(SessionTimeouts().roomWait + 1.seconds)
+        runCurrent()
+        assertTrue("the unanswered announcement ended", joiner.manager.room.value.unanswered)
+    }
+
+    private fun TestScope.openRoom(world: World, announcer: Phone = world.a) {
+        wantRooms(if (announcer === world.a) world.b else world.a)
+        announcer.manager.connectRoom()
+        settle()
+        world.both.forEach { phone ->
+            val rooms = "${world.a.manager.room.value} | ${world.b.manager.room.value}"
+            assertEquals(rooms, PeerState.Connected, phone.manager.room.value.state)
+        }
+    }
+
+    @Test
+    fun aRoomConnectsWhicheverPhoneAnnouncesIt() = runTest {
+        // Protocol review H1: the offerer's own announcement used to drop the partner's join as stale.
+        for (first in listOf("offerer", "answerer")) {
+            val world = world()
+            openRoom(world, if (first == "offerer") world.offerer else world.answerer)
+            world.both.forEach { assertFalse(it.view.incomingCall) }
+            world.both.forEach { it.manager.leaveRoom() }
+            settle()
+        }
+    }
+
+    @Test
+    fun aPhoneThatLeftQuietSessionsNeverJoinsOne() = runTest {
+        // Protocol review M7: leaving (background) means no join, even while signaling still listens.
+        val world = world()
+        world.b.manager.connectRoom()
+        advanceTimeBy(SessionTimeouts().roomWait + 1.seconds)
+        runCurrent()
+        world.b.manager.leaveRoom()
+        settle()
+        world.a.manager.connectRoom()
+        settle()
+        assertEquals(PeerState.Idle, world.b.manager.room.value.state)
+        assertNull(world.b.manager.link.value)
+        assertEquals(PeerState.Signaling, world.a.manager.room.value.state)
+    }
+
+    @Test
+    fun abortingChatEndsTheQuietSessionAsASecurityFailure() = runTest {
+        val world = world()
+        openRoom(world)
+        world.a.manager.abortChat(world.a.epoch() + 1, security = true) // Another session: nothing happens.
+        settle()
+        assertEquals(PeerState.Connected, world.a.manager.room.value.state)
+        world.a.manager.abortChat(world.a.epoch(), security = true)
+        settle()
+        assertEquals(PeerState.Failed, world.a.manager.room.value.state)
+        assertTrue(world.a.manager.room.value.securityAlert)
+        assertNull(world.a.manager.link.value)
+        // Security review M1: the partner announcing again is not joined, and the notice stays.
+        world.b.manager.connectRoom()
+        advanceTimeBy(SessionTimeouts().roomWait + 1.seconds)
+        runCurrent()
+        assertTrue(world.b.manager.room.value.unanswered)
+        assertEquals(PeerState.Failed, world.a.manager.room.value.state)
+        assertTrue(world.a.manager.room.value.securityAlert)
+    }
+
+    @Test
+    fun aChatSendTheBlockedLoopCannotTakeIsBusyWhileTheSessionLasts() = runTest {
+        // Protocol review N-H1: Closed here made the sender start a new envelope over a half-sent one.
+        val world = world()
+        callBoth(world)
+        val offerer = world.offerer
+        val epoch = offerer.epoch()
+        offerer.engine.restartOfferDelayMillis = SLOW_OFFER_MILLIS
+        offerer.manager.onNetworkChanged()
+        runCurrent()
+        val pending = async { offerer.manager.sendChat(epoch, byteArrayOf(1)) }
+        advanceTimeBy(6.seconds)
+        runCurrent()
+        assertTrue(pending.isCompleted)
+        assertEquals(ChatSend.Busy, pending.await())
+        offerer.engine.restartOfferDelayMillis = 0
+        settle()
+        assertEquals(epoch, offerer.epoch())
+        assertEquals(ChatSend.Sent, offerer.manager.sendChat(epoch, byteArrayOf(2)))
+    }
+
+    @Test
+    fun aChatSendThatThrowsStillGetsAnAnswer() = runTest {
+        // Security review M2: the reply was never completed, so the chat engine waited forever.
+        val world = world()
+        openRoom(world)
+        world.network.onFrame = { _, channel, frame ->
+            check(channel != SessionChannel.Chat) { "a broken channel" }
+            frame
+        }
+        val pending = async { world.a.manager.sendChat(world.a.epoch(), byteArrayOf(1)) }
+        runCurrent()
+        assertTrue(pending.isCompleted)
+        assertEquals(ChatSend.Closed, pending.await())
+    }
+
+    @Test
+    fun theCallScreensCommandsNeverReachAQuietSession() = runTest {
+        // Protocol review L3: a stale hang-up or a speaker change must not touch a data-only session.
+        val world = world()
+        openRoom(world)
+        world.a.manager.hangup()
+        world.a.manager.setSpeakerphone(true)
+        world.a.manager.switchCamera()
+        settle()
+        assertEquals(PeerState.Connected, world.a.manager.room.value.state)
+    }
+
+    private fun Phone.epoch(): Int = checkNotNull(manager.link.value).epoch
+
+    @Test
+    fun quietSessionJoinsWithoutRingingAndCarriesChatBothWays() = runTest {
+        val world = world()
+        val toA = inbound(world.a)
+        val toB = inbound(world.b)
+        openRoom(world)
+        world.both.forEach { phone ->
+            assertFalse("a quiet session never rings", phone.view.incomingCall)
+            assertEquals("the call view stays idle", PeerState.Idle, phone.view.state)
+            assertEquals(MediaOptions.DATA_ONLY, phone.engine.lastMedia)
+            val link = checkNotNull(phone.manager.link.value)
+            assertFalse(link.call)
+            assertEquals(ProtocolVersion.MINOR, link.partnerMinor)
+        }
+        assertTrue(world.a.manager.link.value!!.offerer != world.b.manager.link.value!!.offerer)
+        repeat(CHAT_ROUNDS) { round ->
+            assertEquals(ChatSend.Sent, world.a.manager.sendChat(world.a.epoch(), byteArrayOf(round.toByte())))
+            assertEquals(ChatSend.Sent, world.b.manager.sendChat(world.b.epoch(), byteArrayOf(round.toByte(), 1)))
+        }
+        runCurrent()
+        assertEquals(List(CHAT_ROUNDS) { listOf(it.toByte()) }, toB.map { it.plaintext.toList() })
+        assertEquals(List(CHAT_ROUNDS) { listOf(it.toByte(), 1) }, toA.map { it.plaintext.toList() })
+        assertTrue(toB.all { it.epoch == world.b.epoch() })
+        assertFalse("payloads are redacted", toB.first().toString().contains("0"))
+    }
+
+    @Test
+    fun chatSendIsClosedForAnotherEpochOrNoSessionAndBusyWhenTheChannelIsFull() = runTest {
+        val world = world()
+        assertEquals(ChatSend.Closed, world.a.manager.sendChat(1, byteArrayOf(1)))
+        openRoom(world)
+        val epoch = world.a.epoch()
+        assertEquals(ChatSend.Closed, world.a.manager.sendChat(epoch + 1, byteArrayOf(1)))
+        assertEquals(ChatSend.Closed, world.a.manager.sendChat(epoch, ByteArray(ChatTransport.CHAT_PAYLOAD_MAX + 1)))
+        world.a.connection.canSendControl = false
+        assertEquals(ChatSend.Busy, world.a.manager.sendChat(epoch, byteArrayOf(1)))
+        world.a.connection.canSendControl = true
+        assertEquals(ChatSend.Sent, world.a.manager.sendChat(epoch, ByteArray(ChatTransport.CHAT_PAYLOAD_MAX)))
+        world.a.manager.leaveRoom()
+        settle()
+        world.both.forEach { phone ->
+            assertEquals(PeerState.Idle, phone.manager.room.value.state)
+            assertNull(phone.manager.link.value)
+        }
+        assertEquals(ChatSend.Closed, world.a.manager.sendChat(epoch, byteArrayOf(1)))
+    }
+
+    @Test
+    fun aCallReplacesTheQuietSessionAndRingsThePartner() {
+        for (callerIsA in listOf(true, false)) {
+            runTest {
+                val world = world()
+                openRoom(world)
+                val (caller, callee) = if (callerIsA) world.a to world.b else world.b to world.a
+                caller.manager.call()
+                settle()
+                assertTrue("the partner's phone rings for the call", callee.view.incomingCall)
+                world.both.forEach { assertEquals(PeerState.Idle, it.manager.room.value.state) }
+                callee.manager.call()
+                settle()
+                assertConnected(world)
+                world.both.forEach { phone ->
+                    assertTrue(checkNotNull(phone.manager.link.value).call)
+                    assertTrue(phone.engine.lastMedia!!.audio)
+                }
+                // Leaving the quiet session never ends a call.
+                world.a.manager.leaveRoom()
+                settle()
+                assertConnected(world)
+                assertEquals(ChatSend.Sent, world.a.manager.sendChat(world.a.epoch(), byteArrayOf(1)))
+            }
+        }
+    }
+
+    @Test
+    fun aQuietSessionNeverStartsDuringACallOrWhileRinging() = runTest {
+        val world = world()
+        world.a.manager.call()
+        settle()
+        assertTrue(world.b.view.incomingCall)
+        world.b.manager.connectRoom()
+        settle()
+        assertTrue("still ringing", world.b.view.incomingCall)
+        assertEquals(PeerState.Idle, world.b.manager.room.value.state)
+        world.b.manager.call()
+        settle()
+        assertConnected(world)
+        world.a.manager.connectRoom()
+        settle()
+        assertConnected(world)
+        world.both.forEach { assertEquals(PeerState.Idle, it.manager.room.value.state) }
+    }
+
+    @Test
+    fun aQuietSessionEndsQuietlyWhenThePartnerDoesNotJoin() = runTest {
+        val world = world()
+        world.b.allowed = false
+        world.a.manager.connectRoom()
+        settle()
+        assertEquals(PeerState.Signaling, world.a.manager.room.value.state)
+        advanceTimeBy(61.seconds)
+        runCurrent()
+        assertEquals(PeerState.Idle, world.a.manager.room.value.state)
+        assertEquals(CallEnd.None, world.a.view.lastEnd)
+        assertFalse(world.b.view.incomingCall)
+        assertEquals(0, world.b.engine.opened)
+    }
+
+    @Test
+    fun bothPhonesOpeningAQuietSessionAtOnceMergeIntoOne() = runTest {
+        val world = world()
+        world.a.manager.connectRoom()
+        world.b.manager.connectRoom()
+        settle()
+        world.both.forEach { phone ->
+            assertEquals(PeerState.Connected, phone.manager.room.value.state)
+            assertFalse(phone.view.incomingCall)
+        }
+    }
+
+    @Test
+    fun aQuietSessionRefusesADescriptionWithMedia() = runTest {
+        val world = world()
+        world.b.engine.sdpExtra = "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+        wantRooms(world.b)
+        world.a.manager.connectRoom()
+        settle()
+        val room = world.a.manager.room.value
+        assertEquals(PeerState.Failed, room.state)
+        assertTrue(room.securityAlert)
+        assertEquals(ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED, room.error)
+        assertNull(world.a.manager.link.value)
+    }
+
+    @Test
+    fun aForgedChatFrameEndsTheSessionAsAnAttack() = runTest {
+        val world = world()
+        val toB = inbound(world.b)
+        openRoom(world)
+        world.network.inject(world.b.engine, SessionChannel.Chat, ByteArray(40) { 1 })
+        runCurrent()
+        assertEquals(PeerState.Failed, world.b.manager.room.value.state)
+        assertTrue(world.b.manager.room.value.securityAlert)
+        assertTrue(toB.isEmpty())
+    }
+
+    @Test
+    fun aReplayedChatFrameEndsTheSessionAsAnAttack() = runTest {
+        val world = world()
+        val toB = inbound(world.b)
+        var captured: ByteArray? = null
+        world.network.onFrame = { _, channel, frame ->
+            if (channel == SessionChannel.Chat) captured = frame.copyOf()
+            frame
+        }
+        openRoom(world)
+        assertEquals(ChatSend.Sent, world.a.manager.sendChat(world.a.epoch(), byteArrayOf(7)))
+        runCurrent()
+        assertEquals(1, toB.size)
+        world.network.inject(world.b.engine, SessionChannel.Chat, checkNotNull(captured))
+        runCurrent()
+        assertEquals(1, toB.size)
+        assertTrue(world.b.manager.room.value.securityAlert)
+    }
+
+    @Test
+    fun chatThatOvertakesThePartnersReadyIsKeptAndOpenedInOrder() = runTest {
+        val world = world()
+        val toA = inbound(world.a)
+        val held = ArrayList<ByteArray>()
+        // B's sealed control frames (its Ready first) are held back; its chat frames pass at once.
+        world.network.onFrame = { from, channel, frame ->
+            val sealedControl = channel == SessionChannel.Control && frame[0].toInt() and LOW_NIBBLE == SEALED
+            if (from.engine === world.b.engine && sealedControl) {
+                held += frame
+                null
+            } else {
+                frame
+            }
+        }
+        wantRooms(world.b)
+        world.a.manager.connectRoom()
+        settle()
+        assertEquals(PeerState.Connected, world.b.manager.room.value.state)
+        assertNull("A has not seen B's Ready", world.a.manager.link.value)
+        repeat(3) { assertEquals(ChatSend.Sent, world.b.manager.sendChat(world.b.epoch(), byteArrayOf(it.toByte()))) }
+        runCurrent()
+        assertTrue(toA.isEmpty())
+        world.network.onFrame = { _, _, frame -> frame }
+        held.toList().forEach { world.network.inject(world.a.engine, SessionChannel.Control, it) }
+        runCurrent()
+        assertEquals(PeerState.Connected, world.a.manager.room.value.state)
+        assertEquals(listOf<Byte>(0, 1, 2), toA.map { it.plaintext.single() })
+    }
+
+    @Test
+    fun theCallViewIgnoresQuietSessionsEntirely() = runTest {
+        val world = world()
+        openRoom(world)
+        world.a.manager.leaveRoom()
+        settle()
+        world.both.forEach { phone ->
+            assertEquals(PeerState.Idle, phone.view.state)
+            assertEquals(CallEnd.None, phone.view.lastEnd)
+            assertFalse(phone.view.securityAlert)
+        }
+        // A new quiet session can start again right away.
+        openRoom(world)
+    }
+
     private companion object {
         const val RELATIONSHIP_SEED = 3L
+        const val SLOW_OFFER_MILLIS = 10_000L
+        const val CHAT_ROUNDS = 20
         const val QUALITY_RING = 60
 
         /** 32 replays of a two-candidate batch: exactly enough stale candidates to fill the 64-entry buffer. */

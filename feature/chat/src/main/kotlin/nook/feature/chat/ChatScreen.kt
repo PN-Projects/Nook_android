@@ -34,6 +34,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -53,6 +54,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import nook.core.common.error.ErrorCode
 import nook.core.designsystem.component.NookMessageField
 import nook.core.designsystem.component.NookPrimaryButton
@@ -60,6 +62,8 @@ import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.secure.ProtectFromCapture
 import nook.core.designsystem.secure.SensitiveClipboard
 import nook.core.designsystem.theme.Nook
+import nook.core.media.LockFreshness
+import nook.core.media.freshEnough
 import nook.core.protocol.chat.ChatCodec
 import nook.core.storage.db.MessageState
 import java.text.DateFormat
@@ -76,7 +80,12 @@ fun ChatEntry(onOpen: () -> Unit, modifier: Modifier = Modifier) {
  * Long-press a message for reply, react, copy, edit and delete.
  */
 @Composable
-fun ChatScreen(viewModel: ChatViewModel, onBack: () -> Unit, media: ChatMediaViewModel = hiltViewModel()) {
+fun ChatScreen(
+    viewModel: ChatViewModel,
+    freshness: LockFreshness,
+    onBack: () -> Unit,
+    media: ChatMediaViewModel = hiltViewModel(),
+) {
     val items by viewModel.items.collectAsStateWithLifecycle()
     val waiting by viewModel.waiting.collectAsStateWithLifecycle()
     val presence by viewModel.presence.collectAsStateWithLifecycle()
@@ -88,7 +97,8 @@ fun ChatScreen(viewModel: ChatViewModel, onBack: () -> Unit, media: ChatMediaVie
     val problem by media.problem.collectAsStateWithLifecycle()
     val partnerName by media.partnerName.collectAsStateWithLifecycle()
     val deleteOffer by media.deleteOffer.collectAsStateWithLifecycle()
-    var viewing by remember { mutableStateOf<String?>(null) }
+    var viewing by remember { mutableStateOf<ChatItem?>(null) }
+    val opener = rememberViewerOpener(freshness, media) { viewing = it }
     var camera by rememberSaveable { mutableStateOf(false) }
     var voice by rememberSaveable { mutableStateOf(false) }
     VisibleWhileResumed(viewModel)
@@ -122,7 +132,7 @@ fun ChatScreen(viewModel: ChatViewModel, onBack: () -> Unit, media: ChatMediaVie
             items = items,
             viewModel = viewModel,
             media = media,
-            onView = { viewing = it.id },
+            onView = opener,
             onReply = {
                 editing = null
                 replyTo = it
@@ -148,7 +158,12 @@ fun ChatScreen(viewModel: ChatViewModel, onBack: () -> Unit, media: ChatMediaVie
             onVoice = { voice = true },
         )
     }
-    items.firstOrNull { it.id == viewing }?.let { item -> MediaViewer(item, media, onClose = { viewing = null }) }
+    viewing?.let { opened ->
+        // A partner's view-once item is consumed as it opens, so the viewer keeps what it opened with; anything else
+        // follows the list and closes when it is deleted.
+        val shown = if (opened.viewOnceHere) opened else items.firstOrNull { it.id == opened.id }
+        shown?.let { MediaViewer(it, media, onClose = { viewing = null }) }
+    }
     if (camera) CameraOverlay(media, onClose = { camera = false })
     draft?.let { SendPreview(it, partnerName, replyTo?.id, media) }
     deleteOffer?.let { DeleteOriginalOffer(it, media) }
@@ -496,3 +511,32 @@ private val REACTIONS = listOf(
     "\uD83D\uDC4D",
     "\uD83D\uDE4F",
 )
+
+/** A partner's view-once item, which opening consumes on this phone. */
+internal val ChatItem.viewOnceHere: Boolean get() = !mine && attachment?.viewOnce == true
+
+/**
+ * Opens an item in the viewer: a protected or view-once one only with a fresh lock or a new authentication (UX_SPEC.md
+ * 3.7, security review M6), and a partner's view-once item only once it is consumed (security review H2).
+ */
+@Composable
+private fun rememberViewerOpener(
+    freshness: LockFreshness,
+    media: ChatMediaViewModel,
+    show: (ChatItem) -> Unit,
+): (ChatItem) -> Unit {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val title = stringResource(R.string.media_reauth_title)
+    return remember(freshness, media, scope, context, title) {
+        { item ->
+            scope.launch {
+                val attachment = item.attachment ?: return@launch
+                val guarded = item.captureProtected || attachment.viewOnce
+                if (guarded && !freshEnough(freshness, context, title)) return@launch
+                if (item.viewOnceHere && !media.openViewOnce(item.id)) return@launch
+                show(item)
+            }
+        }
+    }
+}

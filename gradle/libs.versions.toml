@@ -33,6 +33,7 @@ desugar = "2.1.5"
 ndk = "27.1.12297006"
 zxing = "3.6.0"
 camerax = "1.7.0"
+exifinterface = "1.4.2"
 coil = "3.7.0"
 junit4 = "4.13.2"
 kotest = "6.3.0"
@@ -78,6 +79,7 @@ androidx-camera-camera2 = { module = "androidx.camera:camera-camera2", version.r
 androidx-camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "camerax" }
 androidx-camera-video = { module = "androidx.camera:camera-video", version.ref = "camerax" }
 androidx-camera-view = { module = "androidx.camera:camera-view", version.ref = "camerax" }
+androidx-exifinterface = { module = "androidx.exifinterface:exifinterface", version.ref = "exifinterface" }
 
 # Compose (versions from the BOM)
 androidx-compose-bom = { module = "androidx.compose:compose-bom", version.ref = "compose-bom" }

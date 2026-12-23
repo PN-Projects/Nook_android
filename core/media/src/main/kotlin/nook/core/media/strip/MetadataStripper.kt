@@ -172,9 +172,16 @@ internal class BoundedInput(private val input: InputStream, private val limit: L
 
     /** Reads and discards everything left; returns how many bytes that was. */
     fun skipRest(): Long {
-        val counter = CountingOutput(OutputStream.nullOutputStream())
+        // OutputStream.nullOutputStream() needs API 33; minSdk is 26.
+        val counter = CountingOutput(Discard)
         copyRest(counter)
         return counter.count
+    }
+
+    private object Discard : OutputStream() {
+        override fun write(b: Int) = Unit
+
+        override fun write(b: ByteArray, off: Int, len: Int) = Unit
     }
 
     /** True when nothing is left. */

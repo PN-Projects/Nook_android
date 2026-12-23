@@ -135,6 +135,20 @@ interface AttachmentDao {
     /** Deleting the row destroys the wrapped file key: the file becomes unreadable (crypto-shredding). */
     @Query("DELETE FROM attachment WHERE id = :id")
     suspend fun delete(id: String): Int
+
+    /**
+     * Attachments of view-once messages already opened, whose files must be gone (FR-MEDIA-7, security review H2):
+     * the viewer that held one was ended by a lock or a crash. A scan of the attachment table with a primary-key
+     * lookup per row: O(attachments).
+     */
+    @Query(
+        """
+        SELECT attachment.id FROM attachment JOIN message ON message.id = attachment.message_id
+        WHERE message.view_once = 1 AND message.view_once_consumed = 1
+        LIMIT :limit
+        """,
+    )
+    suspend fun consumedViewOnce(limit: Int): List<String>
 }
 
 @Dao

@@ -71,6 +71,7 @@ fun InAppCamera(
     newVideoFile: () -> File?,
     onPhoto: (jpeg: ByteArray, rotationDegrees: Int) -> Unit,
     onVideo: (File) -> Unit,
+    onDiscardVideo: (File) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -145,7 +146,13 @@ fun InAppCamera(
                         } else {
                             recording = startRecording(context, recorder, file) { ok ->
                                 recording = null
-                                if (ok) onVideo(file) else failed = true
+                                if (ok) {
+                                    onVideo(file)
+                                } else {
+                                    // A failed recording is plaintext with no use: shredded at once (rule 10).
+                                    onDiscardVideo(file)
+                                    failed = true
+                                }
                             }
                         }
                     },
@@ -182,13 +189,26 @@ private fun takePhoto(
 // Sound is recorded only with the microphone permission, checked just above the call.
 @SuppressLint("MissingPermission")
 private fun startRecording(context: Context, recorder: Recorder, file: File, onDone: (Boolean) -> Unit): Recording {
-    val pending = recorder.prepareRecording(context, FileOutputOptions.Builder(file).build())
+    // Bounded (security review L): a recording stops by itself at the limits and is kept as recorded.
+    val options = FileOutputOptions.Builder(file)
+        .setFileSizeLimit(MAX_VIDEO_BYTES)
+        .setDurationLimitMillis(MAX_VIDEO_MILLIS)
+        .build()
+    val pending = recorder.prepareRecording(context, options)
     val microphone = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
     if (microphone == PackageManager.PERMISSION_GRANTED) pending.withAudioEnabled()
     return pending.start(ContextCompat.getMainExecutor(context)) { event ->
-        if (event is VideoRecordEvent.Finalize) onDone(!event.hasError())
+        if (event is VideoRecordEvent.Finalize) onDone(!event.hasError() || event.error in LIMIT_REACHED)
     }
 }
+
+/** Below the 2 GiB a transfer may carry (PROTOCOL.md section 7), with room for the container. */
+private const val MAX_VIDEO_BYTES = 1536L * 1024 * 1024
+private const val MAX_VIDEO_MILLIS = 30L * 60 * 1000
+private val LIMIT_REACHED = setOf(
+    VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED,
+    VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED,
+)
 
 /**
  * Voice notes (M6): AAC in an MP4 container, recorded into a temporary file that the importer strips into the vault

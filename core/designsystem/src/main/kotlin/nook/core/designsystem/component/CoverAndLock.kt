@@ -1,9 +1,10 @@
-package nook.app.root
+package nook.core.designsystem.component
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.sizeIn
@@ -15,14 +16,30 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
-import nook.app.R
 import nook.core.designsystem.theme.Nook
+
+/** What the "Cover and lock now" tab does and says (FR-MEDIA-16); provided once by the app root. */
+class CoverAndLock(val idleText: String, val armedText: String, val action: () -> Unit)
+
+/**
+ * The tab for the window being composed. A dialog is a window of its own above the activity's, so every full-screen
+ * dialog that can show private media puts [CoverAndLockInWindow] in its content too (security review M5); null outside
+ * the unlocked app.
+ */
+val LocalCoverAndLock = staticCompositionLocalOf<CoverAndLock?> { null }
+
+/** The tab over a whole dialog window, when the app provides one. */
+@Composable
+fun CoverAndLockInWindow() {
+    val cover = LocalCoverAndLock.current ?: return
+    Box(Modifier.fillMaxSize()) { CoverAndLockTab(cover) }
+}
 
 /**
  * "Cover and lock now" (FR-MEDIA-16), over every unlocked screen: a small tab on the edge. The first tap opens it,
@@ -30,7 +47,7 @@ import nook.core.designsystem.theme.Nook
  * anywhere and one stray touch never locks by itself. The open tab folds back after a few seconds.
  */
 @Composable
-internal fun BoxScope.CoverAndLockTab(onCoverAndLock: () -> Unit) {
+fun BoxScope.CoverAndLockTab(cover: CoverAndLock) {
     var armed by remember { mutableStateOf(false) }
     LaunchedEffect(armed) {
         if (armed) {
@@ -48,7 +65,7 @@ internal fun BoxScope.CoverAndLockTab(onCoverAndLock: () -> Unit) {
             .clickable(role = Role.Button) {
                 if (armed) {
                     armed = false
-                    onCoverAndLock()
+                    cover.action()
                 } else {
                     armed = true
                 }
@@ -57,7 +74,7 @@ internal fun BoxScope.CoverAndLockTab(onCoverAndLock: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            stringResource(if (armed) R.string.cover_and_lock_now else R.string.cover_and_lock_tab),
+            if (armed) cover.armedText else cover.idleText,
             style = Nook.type.caption,
             color = if (armed) Nook.colors.background else Nook.colors.textSecondary,
         )

@@ -40,8 +40,8 @@ interface AttachmentFiles {
     /** Whole chunks a partial file holds (a torn tail is cut back first). */
     suspend fun chunksHeld(name: String, size: Long): Outcome<Long>
 
-    /** Appends exactly the next chunk, synced; PROTOCOL_INVALID_FIELD for anything else. */
-    suspend fun append(name: String, size: Long, index: Long, sealed: ByteArray): Outcome<Unit>
+    /** Appends exactly the next chunk, synced to disk when [sync]; PROTOCOL_INVALID_FIELD for anything else. */
+    suspend fun append(name: String, size: Long, index: Long, sealed: ByteArray, sync: Boolean): Outcome<Unit>
 
     /**
      * Decrypts a complete partial file as a stream into the vault under a new per-file key bound to [attachmentId].
@@ -56,6 +56,15 @@ interface AttachmentFiles {
     ): Outcome<StoredAttachment>
 
     suspend fun shredPartial(name: String): Outcome<Unit>
+
+    /**
+     * Seals a received item's transfer key under the vault key (ADR-069 point 9): only this form is stored while its
+     * partial file exists. Needs the unlocked vault (STORAGE_LOCKED otherwise).
+     */
+    suspend fun sealTransferKey(attachmentId: String, transferKey: SecretBytes): Outcome<ByteArray>
+
+    /** Opens what [sealTransferKey] sealed; fails closed on any change. */
+    suspend fun openTransferKey(attachmentId: String, sealed: ByteArray): Outcome<SecretBytes>
 
     /** A vault file no row names any more (for example one whose hash did not match). */
     suspend fun shredVaultFile(fileName: String): Outcome<Unit>
@@ -81,8 +90,13 @@ class VaultAttachmentFiles(
 
     override suspend fun chunksHeld(name: String, size: Long): Outcome<Long> = io { it.partials.chunksHeld(name, size) }
 
-    override suspend fun append(name: String, size: Long, index: Long, sealed: ByteArray): Outcome<Unit> =
-        io { it.partials.append(name, size, index, sealed) }
+    override suspend fun append(
+        name: String,
+        size: Long,
+        index: Long,
+        sealed: ByteArray,
+        sync: Boolean,
+    ): Outcome<Unit> = io { it.partials.append(name, size, index, sealed, sync) }
 
     override suspend fun complete(
         attachmentId: String,
@@ -105,6 +119,12 @@ class VaultAttachmentFiles(
     }
 
     override suspend fun shredPartial(name: String): Outcome<Unit> = io { it.partials.shred(name) }
+
+    override suspend fun sealTransferKey(attachmentId: String, transferKey: SecretBytes): Outcome<ByteArray> =
+        io { storage -> transferKey.read { storage.vault.sealTransferKey(attachmentId, it) } }
+
+    override suspend fun openTransferKey(attachmentId: String, sealed: ByteArray): Outcome<SecretBytes> =
+        io { it.vault.openTransferKey(attachmentId, sealed) }
 
     override suspend fun shredVaultFile(fileName: String): Outcome<Unit> = io { it.vault.shred(fileName) }
 

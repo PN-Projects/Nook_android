@@ -247,6 +247,21 @@ class AttachmentVault(
         return SweepReport(temporary, orphans, referenced - present)
     }
 
+    /**
+     * Seals a received item's transfer key under the vault key, bound to [attachmentId] (ADR-069 point 9). While a
+     * partial file holds that item's sealed chunks, the database keeps only this form: the database key alone (which
+     * needs no user presence) can then never open them.
+     */
+    fun sealTransferKey(vaultKey: SecretBytes, attachmentId: String, transferKey: ByteArray): Outcome<ByteArray> =
+        XChaCha20Poly1305.seal(vaultKey, transferKey, transferKeyAd(attachmentId), random)
+
+    /** The transfer key [sealTransferKey] sealed; fails closed on any change to the blob or the id. */
+    fun openTransferKey(vaultKey: SecretBytes, attachmentId: String, sealed: ByteArray): Outcome<SecretBytes> =
+        when (val opened = XChaCha20Poly1305.open(vaultKey, sealed, transferKeyAd(attachmentId))) {
+            is Outcome.Failure -> opened
+            is Outcome.Success -> Outcome.Success(SecretBytes.adopt(opened.value))
+        }
+
     /** Names currently stored (for tests and the integrity check). */
     fun fileNames(): Set<String> = directory.listFiles().orEmpty().filter { it.isFile }.map { it.name }.toSet()
 
@@ -295,6 +310,9 @@ class AttachmentVault(
     )
 
     private fun keyAd(attachmentId: String) = DomainLabel.VaultFileKey.associatedData(attachmentId.toByteArray())
+
+    private fun transferKeyAd(attachmentId: String) =
+        DomainLabel.VaultTransferKey.associatedData(attachmentId.toByteArray())
 
     /** Lets the cipher stream finish its final segment without closing the file before fsync. */
     private class KeepOpen(out: OutputStream) : FilterOutputStream(out) {

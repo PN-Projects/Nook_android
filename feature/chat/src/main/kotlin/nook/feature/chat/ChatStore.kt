@@ -102,7 +102,8 @@ interface TransferTx {
 
     fun accept(id: String): Boolean
 
-    fun startIncoming(id: String, partialName: String): Boolean
+    /** Binds the partial file and stores [sealedKey] in place of the plain transfer key (ADR-069 point 9). */
+    fun startIncoming(id: String, partialName: String, sealedKey: ByteArray): Boolean
 
     fun progress(id: String, bytes: Long)
 
@@ -207,7 +208,8 @@ private class RoomTransferTx(private val dao: TransferDao) : TransferTx {
 
     override fun accept(id: String) = dao.accept(id) > 0
 
-    override fun startIncoming(id: String, partialName: String) = dao.startIncoming(id, partialName) > 0
+    override fun startIncoming(id: String, partialName: String, sealedKey: ByteArray) =
+        dao.startIncoming(id, partialName, sealedKey) > 0
 
     override fun progress(id: String, bytes: Long) {
         dao.progress(id, bytes)

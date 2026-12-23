@@ -12,6 +12,7 @@ coverage.md	# coverage summary file name written by build-logic (ADR-053)
 version.properties	# major version line file read by app/build.gradle.kts (ADR-056), never contacted
 android.permission.camera	# Android permission name in feature/call's manifest (.camera is also a TLD), never contacted
 relay.example.org	# RFC 2606 example domain in the TURN address hint (feature/call strings), never contacted
+a.id	# SQL table alias and column (attachment a, a.id) in core:storage DAO queries; .id is also a TLD, never contacted
 build-artifacts.signal.org	# build-time Maven repository for libsignal in settings.gradle.kts (ADR-064); Gradle fetches from it, the app never contacts it
 nook.chat	# notification channel identifier in feature/chat's ChatNotifier, never contacted
 m.id	# SQL table alias (message m) in core/storage ChatDaos, never contacted

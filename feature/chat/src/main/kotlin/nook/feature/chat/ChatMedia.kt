@@ -49,6 +49,7 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import nook.core.common.error.ErrorCode
+import nook.core.designsystem.component.CoverAndLockInWindow
 import nook.core.designsystem.component.NookConfirmDialog
 import nook.core.designsystem.component.NookMessageField
 import nook.core.designsystem.component.NookPrimaryButton
@@ -111,6 +112,8 @@ class AttachmentView(
             val file = row.attachmentFile
             val key = row.attachmentKey
             val id = message.attachmentId
+            // A consumed view-once item can never be opened again, even while its file still exists.
+            val openable = file != null && key != null && id != null && !(message.viewOnce && message.viewOnceConsumed)
             return AttachmentView(
                 kind = message.kind,
                 state = row.attachmentState,
@@ -120,7 +123,7 @@ class AttachmentView(
                 accepted = row.attachmentAccepted == true,
                 failure = row.attachmentFailure,
                 name = row.attachmentName,
-                ref = if (file != null && key != null && id != null) VaultRef(id, file, key) else null,
+                ref = if (openable) VaultRef(checkNotNull(id), checkNotNull(file), checkNotNull(key)) else null,
                 viewOnce = message.viewOnce,
                 consumed = message.viewOnceConsumed,
             )
@@ -238,17 +241,18 @@ private fun Caption(text: String) {
 
 /**
  * The viewer: full screen, the plaintext only in memory. A protected or view-once item keeps the window secure while
- * it is open (ADR-059); closing a partner's view-once item consumes it for good (FR-MEDIA-7).
+ * it is open (ADR-059). A partner's view-once item was consumed as it opened; its file is crypto-shredded when the
+ * viewer goes, however it goes (closed, locked, the screen left), so it can never be seen twice (FR-MEDIA-7).
  */
 @Composable
 internal fun MediaViewer(item: ChatItem, viewModel: ChatMediaViewModel, onClose: () -> Unit) {
     val attachment = item.attachment ?: return
     val ref = attachment.ref ?: return
-    val consumeOnClose = !item.mine && attachment.viewOnce
-    val close = {
-        if (consumeOnClose) viewModel.consumeViewOnce(item.id)
-        onClose()
+    val consumeOnClose = item.viewOnceHere
+    DisposableEffect(item.id) {
+        onDispose { if (consumeOnClose) viewModel.shredViewOnce(item.id) }
     }
+    val close = onClose
     Dialog(
         onDismissRequest = close,
         properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.Inherit),
@@ -294,6 +298,8 @@ internal fun MediaViewer(item: ChatItem, viewModel: ChatMediaViewModel, onClose:
             }
             item.body?.let { Text(it, style = Nook.type.body, color = Nook.colors.textPrimary) }
         }
+        // A dialog is a window of its own: the tab must be here to be reachable (FR-MEDIA-16, security M5).
+        CoverAndLockInWindow()
     }
 }
 
@@ -465,19 +471,21 @@ internal fun CameraOverlay(viewModel: ChatMediaViewModel, onClose: () -> Unit) {
             ),
             newVideoFile = { viewModel.newRecording("mp4") },
             onPhoto = { jpeg, rotation ->
+                // The import zeroes the bytes when it is done with them, not before (security review M8).
                 viewModel.importPhoto(jpeg, rotation)
-                jpeg.fill(0)
                 onClose()
             },
             onVideo = { file ->
                 viewModel.importRecording(file, AttachmentKind.Video)
                 onClose()
             },
+            onDiscardVideo = viewModel::discardRecording,
             onClose = onClose,
             modifier = Modifier
                 .fillMaxSize()
                 .safeDrawingPadding(),
         )
+        CoverAndLockInWindow()
     }
 }
 
@@ -495,13 +503,21 @@ internal fun VoiceBar(viewModel: ChatMediaViewModel, onDone: () -> Unit) {
         if (!ok) onDone()
     }
     DisposableEffect(granted) {
+        val target = if (granted) viewModel.newRecording("m4a") else null
         if (!granted) {
             ask.launch(Manifest.permission.RECORD_AUDIO)
+        } else if (target == null || !recorder.start(target)) {
+            onDone()
         } else {
-            val target = viewModel.newRecording("m4a")
-            if (target == null || !recorder.start(target)) onDone() else file = target
+            file = target
         }
-        onDispose { if (recorder.isRecording) recorder.cancel() }
+        onDispose {
+            // Left while recording (locked, the screen gone): the partial plaintext is shredded now (security M7).
+            if (recorder.isRecording) {
+                recorder.cancel()
+                target?.let(viewModel::discardRecording)
+            }
+        }
     }
     Row(
         Modifier
@@ -603,6 +619,7 @@ internal fun SendPreview(item: ImportedMedia, partnerName: String, replyTo: Stri
                 onDismiss = viewModel::discardDraft,
             )
         }
+        CoverAndLockInWindow()
     }
 }
 

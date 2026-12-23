@@ -50,14 +50,10 @@ import nook.core.designsystem.component.NookConfirmDialog
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.theme.Nook
 import nook.core.media.BlurredPreview
+import nook.core.media.LockFreshness
 import nook.core.media.VaultEntry
 import nook.core.media.VaultKind
-
-/**
- * Freshness of the app lock, from the app (features never import feature:lock): opening an item needs the person
- * to have authenticated within the window (UX_SPEC.md 3.7), otherwise they are asked again.
- */
-class LockFreshness(val isFresh: (windowMillis: Long) -> Boolean, val onAuthenticated: () -> Unit)
+import nook.core.media.freshEnough
 
 /** The room's way into the vault. */
 @Composable
@@ -263,13 +259,6 @@ internal fun kindLabel(kind: VaultKind): Int = when (kind) {
 }
 
 /** Fails closed: without a fresh lock or a successful prompt, nothing is decrypted. */
-private suspend fun freshEnough(freshness: LockFreshness, context: Context, title: String): Boolean {
-    if (freshness.isFresh(FRESH_WINDOW_MILLIS)) return true
-    return reauthenticate(context, title).also { if (it) freshness.onAuthenticated() }
-}
-
-/** UX_SPEC.md 3.7 "fresh": the lock or a re-authentication within the last five minutes (ADR-069). */
-internal const val FRESH_WINDOW_MILLIS = 5 * 60 * 1000L
 private val TILE = 104.dp
 private val SELECTED_BORDER = 3.dp
 private val TILE_SHAPE = RoundedCornerShape(12.dp)

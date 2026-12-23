@@ -61,6 +61,7 @@
     <string name="media_viewer">Viewing</string>
     <string name="media_close">Close</string>
     <string name="media_open_failed">Could not open this</string>
+    <string name="media_reauth_title">Confirm it\'s you to open this</string>
     <string name="media_play">Play</string>
     <string name="media_pause">Pause</string>
     <string name="media_file_in_vault">This file is kept encrypted in your vault.</string>
@@ -88,8 +89,8 @@
     <string name="media_verified_plain">Encrypted for your verified partner</string>
     <string name="media_not_cleaned">Location and camera details could not be removed from this file type.</string>
     <string name="media_protect">Ask their phone to block screenshots</string>
-    <string name="media_protect_best_effort">Their phone blocks screenshots and screen recording of it. Another camera can still photograph the screen.</string>
-    <string name="media_view_once_switch">View once</string>
+    <string name="media_protect_best_effort">Best effort: their Nook blocks screenshots and screen recording of it. A modified app, or another camera pointed at the screen, can still capture it.</string>
+    <string name="media_view_once_switch">View once (best effort)</string>
     <string name="media_caption">Add a caption</string>
     <string name="media_settings">Media</string>
     <string name="media_auto_accept">Download from my partner automatically</string>

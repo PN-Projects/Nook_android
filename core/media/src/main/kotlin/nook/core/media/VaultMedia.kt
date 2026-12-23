@@ -61,20 +61,30 @@ class VaultMedia @Inject constructor(
      * Writes the plaintext to [target], a place the person chose after a warning and re-authentication (the export
      * flow, FR-MEDIA-17): the only way a file leaves the vault. Photos and videos go through the metadata stripper
      * again on the way out, so even a file a modified partner app sent uncleaned leaves without location or device
-     * tags; other files are copied as they are. [maxBytes] is the item's recorded size. Returns the bytes written.
+     * tags; other files are copied as they are. A photo or video ([media]) in a format the stripper does not know
+     * is refused (MEDIA_UNSUPPORTED_FORMAT), never copied raw (security review M4). [maxBytes] is the item's recorded
+     * size. Returns the bytes written.
      */
-    suspend fun export(ref: VaultRef, target: OutputStream, maxBytes: Long): Outcome<Long> = within { storage ->
-        when (val opened = storage.vault.openStream(ref.attachmentId, ref.fileName, ref.wrappedFileKey)) {
-            is Outcome.Failure -> opened
-            is Outcome.Success -> try {
-                BufferedInputStream(opened.value, AttachmentVault.BUFFER_SIZE).use { exportFrom(it, target, maxBytes) }
-            } catch (error: IOException) {
-                failure(AttachmentVault.readError(error), cause = error)
+    suspend fun export(ref: VaultRef, target: OutputStream, maxBytes: Long, media: Boolean): Outcome<Long> =
+        within { storage ->
+            when (val opened = storage.vault.openStream(ref.attachmentId, ref.fileName, ref.wrappedFileKey)) {
+                is Outcome.Failure -> opened
+                is Outcome.Success -> try {
+                    BufferedInputStream(opened.value, AttachmentVault.BUFFER_SIZE).use {
+                        exportFrom(it, target, maxBytes, media)
+                    }
+                } catch (error: IOException) {
+                    failure(AttachmentVault.readError(error), cause = error)
+                }
             }
         }
-    }
 
-    private fun exportFrom(input: BufferedInputStream, target: OutputStream, maxBytes: Long): Outcome<Long> {
+    private fun exportFrom(
+        input: BufferedInputStream,
+        target: OutputStream,
+        maxBytes: Long,
+        media: Boolean,
+    ): Outcome<Long> {
         input.mark(MetadataStripper.HEAD_SIZE)
         val head = ByteArray(MetadataStripper.HEAD_SIZE)
         val headLength = input.readNBytesCompat(head)
@@ -82,7 +92,7 @@ class VaultMedia @Inject constructor(
         val format = MetadataStripper.detect(head.copyOf(headLength))
         head.fill(0)
         return if (format == null) {
-            Outcome.Success(copy(input, target))
+            if (media) failure(ErrorCode.MEDIA_UNSUPPORTED_FORMAT) else Outcome.Success(copy(input, target))
         } else {
             when (val stripped = MetadataStripper.strip(format, input, target, maxBytes)) {
                 is Outcome.Failure -> stripped

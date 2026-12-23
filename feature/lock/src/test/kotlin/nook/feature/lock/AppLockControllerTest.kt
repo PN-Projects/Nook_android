@@ -26,6 +26,7 @@ class AppLockControllerTest {
         var unlocks = 0
         var locks = 0
         var sweeps = 0
+        var unlockSweeps = 0
         var delay: String? = null
         var failWith: ErrorCode? = null
 
@@ -43,6 +44,10 @@ class AppLockControllerTest {
 
         override suspend fun afterFirstUnlock() {
             sweeps++
+        }
+
+        override suspend fun afterUnlock() {
+            unlockSweeps++
         }
 
         override suspend fun storedLockDelay(): String? = delay
@@ -210,6 +215,7 @@ class AppLockControllerTest {
         assertFalse(storage.open)
         lock.unlockNow()
         assertEquals(1, storage.sweeps)
+        assertEquals("the view-once and temporary sweep runs after every unlock", 2, storage.unlockSweeps)
         assertEquals(2, storage.unlocks)
     }
 

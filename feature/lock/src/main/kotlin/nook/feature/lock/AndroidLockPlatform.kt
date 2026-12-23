@@ -28,6 +28,10 @@ class StorageSessionLockable(private val session: StorageSession) : LockableStor
         session.sweepOnStart()
     }
 
+    override suspend fun afterUnlock() {
+        session.sweepAfterUnlock()
+    }
+
     override suspend fun storedLockDelay(): String? =
         when (val value = session.withStorage { it.database.settingDao().get(LockDelay.SETTING_KEY) }) {
             is nook.core.common.result.Outcome.Success -> value.value

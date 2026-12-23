@@ -2,6 +2,10 @@ package nook.feature.chat
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
+import kotlinx.coroutines.flow.FlowCollector
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -16,6 +20,8 @@ import nook.core.protocol.transfer.AbortReason
 import nook.core.protocol.transfer.DecodedTransfer
 import nook.core.protocol.transfer.TransferCodec
 import nook.core.protocol.transfer.TransferMessage
+import nook.core.rtc.ChatLink
+import nook.core.rtc.TransferTransport
 import nook.core.storage.StorageSession
 import nook.core.storage.db.ChatSettingKeys
 import nook.core.storage.db.MessageState
@@ -39,13 +45,18 @@ import kotlin.time.Duration.Companion.seconds
 @OptIn(ExperimentalCoroutinesApi::class)
 class AttachmentTransferTest {
 
-    private inner class Phone(test: TestScope, val end: FakeChatPipe.End, seed: Long) {
+    private inner class Phone(
+        test: TestScope,
+        val end: FakeChatPipe.End,
+        seed: Long,
+        transferTransport: TransferTransport = end,
+    ) {
         val store = MemoryChatStore()
         val files = MemoryAttachmentFiles(store)
         private val pairing = ChatPairing(byteArrayOf(1, 2, 3), 0)
         private val scope = CoroutineScope(test.backgroundScope.coroutineContext)
         private var names = 0
-        val transfer = TransferEngine(end, store, files, { pairing }, scope)
+        val transfer = TransferEngine(transferTransport, store, files, { pairing }, scope)
         val chat = ChatEngine(
             transport = end,
             store = store,
@@ -99,10 +110,26 @@ class AttachmentTransferTest {
         fun fileOf(id: String): ByteArray? = store.attachments[id]?.vaultFileName?.let(files.vault::get)
     }
 
-    private inner class World(test: TestScope) {
+    private inner class World(test: TestScope, senderTransfer: ((FakeChatPipe.End) -> TransferTransport)? = null) {
         val pipe = FakeChatPipe().apply { features = ProtocolFeatures.SHARED_SYNC or ProtocolFeatures.ATTACHMENTS }
-        val a = Phone(test, pipe.offerer, seed = 1)
+        val a = Phone(test, pipe.offerer, seed = 1, senderTransfer?.invoke(pipe.offerer) ?: pipe.offerer)
         val b = Phone(test, pipe.responder, seed = 2)
+    }
+
+    /**
+     * The sender's transfer side sees its link only through [shown], which the test holds back: frames of a session
+     * can then arrive before that session's link update, as they may on a phone (two flows).
+     */
+    @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
+    private class LateLink(private val real: StateFlow<ChatLink?>, val shown: MutableStateFlow<ChatLink?>) :
+        StateFlow<ChatLink?> {
+        override val value: ChatLink? get() = real.value
+        override val replayCache: List<ChatLink?> get() = listOf(real.value)
+        override suspend fun collect(collector: FlowCollector<ChatLink?>): Nothing = shown.collect(collector)
+    }
+
+    private class LateTransport(end: FakeChatPipe.End, val late: LateLink) : TransferTransport by end {
+        override val link: StateFlow<ChatLink?> get() = late
     }
 
     private fun TestScope.settle() {
@@ -250,6 +277,8 @@ class AttachmentTransferTest {
 
         assertEquals(Outcome.Success(id), world.b.chat.consumeViewOnce(id))
         settle()
+        assertTrue("consumed as it opens, before the viewer closes", world.b.store.messages.getValue(id).viewOnceConsumed)
+        assertEquals(Outcome.Success(id), world.b.chat.shredViewOnce(id))
         assertNull("wrapped key and thumbnail gone (FR-MEDIA-7)", world.b.store.attachments[id])
         assertTrue("file gone", world.b.files.vault.isEmpty())
         assertTrue(world.b.store.messages.getValue(id).viewOnceConsumed)
@@ -442,6 +471,132 @@ class AttachmentTransferTest {
         assertEquals(TransferCodec.CHUNK_SIZE, StorageSession.TRANSFER_CHUNK_SIZE)
     }
 
+    @Test
+    fun aRequestThatArrivesBeforeItsSessionsLinkIsServed() = runTest {
+        val shown = MutableStateFlow<ChatLink?>(null)
+        val world = World(this) { end -> LateTransport(end, LateLink(end.link, shown)) }
+        runCurrent()
+        world.pipe.connect()
+        settle()
+        world.b.autoAccept()
+        val file = bytes(THREE_CHUNKS)
+        val (id, _) = world.a.send(file)
+        settle()
+        assertNull("the sender's transfer side never saw the link update", shown.value)
+        assertArrayEquals("its partner's Request was still served (protocol review H1)", file, world.b.fileOf(id))
+    }
+
+    @Test
+    fun aLostDoneIsSentAgainSoTheSenderLetsGoOfTheKey() = runTest {
+        val world = connected()
+        world.b.autoAccept()
+        world.pipe.responder.tapTransfer = { payload -> payload.takeUnless { decode(it) is TransferMessage.Done } }
+        val (id, mine) = world.a.send(bytes(THREE_CHUNKS))
+        settle()
+        assertEquals(TransferState.Complete, world.b.received(id).transferState)
+        assertEquals(TransferState.Transferring, world.a.store.attachments.getValue(mine).transferState)
+
+        world.pipe.responder.tapTransfer = { it }
+        world.pipe.disconnect()
+        settle()
+        world.pipe.connect()
+        settle()
+        val sent = world.a.store.attachments.getValue(mine)
+        assertEquals(TransferState.Complete, sent.transferState)
+        assertNull("the sender's key goes once Done gets through (protocol review H2)", sent.transferKey)
+    }
+
+    @Test
+    fun aViewOnceCopyLeavesTheSenderWhenOpenedEvenIfDoneWasLost() = runTest {
+        val world = connected()
+        world.b.autoAccept()
+        world.pipe.responder.tapTransfer = { payload -> payload.takeUnless { decode(it) is TransferMessage.Done } }
+        val (id, mine) = world.a.send(bytes(THREE_CHUNKS), viewOnce = true)
+        settle()
+        assertTrue("still held while Done is lost", world.a.store.attachments.containsKey(mine))
+
+        world.b.chat.consumeViewOnce(id)
+        settle()
+        assertNull("opened there: the sender's copy is shredded", world.a.store.attachments[mine])
+        assertTrue(world.a.files.vault.isEmpty())
+        assertTrue(world.a.store.messages.getValue(id).viewOnceConsumed)
+    }
+
+    @Test
+    fun theTimerWaitsForAPartnerThatAnnouncesAttachments() = runTest {
+        val world = World(this)
+        runCurrent()
+        world.pipe.features = ProtocolFeatures.SHARED_SYNC
+        world.pipe.connect()
+        settle()
+        world.a.chat.setDisappearTimer(TIMER_SECONDS)
+        settle()
+        assertNull("type 10 never goes to an older partner", world.b.store.settings[ChatSettingKeys.DISAPPEAR_SECONDS])
+        assertTrue(
+            "and no session is ended over it (protocol review H3)",
+            world.pipe.offerer.aborted.isEmpty() && world.pipe.responder.aborted.isEmpty(),
+        )
+
+        world.pipe.disconnect()
+        settle()
+        world.pipe.features = ProtocolFeatures.SHARED_SYNC or ProtocolFeatures.ATTACHMENTS
+        world.pipe.connect()
+        settle()
+        assertEquals(TIMER_SECONDS.toString(), world.b.store.settings[ChatSettingKeys.DISAPPEAR_SECONDS])
+    }
+
+    @Test
+    fun lostAcksStallNothingForLong() = runTest {
+        val world = connected()
+        world.b.autoAccept()
+        world.pipe.responder.tapTransfer = { payload -> payload.takeUnless { decode(it) is TransferMessage.Ack } }
+        val file = bytes(HUNDRED_CHUNKS)
+        val (id, _) = world.a.send(file)
+        settle()
+        assertEquals("the window filled, then nothing", TransferState.Transferring, world.b.received(id).transferState)
+
+        advanceTimeBy(STALL_WAIT)
+        runCurrent()
+        assertArrayEquals("asked again from the first chunk not held (protocol review M2)", file, world.b.fileOf(id))
+    }
+
+    @Test
+    fun pausingStopsARunningTransferAndResumingFinishesIt() = runTest {
+        val world = connected()
+        world.b.autoAccept()
+        var chunks = 0
+        world.pipe.offerer.tapTransfer = { payload ->
+            if (payload[0] == CHUNK && ++chunks == CUT_AFTER) world.pipe.offerer.transferBusy = Int.MAX_VALUE
+            payload
+        }
+        val file = bytes(HUNDRED_CHUNKS)
+        val (id, _) = world.a.send(file)
+        settle()
+        val running = world.b.received(id)
+        assertEquals(TransferState.Transferring, running.transferState)
+        val sealed = checkNotNull(running.transferKey)
+        assertTrue(
+            "with a partial file on disk, only the vault-sealed key is stored (ADR-069 point 9)",
+            sealed.size != TransferChunksKeySize && sealed.copyOf(2).contentEquals(MemoryAttachmentFiles.SEALED_MARK),
+        )
+
+        world.b.store.settings[ChatSettingKeys.MEDIA_PAUSED] = "1"
+        world.b.transfer.wake()
+        settle()
+        world.pipe.offerer.transferBusy = 0
+        world.pipe.offerer.tapTransfer = { it }
+        advanceTimeBy(STALL_WAIT)
+        runCurrent()
+        val partial = checkNotNull(world.b.received(id).partialFileName)
+        val held = (world.b.files.chunksHeld(partial, file.size.toLong()) as Outcome.Success).value
+        assertTrue("nothing more is stored while paused (security review M2)", held <= CUT_AFTER.toLong())
+
+        world.b.store.settings.remove(ChatSettingKeys.MEDIA_PAUSED)
+        world.b.transfer.wake()
+        settle()
+        assertArrayEquals(file, world.b.fileOf(id))
+    }
+
     private fun decode(payload: ByteArray): TransferMessage {
         val decoded = (TransferCodec.decode(payload, ProtocolVersion.MINOR) as Outcome.Success).value
         return (decoded as DecodedTransfer.Message).message
@@ -454,5 +609,7 @@ class AttachmentTransferTest {
         const val CUT_AFTER = 40
         const val BUSY = 5
         const val TIMER_SECONDS = 60
+        const val TransferChunksKeySize = 32
+        val STALL_WAIT = 90.seconds
     }
 }

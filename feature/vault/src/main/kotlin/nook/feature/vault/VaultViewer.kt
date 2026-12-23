@@ -29,6 +29,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
+import nook.core.designsystem.component.CoverAndLockInWindow
 import nook.core.designsystem.component.NookConfirmDialog
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.secure.ProtectFromCapture
@@ -37,6 +38,7 @@ import nook.core.media.VaultEntry
 import nook.core.media.VaultImage
 import nook.core.media.VaultKind
 import nook.core.media.VaultPlayer
+import nook.core.media.reauthenticate
 import java.io.FileNotFoundException
 
 /**
@@ -92,6 +94,8 @@ internal fun VaultViewer(entry: VaultEntry, viewModel: VaultViewModel, onClose: 
                 danger = true,
             )
         }
+        // A dialog is a window of its own: the tab must be here to be reachable (FR-MEDIA-16, security M5).
+        CoverAndLockInWindow()
     }
 }
 

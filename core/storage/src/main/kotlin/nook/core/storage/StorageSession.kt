@@ -112,6 +112,14 @@ class UnlockedVault internal constructor(private val vault: AttachmentVault, pri
 
     fun shred(fileName: String): Outcome<Unit> = vault.shred(fileName)
 
+    /** [AttachmentVault.sealTransferKey] under this session's vault key. */
+    fun sealTransferKey(attachmentId: String, transferKey: ByteArray): Outcome<ByteArray> =
+        vault.sealTransferKey(key, attachmentId, transferKey)
+
+    /** [AttachmentVault.openTransferKey] under this session's vault key. */
+    fun openTransferKey(attachmentId: String, sealed: ByteArray): Outcome<SecretBytes> =
+        vault.openTransferKey(key, attachmentId, sealed)
+
     /** Open handles right now (diagnostics and tests). */
     val openHandles: Int get() = handles.size
 
@@ -323,6 +331,23 @@ class StorageSession(
         report
     }
 
+    /**
+     * After every unlock (security review H2 and M7): view-once items consumed but not yet shredded are crypto-shredded,
+     * and temporary plaintext an interrupted import or recording left behind is shredded. Nothing is on screen yet,
+     * so nothing in use is removed. O(attachments + temporary files); at most [SWEEP_PAGES] pages of shreds.
+     */
+    suspend fun sweepAfterUnlock(): Outcome<Int> = withStorage { storage ->
+        withContext(dispatchers.io) { Shredder(random).shredTree(layout.temporaryDirectory, keepRoot = true) }
+        var shredded = 0
+        var pages = 0
+        var ids = storage.database.attachmentDao().consumedViewOnce(SWEEP_PAGE)
+        while (ids.isNotEmpty() && pages++ < SWEEP_PAGES) {
+            ids.forEach { if (storage.shredAttachment(it) is Outcome.Success) shredded++ }
+            ids = storage.database.attachmentDao().consumedViewOnce(SWEEP_PAGE)
+        }
+        shredded
+    }
+
     /** Caller holds [transitions] in a non-cancellable context. */
     private suspend fun lockLocked() {
         val current = open ?: return
@@ -332,7 +357,12 @@ class StorageSession(
             withTimeoutOrNull(lockGrace) { leases.first { it == 0 } }
         } finally {
             open = null
-            withContext(dispatchers.io) { closeQuietly(current) }
+            withContext(dispatchers.io) {
+                closeQuietly(current)
+                // Plaintext of an import or recording cut short by the lock goes now, not at the next unlock
+                // (security review M7); the screen is already locked, so this never delays hiding content.
+                Shredder(random).shredTree(layout.temporaryDirectory, keepRoot = true)
+            }
         }
     }
 
@@ -415,6 +445,8 @@ class StorageSession(
     companion object {
         val DEFAULT_LOCK_GRACE: Duration = 2.seconds
         private const val SQL_VARIABLE_CHUNK = 500
+        private const val SWEEP_PAGE = 64
+        private const val SWEEP_PAGES = 16
         private const val TEMP_NAME_BYTES = 16
         private const val BYTE_MASK = 0xFF
         private val TEMP_SUFFIX = Regex("[a-z0-9]{1,8}")

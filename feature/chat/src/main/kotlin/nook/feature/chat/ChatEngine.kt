@@ -172,8 +172,14 @@ class ChatEngine(
         var lastTypingSent: Long? = null
         var flushRetry: Job? = null
 
-        /** An attachment offer was passed over because the partner's feature bits had not arrived. */
-        var heldOffers = false
+        /**
+         * The outbox cursor before the first attachment offer passed over for want of the partner's feature bits;
+         * the outbox goes back to it when they arrive, so only rows from there on are offered again (protocol L9).
+         */
+        var heldOffersFrom: String? = null
+
+        /** A view-once notice or the timer waits for the partner's feature bits. */
+        var heldNotices = false
 
         val since: Long get() = pairing.pairedAtMillis
     }
@@ -270,8 +276,16 @@ class ChatEngine(
      */
     suspend fun sendAttachment(draft: AttachmentDraft): Outcome<String> = command(ChatCommand.SendAttachment(draft))
 
-    /** A view-once item was viewed and closed: its file is crypto-shredded and the partner told (FR-MEDIA-7). */
+    /**
+     * A partner's view-once item is being opened (FR-MEDIA-7): it is consumed now, before anything is shown, and the
+     * partner told, so a lock, a crash or a closed screen can never let it open twice (security review H2). Its file
+     * stays only for the viewer that is opening it; [shredViewOnce] removes it when that closes, and the sweep after
+     * every unlock removes any the viewer could not.
+     */
     suspend fun consumeViewOnce(id: String): Outcome<String> = command(ChatCommand.ConsumeViewOnce(id))
+
+    /** Crypto-shreds the file of a view-once item already consumed; nothing for any other message. */
+    suspend fun shredViewOnce(id: String): Outcome<String> = command(ChatCommand.ShredViewOnce(id))
 
     /** The chat's disappearing timer for new messages, in seconds (0: off); both phones use the latest. */
     suspend fun setDisappearTimer(seconds: Int): Outcome<String> = command(ChatCommand.SetDisappearTimer(seconds))
@@ -735,15 +749,15 @@ class ChatEngine(
             val deadline = row.disappearDeadline.takeIf { stored }
             Received(delivered = message.id.text, stored = stored, offer = stored, deadline = deadline)
         }
-        is ChatMessage.ViewOnceOpened -> Received().also {
-            if (ofThisPairing(
-                    tx,
-                    message.target,
-                    since
-                )
-            ) {
-                tx.consumeViewOnce(message.target.text, Direction.Outgoing, now)
-            }
+        is ChatMessage.ViewOnceOpened -> {
+            val target = message.target.text
+            val own = ofThisPairing(tx, message.target, since) &&
+                tx.find(target)?.let { it.direction == Direction.Outgoing && it.viewOnce } == true
+            if (own) tx.consumeViewOnce(target, Direction.Outgoing, now)
+            // Opened there means it arrived whole: this phone's copy goes even if the transfer's Done was lost
+            // (protocol review H2), so a view-once item never stays on the sender's phone.
+            val attachment = if (own) tx.find(target)?.attachmentId else null
+            Received(removed = attachment?.let { target to it })
         }
         is ChatMessage.DisappearTimer -> Received().also { applyTimer(tx, message, now) }
     }
@@ -806,7 +820,8 @@ class ChatEngine(
         messageId = message.id.text,
         kind = message.kind.toMessageKind(),
         vaultFileName = null,
-        displayName = message.name.ifEmpty { null },
+        // Format characters (bidi overrides among them) could disguise an extension on export: never kept (L7).
+        displayName = message.name.filterNot { Character.getType(it) == Character.FORMAT.toInt() }.ifEmpty { null },
         byteSize = message.size,
         mimeType = message.mediaType,
         contentHash = message.contentHash,
@@ -902,6 +917,7 @@ class ChatEngine(
         ChatCommand.MarkRead -> applyRead()
         is ChatCommand.SendAttachment -> queueAttachment(command.draft)
         is ChatCommand.ConsumeViewOnce -> consume(command.id)
+        is ChatCommand.ShredViewOnce -> shredConsumed(command.id)
         is ChatCommand.SetDisappearTimer -> setTimer(command.seconds)
     }
 
@@ -1008,26 +1024,41 @@ class ChatEngine(
     }
 
     /**
-     * The person viewed a view-once item and closed it (FR-MEDIA-7): marked consumed with its caption gone, its file
-     * and wrapped key crypto-shredded, and the notice queued for the partner like an edit (best effort).
+     * The person is opening a view-once item (FR-MEDIA-7): marked consumed with its caption gone and the notice queued
+     * for the partner like an edit (best effort). The file goes with [shredConsumed].
      */
     private suspend fun consume(id: String): Outcome<String> {
         val now = clock.nowEpochMillis()
         val consumed = store.transaction { tx ->
-            val row = tx.find(id)?.takeIf { it.direction == Direction.Incoming && it.viewOnce && !it.viewOnceConsumed }
+            tx.find(id)?.takeIf { it.direction == Direction.Incoming && it.viewOnce && !it.viewOnceConsumed }
                 ?: return@transaction null
             val at = maxOf(now, (tx.setting(ChatSettingKeys.LAST_CHANGE_AT)?.toLongOrNull() ?: Long.MIN_VALUE) + 1)
             tx.consumeViewOnce(id, Direction.Incoming, at)
             tx.putSetting(ChatSettingKeys.LAST_CHANGE_AT, at.toString())
-            row.attachmentId.orEmpty()
+            true
         }
-        val attachment = when (consumed) {
+        when (consumed) {
             is Outcome.Failure -> return consumed
             is Outcome.Success -> consumed.value ?: return failure(ErrorCode.STORAGE_NOT_FOUND)
         }
-        if (attachment.isNotEmpty()) files?.shredAttachment(attachment)
         requestFlush()
         return Outcome.Success(id)
+    }
+
+    private suspend fun shredConsumed(id: String): Outcome<String> {
+        val found = store.transaction { tx ->
+            tx.find(id)?.takeIf { it.viewOnce && it.viewOnceConsumed }?.attachmentId
+                ?.takeIf { tx.transfers.find(it) != null }
+        }
+        val attachment = when (found) {
+            is Outcome.Failure -> return found
+            is Outcome.Success -> found.value ?: return Outcome.Success(id)
+        }
+        beforeShred(id)
+        return when (val shredded = files?.shredAttachment(attachment)) {
+            is Outcome.Failure -> shredded
+            else -> Outcome.Success(id)
+        }
     }
 
     /** Deletes [id] for both phones; an attachment it had is crypto-shredded here at once (FR-MEDIA-8). */
@@ -1106,15 +1137,24 @@ class ChatEngine(
     private fun onFeatures(features: PartnerFeatures?) {
         partnerFeatures = features
         val current = state ?: return
-        if (current.heldOffers && attachmentsAllowed(current)) {
-            current.heldOffers = false
-            current.sentUpTo = ""
-            requestFlush()
-        }
+        if (!attachmentsAllowed(current)) return
+        val rewind = current.heldOffersFrom
+        if (rewind == null && !current.heldNotices) return
+        current.heldOffersFrom = null
+        current.heldNotices = false
+        rewind?.let { current.sentUpTo = it }
+        requestFlush()
     }
 
-    private fun attachmentsAllowed(current: LinkState): Boolean {
-        val announced = partnerFeatures?.takeIf { it.epoch == current.link.epoch }?.features ?: return false
+    private fun attachmentsAllowed(current: LinkState): Boolean = attachmentsAnnounced(current) == true
+
+    /**
+     * Whether the partner announced attachments in this session; null until its features arrive. Chat types 8 to 10
+     * (offers, view-once notices, the timer) go only to a partner that did: an older one would end the session on an
+     * unknown type (protocol review H3).
+     */
+    private fun attachmentsAnnounced(current: LinkState): Boolean? {
+        val announced = partnerFeatures?.takeIf { it.epoch == current.link.epoch }?.features ?: return null
         return ProtocolFeatures.has(announced, ProtocolFeatures.ATTACHMENTS)
     }
 
@@ -1227,7 +1267,7 @@ class ChatEngine(
                 // Always past each row, sent or skipped, so no row can hold the outbox (protocol review H2).
                 if (row.kind != MessageKind.Text && !attachmentsAllowed(current)) {
                     // A partner that has not announced attachments: the offer waits, it does not fail.
-                    current.heldOffers = true
+                    if (current.heldOffersFrom == null) current.heldOffersFrom = current.sentUpTo
                     current.sentUpTo = row.id
                     continue
                 }
@@ -1308,7 +1348,18 @@ class ChatEngine(
             val ops = (page as? Outcome.Success)?.value ?: return Tx.Closed
             if (ops.isEmpty()) return Tx.Sent
             for (op in ops) {
-                val result = if (op.current) transmit(current, op.message) else Tx.Unsendable
+                val gated = op.message is ChatMessage.ViewOnceOpened
+                val announced = attachmentsAnnounced(current)
+                if (gated && announced == null) {
+                    // Features not here yet: the rest waits behind this notice, in order, until they are.
+                    current.heldNotices = true
+                    return Tx.Sent
+                }
+                val result = if (op.current && (!gated || announced == true)) {
+                    transmit(current, op.message)
+                } else {
+                    Tx.Unsendable
+                }
                 if (result == Tx.Busy || result == Tx.Closed) return result
                 store.transaction { it.putSetting(ChatSettingKeys.CHANGES_SENT_AT, op.at.toString()) }
             }
@@ -1356,6 +1407,11 @@ class ChatEngine(
 
     /** The disappearing timer, when this phone changed it after the last one handed over or received. */
     private suspend fun flushTimer(current: LinkState): Tx {
+        if (!attachmentsAllowed(current)) {
+            // Kept, not marked sent: it goes once a partner with the timer (M6) is connected.
+            current.heldNotices = true
+            return Tx.Sent
+        }
         val pending = store.transaction { tx ->
             val at = tx.setting(ChatSettingKeys.DISAPPEAR_AT)?.toLongOrNull() ?: return@transaction null
             val sent = tx.setting(ChatSettingKeys.DISAPPEAR_SENT_AT)?.toLongOrNull() ?: Long.MIN_VALUE
@@ -1478,6 +1534,8 @@ sealed interface ChatCommand {
     }
 
     class ConsumeViewOnce(val id: String) : ChatCommand
+
+    class ShredViewOnce(val id: String) : ChatCommand
 
     class SetDisappearTimer(val seconds: Int) : ChatCommand
 }

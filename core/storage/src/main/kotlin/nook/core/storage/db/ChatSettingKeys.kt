@@ -39,6 +39,9 @@ object ChatSettingKeys {
     /** The first-use warning about gallery originals was shown (FR-MEDIA-9). */
     const val GALLERY_NOTICE_SEEN = "chat.galleryNoticeSeen"
 
+    /** Received items whose Done is still sent again each session, with the sessions so far (protocol review H2). */
+    const val TRANSFER_DONE_OWED = "transfer.doneOwed"
+
     /** Reset when the partner changes; [CHANGES_SENT_AT] is then set to the revocation time instead. */
     val PAIRING_SCOPED = listOf(
         READ_MARKER,

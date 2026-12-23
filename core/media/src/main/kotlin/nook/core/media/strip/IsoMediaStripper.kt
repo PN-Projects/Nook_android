@@ -8,9 +8,13 @@ import java.io.OutputStream
 /**
  * ISO base media files: MP4, M4A, 3GP and QuickTime MOV (ISO/IEC 14496-12). Metadata boxes are turned into `free`
  * boxes of the same size with zeroed contents, so no offset in the sample tables moves and nothing is re-encoded:
- * - udta (user data: location as ©xyz or 3GPP loci, device make and model, software), meta (QuickTime keys and
- *   ilst items such as com.apple.quicktime.location.ISO6709 and com.android.version), uuid (vendor boxes such as
- *   XMP) and Xtra, at the top level and inside moov, trak and mdia;
+ * - at the top level only the structural boxes in [KEPT_TOP_LEVEL] are kept; every other one (udta, meta, uuid such
+ *   as XMP, Xtra, emsg and anything unknown) is neutralized: an allowlist, like the PNG and WebP strippers
+ *   (security review M9);
+ * - inside moov, trak and mdia, udta (location as ©xyz or 3GPP loci, device make and model, software), meta
+ *   (QuickTime keys and ilst items such as com.apple.quicktime.location.ISO6709), uuid and Xtra are neutralized;
+ * - a timed-metadata track (handler meta or camm: GoPro GPMF, Android camm, mebx) is refused, because its samples,
+ *   which can be a GPS track, sit inside mdat where zeroing the box would leave them;
  * - the creation and modification times in mvhd, tkhd and mdhd are set to zero.
  * The moov box is processed in memory (bounded by maxBuffered); mdat and everything else stream through. Images in
  * this container family (HEIF, AVIF) are not handled here: they keep their pixels in a meta box.
@@ -25,6 +29,8 @@ internal object IsoMediaStripper {
     private val TIMED = setOf("mvhd", "tkhd", "mdhd")
     private val IMAGE_BRANDS = setOf("heic", "heix", "heim", "heis", "hevc", "mif1", "msf1", "avif", "avis", "avci")
     private val TOP_LEVEL = setOf("ftyp", "moov", "mdat", "free", "skip", "wide", "pnot")
+    private val KEPT_TOP_LEVEL = setOf("ftyp", "moov", "mdat", "free", "skip", "wide", "moof", "mfra", "sidx", "styp")
+    private val METADATA_HANDLERS = setOf("meta", "camm")
     private val FREE = "free".toByteArray(Charsets.ISO_8859_1)
 
     fun looksLikeMovie(head: ByteArray): Boolean {
@@ -44,7 +50,7 @@ internal object IsoMediaStripper {
             when {
                 header.type == "ftyp" -> copyBrands(input, out, header)
                 header.type == "moov" -> removed += cleanMoov(input, out, header, maxBuffered)
-                header.type in METADATA -> {
+                header.type !in KEPT_TOP_LEVEL -> {
                     out.write(header.bytes.copyOf().also { FREE.copyInto(it, 4) })
                     val length = if (header.body < 0) input.skipRest() else header.body.also { input.copy(it, null) }
                     writeZeros(out, length)
@@ -108,12 +114,39 @@ internal object IsoMediaStripper {
                     box.fill(0, at + childHeader, childEnd)
                     removed++
                 }
-                in CONTAINERS -> removed += clean(box, at, childEnd)
+                in CONTAINERS -> {
+                    if (type == "trak" && handler(box, at, childEnd) in METADATA_HANDLERS) {
+                        throw Malformed("timed metadata track")
+                    }
+                    removed += clean(box, at, childEnd)
+                }
                 in TIMED -> zeroTimes(box, at + childHeader, childEnd)
             }
             at = childEnd
         }
         return removed
+    }
+
+    /** The handler type of the trak box at [at] (mdia/hdlr), or null when it has none. */
+    private fun handler(box: ByteArray, at: Int, end: Int): String? {
+        val mdia = child(box, at, end, "mdia") ?: return null
+        val hdlr = child(box, mdia.first, mdia.second, "hdlr") ?: return null
+        val (_, header) = boxSize(box, hdlr.first, hdlr.second)
+        // Full box header (4), pre_defined (4), then handler_type (4).
+        val type = hdlr.first + header + FULL_BOX + 4
+        if (hdlr.second - type < 4) throw Malformed("hdlr")
+        return String(box, type, 4, Charsets.ISO_8859_1)
+    }
+
+    /** The (start, end) of the first child of [type] in the box at [at]. */
+    private fun child(box: ByteArray, at: Int, end: Int, type: String): Pair<Int, Int>? {
+        var child = at + boxSize(box, at, end).second
+        while (child < end) {
+            val (size, _) = boxSize(box, child, end)
+            if (String(box, child + 4, 4, Charsets.ISO_8859_1) == type) return child to child + size
+            child += size
+        }
+        return null
     }
 
     /** (size, header size) of the box at [at]; it must end inside [end]. */

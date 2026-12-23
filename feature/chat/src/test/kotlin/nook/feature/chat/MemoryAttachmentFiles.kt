@@ -52,7 +52,13 @@ class MemoryAttachmentFiles(private val store: MemoryChatStore) : AttachmentFile
         Outcome.Success(held)
     }
 
-    override suspend fun append(name: String, size: Long, index: Long, sealed: ByteArray): Outcome<Unit> = guard {
+    override suspend fun append(
+        name: String,
+        size: Long,
+        index: Long,
+        sealed: ByteArray,
+        sync: Boolean,
+    ): Outcome<Unit> = guard {
         val file = partials[name] ?: return@guard failure(ErrorCode.STORAGE_NOT_FOUND)
         val held = (chunksHeld(name, size) as Outcome.Success).value
         if (index != held || sealed.size != record(size, index)) return@guard failure(ErrorCode.PROTOCOL_INVALID_FIELD)
@@ -89,6 +95,21 @@ class MemoryAttachmentFiles(private val store: MemoryChatStore) : AttachmentFile
         partials.remove(name)
         return Outcome.Unit
     }
+
+    /** A stand-in for sealing under the vault key: marked, bound to the id, and never the plain key itself. */
+    override suspend fun sealTransferKey(attachmentId: String, transferKey: SecretBytes): Outcome<ByteArray> = guard {
+        Outcome.Success(SEALED_MARK + binding(attachmentId) + transferKey.read { key -> key.reversedArray() })
+    }
+
+    override suspend fun openTransferKey(attachmentId: String, sealed: ByteArray): Outcome<SecretBytes> = guard {
+        val head = SEALED_MARK + binding(attachmentId)
+        if (sealed.size != head.size + TransferChunks.KEY_SIZE || !sealed.copyOf(head.size).contentEquals(head)) {
+            return@guard failure(ErrorCode.CRYPTO_AUTHENTICATION_FAILED)
+        }
+        Outcome.Success(SecretBytes.adopt(sealed.copyOfRange(head.size, sealed.size).reversedArray()))
+    }
+
+    private fun binding(attachmentId: String): ByteArray = sha256(attachmentId.toByteArray()).copyOf(BINDING)
 
     override suspend fun shredVaultFile(fileName: String): Outcome<Unit> {
         vault.remove(fileName)
@@ -133,5 +154,9 @@ class MemoryAttachmentFiles(private val store: MemoryChatStore) : AttachmentFile
 
     companion object {
         fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
+
+        /** Starts every stand-in sealed transfer key (tests tell it from a plain key by this and its size). */
+        val SEALED_MARK = byteArrayOf(0x53, 0x4b)
+        private const val BINDING = 4
     }
 }

@@ -326,14 +326,18 @@ interface TransferDao {
     )
     fun accept(id: String): Int
 
-    /** The partial file this incoming transfer appends to. */
+    /**
+     * The partial file this incoming transfer appends to, with the transfer key now sealed under the vault key, in one
+     * statement: whenever partial_file_name is set, transfer_key holds only the sealed form (ADR-069 point 9).
+     */
     @Query(
         """
-        UPDATE attachment SET partial_file_name = :name, transfer_state = 'Transferring', failure_code = NULL
+        UPDATE attachment SET partial_file_name = :name, transfer_key = :sealedKey, transfer_state = 'Transferring',
+            failure_code = NULL
         WHERE id = :id AND source = 'Received' AND transfer_state IN ('Pending', 'Transferring')
         """,
     )
-    fun startIncoming(id: String, name: String): Int
+    fun startIncoming(id: String, name: String, sealedKey: ByteArray): Int
 
     /** Progress, for the screen; the partial file itself is the record a resume reads. */
     @Query(

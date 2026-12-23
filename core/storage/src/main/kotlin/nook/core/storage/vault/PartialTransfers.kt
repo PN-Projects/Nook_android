@@ -1,5 +1,6 @@
 package nook.core.storage.vault
 
+import android.annotation.SuppressLint
 import nook.core.common.error.ErrorCode
 import nook.core.common.platform.SecureRandomSource
 import nook.core.common.result.Outcome
@@ -62,7 +63,7 @@ class PartialTransfers(
      * PROTOCOL_INVALID_FIELD (the transfer is corrupt). The data is synced before success, so a resume never asks
      * for a chunk past one that was lost. O(chunk).
      */
-    fun append(name: String, size: Long, index: Long, sealed: ByteArray): Outcome<Unit> {
+    fun append(name: String, size: Long, index: Long, sealed: ByteArray, sync: Boolean = true): Outcome<Unit> {
         val file = file(name)?.takeIf { it.isFile } ?: return failure(ErrorCode.STORAGE_NOT_FOUND)
         val expected = expectedSealedLength(size, index) ?: return failure(ErrorCode.PROTOCOL_INVALID_FIELD)
         if (sealed.size != expected) return failure(ErrorCode.PROTOCOL_INVALID_FIELD)
@@ -71,7 +72,8 @@ class PartialTransfers(
                 if (raf.length() != offset(index, size)) throw OutOfOrder()
                 raf.seek(raf.length())
                 raf.write(sealed)
-                raf.fd.sync()
+                // Unsynced chunks lost to a crash are cut back as a torn tail or found missing, then asked for again.
+                if (sync) raf.fd.sync()
             }
         }
     }
@@ -95,6 +97,9 @@ class PartialTransfers(
     }
 
     /** Bytes free where partial files live (the vault shares the volume). O(1). */
+    // getAllocatableBytes would count other apps' clearable caches as free; the conservative figure keeps the
+    // reserve honest, so a transfer never starts that only fits after the system clears something.
+    @SuppressLint("UsableSpace")
     fun usableSpace(): Long = directory.apply { mkdirs() }.usableSpace
 
     /** Startup sweep (FR-MEDIA-18): shreds every partial file no attachment row names. Returns how many. */

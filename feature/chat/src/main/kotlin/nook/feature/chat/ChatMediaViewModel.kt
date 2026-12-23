@@ -4,6 +4,8 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -62,11 +64,13 @@ class ChatMediaViewModel @Inject constructor(
     /** A photo, video or document from the system picker; [asFile] sends media as a document. */
     fun import(uri: Uri, asFile: Boolean) = importWith(origin = uri) { importer.fromUri(uri, asFile) }
 
+    /** Takes [jpeg] over: it is zeroed once the import is done with it (security review M8). */
     fun importPhoto(jpeg: ByteArray, rotationDegrees: Int) =
-        importWith(origin = null) { importer.fromCameraJpeg(jpeg, rotationDegrees) }
+        importWith(origin = null, cleanup = { jpeg.fill(0) }) { importer.fromCameraJpeg(jpeg, rotationDegrees) }
 
+    /** Takes [file] over: it is shredded whatever happens, even if this screen goes first (security review M7). */
     fun importRecording(file: File, kind: AttachmentKind) =
-        importWith(origin = null) { importer.fromRecording(file, kind) }
+        importWith(origin = null, cleanup = { importer.discardRecording(file) }) { importer.fromRecording(file, kind) }
 
     /** A file for a recording in the private no-backup temporary directory; null while locked. */
     fun newRecording(suffix: String): File? = (importer.newRecording(suffix) as? Outcome.Success)?.value
@@ -76,20 +80,35 @@ class ChatMediaViewModel @Inject constructor(
         importer.discardRecording(file)
     }
 
-    private fun importWith(origin: Uri?, block: suspend () -> Outcome<ImportedMedia>) {
-        viewModelScope.launch {
-            importing.value = true
-            mediaProblem.value = null
-            when (val imported = block()) {
-                is Outcome.Success -> {
-                    draftState.value?.let { importer.discard(it) }
-                    draftOrigin = origin
-                    draftState.value = imported.value
-                }
-                is Outcome.Failure -> mediaProblem.value = imported.error.code
+    // ATOMIC is delicate because a cancelled job still runs its body: exactly what a cleanup that must happen needs.
+    @OptIn(DelicateCoroutinesApi::class)
+    private fun importWith(
+        origin: Uri?,
+        cleanup: () -> Unit = {},
+        block: suspend () -> Outcome<ImportedMedia>,
+    ) {
+        // Atomic: the body starts even if the screen was already cleared, so [cleanup] always runs.
+        viewModelScope.launch(start = CoroutineStart.ATOMIC) {
+            try {
+                importOnce(origin, block)
+            } finally {
+                cleanup()
             }
-            importing.value = false
         }
+    }
+
+    private suspend fun importOnce(origin: Uri?, block: suspend () -> Outcome<ImportedMedia>) {
+        importing.value = true
+        mediaProblem.value = null
+        when (val imported = block()) {
+            is Outcome.Success -> {
+                draftState.value?.let { importer.discard(it) }
+                draftOrigin = origin
+                draftState.value = imported.value
+            }
+            is Outcome.Failure -> mediaProblem.value = imported.error.code
+        }
+        importing.value = false
     }
 
     /** Offers the draft; a refused send shreds it (nothing waits that the person did not see go). */
@@ -156,9 +175,12 @@ class ChatMediaViewModel @Inject constructor(
         viewModelScope.launch { transfers.cancel(id) }
     }
 
-    /** A view-once item was closed: it is crypto-shredded at once (FR-MEDIA-7). */
-    fun consumeViewOnce(id: String) {
-        viewModelScope.launch { engine.consumeViewOnce(id) }
+    /** Consumes a partner's view-once item as it opens; true when it may be shown now (FR-MEDIA-7). */
+    suspend fun openViewOnce(id: String): Boolean = engine.consumeViewOnce(id) is Outcome.Success
+
+    /** The viewer of a consumed view-once item closed or went away: its file is crypto-shredded (FR-MEDIA-7). */
+    fun shredViewOnce(id: String) {
+        viewModelScope.launch { engine.shredViewOnce(id) }
     }
 
     fun setDisappearSeconds(seconds: Int) {

@@ -147,6 +147,7 @@ dependencies {
     coreLibraryDesugaring(libs.desugar.jdk.libs)
     implementation(project(":core:common"))
     implementation(project(":core:designsystem"))
+    implementation(project(":core:media"))
     implementation(project(":core:storage"))
     implementation(project(":core:signaling"))
     implementation(project(":core:rtc"))

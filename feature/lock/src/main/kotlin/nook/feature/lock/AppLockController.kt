@@ -29,6 +29,9 @@ interface LockableStorage {
     /** Runs once per process after the first unlock (startup sweeper, FR-MEDIA-18). Failures do not block unlock. */
     suspend fun afterFirstUnlock()
 
+    /** Runs after every unlock, before anything is shown (view-once and temporary sweep). Failures do not block. */
+    suspend fun afterUnlock()
+
     /** The stored lock delay, read while unlocked; null when unset or unreadable. */
     suspend fun storedLockDelay(): String?
 }
@@ -180,6 +183,7 @@ class AppLockController(
                     sweptThisProcess = true
                     storage.afterFirstUnlock()
                 }
+                storage.afterUnlock()
                 lockDelay = LockDelay.parse(storage.storedLockDelay())
                 authenticatedAt = clock.bootElapsedMillis()
                 mutableState.value = LockState.Unlocked

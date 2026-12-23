@@ -5,14 +5,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -22,11 +25,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import nook.app.R
 import nook.app.update.UpdateCardHost
 import nook.app.update.UpdateViewModel
 import nook.core.common.result.Outcome
+import nook.core.designsystem.component.CoverAndLock
+import nook.core.designsystem.component.CoverAndLockTab
+import nook.core.designsystem.component.LocalCoverAndLock
 import nook.core.designsystem.secure.ScreenCapture
 import nook.core.designsystem.theme.Nook
+import nook.core.media.LockFreshness
 import nook.core.storage.StorageSession
 import nook.core.storage.partner.IdentityStore
 import nook.core.storage.partner.PartnerStatus
@@ -54,7 +62,6 @@ import nook.feature.settings.PrivacySettings
 import nook.feature.settings.SettingsScreen
 import nook.feature.settings.UpdateSettings
 import nook.feature.settings.UpdateStatus
-import nook.feature.vault.LockFreshness
 import nook.feature.vault.VaultButton
 import nook.feature.vault.VaultScreen
 import javax.inject.Inject
@@ -115,21 +122,37 @@ fun AppRoot(
     call: CallViewModel = hiltViewModel(),
 ) {
     val callView by call.view.collectAsStateWithLifecycle()
+    val idle = stringResource(R.string.cover_and_lock_tab)
+    val armed = stringResource(R.string.cover_and_lock_now)
+    val cover = remember(idle, armed, call, viewModel) {
+        CoverAndLock(idle, armed) {
+            call.cover()
+            viewModel.lockNow()
+        }
+    }
+    // Dialogs (viewers, camera, previews) are windows of their own: they read the tab from here (security M5).
+    val inCall = callView.presence() == CallPresence.InCall
+    CompositionLocalProvider(LocalCoverAndLock provides cover) { RootContent(viewModel, updates, call, inCall, cover) }
+}
+
+@Composable
+private fun RootContent(
+    viewModel: AppRootViewModel,
+    updates: UpdateViewModel,
+    call: CallViewModel,
+    inCall: Boolean,
+    cover: CoverAndLock,
+) {
     Box(Modifier.fillMaxSize()) {
         Screens(viewModel, updates, call)
         // ADR-057: the update card sits over every unlocked screen, inside the same secure window.
         UpdateCardHost(updates)
         // ADR-061: an active call covers everything, so its controls (End above all) are always one tap away.
-        if (callView.presence() == CallPresence.InCall) {
+        if (inCall) {
             CallScreen(call, quality = { onClose -> QualityLabPanel(hiltViewModel(), onClose) })
         }
         // FR-MEDIA-16: above everything, a running call included.
-        CoverAndLockTab(
-            onCoverAndLock = {
-                call.cover()
-                viewModel.lockNow()
-            },
-        )
+        CoverAndLockTab(cover)
     }
 }
 
@@ -170,7 +193,7 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
                 )
             } else if (chat && verified) {
                 BackHandler { chat = false }
-                ChatScreen(hiltViewModel(), onBack = { chat = false })
+                ChatScreen(hiltViewModel(), viewModel.lockFreshness, onBack = { chat = false })
             } else if (vault) {
                 BackHandler { vault = false }
                 VaultScreen(hiltViewModel(), viewModel.lockFreshness, onBack = { vault = false })

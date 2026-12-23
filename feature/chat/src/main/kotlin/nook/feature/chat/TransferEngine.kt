@@ -84,6 +84,9 @@ class TransferEngine(
 
         class Pump(val epoch: Int) : Input
 
+        /** Every [TICK] while something moves: finds stalls (a lost Request or Ack, a sender that stopped). */
+        class Tick(val epoch: Int) : Input
+
         class Command(val command: TransferCommand, val reply: CompletableDeferred<Outcome<Unit>>) : Input
     }
 
@@ -99,6 +102,10 @@ class TransferEngine(
         val contentHash: ByteArray = contentHash.copyOf()
         val total = TransferCodec.chunkCount(size)
         var unacked = 0
+
+        /** Ticks with no chunk; at [RECEIVE_IDLE_TICKS] the item is asked for again, at most [MAX_ASKS] times. */
+        var idleTicks = 0
+        var asks = 0
     }
 
     private class Sending(
@@ -111,6 +118,9 @@ class TransferEngine(
     ) {
         val total = TransferCodec.chunkCount(size)
         var acked = next
+
+        /** Ticks with no Ack or Request; at [SEND_IDLE_TICKS] this side stops serving (the partner asks again). */
+        var idleTicks = 0
 
         /** A sealed chunk the channel had no room for: offered again as is. */
         var pending: ByteArray? = null
@@ -126,6 +136,14 @@ class TransferEngine(
         var malformed = 0
         var halted = false
         var pumpQueued = false
+        var tickQueued = false
+
+        /** The owed Done messages were sent again in this session. */
+        var doneResent = false
+
+        /** Requests in a row for one item: bounds the reads and seals one small message can cause (security L1). */
+        var lastRequested: MessageId? = null
+        var requestRepeats = 0
 
         val epoch: Int get() = link.epoch
         val allowed: Boolean get() = !halted && ProtocolFeatures.has(features, ProtocolFeatures.ATTACHMENTS)
@@ -135,6 +153,10 @@ class TransferEngine(
 
     private val inputs = Channel<Input>(INPUT_CAPACITY)
     private var session: Session? = null
+
+    /** Ids moving now, read by [release] from other coroutines; written only by the loop. */
+    @Volatile
+    private var activeIds: Set<String> = emptySet()
 
     /** Features that arrived before their session's link. */
     private var announced: PartnerFeatures? = null
@@ -179,6 +201,8 @@ class TransferEngine(
      * caller (the chat engine's single writer) can never be held up by this one.
      */
     suspend fun release(messageId: String) {
+        // Most deleted messages move nothing: no wait at all for them (protocol review M1).
+        if (messageId !in activeIds) return
         withTimeoutOrNull(RELEASE_WAIT) { command(TransferCommand.Release(messageId)) }
     }
 
@@ -192,13 +216,23 @@ class TransferEngine(
     @Suppress("TooGenericExceptionCaught")
     private suspend fun safely(input: Input) {
         try {
+            val before = session?.receiving
             handle(input)
-            session?.let { if (it.receiving == null) startNext(it) }
+            session?.let { current ->
+                // Looking for work costs a query: only when it may have changed, not on every chunk (protocol M4).
+                val ended = before != null && current.receiving == null
+                val looks = input !is Input.Frame && input !is Input.Pump && input !is Input.Tick
+                if (current.receiving == null && (ended || looks)) startNext(current)
+                resendDone(current)
+                if (current.receiving != null || current.sending != null) scheduleTick(current)
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             logger?.debug(TAG, FAULT)
             (input as? Input.Command)?.reply?.complete(failure(ErrorCode.PLATFORM_INTERNAL))
+        } finally {
+            activeIds = session?.let { setOfNotNull(it.receiving?.id?.text, it.sending?.id?.text) }.orEmpty()
         }
     }
 
@@ -206,11 +240,15 @@ class TransferEngine(
         when (input) {
             is Input.Link -> onLink(input.link)
             is Input.Features -> onFeatures(input.features)
-            is Input.Frame -> session?.takeIf { it.epoch == input.inbound.epoch }?.let { onFrame(it, input.inbound) }
-            Input.Wake -> Unit
+            is Input.Frame -> sessionFor(input.inbound.epoch)?.let { onFrame(it, input.inbound) }
+            Input.Wake -> session?.let { pauseIfAsked(it) }
             is Input.Pump -> session?.takeIf { it.epoch == input.epoch }?.let {
                 it.pumpQueued = false
                 pump(it)
+            }
+            is Input.Tick -> session?.takeIf { it.epoch == input.epoch }?.let {
+                it.tickQueued = false
+                onTick(it)
             }
             is Input.Command -> input.reply.complete(onCommand(input.command))
         }
@@ -219,10 +257,25 @@ class TransferEngine(
     // ---- Sessions ---------------------------------------------------------------------------------------------------
 
     private fun onLink(link: ChatLink?) {
+        // The same session again (a frame brought it in first): nothing changes.
+        if (link != null && session?.epoch == link.epoch) return
         session?.let(::close)
         session = link?.let(::Session)?.also { fresh ->
-            announced?.takeIf { it.epoch == fresh.epoch }?.let { fresh.features = it.features }
+            val known = announced?.takeIf { it.epoch == fresh.epoch }
+                ?: transport.partnerFeatures.value?.takeIf { it.epoch == fresh.epoch }
+            known?.let { fresh.features = it.features }
         }
+    }
+
+    /**
+     * The session a frame belongs to. Link, features and frames come through separate flows, so a frame of the session
+     * that is up now brings its link in first (protocol review H1): an early Request is never dropped.
+     */
+    private fun sessionFor(epoch: Int): Session? {
+        session?.takeIf { it.epoch == epoch }?.let { return it }
+        val known = transport.link.value?.takeIf { it.epoch == epoch } ?: return null
+        onLink(known)
+        return session?.takeIf { it.epoch == epoch }
     }
 
     private fun onFeatures(features: PartnerFeatures?) {
@@ -269,21 +322,22 @@ class TransferEngine(
 
     private suspend fun begin(current: Session, row: AttachmentEntity): Begin {
         val id = MessageId.parse(row.messageId)
-        val keyBytes = row.transferKey?.takeIf { it.size == TransferChunks.KEY_SIZE }
-        if (id == null || keyBytes == null || row.byteSize !in 1..MAX_SIZE) {
-            store.transaction { it.transfers.fail(row.id, ErrorCode.PROTOCOL_INVALID_FIELD.stableId, false) }
+        if (id == null || row.byteSize !in 1..MAX_SIZE) return failItem(row, ErrorCode.PROTOCOL_INVALID_FIELD)
+        val key = when (val opened = transferKey(row)) {
+            is Outcome.Success -> opened.value
+            // Locked: tried again later. Anything else: the stored key is unusable, so the item cannot finish.
+            is Outcome.Failure -> return if (opened.error.code == ErrorCode.STORAGE_LOCKED) {
+                Begin.Skip
+            } else {
+                failItem(row, opened.error.code)
+            }
+        }
+        val partial = row.partialFileName?.let { held(it, row.byteSize) } ?: newPartial(row, key)
+        if (partial == null) {
+            key.close()
             return Begin.Skip
         }
-        val partial = row.partialFileName?.let { held(it, row.byteSize) } ?: newPartial(row) ?: return Begin.Skip
-        val receiving = Receiving(
-            id,
-            row.id,
-            row.byteSize,
-            partial.first,
-            SecretBytes.copyOf(keyBytes),
-            row.contentHash,
-            partial.second,
-        )
+        val receiving = Receiving(id, row.id, row.byteSize, partial.first, key, row.contentHash, partial.second)
         current.receiving = receiving
         incomingState.value = TransferProgress(row.messageId, receiving.next, receiving.total)
         if (receiving.next == receiving.total) {
@@ -298,6 +352,23 @@ class TransferEngine(
         return Begin.Started
     }
 
+    /**
+     * The transfer key of an incoming item: sealed under the vault key once its partial file exists (ADR-069 point
+     * 9), as the offer brought it before that.
+     */
+    private suspend fun transferKey(row: AttachmentEntity): Outcome<SecretBytes> {
+        val stored = row.transferKey ?: return failure(ErrorCode.PROTOCOL_INVALID_FIELD)
+        if (row.partialFileName != null) return files.openTransferKey(row.id, stored)
+        if (stored.size != TransferChunks.KEY_SIZE) return failure(ErrorCode.PROTOCOL_INVALID_FIELD)
+        return Outcome.Success(SecretBytes.copyOf(stored))
+    }
+
+    private suspend fun failItem(row: AttachmentEntity, code: ErrorCode): Begin {
+        store.transaction { it.transfers.fail(row.id, code.stableId, false) }
+        row.partialFileName?.let { files.shredPartial(it) }
+        return Begin.Skip
+    }
+
     /** The partial file and the whole chunks it holds; a lost one starts over. */
     private suspend fun held(name: String, size: Long): Pair<String, Long>? =
         when (val held = files.chunksHeld(name, size)) {
@@ -306,13 +377,15 @@ class TransferEngine(
         }
 
     /** A new partial file, only with room for it and the vault copy (PROTOCOL.md section 7, Space). */
-    private suspend fun newPartial(row: AttachmentEntity): Pair<String, Long>? {
+    private suspend fun newPartial(row: AttachmentEntity, key: SecretBytes): Pair<String, Long>? {
         if (files.usableSpace() < row.byteSize * 2 + SPACE_RESERVE) {
             store.transaction { it.transfers.waiting(row.id, ErrorCode.STORAGE_FULL.stableId) }
             return null
         }
+        // From the first sealed chunk on disk, the database holds the key only sealed under the vault key.
+        val sealed = (files.sealTransferKey(row.id, key) as? Outcome.Success)?.value ?: return null
         val name = (files.createPartial() as? Outcome.Success)?.value ?: return null
-        val recorded = store.transaction { it.transfers.startIncoming(row.id, name) }
+        val recorded = store.transaction { it.transfers.startIncoming(row.id, name, sealed) }
         if ((recorded as? Outcome.Success)?.value != true) {
             files.shredPartial(name)
             return null
@@ -324,6 +397,10 @@ class TransferEngine(
         // Chunks of an item this phone stopped (declined, failed) may still be in flight: ignored.
         val receiving = current.receiving?.takeIf { it.id == chunk.id } ?: return
         val index = chunk.index
+        // A chunk already held (one still in flight when this side asked again): ignored, not corrupt.
+        if (index < receiving.next) return
+        receiving.idleTicks = 0
+        receiving.asks = 0
         val expectedLast = index == receiving.total - 1
         val fits = index == receiving.next && chunk.last == expectedLast &&
             chunk.sealed.size == TransferCodec.chunkLength(receiving.size, index) + TransferChunks.TAG_SIZE
@@ -334,7 +411,9 @@ class TransferEngine(
         }
         if (opened !is Outcome.Success) return abortIncoming(current, receiving, AbortReason.Corrupt)
         opened.value.fill(0)
-        when (val appended = files.append(receiving.partial, receiving.size, index, chunk.sealed)) {
+        // Synced only before an Ack: a chunk lost to a crash is simply asked for again (protocol M4).
+        val sync = receiving.unacked + 1 >= ACK_EVERY
+        when (val appended = files.append(receiving.partial, receiving.size, index, chunk.sealed, sync)) {
             is Outcome.Failure -> return if (appended.error.code == ErrorCode.PROTOCOL_INVALID_FIELD) {
                 abortIncoming(current, receiving, AbortReason.Corrupt)
             } else {
@@ -348,10 +427,12 @@ class TransferEngine(
         incomingState.value = TransferProgress(chunk.id.text, receiving.next, receiving.total)
         if (chunk.last) return finish(current, receiving)
         if (receiving.unacked >= ACK_EVERY) {
-            receiving.unacked = 0
             val done = receiving.next * TransferCodec.CHUNK_SIZE
             store.transaction { it.transfers.progress(receiving.attachmentId, done) }
-            control(current, TransferMessage.Ack(receiving.id, receiving.next))
+            // An Ack with no room is tried again with the next chunk; a stall is caught by the tick (protocol M2).
+            if (control(current, TransferMessage.Ack(receiving.id, receiving.next)) == ChatSend.Sent) {
+                receiving.unacked = 0
+            }
         }
     }
 
@@ -379,26 +460,66 @@ class TransferEngine(
             files.shredVaultFile(file.fileName)
             return abortIncoming(current, receiving, AbortReason.Corrupt)
         }
-        val completed = store.transaction {
-            it.transfers.completeIncoming(receiving.attachmentId, file.fileName, file.wrappedFileKey)
+        val completed = store.transaction { tx ->
+            tx.transfers.completeIncoming(receiving.attachmentId, file.fileName, file.wrappedFileKey)
+                .also { done -> if (done) oweDone(tx, receiving.id) }
         }
-        when ((completed as? Outcome.Success)?.value) {
-            // Declined or deleted meanwhile: the new file has no row to name it.
-            false -> files.shredVaultFile(file.fileName)
+        val kept = when ((completed as? Outcome.Success)?.value) {
+            // Declined or deleted meanwhile: the new file has no row to name it, and no Done is owed (protocol L1).
+            false -> false.also { files.shredVaultFile(file.fileName) }
             // Locked mid-way: the vault file is an orphan the sweeper takes; the partial file resumes.
             null -> return stopReceiving(current, receiving)
-            true -> Unit
+            true -> true
         }
         files.shredPartial(receiving.partial)
         receiving.key.close()
         current.receiving = null
         incomingState.value = null
-        control(current, TransferMessage.Done(receiving.id))
+        if (kept) control(current, TransferMessage.Done(receiving.id))
     }
+
+    /**
+     * Done is owed until it has gone out in [DONE_SESSIONS] sessions (protocol review H2): a Done lost with a session
+     * would otherwise leave the sender holding the transfer key and a view-once copy. A repeat is harmless (the sender
+     * ignores Done for an item it no longer sends). At most [MAX_OWED] are kept, the newest.
+     */
+    private fun oweDone(tx: ChatTx, id: MessageId) {
+        val owed = owed(tx.setting(ChatSettingKeys.TRANSFER_DONE_OWED)).filter { it.first != id.text } + (id.text to 0)
+        tx.putSetting(ChatSettingKeys.TRANSFER_DONE_OWED, format(owed.takeLast(MAX_OWED)))
+    }
+
+    /** Sends every owed Done once per session, then counts that session. */
+    private suspend fun resendDone(current: Session) {
+        if (current.doneResent || !current.allowed) return
+        current.doneResent = true
+        val owed = owed(setting(ChatSettingKeys.TRANSFER_DONE_OWED))
+        if (owed.isEmpty()) return
+        val sent = owed.filter { (id, _) ->
+            val parsed = MessageId.parse(id) ?: return@filter false
+            control(current, TransferMessage.Done(parsed)) == ChatSend.Sent
+        }.map { it.first }.toSet()
+        store.transaction { tx ->
+            // Read again: an item finished while these went out is kept with its own count.
+            val now = owed(tx.setting(ChatSettingKeys.TRANSFER_DONE_OWED))
+                .map { (id, count) -> if (id in sent) id to count + 1 else id to count }
+                .filter { it.second < DONE_SESSIONS }
+            tx.putSetting(ChatSettingKeys.TRANSFER_DONE_OWED, format(now))
+        }
+    }
+
+    private fun owed(stored: String?): List<Pair<String, Int>> = stored.orEmpty().split(',').mapNotNull { entry ->
+        val id = entry.substringBefore(':').takeIf { MessageId.parse(it) != null } ?: return@mapNotNull null
+        val count = entry.substringAfter(':', "").toIntOrNull()?.takeIf { it in 0..DONE_SESSIONS }
+        count?.let { id to it }
+    }.take(MAX_OWED)
+
+    private fun format(owed: List<Pair<String, Int>>): String = owed.joinToString(",") { "${it.first}:${it.second}" }
 
     /** The item fails on this phone: the transfer key and partial file are shredded and the sender is told. */
     private suspend fun abortIncoming(current: Session, receiving: Receiving, reason: AbortReason) {
         logger?.debug(TAG, ABORTED) { listOf(LogField.Name("reason", reason)) }
+        // Corrupt chunks and hash mismatches count with malformed messages (protocol L5).
+        if (reason == AbortReason.Corrupt && ++current.malformed >= MAX_MALFORMED) halt(current)
         store.transaction { it.transfers.fail(receiving.attachmentId, abortCode(reason), false) }
         files.shredPartial(receiving.partial)
         receiving.key.close()
@@ -408,17 +529,55 @@ class TransferEngine(
         control(current, TransferMessage.Abort(receiving.id, reason))
     }
 
-    /** Paused on this phone (storage trouble, or the channel closed): the item resumes in a later session. */
-    private fun stopReceiving(current: Session, receiving: Receiving) {
+    /**
+     * Paused on this phone (storage trouble, or the channel closed): the item resumes in a later session, or in this
+     * one if not [skip]ped. The sender stops serving it on its own idle tick.
+     */
+    private fun stopReceiving(current: Session, receiving: Receiving, skip: Boolean = true) {
         receiving.key.close()
         current.receiving = null
-        current.skipped += receiving.attachmentId
+        if (skip) current.skipped += receiving.attachmentId
         incomingState.value = null
+    }
+
+    /** Incoming media was paused: the running item stops too, its partial file kept (security review M2). */
+    private suspend fun pauseIfAsked(current: Session) {
+        val receiving = current.receiving ?: return
+        if (setting(ChatSettingKeys.MEDIA_PAUSED) == ON) stopReceiving(current, receiving, skip = false)
+    }
+
+    /** Stalls: an item that stopped arriving is asked for again, a while later given up for this session. */
+    private suspend fun onTick(current: Session) {
+        current.receiving?.let { receiving ->
+            if (++receiving.idleTicks < RECEIVE_IDLE_TICKS) return@let
+            receiving.idleTicks = 0
+            val asked = receiving.asks++ < MAX_ASKS &&
+                control(current, TransferMessage.Request(receiving.id, receiving.next)) == ChatSend.Sent
+            if (asked) receiving.unacked = 0 else stopReceiving(current, receiving)
+        }
+        current.sending?.let { sending ->
+            if (++sending.idleTicks >= SEND_IDLE_TICKS) stopSending(current, sending, null)
+        }
+    }
+
+    private fun scheduleTick(current: Session) {
+        if (current.tickQueued) return
+        current.tickQueued = true
+        scope.launch {
+            delay(TICK)
+            inputs.send(Input.Tick(current.epoch))
+        }
     }
 
     // ---- Sending ----------------------------------------------------------------------------------------------------
 
     private suspend fun onRequest(current: Session, request: TransferMessage.Request) {
+        if (current.lastRequested == request.id) {
+            if (++current.requestRepeats > MAX_REPEATS) return
+        } else {
+            current.lastRequested = request.id
+            current.requestRepeats = 0
+        }
         val ready = sendable(request)
         if (ready == null) {
             control(current, TransferMessage.Abort(request.id, AbortReason.Unavailable))
@@ -519,7 +678,10 @@ class TransferEngine(
             plain.fill(0)
         }
         val chunk = (sealed as? Outcome.Success)?.value?.let { TransferMessage.Chunk(sending.id, index, last, it) }
-        return chunk?.let { (TransferCodec.encode(it) as? Outcome.Success)?.value }
+        val encoded = chunk?.let { (TransferCodec.encode(it) as? Outcome.Success)?.value }
+        // Never a silent stall (protocol L3): an item that cannot be sealed fails on both phones.
+        if (encoded == null) stopSending(current, sending, ErrorCode.PLATFORM_INTERNAL)
+        return encoded
     }
 
     /** Stops serving [sending]; with [code] the item fails on both phones (its file can no longer be read). */
@@ -545,6 +707,7 @@ class TransferEngine(
         // An Ack never moves back, nor past what was sent: anything else is ignored.
         if (ack.nextChunk <= sending.acked || ack.nextChunk > sending.next) return
         sending.acked = ack.nextChunk
+        sending.idleTicks = 0
         store.transaction { it.transfers.progress(sending.attachmentId, sending.acked * TransferCodec.CHUNK_SIZE) }
         outgoingState.value = TransferProgress(ack.id.text, sending.acked, sending.total)
         pump(current)
@@ -587,12 +750,15 @@ class TransferEngine(
      */
     private suspend fun onMalformed(current: Session) {
         logger?.debug(TAG, MALFORMED)
-        current.receiving?.let { abortIncoming(current, it, AbortReason.Corrupt) }
-        if (++current.malformed >= MAX_MALFORMED) {
-            current.sending?.let(::closeSending)
-            current.sending = null
-            current.halted = true
-        }
+        // The abort counts it (protocol L5); with nothing being received it is counted here.
+        val receiving = current.receiving ?: return run { if (++current.malformed >= MAX_MALFORMED) halt(current) }
+        abortIncoming(current, receiving, AbortReason.Corrupt)
+    }
+
+    private fun halt(current: Session) {
+        current.sending?.let(::closeSending)
+        current.sending = null
+        current.halted = true
     }
 
     /** The partner stopped an item: it fails here, whichever way it was going. */
@@ -707,7 +873,11 @@ class TransferEngine(
     companion object {
         const val INPUT_CAPACITY = 256
 
-        /** At most this long for [release]: the transfer loop answers within one chunk's work. */
+        /**
+         * At most this long for [release] of an item that is moving. The loop usually answers within one chunk's work,
+         * but not while it decrypts a finished file into the vault; then the shred goes ahead and the open file fails
+         * closed (an authentication or I/O error), never reading a shredded key.
+         */
         val RELEASE_WAIT = 2.seconds
 
         /** Chunks in flight beyond the last Ack (PROTOCOL.md section 7). */
@@ -723,6 +893,13 @@ class TransferEngine(
         private const val MAX_SKIPPED = 64
         private const val MAX_MALFORMED = 8
         private const val CONTROL_ATTEMPTS = 100
+        private const val RECEIVE_IDLE_TICKS = 3
+        private const val SEND_IDLE_TICKS = 6
+        private const val MAX_ASKS = 3
+        private const val MAX_REPEATS = 8
+        private const val DONE_SESSIONS = 4
+        private const val MAX_OWED = 32
+        private val TICK = 10.seconds
         private const val MAX_SIZE = 1L shl 31
         private const val ON = "1"
         private val PUMP_RETRY = 50.milliseconds

@@ -249,9 +249,13 @@ class MemoryChatStore : ChatStore {
             it.takeIf { it.source == AttachmentSource.Received }?.copy(accepted = true, failureCode = null)
         }
 
-        override fun startIncoming(id: String, partialName: String): Boolean = change(id) {
-            it.takeIf { it.source == AttachmentSource.Received }
-                ?.copy(partialFileName = partialName, transferState = TransferState.Transferring, failureCode = null)
+        override fun startIncoming(id: String, partialName: String, sealedKey: ByteArray): Boolean = change(id) {
+            it.takeIf { it.source == AttachmentSource.Received }?.copy(
+                partialFileName = partialName,
+                transferKey = sealedKey.copyOf(),
+                transferState = TransferState.Transferring,
+                failureCode = null,
+            )
         }
 
         override fun progress(id: String, bytes: Long) {

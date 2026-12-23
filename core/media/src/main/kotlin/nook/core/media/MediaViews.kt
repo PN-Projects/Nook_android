@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.graphics.scale
 import nook.core.common.result.Outcome
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.theme.Nook
@@ -42,9 +43,7 @@ import nook.core.designsystem.theme.Nook
  */
 @Composable
 fun BlurredPreview(thumbnail: ByteArray?, label: String, modifier: Modifier = Modifier) {
-    val bitmap = remember(thumbnail) {
-        thumbnail?.takeIf { it.isNotEmpty() }?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-    }
+    val bitmap = remember(thumbnail) { thumbnail?.let(::tinyThumbnail) }
     Box(
         modifier.background(Nook.colors.surfaceRaised, Nook.shapes.card),
         contentAlignment = Alignment.Center,
@@ -63,6 +62,29 @@ fun BlurredPreview(thumbnail: ByteArray?, label: String, modifier: Modifier = Mo
         Text(label, style = Nook.type.label, color = Nook.colors.textPrimary, modifier = Modifier.padding(8.dp))
     }
 }
+
+/**
+ * The partner's thumbnail decoded safely (security review M3): its header is read first and anything larger than
+ * [MAX_THUMB_SIDE] a side is refused, so a forged size can never ask for a huge bitmap; whatever is decoded is then
+ * scaled to at most [THUMB_SIDE] pixels, so it is never sharper than the blur assumes, on any Android version.
+ */
+internal fun tinyThumbnail(bytes: ByteArray): Bitmap? {
+    if (bytes.isEmpty()) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    val width = bounds.outWidth
+    val height = bounds.outHeight
+    if (width !in 1..MAX_THUMB_SIDE || height !in 1..MAX_THUMB_SIDE) return null
+    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+    if (maxOf(width, height) <= THUMB_SIDE) return decoded
+    val scale = THUMB_SIDE.toFloat() / maxOf(width, height)
+    val small = decoded.scale(maxOf(1, (width * scale).toInt()), maxOf(1, (height * scale).toInt()))
+    if (small !== decoded) decoded.recycle()
+    return small
+}
+
+private const val MAX_THUMB_SIDE = 64
+private const val THUMB_SIDE = 32
 
 /**
  * A vault photo, decrypted into memory only while shown; the bitmap is dropped when it leaves the screen (acceptance

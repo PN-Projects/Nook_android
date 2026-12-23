@@ -94,6 +94,21 @@ class VaultAndKeysTest {
     }
 
     @Test
+    fun `transfer keys are sealed under the vault key and bound to their attachment`() {
+        val vault = vault()
+        val transferKey = ByteArray(32) { (it + 1).toByte() }
+        val sealed = vault.sealTransferKey(vaultKey, "a1", transferKey).value()
+        assertTrue("the stored form never contains the key", sealed.indexOf(transferKey) < 0)
+        val opened = vault.openTransferKey(vaultKey, "a1", sealed).value()
+        assertTrue(opened.read { it.contentEquals(transferKey) })
+        assertEquals(ErrorCode.CRYPTO_AUTHENTICATION_FAILED, vault.openTransferKey(vaultKey, "a2", sealed).code())
+        val otherKey = SecretBytes.random(32, random)
+        assertEquals(ErrorCode.CRYPTO_AUTHENTICATION_FAILED, vault.openTransferKey(otherKey, "a1", sealed).code())
+        sealed[sealed.size - 1] = (sealed.last() + 1).toByte()
+        assertEquals(ErrorCode.CRYPTO_AUTHENTICATION_FAILED, vault.openTransferKey(vaultKey, "a1", sealed).code())
+    }
+
+    @Test
     fun `tampered files fail closed with the authentication error`() {
         val dir = temp.newFolder("t")
         val vault = vault(dir)

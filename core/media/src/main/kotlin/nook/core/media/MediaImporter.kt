@@ -4,10 +4,11 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
-import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.core.graphics.scale
+import androidx.exifinterface.media.ExifInterface
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.withContext
 import nook.core.common.error.ErrorCode
@@ -367,11 +368,9 @@ class MediaImporter @Inject constructor(
                 ?: return null
             val scale = maxSide.toFloat() / maxOf(decoded.width, decoded.height)
             if (scale >= 1f) return decoded
-            return Bitmap.createScaledBitmap(
-                decoded,
+            return decoded.scale(
                 (decoded.width * scale).toInt().coerceAtLeast(1),
                 (decoded.height * scale).toInt().coerceAtLeast(1),
-                true,
             ).also { if (it !== decoded) decoded.recycle() }
         }
 
@@ -390,11 +389,9 @@ object Thumbnails {
 
     fun tiny(bitmap: Bitmap): ByteArray? {
         val scale = SIDE.toFloat() / maxOf(bitmap.width, bitmap.height, 1)
-        val small = Bitmap.createScaledBitmap(
-            bitmap,
+        val small = bitmap.scale(
             (bitmap.width * scale).toInt().coerceAtLeast(1),
             (bitmap.height * scale).toInt().coerceAtLeast(1),
-            true,
         )
         try {
             for (quality in QUALITIES) {

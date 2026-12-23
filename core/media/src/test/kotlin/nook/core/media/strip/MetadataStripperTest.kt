@@ -113,6 +113,31 @@ class MetadataStripperTest {
     }
 
     @Test
+    fun `mp4 top level keeps only structural boxes and refuses timed metadata tracks`() {
+        val ftyp = box("ftyp", "isom".toByteArray() + ByteArray(4) + "isommp42".toByteArray())
+        val mvhd = fullBox("mvhd", 0, ByteArray(96))
+        val payload = ByteArray(300) { (it * 3).toByte() }
+        // A vendor box the stripper has never heard of, carrying a location: neutralized by the allowlist.
+        val vendor = box("sefd", location.toByteArray() + device.toByteArray())
+        val clean = ftyp + box("moov", mvhd) + box("mdat", payload) + vendor
+        val (out, _) = strip(StripFormat.IsoMedia, clean)
+        assertEquals(clean.size, out.size)
+        assertNoMetadata(out)
+        assertTrue(out.indexOf(payload) >= 0)
+
+        // GoPro GPMF and camm tracks keep their samples (a GPS track) in mdat: such a file is refused outright.
+        for (handler in listOf("meta", "camm")) {
+            val hdlr = fullBox("hdlr", 0, ByteArray(4) + handler.toByteArray() + ByteArray(12))
+            val trak = box("trak", fullBox("tkhd", 0, ByteArray(80)) + box("mdia", hdlr))
+            val gps = ftyp + box("moov", mvhd + trak) + box("mdat", payload)
+            assertEquals(ErrorCode.MEDIA_UNSUPPORTED_FORMAT, fail(StripFormat.IsoMedia, gps))
+        }
+        val video = box("trak", box("mdia", fullBox("hdlr", 0, ByteArray(4) + "vide".toByteArray() + ByteArray(12))))
+        val (kept, _) = strip(StripFormat.IsoMedia, ftyp + box("moov", mvhd + video) + box("mdat", payload))
+        assertTrue("an ordinary video track is kept", kept.indexOf("vide".toByteArray()) >= 0)
+    }
+
+    @Test
     fun `formats are detected by magic bytes and image brands of iso media are refused`() {
         assertEquals(StripFormat.Jpeg, MetadataStripper.detect(encode(image(), "jpg")))
         assertEquals(StripFormat.Png, MetadataStripper.detect(encode(image(), "png")))

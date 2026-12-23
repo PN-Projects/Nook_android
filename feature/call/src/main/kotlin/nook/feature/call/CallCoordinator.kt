@@ -33,6 +33,7 @@ import nook.core.common.result.failure
 import nook.core.crypto.DomainLabel
 import nook.core.crypto.identity.IdentityFingerprint
 import nook.core.crypto.identity.LocalIdentityKeys
+import nook.core.protocol.shared.ProtocolFeatures
 import nook.core.protocol.signaling.SignalingMessage
 import nook.core.rtc.CallEnd
 import nook.core.rtc.CallView
@@ -40,6 +41,7 @@ import nook.core.rtc.ChatInbound
 import nook.core.rtc.ChatLink
 import nook.core.rtc.ChatSend
 import nook.core.rtc.ChatTransport
+import nook.core.rtc.PartnerFeatures
 import nook.core.rtc.PathKind
 import nook.core.rtc.PeerIdentity
 import nook.core.rtc.PeerSessionManager
@@ -167,6 +169,8 @@ class CallCoordinator(
         appVersionCode = appVersionCode,
         logger = logger,
         device = device?.state ?: MutableStateFlow(DeviceState()),
+        // This build carries shared collections sync in the chat ratchet (ADR-066); announced so the partner uses it.
+        localFeatures = ProtocolFeatures.SHARED_SYNC,
     )
 
     val view: StateFlow<CallView> = manager.view
@@ -225,6 +229,8 @@ class CallCoordinator(
     override val room: StateFlow<RoomView> get() = manager.room
 
     override val inbound: Flow<ChatInbound> get() = manager.chatInbound
+
+    override val partnerFeatures: StateFlow<PartnerFeatures?> get() = manager.partnerFeatures
 
     override suspend fun sendChat(epoch: Int, payload: ByteArray): ChatSend = manager.sendChat(epoch, payload)
 

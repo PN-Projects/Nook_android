@@ -2,6 +2,31 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## M5A — Shared Collections Sync (2026-12-23)
+
+### Added
+- **Shared collections engine** (core:shared, ADR-066). Lists, countdowns, the planner, packs, the journal and games will all build on it.
+  - Both phones can edit while apart. When they meet, they converge to the same state, with fixed rules: a concurrent add and remove keeps the item, and the newest value wins.
+  - Changes ride inside the post-quantum chat ratchet. They are sent only to a partner whose version announces support, and stored in the encrypted database.
+  - A reconnect sends only what the partner missed.
+- **Ordered lists** with fractional position keys: inserting or moving an item rewrites only that item. Long runs of appends keep keys short.
+- **Fail-closed sync.** The following stop that collection for the session (PEER_STATE_DIVERGED) instead of being applied:
+  - a partner that skips, rewrites or invents operations;
+  - a clock that jumps;
+  - impossible progress numbers.
+  - Malformed input ends the session with a safety notice. A flood is paced, not dropped.
+- **Bounded storage.** Shared data is capped at 32 MiB, at 256 stored operations per item, and at 512 collections created by the partner. Superseded writes are compacted once the partner has them.
+- **Self-healing sync.** A sync that loses messages (a new ratchet session, a locked database, a stall) starts again from fresh summaries. A one-bit answer flag stops the two phones from restarting each other in a loop.
+- **Removing or replacing your partner** also erases everything shared with them, in the same step. A reset during a live session stops that session's sync at once.
+
+### Known limitations
+- No feature uses shared collections yet: lists, countdowns and the rest arrive with their milestones.
+- Restoring shared state from the partner comes with the restore milestone.
+- Sync needs both apps open, or a call, until the mailbox (M5B).
+
+### Changed
+- The database moves to schema version 4 (three shared tables). The migration keeps all existing data.
+
 ## M5 — Chat and Presence (2026-12-23)
 
 ### Added

@@ -254,6 +254,7 @@ object ChatGenerators {
         arbitrary { ChatMessage.Receipt(ReceiptKind.Delivered, Arb.list(id, 1..ChatCodec.MAX_RECEIPT_IDS).bind()) },
         id.map { ChatMessage.Receipt(ReceiptKind.Read, listOf(it)) },
         Arb.boolean().map { ChatMessage.Typing(it) },
+        Arb.byteArray(Arb.int(1..ChatCodec.MAX_SHARED_BYTES), Arb.byte()).map { ChatMessage.Shared(it) },
     )
 
     private fun blob(size: Int) = Arb.byteArray(Arb.constant(size), Arb.byte()).map { WireBytes.of(it) }

@@ -155,6 +155,9 @@ data class RoomView(
  */
 data class ChatLink(val epoch: Int, val offerer: Boolean, val partnerMinor: Int, val call: Boolean)
 
+/** The feature bits the partner announced in session [epoch] (its capabilities, PROTOCOL.md section 4). */
+data class PartnerFeatures(val epoch: Int, val features: Long)
+
 /** One opened chat-channel plaintext of session [epoch]. */
 class ChatInbound(val epoch: Int, plaintext: ByteArray) {
     val plaintext: ByteArray = plaintext.copyOf()
@@ -173,6 +176,12 @@ interface ChatTransport {
     val link: StateFlow<ChatLink?>
     val room: StateFlow<RoomView>
     val inbound: Flow<ChatInbound>
+
+    /**
+     * The partner's feature bits for the current session, once its capabilities arrive (they may come before or after
+     * [link] opens); null when there is no session or they have not arrived. A feature is used only when present here.
+     */
+    val partnerFeatures: StateFlow<PartnerFeatures?>
 
     /** At most [CHAT_PAYLOAD_MAX] bytes. Never throws; a payload for another epoch is Closed. */
     suspend fun sendChat(epoch: Int, payload: ByteArray): ChatSend
@@ -298,6 +307,8 @@ class PeerSessionManager(
     private val timeouts: SessionTimeouts = SessionTimeouts(),
     private val logger: NookLogger = NoOpLogger(),
     private val device: StateFlow<DeviceState> = MutableStateFlow(DeviceState()),
+    /** Protocol feature bits this phone implements (ProtocolFeatures), announced with the codec bits in Caps. */
+    private val localFeatures: Long = 0,
 ) {
     private sealed interface Event {
         data class Command(val command: UserCommand) : Event
@@ -512,6 +523,7 @@ class PeerSessionManager(
     private val viewState = MutableStateFlow(CallView())
     private val roomState = MutableStateFlow(RoomView())
     private val linkState = MutableStateFlow<ChatLink?>(null)
+    private val featuresState = MutableStateFlow<PartnerFeatures?>(null)
     private val chatIn = Channel<ChatInbound>(CHAT_INBOUND_CAPACITY)
     private val chatOut = Channel<Event.ChatOut>(CHAT_OUTBOUND_CAPACITY)
     private var attempt: Attempt? = null
@@ -534,6 +546,9 @@ class PeerSessionManager(
 
     /** The confirmed session chat can use, quiet or call; null when there is none. */
     val link: StateFlow<ChatLink?> = linkState.asStateFlow()
+
+    /** See [ChatTransport.partnerFeatures]. */
+    val partnerFeatures: StateFlow<PartnerFeatures?> = featuresState.asStateFlow()
 
     /**
      * Opened chat plaintexts, in order. Bounded: a consumer that falls more than [CHAT_INBOUND_CAPACITY] behind fails
@@ -1759,6 +1774,7 @@ class PeerSessionManager(
             ControlMessage.Ready -> if (!current.confirmed) onConfirmed(current)
             is ControlMessage.Caps -> {
                 current.partnerCaps = message.capabilities
+                featuresState.value = PartnerFeatures(current.id, message.capabilities.features)
                 val video = CodecFeatures.decode(message.capabilities.features)
                 partnerVideo = current.peer.partnerSigningKey.copyOf() to video
                 val decoded = video.filterValues { it.hardwareDecode }.keys
@@ -1885,8 +1901,7 @@ class PeerSessionManager(
         viewState.update { it.copy(connectedAtMillis = clock.nowEpochMillis(), error = null, securityAlert = false) }
         setState(PeerState.Connected)
         current.connection?.setReceiving(true)
-        val features = CodecFeatures.encode(engine.videoCodecSupport())
-        sendControl(current, ControlMessage.Caps(Capabilities(appVersionCode, ProtocolVersion.MINOR, features)))
+        sendCaps(current)
         if (!alive(current)) return
         // A grace period already running (partner frames failed before Ready) is kept, not extended.
         if (!current.partnerAuthentic && current.mediaCheck == null) {
@@ -1903,9 +1918,14 @@ class PeerSessionManager(
     private fun onRoomConfirmed(current: Attempt) {
         roomState.value = RoomView(state = PeerState.Connected)
         log(PeerState.Connected)
-        val features = CodecFeatures.encode(engine.videoCodecSupport())
-        sendControl(current, ControlMessage.Caps(Capabilities(appVersionCode, ProtocolVersion.MINOR, features)))
+        sendCaps(current)
         if (alive(current)) openChat(current)
+    }
+
+    /** Video codec bits (0 to 15) and protocol feature bits (16 and up) in one field. */
+    private fun sendCaps(current: Attempt) {
+        val features = CodecFeatures.encode(engine.videoCodecSupport()) or localFeatures
+        sendControl(current, ControlMessage.Caps(Capabilities(appVersionCode, ProtocolVersion.MINOR, features)))
     }
 
     /** Chat may flow from now on: frames that arrived before the partner's Ready are opened first, in order. */
@@ -2147,6 +2167,7 @@ class PeerSessionManager(
     private fun retire(current: Attempt) {
         attempt = null
         if (linkState.value?.epoch == current.id) linkState.value = null
+        if (featuresState.value?.epoch == current.id) featuresState.value = null
         remember(current.nonce)
         current.aliases.forEach(::remember)
         current.close()

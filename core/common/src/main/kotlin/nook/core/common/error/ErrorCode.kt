@@ -117,6 +117,12 @@ enum class ErrorCode(val family: ErrorFamily, val stableId: Int, val retryable: 
     /** A partner is already paired; re-pairing needs an explicit revoke first (FR-PAIR-6, ADR-045). */
     PEER_ALREADY_PAIRED(ErrorFamily.Peer, 6009, retryable = false),
 
+    /**
+     * The partner's shared-collections log disagrees with this phone's (ADR-066): operations claimed but never written,
+     * one identity with two contents, or a phone that lost data. That collection stops syncing for the session.
+     */
+    PEER_STATE_DIVERGED(ErrorFamily.Peer, 6010, retryable = false),
+
     // Media and watch
     MEDIA_FILE_UNAVAILABLE(ErrorFamily.Media, 7000, retryable = false),
     MEDIA_UNSUPPORTED_FORMAT(ErrorFamily.Media, 7001, retryable = false),

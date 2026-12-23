@@ -1105,3 +1105,99 @@ Status: Accepted (M5, 2026-12-23).
 - Presence is derived from the session alone: here, in a call, connecting, or not in Nook. Nothing else about the partner is sent. Typing and read receipts have their own toggle and are never sent when it is off. Both toggles default to on with a one-line explanation of what the partner sees (rule 11 allows "off by default or clearly explained"; chat without them would not meet FR-CHAT-1); until storage unlocks and the choice is known, both read as off.
 - Each open app announces periodically. That is a few signed messages a minute through the brokers, which see only ciphertext and timing.
 - A quiet session costs a peer connection while Nook is open.
+
+## ADR-066 — Shared collections sync inside the chat ratchet (core:shared)
+
+Status: Accepted (M5A, 2026-12-23).
+
+**Context.** Lists, countdowns, the planner, packs, the journal and games all need state that both phones edit, offline included (rule 12). There is no server to order the edits, and only two writers ever exist. PROTOCOL.md section 12 gave the model but not the wire format, the causal rules or how to carry it.
+
+**Decision.**
+1. **Transport.**
+   - Shared sync messages travel as a new chat message, Shared (type 7), inside the post-quantum Double Ratchet (ADR-064), so rule 19 holds: never under a static key, and with the ratchet's forward secrecy. The chat ratchet only exists for a verified partner, which is also what PartnerTrust requires for Sharing (ADR-045).
+   - **Gating by a Caps feature bit, not a minor version.** Bit 16 of Caps (ProtocolFeatures.SHARED_SYNC) says "this phone speaks shared sync format 1". A phone sends type 7 only on a session where the partner announced the bit, so an older partner, which would refuse type 7 as poison, never sees one. This leaves the frozen chat corpus untouched. Bits 0 to 15 stay with video codecs (ADR-063), and a later format takes a new bit.
+   - A Shared message from the partner also links sync up, because sending it proves the partner read this phone's bit (the partner's Caps can arrive after its first Shared message).
+   - The chat engine never waits on the shared engine: receive is a non-blocking hand-off into a bounded inbox (32 messages). A full inbox ends the session plainly, without a security notice. The shared engine waits for the chat engine's answer for at most 30 seconds (Busy, retried). A send that timed out is claimed by exactly one side, so it is either sent once or reported Busy, never both (protocol review H1).
+   - The chat engine asks shared sync to start its run again whenever shared messages of the session may have been lost: the offerer started a new ratchet session, a frame could not be opened because storage was locked, or a frame failed to decrypt (other than a duplicate).
+2. **Operation identity and authors.**
+   - Counters are per collection and author, from 1, contiguous. The primary key is (collection, author, counter), not (author, counter): a per-collection counter lets a summary say "I hold 1 to n" per collection in two numbers, and the index serves both the summary and the resend.
+   - The author is implied by the sender: a phone only ever sends operations it wrote, so it cannot speak for the partner. Stored authors are relative (MINE = 0, PARTNER = 1).
+   - Rank breaks ties between equal Lamport clocks: 0 for the offerer (the lower identity hash), 1 for the answerer. It is fixed at the first sync and stored (pairing-scoped). A session whose rank disagrees syncs nothing.
+   - Only a session's first run may store the rank. A restarted run, and every batch applied, checks that the stored rank still equals the session's. A pairing reset under a live session wipes the rank, so that session's sync stops (PEER_REVOKED) and nothing of the old partner is stored (security review M2).
+3. **Causality.**
+   - Each operation carries `seen`: how many of the receiver's operations in that collection the author had applied when writing it. With two writers this is the full causal order: a happened before b if they share an author and a's counter is lower, or if a's counter is at most b's `seen`.
+   - Operations are applied in causal order, which the protocol guarantees: per-author order on an ordered channel, and `seen` never exceeds what the receiver has sent. A repeat is recognised by counter (at or below what is held), not by the row still existing.
+4. **Conflict rules** (deterministic on both phones).
+   - **Presence is add-wins.** Remove clears every operation that happened before it (per-author "cleared" counters, the maximum over the removes' contexts). An item is present if either author has an Add newer than that author's cleared counter.
+   - **Value and position are last-writer-wins registers**, ordered by (clock, rank), over the operations that survive. After a Remove they are recomputed from the item's surviving operations.
+   - **The item type is fixed by the first Add.** A different type for the same item is refused.
+   - **Typed helpers** in core:shared express each feature's rule: SharedRegister, SharedSet (put always re-adds, so a put concurrent with a remove keeps the member) and SharedList (an update never brings back a removed item).
+5. **Ordering keys.**
+   - Lists order by fractional position keys: base-62 `0-9A-Za-z`, at most 64 digits, never ending in `0`. ASCII order equals numeric order, so SQLite's text order is list order. Equal keys fall back to the item identifier.
+   - Between two keys, a new key is their midpoint plus two random digits.
+   - At an open end the neighbour's key is stepped by a random 1 to 61 in its last digit, and when that width is used up the key doubles its width. Tens of thousands of appends or prepends stay under 16 digits, where halving toward the end would have run out after a few hundred.
+   - Neighbours whose keys are equal or crossed (both phones inserting at one spot at once) put the new item just after its anchor.
+6. **Sync protocol** (PROTOCOL.md section 12.4).
+   - On link-up each phone sends a Summary, in parts of up to 256 entries: the collection types it knows and, per collection, (held, own). The partner's operations it holds are 1 to held; own is its own highest counter.
+   - After the partner's last part, each phone reconciles.
+     - A collection whose numbers are impossible stops for that pairing's session with PEER_STATE_DIVERGED and is never repaired silently. Impossible means the partner claims to hold more of my operations than I wrote, less than it already acknowledged, or fewer of its own than I hold.
+     - Otherwise this phone sends its own operations from held + 1, in Ops batches: at most 64 operations, at most 8,000 bytes, and at most 4 unacknowledged batches. A batch goes only for collection types both phones know.
+   - Each batch is answered by an Ack with the receiver's progress. Live edits made during a session go out immediately the same way.
+   - Only an Ack for a batch of this run that is still unacknowledged opens the window, and only once. An Ack whose numbers are impossible stops the collection (PEER_STATE_DIVERGED).
+   - Ops that arrive before the partner's summary is complete were sent by the partner's previous run. They are ignored without an Ack, and the partner sends them again from what this phone holds. Ops for a collection type this phone never announced stop the session's sync: an honest partner never sends them.
+   - Every operation received is checked before it is applied, and the batch is applied in one transaction with its materialized state (rule: delivered means persisted). The checks:
+     - batches of one collection follow each other with no gap in the counters;
+     - `seen` neither beyond what this phone wrote nor decreasing;
+     - a clock above that author's previous clock in the collection and at most one above the highest clock this phone holds there (a Lamport clock never jumps, so a partner cannot use up the clock space: security review M3);
+     - a known item type;
+     - within the limits.
+   - A duplicate must be byte-identical: a different operation under the same identity is equivocation, and the collection stops.
+   - A malformed message ends the session as a security failure. A flood is paced by a token bucket (1,000 operations a second, bursts of 2,000), not dropped. A summary part costs one token plus one per entry, and an Ack costs one plus the operations it acknowledges.
+   - **Restarts.** A run starts again from fresh summaries over the same session when something was lost. Triggers:
+     - the chat engine asks for it (see Transport);
+     - a watchdog finds no progress for 60 seconds while it waits for the partner's summary or an Ack, or while storage was locked;
+     - the partner restarted.
+   - The restart exchange avoids ping-pong. A summary carries an `answer` flag.
+     - A plain summary after a complete one means the partner restarted: this phone restarts too and sends its own summary flagged as an answer.
+     - An answer after a complete one restarts this phone's run silently: the partner already has this phone's summary.
+     - An answer is never answered, so two restarts that cross end after one exchange.
+     - Restart requests queued together count once, and a run answers at most once.
+     - Summary parts carry a `first` flag. A first part drops what an earlier, broken-off summary left behind, and later parts without a first in the run are ignored. So a restart between parts never mixes two summaries.
+     - A restart the partner causes costs it 1,000 tokens, and the bucket carries across restarts rather than refilling. A hostile partner therefore cannot make this phone redo its summary and reconciliation faster than about once a second.
+     - At most 16 counted restarts in a row without progress, after which sync stops for the session. Progress is a complete summary or an Ack that advances what the partner holds: an Ack that advances nothing cannot keep a run alive. Restarts of a run halted on a locked database do not count, so a long lock never ends sync for the session (protocol review, second round).
+     - Watchdog restarts are not counted. They back off instead: 1, 2, 4, 8 and then every 16 minutes, so a silent partner (its storage locked, say) is never given up on and never asked often. Only an Ack that advances resets the backoff, so a partner that answers summaries but never acknowledges is also asked ever more rarely.
+     - A resync asked for by the chat layer also costs the partner 1,000 tokens, because a frame that does not open can be the partner's doing. Requests are coalesced as they arrive: one waits per session.
+     - A halt is final for the session, except a halt on a locked database. No restart revives a halted run (security review, second round, M1).
+     - A session sends at most 64 MiB of operations and summaries across all its runs, so restarts cannot multiply egress. The first halt reason stands: a later lock cannot turn a final halt into one the watchdog revives. An Ack costs the partner one token per operation it acknowledges.
+     - The compaction sweep of every collection happens once per session. Later runs queue only the collections the partner newly holds, and a pass that changes nothing writes nothing (security review, second round, M3).
+7. **Compaction.**
+   - Dead operations are deleted. Dead means cleared by a Remove, an older Add of the same author, an older write of the same author to the same register, or a register write that happened before the winner. Because a newer own write always supersedes an older one, repeated edits of one item cannot pile up (security review H1).
+   - The partner's dead operations can always go. Mine can go only once the partner acknowledged them; until then the item is marked for a later pass (64 items a pass after each Ack, and for every collection after a summary).
+   - Each pass resumes after the last item it looked at, so items still waiting for an Ack are not scanned again and again (protocol review H2).
+   - An item row goes when it is deleted and has no operations left. This keeps the log near the size of the live state.
+8. **Limits.**
+   - 1,024 collections, 10,000 items and 50,000 operations per collection, and 64 operations per local change.
+   - 256 stored operations per item: further local writes to it fail (PLATFORM_RESOURCE_EXHAUSTED) until the partner's Ack lets compaction catch up.
+   - 32 MiB of shared data in all, counted as stored bytes plus 96 bytes per operation. The partner may create at most 512 collections.
+   - Limits on what the partner sends get twice the local headroom, so concurrent edits from both phones always fit. Rows are created only when something was accepted.
+   - Values of at most 2,048 bytes: large content is referenced by hash and moved over the transfer channel (M6).
+   - Counters within 31 bits and clocks within 48 bits.
+   - A local write past a limit fails with a typed error and rolls back (PLATFORM_RESOURCE_EXHAUSTED, PROTOCOL_OVERSIZE, PROTOCOL_INVALID_FIELD, PROTOCOL_UNKNOWN_TYPE, STORAGE_LOCKED).
+9. **Pairing scope.** Removing or replacing the partner wipes every shared table and the stored rank in the same transaction as the ratchet records (resetPairingData). Nothing shared with one partner can ever sync to another.
+10. **Storage.** Three tables (schema version 4, migration 3 to 4) in the encrypted database: shared_collection (progress and counts), shared_op (the log) and shared_item (materialized state, with an order index on collection, deleted, position and item).
+
+**Consequences.**
+- Sync cost is the missed operations plus one summary entry per collection: O(d + c). The property tests check that exactly the missed operations are sent.
+- Convergence is verified by property tests: 60 seeds of random edits over cut sessions, busy channels and live edits, plus 300 random causal histories in 6 interleavings each, rebuilt from the log. Hostile input is covered by scripted-partner tests and a mutation fuzzer.
+- Restore of shared state from the partner (HISTORY_AND_RESTORE.md) is not part of M5A. A phone that loses its database starts its shared collections empty, and the partner's summary then shows impossible numbers, which stops those collections rather than overwriting anything. The restore milestone defines the repair.
+- Sync needs a session, like chat (quiet sessions or a call) until the mailbox (M5B).
+- The watchdog wakes the shared engine every 30 seconds while a session is up, and never otherwise.
+- Pacing waits inside the shared engine's actor, never the chat engine's. A partner that floods fills the 32-message inbox, which ends its own session.
+- Known limits, accepted until the restore milestone:
+  - Lost data is detected only when the numbers are impossible. A phone whose database was lost looks new when the partner had acknowledged nothing of it. Losing the database also loses the pairing and the ratchet, so the phones must pair again either way.
+  - Equivocation is detected only while the earlier operation is still stored. A compacted operation's identity is still recognised as a repeat and skipped.
+  - An item whose operations and row were all compacted away can come back with another type.
+  - Deleting a whole collection is not designed: features remove its items.
+  - A first summary in a fresh run is not answered. If the partner's run started after this phone's summary went out, that run waits for one watchdog period (60 seconds) and then restarts. Exact run identifiers would remove the wait; this is left for a later format.
+- Feature modules register their collection types from the milestones that build them (lists, countdowns, planner, packs, journal). M5A ships the engine and the test types only.
+- Values are sealed by the database key at rest and by the ratchet in transit. Item identifiers and counts are visible to nobody but the two phones.

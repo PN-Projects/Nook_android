@@ -1,0 +1,375 @@
+package nook.core.protocol.shared
+
+import nook.core.common.error.ErrorCode
+import nook.core.common.result.Outcome
+import nook.core.common.result.failure
+import nook.core.protocol.chat.MessageId
+import nook.core.protocol.wire.WireException
+import nook.core.protocol.wire.WireReader
+import nook.core.protocol.wire.WireWriter
+import nook.core.protocol.wire.parseWire
+
+/**
+ * Feature bits a phone announces in its session capabilities (PROTOCOL.md section 4, Caps). Bits 0 to 15 belong to
+ * video codec support; protocol features start at bit 16. A bit is only ever acted on when the partner sent it, so an
+ * older partner (which never sets it, and ignores it) is never sent a message type it would refuse.
+ */
+object ProtocolFeatures {
+    /** Shared collections sync (PROTOCOL.md section 12) inside the chat ratchet (ADR-066). */
+    const val SHARED_SYNC = 1L shl 16
+
+    fun has(features: Long, feature: Long): Boolean = features and feature == feature
+}
+
+/**
+ * A shared collection (PROTOCOL.md section 12.1): a [type] registered by a feature and an [instance] (all zero for
+ * a singleton such as "countdowns", otherwise the identifier of one list, pack or board). Text form, as stored:
+ * four lowercase hex digits of the type, a dot, and the instance's 26-character identifier; text order is byte order.
+ */
+class CollectionId(val type: Int, instance: ByteArray) : Comparable<CollectionId> {
+    private val raw: ByteArray = instance.copyOf()
+
+    init {
+        require(type in 1..MAX_TYPE) { "Invariant: collection type" }
+        require(raw.size == INSTANCE_SIZE) { "Invariant: instance size" }
+    }
+
+    val instance: ByteArray get() = raw.copyOf()
+
+    val text: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        "%04x".format(type) + SEPARATOR + checkNotNull(MessageId.fromBytes(raw)).text
+    }
+
+    override fun compareTo(other: CollectionId): Int = text.compareTo(other.text)
+
+    override fun equals(other: Any?): Boolean = other is CollectionId && other.type == type &&
+        other.raw.contentEquals(raw)
+
+    override fun hashCode(): Int = type * HASH_PRIME + raw.contentHashCode()
+
+    override fun toString(): String = "CollectionId($type)"
+
+    companion object {
+        const val MAX_TYPE = 0xFFFF
+        const val INSTANCE_SIZE = MessageId.SIZE
+        const val SIZE = 2 + INSTANCE_SIZE
+        private const val SEPARATOR = '.'
+        private const val TYPE_DIGITS = 4
+        private const val HASH_PRIME = 31
+
+        /** A collection with one instance per pairing. */
+        fun singleton(type: Int): CollectionId = CollectionId(type, ByteArray(INSTANCE_SIZE))
+
+        /** Strict: exactly the form [text] produces, else null. O(1). */
+        fun parse(text: String): CollectionId? {
+            if (text.length != TYPE_DIGITS + 1 + MessageId.TEXT_LENGTH || text[TYPE_DIGITS] != SEPARATOR) return null
+            val digits = text.substring(0, TYPE_DIGITS)
+            if (digits.any { it !in '0'..'9' && it !in 'a'..'f' }) return null
+            val type = digits.toInt(HEX)
+            val instance = MessageId.parse(text.substring(TYPE_DIGITS + 1)) ?: return null
+            return if (type in 1..MAX_TYPE) CollectionId(type, instance.bytes) else null
+        }
+
+        private const val HEX = 16
+    }
+}
+
+/** What an operation does to its item (PROTOCOL.md section 12.1, ADR-066). */
+enum class OpKind(val id: Int) {
+    /** The item is present (add-wins). Carries the item's type, which never changes. */
+    Add(1),
+
+    /** Removes the item and clears every change that happened before this one (tombstone). */
+    Remove(2),
+
+    /** The item's value register (last writer wins). */
+    SetValue(3),
+
+    /** The item's ordering register: a fractional position key (last writer wins). */
+    SetPosition(4),
+}
+
+/**
+ * One operation as it travels (PROTOCOL.md section 12.4). The author is always the sender: a phone only ever sends the
+ * operations it wrote, so it cannot speak for the partner. [counter] is the author's per-collection counter (from 1,
+ * contiguous); [seen] is how many of the receiver's operations in the collection the author had applied when it wrote
+ * this one (the causal context: two people need only these two numbers); [clock] is the collection's Lamport clock.
+ */
+class WireOp(
+    val counter: Long,
+    val seen: Long,
+    val clock: Long,
+    val kind: OpKind,
+    item: ByteArray,
+    /** [OpKind.Add] only. */
+    val itemType: Int = 0,
+    /** [OpKind.SetValue] only: up to [SharedCodec.MAX_VALUE] bytes. */
+    value: ByteArray? = null,
+    /** [OpKind.SetPosition] only: a valid [PositionKeys] key. */
+    val position: String? = null,
+) {
+    private val itemBytes: ByteArray = item.copyOf()
+    private val valueBytes: ByteArray? = value?.copyOf()
+
+    init {
+        require(counter in 1..SharedCodec.MAX_COUNTER && seen in 0..SharedCodec.MAX_COUNTER) { "Invariant: counters" }
+        require(clock in 1..SharedCodec.MAX_CLOCK) { "Invariant: clock" }
+        require(itemBytes.size == MessageId.SIZE) { "Invariant: item size" }
+        require((kind == OpKind.Add) == (itemType != 0) && itemType in 0..SharedCodec.MAX_ITEM_TYPE) {
+            "Invariant: item type"
+        }
+        require((kind == OpKind.SetValue) == (valueBytes != null)) { "Invariant: value" }
+        require(valueBytes == null || valueBytes.size <= SharedCodec.MAX_VALUE) { "Invariant: value size" }
+        require((kind == OpKind.SetPosition) == (position != null)) { "Invariant: position" }
+        require(position == null || PositionKeys.isValid(position)) { "Invariant: position key" }
+    }
+
+    val item: ByteArray get() = itemBytes.copyOf()
+    val value: ByteArray? get() = valueBytes?.copyOf()
+
+    /** Encoded size; constant-time arithmetic. */
+    val size: Int get() = FIXED + (valueBytes?.let { 2 + it.size } ?: 0) + (position?.let { 1 + it.length } ?: 0) +
+        (if (kind == OpKind.Add) 1 else 0)
+
+    /** Same operation, byte for byte (an honest re-send); anything else under the same identity is equivocation. */
+    fun sameAs(other: WireOp): Boolean = other.counter == counter && other.seen == seen && other.clock == clock &&
+        other.kind == kind && other.itemBytes.contentEquals(itemBytes) && other.itemType == itemType &&
+        other.position == position && sameValue(other.valueBytes)
+
+    private fun sameValue(other: ByteArray?): Boolean =
+        if (valueBytes == null) other == null else other != null && other.contentEquals(valueBytes)
+
+    override fun equals(other: Any?): Boolean = other is WireOp && sameAs(other)
+
+    override fun hashCode(): Int = (counter * HASH_PRIME + clock).toInt()
+
+    /** Values may be personal: never printed. */
+    override fun toString(): String = "WireOp($kind, counter=$counter)"
+
+    companion object {
+        /** Counter, seen (u32 each), clock (i64), kind, item. */
+        const val FIXED = 4 + 4 + 8 + 1 + MessageId.SIZE
+        private const val HASH_PRIME = 31
+    }
+}
+
+/** One collection's progress, from the sender's point of view (PROTOCOL.md section 12.2). */
+data class SummaryEntry(
+    val collection: CollectionId,
+    /** The receiver's operations the sender holds: counters 1 to [held], contiguous. */
+    val held: Long,
+    /** The sender's own highest counter in the collection. */
+    val own: Long,
+) {
+    init {
+        require(held in 0..SharedCodec.MAX_COUNTER && own in 0..SharedCodec.MAX_COUNTER) { "Invariant: counters" }
+    }
+}
+
+/** Shared sync messages, carried as the chat ratchet's Shared message (ADR-066, PROTOCOL.md section 12.4). */
+sealed interface SharedMessage {
+    /**
+     * Part of this phone's summary. [types]: the collection types this phone's version knows (the partner sends only
+     * those). [last] ends the summary; the receiver starts sending only after it. [answer] marks a summary sent in
+     * answer to the partner's restart: a phone that already holds a complete summary restarts its own run and answers
+     * a plain one, but never answers an answer, so two restarts that cross end after one exchange. [first] opens a
+     * summary: the receiver drops any part it holds of an earlier one, and ignores later parts without a first.
+     */
+    data class Summary(
+        val types: List<Int>,
+        val entries: List<SummaryEntry>,
+        val last: Boolean,
+        val answer: Boolean = false,
+        val first: Boolean = true,
+    ) : SharedMessage {
+        init {
+            require(types.size <= SharedCodec.MAX_TYPES && types.all { it in 1..CollectionId.MAX_TYPE }) {
+                "Invariant: types"
+            }
+            require(entries.size <= SharedCodec.MAX_SUMMARY_ENTRIES) { "Invariant: summary size" }
+        }
+    }
+
+    /** Operations of one collection, in counter order without gaps. [batch] numbers the sender's batches. */
+    class Ops(val batch: Long, val collection: CollectionId, val ops: List<WireOp>) : SharedMessage {
+        init {
+            require(batch in 0..SharedCodec.MAX_COUNTER) { "Invariant: batch" }
+            require(ops.size in 1..SharedCodec.MAX_BATCH_OPS) { "Invariant: batch size" }
+        }
+
+        override fun equals(other: Any?): Boolean =
+            other is Ops && other.batch == batch && other.collection == collection && other.ops == ops
+
+        override fun hashCode(): Int = (batch * HASH_PRIME).toInt() + collection.hashCode()
+
+        override fun toString(): String = "Ops(batch=$batch, ${ops.size})"
+
+        private companion object {
+            const val HASH_PRIME = 31
+        }
+    }
+
+    /** Batch [batch] was applied (or refused); [entry] is the acknowledger's progress in that collection now. */
+    data class Ack(val batch: Long, val entry: SummaryEntry) : SharedMessage {
+        init {
+            require(batch in 0..SharedCodec.MAX_COUNTER) { "Invariant: batch" }
+        }
+    }
+}
+
+/**
+ * The shared sync codec. Total: any input gives a message or a typed error, every length is checked against a
+ * constant before anything is allocated, and nothing may follow a message. Unknown message types are refused: the
+ * feature bit says the partner speaks exactly this version of the format (a later format takes a new bit).
+ */
+object SharedCodec {
+    /** The largest encoded message: it must fit one Shared chat message (ChatCodec.MAX_SHARED_BYTES). */
+    const val MAX_MESSAGE = 8000
+    const val MAX_VALUE = 2048
+    const val MAX_BATCH_OPS = 64
+    const val MAX_SUMMARY_ENTRIES = 256
+    const val MAX_TYPES = 64
+    const val MAX_ITEM_TYPE = 0xFF
+
+    /** Counters and batch numbers stay within 31 bits, so they are safe as signed values everywhere. */
+    const val MAX_COUNTER = 0x7FFF_FFFFL
+
+    /** Lamport clocks stay within 2^48: far beyond any honest use, and never near overflow. */
+    const val MAX_CLOCK = (1L shl 48) - 1
+
+    private const val SUMMARY = 1
+    private const val OPS = 2
+    private const val ACK = 3
+    private const val LAST = 1
+    private const val ANSWER = 2
+    private const val FIRST = 4
+    private const val ENTRY_SIZE = CollectionId.SIZE + 4 + 4
+
+    /** Type, batch, collection, operation count. */
+    private const val OPS_HEADER = 1 + 4 + CollectionId.SIZE + 1
+    private const val ACK_SIZE = 1 + 4 + ENTRY_SIZE
+
+    fun encode(message: SharedMessage): ByteArray {
+        val bytes = when (message) {
+            is SharedMessage.Summary -> {
+                val writer = WireWriter(1 + 1 + 1 + message.types.size * 2 + 2 + message.entries.size * ENTRY_SIZE)
+                    .u8(SUMMARY).u8(message.flags())
+                    .u8(message.types.size)
+                message.types.forEach { writer.u16(it) }
+                writer.u16(message.entries.size)
+                message.entries.forEach { writer.entry(it) }
+                writer.toByteArray()
+            }
+            is SharedMessage.Ops -> {
+                val writer = WireWriter(OPS_HEADER + message.ops.sumOf { it.size })
+                    .u8(OPS).u32(message.batch).collection(message.collection).u8(message.ops.size)
+                message.ops.forEach { writer.op(it) }
+                writer.toByteArray()
+            }
+            is SharedMessage.Ack -> WireWriter(ACK_SIZE).u8(ACK).u32(message.batch).entry(message.entry).toByteArray()
+        }
+        require(bytes.size <= MAX_MESSAGE) { "Invariant: shared message size" }
+        return bytes
+    }
+
+    /** Bytes [ops] take inside an Ops message, to pack batches under [MAX_MESSAGE]. */
+    fun opsOverhead(): Int = OPS_HEADER
+
+    private fun WireWriter.collection(id: CollectionId): WireWriter = u16(id.type).bytes(id.instance)
+
+    private fun WireWriter.entry(entry: SummaryEntry): WireWriter =
+        collection(entry.collection).u32(entry.held).u32(entry.own)
+
+    private fun WireWriter.op(op: WireOp) {
+        u32(op.counter).u32(op.seen).i64(op.clock).u8(op.kind.id).bytes(op.item)
+        when (op.kind) {
+            OpKind.Add -> u8(op.itemType)
+            OpKind.Remove -> Unit
+            OpKind.SetValue -> op.value!!.let { u16(it.size).bytes(it) }
+            OpKind.SetPosition -> op.position!!.let { u8(it.length).bytes(it.toByteArray(Charsets.US_ASCII)) }
+        }
+    }
+
+    fun decode(bytes: ByteArray): Outcome<SharedMessage> {
+        if (bytes.size > MAX_MESSAGE) return failure(ErrorCode.PROTOCOL_OVERSIZE)
+        return parseWire(bytes) { reader ->
+            when (reader.u8()) {
+                SUMMARY -> readSummary(reader)
+                OPS -> {
+                    val batch = reader.counter(allowZero = true)
+                    val collection = reader.collection()
+                    val count = reader.u8()
+                    if (count !in 1..MAX_BATCH_OPS) throw fieldError()
+                    SharedMessage.Ops(batch, collection, List(count) { reader.op() })
+                }
+                ACK -> SharedMessage.Ack(reader.counter(allowZero = true), reader.entry())
+                else -> throw WireException(ErrorCode.PROTOCOL_UNKNOWN_TYPE)
+            }
+        }
+    }
+
+    @Suppress("ThrowsCount") // A total parser: each bound is its own typed refusal.
+    private fun readSummary(reader: WireReader): SharedMessage.Summary {
+        val flags = reader.u8()
+        if (flags and (LAST or ANSWER or FIRST).inv() != 0) throw fieldError()
+        val typeCount = reader.u8()
+        if (typeCount > MAX_TYPES) throw fieldError()
+        val types = List(typeCount) { reader.u16().also { if (it == 0) throw fieldError() } }
+        if (types.toSet().size != types.size) throw fieldError()
+        val count = reader.u16()
+        if (count > MAX_SUMMARY_ENTRIES) throw fieldError()
+        val entries = List(count) { reader.entry() }
+        if (entries.map { it.collection }.toSet().size != entries.size) throw fieldError()
+        return SharedMessage.Summary(types, entries, flags and LAST != 0, flags and ANSWER != 0, flags and FIRST != 0)
+    }
+
+    private fun SharedMessage.Summary.flags(): Int {
+        var flags = 0
+        if (last) flags = flags or LAST
+        if (answer) flags = flags or ANSWER
+        if (first) flags = flags or FIRST
+        return flags
+    }
+
+    private fun WireReader.collection(): CollectionId {
+        val type = u16()
+        if (type == 0) throw fieldError()
+        return CollectionId(type, fixed(CollectionId.INSTANCE_SIZE))
+    }
+
+    private fun WireReader.entry(): SummaryEntry =
+        SummaryEntry(collection(), counter(allowZero = true), counter(allowZero = true))
+
+    private fun WireReader.counter(allowZero: Boolean): Long {
+        val value = u32()
+        if (value > MAX_COUNTER || (!allowZero && value == 0L)) throw fieldError()
+        return value
+    }
+
+    @Suppress("ThrowsCount") // A total parser: each bound is its own typed refusal.
+    private fun WireReader.op(): WireOp {
+        val counter = counter(allowZero = false)
+        val seen = counter(allowZero = true)
+        val clock = i64()
+        if (clock !in 1..MAX_CLOCK) throw fieldError()
+        val kindId = u8()
+        val kind = OpKind.entries.firstOrNull { it.id == kindId } ?: throw fieldError()
+        val item = fixed(MessageId.SIZE)
+        return when (kind) {
+            OpKind.Add -> {
+                val type = u8()
+                if (type == 0) throw fieldError()
+                WireOp(counter, seen, clock, kind, item, itemType = type)
+            }
+            OpKind.Remove -> WireOp(counter, seen, clock, kind, item)
+            OpKind.SetValue -> WireOp(counter, seen, clock, kind, item, value = bytes(u16(), 0, MAX_VALUE))
+            OpKind.SetPosition -> {
+                val key = String(bytes(u8(), 1, PositionKeys.MAX_LENGTH), Charsets.US_ASCII)
+                if (!PositionKeys.isValid(key)) throw fieldError()
+                WireOp(counter, seen, clock, kind, item, position = key)
+            }
+        }
+    }
+
+    private fun fieldError() = WireException(ErrorCode.PROTOCOL_INVALID_FIELD)
+}

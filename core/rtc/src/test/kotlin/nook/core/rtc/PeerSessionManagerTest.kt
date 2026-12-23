@@ -19,6 +19,7 @@ import nook.core.protocol.ProtocolVersion
 import nook.core.protocol.WireBytes
 import nook.core.protocol.session.ChannelFrames
 import nook.core.protocol.session.SessionChannel
+import nook.core.protocol.shared.ProtocolFeatures
 import nook.core.protocol.signaling.DecodedSignal
 import nook.core.protocol.signaling.FingerprintAlgorithm
 import nook.core.protocol.signaling.HelloIntent
@@ -74,6 +75,7 @@ class PeerSessionManagerTest {
         private val seed: Long,
         partnerSeed: Long,
         private val relationshipSeed: Long = RELATIONSHIP_SEED,
+        features: Long = 0,
     ) {
         val engine = FakeRtcEngine(network)
         val device = MutableStateFlow(DeviceState(network = NetworkKind.Wifi))
@@ -100,6 +102,7 @@ class PeerSessionManagerTest {
             random = SeededRandomSource(seed + 100),
             appVersionCode = 1,
             device = device,
+            localFeatures = features,
         )
 
         val view get() = manager.view.value
@@ -113,12 +116,12 @@ class PeerSessionManagerTest {
         val both get() = listOf(a, b)
     }
 
-    private fun TestScope.world(bRelationshipSeed: Long = RELATIONSHIP_SEED): World {
+    private fun TestScope.world(bRelationshipSeed: Long = RELATIONSHIP_SEED, aFeatures: Long = 0): World {
         val network = FakeNetwork()
         val (sa, sb) = FakeSignaling.pair()
         sa.clock = SchedulerClock(testScheduler)
         sb.clock = SchedulerClock(testScheduler)
-        val a = Phone(backgroundScope, this, sa, network, seed = 1, partnerSeed = 2)
+        val a = Phone(backgroundScope, this, sa, network, seed = 1, partnerSeed = 2, features = aFeatures)
         val b = Phone(backgroundScope, this, sb, network, 2, partnerSeed = 1, relationshipSeed = bRelationshipSeed)
         a.manager.start()
         b.manager.start()
@@ -189,6 +192,23 @@ class PeerSessionManagerTest {
                 assertTrue(world.network.connections.all { it.closed })
             }
         }
+    }
+
+    @Test
+    fun eachPhoneSeesOnlyTheFeatureBitsThePartnerAnnouncedForThatSession() = runTest {
+        val world = world(aFeatures = ProtocolFeatures.SHARED_SYNC)
+        assertNull(world.b.manager.partnerFeatures.value)
+        connect(world, world.a, world.b)
+        val seenByB = checkNotNull(world.b.manager.partnerFeatures.value)
+        val seenByA = checkNotNull(world.a.manager.partnerFeatures.value)
+        assertTrue(ProtocolFeatures.has(seenByB.features, ProtocolFeatures.SHARED_SYNC))
+        assertFalse(ProtocolFeatures.has(seenByA.features, ProtocolFeatures.SHARED_SYNC))
+        assertEquals(world.b.manager.link.value?.epoch, seenByB.epoch)
+
+        world.a.manager.hangup()
+        settle()
+        // The bits belong to the session: a later session must announce them again.
+        world.both.forEach { assertNull(it.manager.partnerFeatures.value) }
     }
 
     @Test

@@ -150,6 +150,7 @@ dependencies {
     implementation(project(":core:storage"))
     implementation(project(":core:signaling"))
     implementation(project(":core:rtc"))
+    implementation(project(":core:shared"))
     implementation(project(":core:update"))
     implementation(project(":feature:call"))
     implementation(project(":feature:chat"))

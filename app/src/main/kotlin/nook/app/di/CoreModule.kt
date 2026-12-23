@@ -25,8 +25,12 @@ import nook.core.common.platform.NetworkStatus
 import nook.core.common.platform.NookClock
 import nook.core.common.platform.SecureRandomSource
 import nook.core.common.platform.SystemNookClock
+import nook.core.common.result.Outcome
 import nook.core.common.result.getOrElse
 import nook.core.crypto.identity.IdentityKeyManager
+import nook.core.history.HistoryEngine
+import nook.core.history.HistorySyncPort
+import nook.core.history.RoomHistoryStore
 import nook.core.rtc.IceDefaults
 import nook.core.shared.RoomSharedStore
 import nook.core.shared.SharedEngine
@@ -35,6 +39,7 @@ import nook.core.shared.SharedTypes
 import nook.core.signaling.BrokerFanout
 import nook.core.signaling.Brokers
 import nook.core.storage.StorageSession
+import nook.core.storage.db.VerificationState
 import nook.core.storage.partner.IdentityStore
 import nook.core.storage.partner.PartnerRecords
 import nook.core.storage.partner.PartnerTrust
@@ -193,6 +198,36 @@ object CoreProviders {
     @Provides
     fun sharedSyncPort(engine: SharedEngine): SharedSyncPort = engine
 
+    /**
+     * The history mirror checks (M6B, ADR-071), carried by chat's ratchet. They cover only messages since the pairing
+     * with the verified partner: nothing from before it, and nothing while the partner is unverified.
+     */
+    @Provides
+    @Singleton
+    fun historyEngine(
+        session: StorageSession,
+        records: PartnerRecords,
+        dispatchers: DispatcherProvider,
+        random: SecureRandomSource,
+        clock: NookClock,
+        logger: NookLogger,
+    ): HistoryEngine {
+        // ENGINEERING_STANDARDS 2.10: a fault is logged by code only and never takes the app down.
+        val faults = CoroutineExceptionHandler { _, _ -> logger.debug(HISTORY, HISTORY_FAULT) }
+        val scope = CoroutineScope(SupervisorJob() + dispatchers.default + faults)
+        val since: suspend () -> Long? = {
+            (records.partner() as? Outcome.Success)?.value
+                ?.takeIf { it.verificationState == VerificationState.Verified }?.pairedAt
+        }
+        return HistoryEngine(RoomHistoryStore(session, dispatchers), since, random, clock, scope, logger)
+            .also { it.start() }
+    }
+
+    @Provides
+    fun historySyncPort(engine: HistoryEngine): HistorySyncPort = engine
+
     private val SHARED = LogTag.of("Shared")
     private val FAULT = LogEvent.of("shared.fault")
+    private val HISTORY = LogTag.of("History")
+    private val HISTORY_FAULT = LogEvent.of("history.fault")
 }

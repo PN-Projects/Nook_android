@@ -113,6 +113,8 @@ class ChatEngine(
     private val logger: NookLogger? = null,
     /** Shared collections sync, carried inside this ratchet (ADR-066); null: not part of this build. */
     private val shared: SharedSyncPort? = null,
+    /** History mirror checks, carried inside this ratchet (ADR-071); null: not part of this build. */
+    private val history: SharedSyncPort? = null,
     /** The files behind attachments, for crypto-shredding consumed and expired items (M6); null in text-only tests. */
     private val files: AttachmentFiles? = null,
     /** Called after an attachment offer is stored, so transfers look for work (M6). */
@@ -136,12 +138,20 @@ class ChatEngine(
 
         class Features(val features: PartnerFeatures?) : Input
 
-        class SharedOut(val epoch: Int, val payload: ByteArray, val reply: CompletableDeferred<LinkSend>) : Input {
+        class PortOut(
+            val port: RatchetPort,
+            val epoch: Int,
+            val payload: ByteArray,
+            val reply: CompletableDeferred<LinkSend>,
+        ) : Input {
             /** Exactly one of the loop and a timed-out sender claims it, so a message given up on never leaves. */
             val claimed = AtomicBoolean(false)
         }
 
-        class SharedAbort(val epoch: Int, val security: Boolean) : Input
+        class PortAbort(val port: RatchetPort, val epoch: Int, val security: Boolean) : Input
+
+        /** A history repair put own messages back in the outbox: walk it from the start (ADR-071). */
+        class Resend(val epoch: Int, val after: String) : Input
 
         /** Disappearing messages past their deadline are removed (DATA_MODEL.md section 5). */
         data object Sweep : Input
@@ -220,8 +230,11 @@ class ChatEngine(
     /** The partner's feature bits for the newest session it announced them in. */
     private var partnerFeatures: PartnerFeatures? = null
 
-    /** The session shared sync is linked to, if any. */
-    private var sharedEpoch: Int? = null
+    /** Shared sync and history checks: each is linked to at most one session at a time. */
+    private val ports: List<RatchetPort> = listOfNotNull(
+        shared?.let { RatchetPort(it, ProtocolFeatures.SHARED_SYNC, ChatMessage::Shared) },
+        history?.let { RatchetPort(it, ProtocolFeatures.HISTORY, ChatMessage::History, strict = true) },
+    )
 
     /** The partner is typing (cleared after [TYPING_TIMEOUT] without a refresh, or when the session ends). */
     val partnerTyping: StateFlow<Boolean> = typingState.asStateFlow()
@@ -252,9 +265,9 @@ class ChatEngine(
         } catch (_: Exception) {
             logger?.debug(TAG, FAULT)
             (input as? Input.Command)?.reply?.complete(failure(ErrorCode.PLATFORM_INTERNAL))
-            (input as? Input.SharedOut)?.takeIf { it.claimed.get() }?.reply?.complete(LinkSend.Closed)
+            (input as? Input.PortOut)?.takeIf { it.claimed.get() }?.reply?.complete(LinkSend.Closed)
         }
-        linkShared()
+        ports.forEach(::linkPort)
     }
 
     /** Queues a text for the partner; the identifier, or a typed error (empty, too long, not UTF-8, locked). */
@@ -322,80 +335,104 @@ class ChatEngine(
             Input.Flush -> flush()
             is Input.Features -> onFeatures(input.features)
             Input.Sweep -> sweepExpired()
-            is Input.SharedOut -> if (input.claimed.compareAndSet(false, true)) {
+            is Input.PortOut -> if (input.claimed.compareAndSet(false, true)) {
                 var result = LinkSend.Closed
                 try {
-                    result = sendShared(input.epoch, input.payload)
+                    result = sendPort(input.port, input.epoch, input.payload)
                 } finally {
                     input.reply.complete(result)
                 }
             }
-            is Input.SharedAbort -> if (sharedEpoch == input.epoch) {
+            is Input.PortAbort -> if (input.port.epoch == input.epoch) {
                 abort(input.epoch, if (input.security) ErrorCode.PROTOCOL_MALFORMED else OVERFLOW, input.security)
+            }
+            is Input.Resend -> state?.takeIf { it.link.epoch == input.epoch }?.let { current ->
+                // Never forward: only the rows from the oldest one put back are read again.
+                current.sentUpTo = minOf(current.sentUpTo, input.after)
+                flush()
             }
         }
     }
 
-    // ---- Shared collections sync (ADR-066) --------------------------------------------------------------------------
+    // ---- Ratchet ports: shared collections sync (ADR-066) and history checks (ADR-071) ------------------------------
 
     /**
-     * Keeps shared sync linked to the session whose ratchet is ready, while the partner announced the feature in it;
+     * One feature carried inside this ratchet: its [port], the Caps [feature] bit that gates it, and the chat message
+     * that wraps its payload. [epoch] is the session it is linked to, if any.
+     */
+    private class RatchetPort(
+        val port: SharedSyncPort,
+        val feature: Long,
+        val wrap: (ByteArray) -> ChatMessage,
+        /** Accepted only on a session whose partner bits announced [feature] (history checks, ADR-071). */
+        val strict: Boolean = false,
+    ) {
+        var epoch: Int? = null
+    }
+
+    /**
+     * Keeps a port linked to the session whose ratchet is ready, while the partner announced the feature in it;
      * unlinks it when that session ends or halts. Runs after every input. O(1).
      */
-    private fun linkShared() {
-        val port = shared ?: return
+    private fun linkPort(plug: RatchetPort) {
         val current = state?.takeIf { it.ready && !it.halted }
-        sharedEpoch?.let { epoch ->
+        plug.epoch?.let { epoch ->
             if (current?.link?.epoch == epoch) return
-            port.linkDown(epoch)
-            sharedEpoch = null
+            plug.port.linkDown(epoch)
+            plug.epoch = null
         }
         val announced = partnerFeatures?.takeIf { it.epoch == current?.link?.epoch }?.features ?: return
-        if (current != null && ProtocolFeatures.has(announced, ProtocolFeatures.SHARED_SYNC)) startShared(port, current)
+        if (current != null && ProtocolFeatures.has(announced, plug.feature)) startPort(plug, current)
     }
 
-    private fun startShared(port: SharedSyncPort, current: LinkState) {
-        sharedEpoch = current.link.epoch
-        port.linkUp(ChatSharedLink(current.link.epoch, if (current.link.offerer) 0 else 1))
+    private fun startPort(plug: RatchetPort, current: LinkState) {
+        plug.epoch = current.link.epoch
+        plug.port.linkUp(ChatPortLink(plug, current.link.epoch, if (current.link.offerer) 0 else 1))
     }
 
     /**
-     * A Shared message from the partner, authenticated by the ratchet. Its sending proves the partner read this
-     * phone's feature bit, so sync links now even if the partner's own bits have not arrived yet.
+     * A port's message from the partner, authenticated by the ratchet. Its sending proves the partner read this
+     * phone's feature bit, so the port links now even if the partner's own bits have not arrived yet. A strict port
+     * (history checks) is accepted only once linked by the partner's own bits.
      */
-    private fun onShared(current: LinkState, message: ChatMessage.Shared) {
-        val port = shared ?: return // Never announced, so never sent by an honest partner: ignored.
-        if (sharedEpoch != current.link.epoch) {
-            sharedEpoch?.let(port::linkDown)
-            startShared(port, current)
+    private fun onPort(current: LinkState, plug: RatchetPort?, payload: ByteArray) {
+        plug ?: return // Never announced, so never sent by an honest partner: ignored.
+        if (plug.strict && plug.epoch != current.link.epoch) return // The partner's bits never announced it: dropped.
+        if (plug.epoch != current.link.epoch) {
+            plug.epoch?.let(plug.port::linkDown)
+            startPort(plug, current)
         }
-        if (!port.receive(current.link.epoch, message.payload)) {
+        if (!plug.port.receive(current.link.epoch, payload)) {
             // More waiting than the window allows: a bound of this phone's, so the session ends plainly.
             abort(current.link.epoch, OVERFLOW, security = false)
         }
     }
 
-    /** Shared messages of this session may have been lost: sync starts over from fresh summaries (bounded there). */
-    private fun resyncShared(current: LinkState) {
-        if (sharedEpoch == current.link.epoch) shared?.resync(current.link.epoch)
+    /** Port messages of this session may have been lost: each port starts over (bounded there). */
+    private fun resyncPorts(current: LinkState) {
+        ports.forEach { plug -> if (plug.epoch == current.link.epoch) plug.port.resync(current.link.epoch) }
     }
 
-    private suspend fun sendShared(epoch: Int, payload: ByteArray): LinkSend {
-        val current = state?.takeIf { it.link.epoch == epoch && sharedEpoch == epoch && !it.halted }
+    private suspend fun sendPort(plug: RatchetPort, epoch: Int, payload: ByteArray): LinkSend {
+        val current = state?.takeIf { it.link.epoch == epoch && plug.epoch == epoch && !it.halted }
             ?: return LinkSend.Closed
         if (!current.ready) return LinkSend.Busy
-        return when (transmit(current, ChatMessage.Shared(payload))) {
+        return when (transmit(current, plug.wrap(payload))) {
             Tx.Sent -> LinkSend.Sent
             Tx.Busy -> LinkSend.Busy
             Tx.Unsendable, Tx.Closed -> LinkSend.Closed
         }
     }
 
-    /** Shared sync's view of one session: sends queue behind chat's own work on this engine's single loop. */
-    private inner class ChatSharedLink(override val epoch: Int, override val rank: Int) : SharedLink {
+    /** A port's view of one session: sends queue behind chat's own work on this engine's single loop. */
+    private inner class ChatPortLink(
+        private val plug: RatchetPort,
+        override val epoch: Int,
+        override val rank: Int,
+    ) : SharedLink {
         override suspend fun send(payload: ByteArray): LinkSend {
             val reply = CompletableDeferred<LinkSend>()
-            val out = Input.SharedOut(epoch, payload, reply)
+            val out = Input.PortOut(plug, epoch, payload, reply)
             val answer = withTimeoutOrNull(SHARED_SEND_TIMEOUT) {
                 inputs.send(out)
                 reply.await()
@@ -405,7 +442,12 @@ class ChatEngine(
         }
 
         override fun abort(security: Boolean) {
-            inputs.trySend(Input.SharedAbort(epoch, security))
+            inputs.trySend(Input.PortAbort(plug, epoch, security))
+        }
+
+        override fun outboxChanged(after: String) {
+            // Dropped only while the inbox is full; the next session walks the whole outbox anyway.
+            inputs.trySend(Input.Resend(epoch, after))
         }
     }
 
@@ -515,7 +557,7 @@ class ChatEngine(
                 current.wantRestart = false
                 current.ready = true
                 current.sentUpTo = "" // Everything undelivered goes again under the new session.
-                resyncShared(current)
+                resyncPorts(current)
                 // The first message establishes the session on the partner's phone even with an empty outbox.
                 transmit(current, ChatMessage.Typing(false))
                 flush()
@@ -625,7 +667,8 @@ class ChatEngine(
         val stored: Boolean = false,
         val typing: Boolean? = null,
         val firstContact: Boolean = false,
-        val shared: ChatMessage.Shared? = null,
+        /** A message for a ratchet port: (feature bit, payload). */
+        val port: Pair<Long, ByteArray>? = null,
         val offer: Boolean = false,
         /** The disappearing deadline of what was stored, for the sweeper's timer. */
         val deadline: Long? = null,
@@ -664,10 +707,10 @@ class ChatEngine(
             }
         }
         val received = when (val result = (outcome as? Outcome.Success)?.value) {
-            // Storage locked: the partner sends chat again; shared sync starts over to recover what this frame held.
-            null -> return resyncShared(current)
+            // Storage locked: the partner sends chat again; the ports start over to recover what this frame held.
+            null -> return resyncPorts(current)
             is Opened.Refused -> return onDecryptFailure(current, result.code).also {
-                if (result.code != ErrorCode.CRYPTO_RATCHET_DUPLICATE) resyncShared(current)
+                if (result.code != ErrorCode.CRYPTO_RATCHET_DUPLICATE) resyncPorts(current)
             }
             is Opened.Malformed -> return abort(current.link.epoch, result.code)
             is Opened.Applied -> result.received
@@ -678,7 +721,9 @@ class ChatEngine(
             flush()
         }
         received.typing?.let(::setTyping)
-        received.shared?.let { onShared(current, it) }
+        received.port?.let { (feature, payload) ->
+            onPort(current, ports.firstOrNull { it.feature == feature }, payload)
+        }
         received.delivered?.let { id ->
             transmit(current, ChatMessage.Receipt(ReceiptKind.Delivered, listOf(id.toId())))
         }
@@ -695,7 +740,7 @@ class ChatEngine(
                 // The partner started a new session: what this phone sent under the old one may be lost. Once.
                 current.resent = true
                 current.sentUpTo = ""
-                resyncShared(current)
+                resyncPorts(current)
                 flush()
             }
         }
@@ -758,7 +803,8 @@ class ChatEngine(
             }
         }
         is ChatMessage.Typing -> Received(typing = message.active)
-        is ChatMessage.Shared -> Received(shared = message)
+        is ChatMessage.Shared -> Received(port = ProtocolFeatures.SHARED_SYNC to message.payload)
+        is ChatMessage.History -> Received(port = ProtocolFeatures.HISTORY to message.payload)
         is ChatMessage.Attachment -> {
             val row = incomingOffer(message, now, since)
             val stored = tx.insert(row)

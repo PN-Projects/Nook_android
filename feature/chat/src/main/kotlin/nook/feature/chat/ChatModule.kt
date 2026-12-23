@@ -20,6 +20,7 @@ import nook.core.common.platform.NookClock
 import nook.core.common.platform.SecureRandomSource
 import nook.core.common.result.Outcome
 import nook.core.crypto.identity.IdentityFingerprint
+import nook.core.history.HistorySyncPort
 import nook.core.rtc.ChatTransport
 import nook.core.rtc.TransferTransport
 import nook.core.shared.SharedSyncPort
@@ -92,6 +93,7 @@ object ChatModule {
         logger: NookLogger,
         sharing: SharingSettings,
         shared: SharedSyncPort,
+        history: HistorySyncPort,
         files: AttachmentFiles,
         transfers: TransferEngine,
         stickers: StickerLibrary,
@@ -111,6 +113,7 @@ object ChatModule {
             onIncoming = notifier::onIncoming,
             logger = logger,
             shared = shared,
+            history = history,
             files = files,
             onAttachments = transfers::wake,
             beforeShred = transfers::release,

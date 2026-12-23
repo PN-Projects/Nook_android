@@ -37,6 +37,8 @@ import nook.core.crypto.SecretBytes
         StickerPackEntity::class,
         StickerMembershipEntity::class,
         StickerTagEntity::class,
+        HistoryDayEntity::class,
+        HistoryDirtyEntity::class,
     ],
     version = NookDatabase.VERSION,
     exportSchema = true,
@@ -55,9 +57,10 @@ abstract class NookDatabase : RoomDatabase() {
     abstract fun transferDao(): TransferDao
     abstract fun sharedDao(): SharedDao
     abstract fun stickerDao(): StickerDao
+    abstract fun historyDao(): HistoryDao
 
     companion object {
-        const val VERSION = 6
+        const val VERSION = 7
         const val FILE_NAME = "nook.db"
 
         /** Every migration, in order. Destructive fallback is forbidden (DATA_MODEL.md section 4). */
@@ -67,7 +70,18 @@ abstract class NookDatabase : RoomDatabase() {
             Migration3To4,
             Migration4To5,
             Migration5To6,
+            Migration6To7,
         )
+
+        /**
+         * Creates the history triggers on every open (IF NOT EXISTS): fresh, migrated and test databases alike
+         * (ADR-071). Room does not manage triggers itself.
+         */
+        val CALLBACK = object : RoomDatabase.Callback() {
+            override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                HISTORY_TRIGGERS.forEach(db::execSQL)
+            }
+        }
     }
 }
 
@@ -127,6 +141,7 @@ object Migration2To3 : androidx.room.migration.Migration(2, CHAT_SCHEMA) {
 private const val SHARED_SCHEMA = 4
 private const val ATTACHMENT_SCHEMA = 5
 private const val STICKER_SCHEMA = 6
+private const val HISTORY_SCHEMA = 7
 
 /** M5A (ADR-066): shared collections, their operations and materialized items. Adds tables only. */
 object Migration3To4 : androidx.room.migration.Migration(CHAT_SCHEMA, SHARED_SCHEMA) {
@@ -220,6 +235,39 @@ object Migration5To6 : androidx.room.migration.Migration(ATTACHMENT_SCHEMA, STIC
     }
 }
 
+/**
+ * M6B (ADR-071): the history day digests, the dirty marks that keep them current, and each message's pairing epoch.
+ * The digests are computed lazily from the messages, so none is backfilled.
+ *
+ * Messages kept from before this version cannot be told apart by pairing for certain. Best effort, and never toward
+ * sharing: with no partner, every existing message belongs to an earlier pairing (epoch -1, never covered); with one,
+ * a message created before the pairing does. Epoch 0 is the current pairing until the next unpairing advances it.
+ * Those left in epoch 0 are compared but never repaired: [HistoryKeys.LEGACY_ROWID] records where they end.
+ */
+object Migration6To7 : androidx.room.migration.Migration(STICKER_SCHEMA, HISTORY_SCHEMA) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        HISTORY_TABLES.forEach(db::execSQL)
+        // Whatever the epochs below say, no message kept from before this version is ever repaired (sent again).
+        db.execSQL(
+            "INSERT INTO `setting` (`key`, `value`) SELECT '${HistoryKeys.LEGACY_ROWID}', " +
+                "CAST(COALESCE(MAX(rowid), 0) AS TEXT) FROM `message`",
+        )
+        db.execSQL("ALTER TABLE `message` ADD COLUMN `pairing_epoch` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL(
+            "UPDATE `message` SET `pairing_epoch` = -1 WHERE NOT EXISTS (SELECT 1 FROM `partner`) " +
+                "OR `created_at` < (SELECT MIN(`paired_at`) FROM `partner`)",
+        )
+        HISTORY_TRIGGERS.forEach(db::execSQL)
+    }
+}
+
+/** The history tables exactly as Room creates them (schemas/7.json); MigrationTest compares the two. */
+private val HISTORY_TABLES = listOf(
+    "CREATE TABLE IF NOT EXISTS `history_day` (`day` INTEGER NOT NULL, `count` INTEGER NOT NULL, " +
+        "`hash` BLOB NOT NULL, PRIMARY KEY(`day`))",
+    "CREATE TABLE IF NOT EXISTS `history_dirty` (`prefix` TEXT NOT NULL, PRIMARY KEY(`prefix`))",
+)
+
 /** The sticker tables exactly as Room creates them (schemas/6.json); MigrationTest compares the two. */
 private val STICKER_TABLES = listOf(
     "CREATE TABLE IF NOT EXISTS `sticker` (`hash` BLOB NOT NULL, `file_id` TEXT, `vault_file_name` TEXT, " +
@@ -262,6 +310,7 @@ object DatabaseOpener {
         return Room.databaseBuilder(context, NookDatabase::class.java, fileName)
             .openHelperFactory(factory)
             .apply { NookDatabase.MIGRATIONS.forEach { addMigrations(it) } }
+            .addCallback(NookDatabase.CALLBACK)
             // No fallbackToDestructiveMigration: a missing migration must fail loudly, never delete history.
             .build()
     }

@@ -465,6 +465,20 @@ sealed interface ChatMessage {
     }
 
     /**
+     * A history mirror check (PROTOCOL.md section 16, ADR-071), opaque here. Sent only to a partner whose session
+     * capabilities include the history feature: an older partner would refuse the type.
+     */
+    class History(payload: ByteArray) : ChatMessage {
+        val payload: ByteArray = payload.copyOf()
+
+        override fun equals(other: Any?): Boolean = other is History && other.payload.contentEquals(payload)
+
+        override fun hashCode(): Int = payload.contentHashCode()
+
+        override fun toString(): String = "History(size=${payload.size})"
+    }
+
+    /**
      * A photo, video, voice note or file (PROTOCOL.md section 6.2, ADR-068). The file itself follows on the transfer
      * channel, sealed under [transferKey]; [contentHash] is checked before it enters the vault. Sent only to a partner
      * whose capabilities include attachments. Nothing about the content appears in toString.
@@ -584,7 +598,7 @@ object ChatCodec {
     const val MAX_EMOJI_BYTES = 32
     const val MAX_RECEIPT_IDS = 64
 
-    /** The largest shared sync message (SharedCodec.MAX_MESSAGE). */
+    /** The largest shared sync or history message (SharedCodec.MAX_MESSAGE, HistoryCodec.MAX_MESSAGE). */
     const val MAX_SHARED_BYTES = 8000
 
     /** Four weeks: the longest disappearing timer. */
@@ -626,6 +640,7 @@ object ChatCodec {
     private const val VIEW_ONCE_OPENED = 9
     private const val DISAPPEAR_TIMER = 10
     private const val STICKER = 11
+    private const val HISTORY = 12
     private const val CAPTURE_PROTECTED = 1
     private const val VIEW_ONCE = 2
     private const val SENSITIVE = 2
@@ -692,6 +707,12 @@ object ChatCodec {
             if (message.payload.isEmpty()) throw fieldError()
             if (message.payload.size > MAX_SHARED_BYTES) throw WireException(ErrorCode.PROTOCOL_OVERSIZE)
             WireWriter(1 + 2 + message.payload.size).u8(SHARED).u16(message.payload.size).bytes(message.payload)
+                .toByteArray()
+        }
+        is ChatMessage.History -> {
+            if (message.payload.isEmpty()) throw fieldError()
+            if (message.payload.size > MAX_SHARED_BYTES) throw WireException(ErrorCode.PROTOCOL_OVERSIZE)
+            WireWriter(1 + 2 + message.payload.size).u8(HISTORY).u16(message.payload.size).bytes(message.payload)
                 .toByteArray()
         }
         is ChatMessage.Attachment -> encodeAttachment(message)
@@ -846,6 +867,7 @@ object ChatCodec {
                 VIEW_ONCE_OPENED -> DecodedChat.Message(ChatMessage.ViewOnceOpened(reader.id(), reader.i64()))
                 DISAPPEAR_TIMER -> DecodedChat.Message(readTimer(reader))
                 STICKER -> DecodedChat.Message(readSticker(reader, newer))
+                HISTORY -> DecodedChat.Message(ChatMessage.History(reader.bytes(reader.u16(), 1, MAX_SHARED_BYTES)))
                 TYPING -> DecodedChat.Message(
                     ChatMessage.Typing(
                         when (reader.u8()) {

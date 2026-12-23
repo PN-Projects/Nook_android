@@ -39,8 +39,9 @@ import java.util.concurrent.atomic.AtomicLong
 enum class LinkSend { Sent, Busy, Closed }
 
 /**
- * The chat ratchet as shared sync's transport (ADR-066), for one Nook session. Implemented by feature:chat: payloads
- * are sealed by the Double Ratchet inside the session's own channel encryption, never under a static key.
+ * The chat ratchet as a transport for shared sync (ADR-066) and history checks (ADR-071), for one Nook session.
+ * Implemented by feature:chat: payloads are sealed by the Double Ratchet inside the session's own channel encryption,
+ * never under a static key.
  */
 interface SharedLink {
     val epoch: Int
@@ -55,9 +56,15 @@ interface SharedLink {
      * peer).
      */
     fun abort(security: Boolean)
+
+    /**
+     * Own messages were put back in the outbox (a history repair, ADR-071): chat reads its outbox again from the
+     * first identifier after [after]. Never blocks.
+     */
+    fun outboxChanged(after: String) {}
 }
 
-/** What feature:chat hands to shared sync. Calls never block and never throw. */
+/** What feature:chat hands to shared sync and history checks. Calls never block and never throw. */
 interface SharedSyncPort {
     /** The ratchet is ready in a session where the partner speaks shared sync. Once per session. */
     fun linkUp(link: SharedLink)

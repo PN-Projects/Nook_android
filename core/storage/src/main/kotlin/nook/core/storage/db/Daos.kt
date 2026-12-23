@@ -265,6 +265,11 @@ interface PairingDao {
      * progress are this pairing's, and nothing shared with one partner may ever sync to another.
      */
     suspend fun resetPairingData(now: Long) {
+        // History (ADR-071): every message kept so far belongs to the pairing that ends here and is never covered
+        // again; the cached digests counted it, so they go too.
+        advancePairingEpoch()
+        deleteHistoryDays()
+        deleteHistoryDirty()
         deleteRatchetRecords()
         failUnsentMessages(ErrorCode.PEER_REVOKED.stableId)
         deleteSettings(ChatSettingKeys.PAIRING_SCOPED + SharedSettingKeys.PAIRING_SCOPED)
@@ -273,6 +278,19 @@ interface PairingDao {
         deleteSharedItems()
         deleteSharedCollections()
     }
+
+    @Query(
+        "INSERT OR REPLACE INTO setting (`key`, value) VALUES ('${HistoryKeys.PAIRING_EPOCH}', CAST(" +
+            "COALESCE((SELECT CAST(value AS INTEGER) FROM setting WHERE `key` = '${HistoryKeys.PAIRING_EPOCH}'), 0) " +
+            "+ 1 AS TEXT))",
+    )
+    suspend fun advancePairingEpoch()
+
+    @Query("DELETE FROM history_day")
+    suspend fun deleteHistoryDays()
+
+    @Query("DELETE FROM history_dirty")
+    suspend fun deleteHistoryDirty()
 
     @Query("DELETE FROM shared_op")
     suspend fun deleteSharedOps()

@@ -41,8 +41,8 @@ class MigrationTest {
     )
 
     // 1 -> 2 adds the M3 pairing tables; 2 -> 3 the M5 ratchet records and two message columns; 3 -> 4 the M5A
-    // shared collection tables.
-    private val historicVersions = listOf(1, 2, 3)
+    // shared collection tables; 4 -> 5 attachments; 5 -> 6 stickers; 6 -> 7 the history digests.
+    private val historicVersions = listOf(1, 2, 3, 4, 5, 6)
 
     @After
     fun tearDown() {
@@ -111,6 +111,66 @@ class MigrationTest {
             }
         }
     }
+
+    /**
+     * M6B (ADR-071): the history tables arrive empty and the chat is kept. Once the production opener has opened the
+     * file, every insert, covering change and delete of a message marks its identifier's prefix dirty.
+     */
+    @Test
+    fun theHistoryMigrationKeepsTheChatAndTheTriggersMarkEveryWrite() {
+        context.deleteDatabase(name)
+        val kept = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+        val later = "01BX5ZZKBKACTAV9WEVGEMMVRZ"
+        helper.createDatabase(name, 6).use { db -> db.execSQL(insertMessage(kept)) }
+        helper.runMigrationsAndValidate(name, 7, true, *NookDatabase.MIGRATIONS).use { db ->
+            assertEquals(1, count(db, "SELECT COUNT(*) FROM message"))
+            assertEquals(0, count(db, "SELECT COUNT(*) FROM history_day"))
+            assertEquals(0, count(db, "SELECT COUNT(*) FROM history_dirty"))
+            // No partner: every kept message belongs to an earlier pairing and is never compared.
+            assertEquals(-1, count(db, "SELECT pairing_epoch FROM message WHERE id = '$kept'"))
+            // Never repaired either way: the kept row is at or below the legacy floor.
+            assertEquals(
+                1,
+                count(db, "SELECT CAST(value AS INTEGER) FROM setting WHERE `key` = 'history.legacy_rowid'")
+            )
+        }
+        val database = (DatabaseOpener.openVerified(context, key, name) as Outcome.Success).value
+        try {
+            val db = database.openHelper.writableDatabase
+            db.execSQL(insertMessage(later))
+            assertEquals(listOf(later.take(7)), prefixes(db))
+            assertEquals(0, count(db, "SELECT pairing_epoch FROM message WHERE id = '$later'"))
+            db.execSQL("DELETE FROM history_dirty")
+            db.execSQL("UPDATE message SET state = 'Delivered' WHERE id = '$kept'")
+            assertEquals(listOf(kept.take(7)), prefixes(db))
+            db.execSQL("DELETE FROM history_dirty")
+            // A change no digest reads (the body of an edit) marks nothing.
+            db.execSQL("UPDATE message SET body = 'edited' WHERE id = '$kept'")
+            assertEquals(emptyList<String>(), prefixes(db))
+            db.execSQL("DELETE FROM message WHERE id = '$later'")
+            assertEquals(listOf(later.take(7)), prefixes(db))
+        } finally {
+            database.close()
+        }
+    }
+
+    private fun insertMessage(id: String) =
+        "INSERT INTO message (id, direction, kind, body, reply_to, state, failure_code, created_at, sent_at, " +
+            "delivered_at, read_at, disappear_after_seconds, disappear_deadline, view_once, view_once_consumed, " +
+            "edited, deleted, attachment_id, retry_count, next_attempt_at, capture_protected, edited_at) VALUES " +
+            "('$id', 'Outgoing', 'Text', 'kept', NULL, 'Sent', NULL, 5, NULL, NULL, NULL, NULL, NULL, 0, 0, 0, 0, " +
+            "NULL, 0, NULL, 0, NULL)"
+
+    private fun count(db: androidx.sqlite.db.SupportSQLiteDatabase, sql: String): Int =
+        db.query(sql).use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            cursor.getInt(0)
+        }
+
+    private fun prefixes(db: androidx.sqlite.db.SupportSQLiteDatabase): List<String> =
+        db.query("SELECT prefix FROM history_dirty ORDER BY prefix").use { cursor ->
+            buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
+        }
 
     @Test
     fun migrationsAreContiguous() {

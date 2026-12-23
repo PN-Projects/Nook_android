@@ -110,6 +110,11 @@ data class MessageEntity(
     @ColumnInfo(name = "capture_protected", defaultValue = "0") val captureProtected: Boolean = false,
     /** When the body was last edited by its sender; a later edit wins, an older one is ignored (M5). */
     @ColumnInfo(name = "edited_at") val editedAt: Long? = null,
+    /**
+     * The pairing this message belongs to (ADR-071): set by a trigger on insert from [HistoryKeys.PAIRING_EPOCH], never
+     * by code, and advanced by every unpairing. Kept by this phone only and never trusted from the network.
+     */
+    @ColumnInfo(name = "pairing_epoch", defaultValue = "0") val pairingEpoch: Long = 0,
 ) {
     /** Bodies are content; they never appear in string conversion. */
     override fun toString(): String = "MessageEntity($kind, $state)"

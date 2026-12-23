@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Tray (STICKERS.md section 1.4, UX_SPEC.md: sticker tray) -->
+    <string name="stickers_tray">Stickers</string>
+    <string name="stickers_recents">Recent</string>
+    <string name="stickers_favorites">Favorites</string>
+    <string name="stickers_locked">Locked</string>
+    <string name="stickers_search">Search tags</string>
+    <string name="stickers_create">Create</string>
+    <string name="stickers_manage">Packs</string>
+    <string name="stickers_close">Close</string>
+    <string name="stickers_empty">Nothing here yet. Make a sticker from a photo, a GIF, or just words.</string>
+    <string name="stickers_empty_search">No sticker has that tag.</string>
+    <string name="stickers_preparing">Preparing the starter packs… %1$d of %2$d</string>
+    <string name="stickers_unlock_title">Show locked packs</string>
+    <string name="stickers_unlock">Unlock</string>
+    <string name="stickers_favorite">Add to favorites</string>
+    <string name="stickers_unfavorite">Remove from favorites</string>
+    <string name="stickers_add_to_pack">Add to a pack</string>
+    <string name="stickers_remove_from_pack">Remove from this pack</string>
+    <string name="stickers_send_one">Send sticker</string>
+    <string name="stickers_sensitive">Sensitive sticker</string>
+
+    <!-- Pack picker (FR-STK-4) -->
+    <string name="stickers_save_to_pack">Save to pack</string>
+    <string name="stickers_new_pack">Create new pack</string>
+    <string name="stickers_pack_name">Pack name</string>
+    <string name="stickers_save">Save</string>
+    <string name="stickers_saved">Saved</string>
+    <string name="stickers_already_in_pack">Already in this pack.</string>
+    <string name="stickers_pack_full">This pack is full (120 stickers).</string>
+    <string name="stickers_read_only">Starter packs can\'t be changed. Copy the sticker into one of your packs.</string>
+    <string name="stickers_sensitive_confirm_title">Put a sensitive sticker here?</string>
+    <string name="stickers_sensitive_confirm">This pack isn\'t locked, so the sticker will show in the tray without a check. You can lock the pack in Packs.</string>
+    <string name="stickers_put_anyway">Put it here</string>
+    <string name="stickers_cancel">Cancel</string>
+    <string name="stickers_also_in">Also in: %1$s</string>
+    <string name="stickers_failed">That didn\'t work. Nothing was changed.</string>
+
+    <!-- Editor (STICKERS.md section 1.3) -->
+    <string name="stickers_editor">Make a sticker</string>
+    <string name="stickers_tool_move">Move</string>
+    <string name="stickers_tool_shape">Shape</string>
+    <string name="stickers_tool_erase">Erase</string>
+    <string name="stickers_tool_restore">Restore</string>
+    <string name="stickers_tool_lasso">Cut out</string>
+    <string name="stickers_tool_draw">Draw</string>
+    <string name="stickers_tool_text">Text</string>
+    <string name="stickers_tool_outline">Outline</string>
+    <string name="stickers_undo">Undo</string>
+    <string name="stickers_redo">Redo</string>
+    <string name="stickers_text_hint">Words or emoji</string>
+    <string name="stickers_add_text">Add</string>
+    <string name="stickers_font_sans">Clean</string>
+    <string name="stickers_font_serif">Serif</string>
+    <string name="stickers_font_hand">Handwritten</string>
+    <string name="stickers_tags">Tags (up to three, comma separated)</string>
+    <string name="stickers_mark_sensitive">Sensitive: blur it and keep it out of recents</string>
+    <string name="stickers_next">Next</string>
+    <string name="stickers_converting">Making the sticker…</string>
+    <string name="stickers_send">Send</string>
+    <string name="stickers_send_and_save">Send and save</string>
+    <string name="stickers_size">%1$d KB</string>
+    <string name="stickers_size_estimate">About %1$d KB</string>
+    <string name="stickers_size_near_limit">Close to the 1.5 MB limit: trim it or lower the frame rate.</string>
+    <string name="stickers_too_big">Even the smallest version is over the limit. Try a shorter trim or fewer frames per second.</string>
+    <string name="stickers_unsupported">This file can\'t become a sticker.</string>
+    <string name="stickers_back_to_edit">Edit again</string>
+    <string name="stickers_trim">Trim</string>
+    <string name="stickers_speed">Speed %1$sx</string>
+    <string name="stickers_fps">%1$d fps</string>
+    <string name="stickers_mode_loop">Loop</string>
+    <string name="stickers_mode_reverse">Reverse</string>
+    <string name="stickers_mode_boomerang">Boomerang</string>
+    <string name="stickers_from_photo">Photo or GIF</string>
+    <string name="stickers_from_words">Words</string>
+    <string name="stickers_from_drawing">Drawing</string>
+    <string name="stickers_outline_off">Outline off</string>
+    <string name="stickers_shape_free">Free</string>
+    <string name="stickers_shape_square">Square</string>
+    <string name="stickers_shape_circle">Circle</string>
+    <string name="stickers_shape_rounded">Rounded</string>
+    <string name="stickers_shape_heart">Heart</string>
+    <string name="stickers_shape_star">Star</string>
+
+    <!-- Pack manager (FR-STK-6) -->
+    <string name="stickers_packs">Packs</string>
+    <string name="stickers_back">Back</string>
+    <string name="stickers_rename">Rename</string>
+    <string name="stickers_lock_pack">Lock</string>
+    <string name="stickers_unlock_pack">Unlock</string>
+    <string name="stickers_duplicate">Duplicate</string>
+    <string name="stickers_merge_into">Merge into…</string>
+    <string name="stickers_delete_pack">Delete</string>
+    <string name="stickers_pack_deleted">Pack deleted</string>
+    <string name="stickers_undo_delete">Undo</string>
+    <string name="stickers_move_up">Move up</string>
+    <string name="stickers_move_down">Move down</string>
+    <string name="stickers_set_cover">Use as cover</string>
+    <string name="stickers_copy_to">Copy to…</string>
+    <string name="stickers_move_to">Move to…</string>
+    <string name="stickers_kind_static">Static</string>
+    <string name="stickers_kind_animated">Animated</string>
+    <string name="stickers_kind_mixed">Mixed</string>
+    <string name="stickers_origin_builtin">Starter</string>
+    <string name="stickers_copy_suffix">%1$s copy</string>
+    <string name="stickers_delete_sticker">Delete sticker</string>
+    <plurals name="stickers_selected">
+        <item quantity="one">%1$d selected</item>
+        <item quantity="other">%1$d selected</item>
+    </plurals>
+    <plurals name="stickers_count">
+        <item quantity="one">%1$d sticker</item>
+        <item quantity="other">%1$d stickers</item>
+    </plurals>
+    <!-- Usage reads as two counts, each with its own plural, joined in code. -->
+    <plurals name="stickers_usage_stickers">
+        <item quantity="one">%1$d sticker</item>
+        <item quantity="other">%1$d stickers</item>
+    </plurals>
+    <plurals name="stickers_usage_packs">
+        <item quantity="one">in %1$d pack</item>
+        <item quantity="other">in %1$d packs</item>
+    </plurals>
+</resources>

@@ -115,4 +115,10 @@
     <string name="media_keep_original">Keep it</string>
     <string name="media_delete_original_manual_title">Delete it in your gallery app</string>
     <string name="media_delete_original_manual_body">Android did not let Nook delete this original. Open your gallery or files app to delete it, and check your cloud backup too.</string>
+    <string name="chat_sticker">Sticker</string>
+    <string name="chat_sticker_sensitive">Sensitive sticker. Tap to view.</string>
+    <string name="chat_sticker_arriving">Sticker arriving…</string>
+    <string name="chat_sticker_failed">This sticker didn\'t arrive.</string>
+    <string name="chat_save_to_pack">Save to pack</string>
+    <string name="chat_make_sticker">Make sticker</string>
 </resources>

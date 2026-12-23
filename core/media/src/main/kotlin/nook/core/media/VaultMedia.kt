@@ -49,6 +49,45 @@ class VaultMedia @Inject constructor(
             ?: failure(ErrorCode.MEDIA_DECODER_FAILURE)
     }
 
+    /**
+     * A whole file in memory, for a decoder that needs all of it (a GIF becoming a sticker, STICKERS.md section 3):
+     * MEDIA_SIZE_LIMIT_EXCEEDED past [maxBytes], checked while reading, so the allocation never follows the file.
+     */
+    suspend fun bytes(ref: VaultRef, maxBytes: Int): Outcome<ByteArray> = within { storage ->
+        when (val opened = storage.vault.openStream(ref.attachmentId, ref.fileName, ref.wrappedFileKey)) {
+            is Outcome.Failure -> opened
+            is Outcome.Success -> try {
+                opened.value.use { input ->
+                    val out = WipingOutput()
+                    val buffer = ByteArray(AttachmentVault.BUFFER_SIZE)
+                    // Plaintext copies are overwritten on every path (security review M6A L4). Copies the stream
+                    // left behind while growing are only dropped: see ADR-070.
+                    try {
+                        var total = 0
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            total += read
+                            if (total > maxBytes) return@use failure(ErrorCode.MEDIA_SIZE_LIMIT_EXCEEDED)
+                            out.write(buffer, 0, read)
+                        }
+                        Outcome.Success(out.toByteArray())
+                    } finally {
+                        buffer.fill(0)
+                        out.wipe()
+                    }
+                }
+            } catch (error: IOException) {
+                failure(AttachmentVault.readError(error), cause = error)
+            }
+        }
+    }
+
+    /** A growing buffer whose final backing array can be overwritten. */
+    private class WipingOutput : java.io.ByteArrayOutputStream() {
+        fun wipe() = buf.fill(0)
+    }
+
     /** A source for the platform player (video, voice notes), reading the vault with random access. */
     suspend fun playback(ref: VaultRef): Outcome<MediaDataSource> = within { storage ->
         when (val opened = storage.vault.openSeekable(ref.attachmentId, ref.fileName, ref.wrappedFileKey)) {

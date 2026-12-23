@@ -51,6 +51,8 @@ Read this before promising anything to yourself or your partner. These are the h
 
 **R35. Call media relies on a third-party frame encryptor.** Post-quantum call protection (ADR-062) uses the FrameCryptor in stream-webrtc-android 1.3.10. Its media cipher is AES-128-GCM (NIST post-quantum category 1, not AES-256); it keeps frame keys in native memory for the whole call and frees them at teardown without zeroing them; it has upstream-fixed receiver bugs only the authenticated partner (or someone who broke DTLS) could trigger; and its IVs force a 12-hour call limit. Each is mitigated in Nook's code where possible and listed in ADR-062. Mitigations planned: a newer library build with the upstream fixes, and later Nook's own AES-256 frame encryptor.
 
+**R36. Stickers reach the platform image decoder without a tap (ADR-070).** A received sticker is fetched automatically, checked as a WebP container (sizes, frames, no metadata chunks) and then decoded by Android's own WebP decoder when it scrolls into view. Our check does not parse the compressed bitstream, so a bug in the platform decoder (the class of CVE-2023-4863) could be reached by bytes the verified partner's phone sends. Only that phone can send them: every frame is sealed to the session. Keep both phones on current security patches; I am not certain of the patch level any given device needs.
+
 ## 4. Product and Engineering
 
 **R14. Large native dependency** increases build size and complexity. Mitigation: ABI splits, R8, pinned builds.

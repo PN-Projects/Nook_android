@@ -329,7 +329,9 @@ class StorageSession(
      * only allocation proportional to the library (32 characters per attachment).
      */
     suspend fun sweepOnStart(): Outcome<AttachmentVault.SweepReport> = withStorage { storage ->
+        // Sticker files belong to the sticker library, not to a message (ADR-070): both lists name live files.
         val referenced = storage.database.attachmentDao().allVaultFileNames().toHashSet()
+        referenced += storage.database.stickerDao().allVaultFileNames()
         val partial = storage.database.attachmentDao().allPartialFileNames().toHashSet()
         val report = withContext(dispatchers.io) {
             Shredder(random).shredTree(layout.temporaryDirectory, keepRoot = true)
@@ -338,7 +340,12 @@ class StorageSession(
             storage.vault.sweep(referenced)
         }
         // Bounded IN lists: SQLite caps bound variables (999 on older engines).
-        report.missing.chunked(SQL_VARIABLE_CHUNK).forEach { storage.database.attachmentDao().markFailed(it) }
+        report.missing.chunked(SQL_VARIABLE_CHUNK).forEach {
+            storage.database.attachmentDao().markFailed(it)
+            // A sticker whose file is gone no longer counts as held, so hash first never answers Done for bytes this
+            // phone cannot show (security review M6A L7); a later offer fetches it again.
+            storage.database.stickerDao().forgetFiles(it)
+        }
         report
     }
 

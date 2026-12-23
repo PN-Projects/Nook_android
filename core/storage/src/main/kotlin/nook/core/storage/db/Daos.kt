@@ -100,7 +100,8 @@ interface AttachmentDao {
      */
     @Query(
         """
-        SELECT a.*, m.capture_protected AS vault_capture_protected FROM attachment a
+        SELECT a.*, m.capture_protected AS vault_capture_protected,
+            m.disappear_after_seconds IS NOT NULL AS vault_disappears FROM attachment a
         JOIN message m ON m.id = a.message_id
         WHERE a.kind = :kind AND a.transfer_state = 'Complete' AND a.vault_file_name IS NOT NULL
             AND m.view_once = 0 AND m.deleted = 0

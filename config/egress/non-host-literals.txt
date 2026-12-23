@@ -22,3 +22,5 @@ r.id	# SQL table alias (reply message r) in core/storage ChatDaos, never contact
 rm.author	# SQL table alias (my reaction rm) in core/storage ChatDaos, never contacted
 rp.author	# SQL table alias (partner reaction rp) in core/storage ChatDaos, never contacted
 source.properties	# file name of the installed NDK's version marker in app/build.gradle.kts, never contacted
+p.id	# SQL table alias (sticker pack p) in core/storage StickerDao, never contacted
+p.name	# SQL table alias (sticker pack p) in core/storage StickerDao, never contacted

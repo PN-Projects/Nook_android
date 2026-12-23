@@ -35,12 +35,15 @@ interface ChatDao {
             a.transfer_state AS att_state, a.byte_size AS att_size, a.bytes_transferred AS att_done,
             a.thumbnail AS att_thumbnail, a.accepted AS att_accepted, a.failure_code AS att_failure,
             a.mime_type AS att_type, a.display_name AS att_name, a.vault_file_name AS att_file,
-            a.wrapped_file_key AS att_key, a.duration_ms AS att_duration
+            a.wrapped_file_key AS att_key, a.duration_ms AS att_duration, a.content_hash AS att_hash,
+            s.animated AS sticker_animated, s.sensitive AS sticker_sensitive,
+            s.vault_file_name IS NOT NULL AS sticker_ready
         FROM message m
         LEFT JOIN reaction rm ON rm.message_id = m.id AND rm.author = 'Me'
         LEFT JOIN reaction rp ON rp.message_id = m.id AND rp.author = 'Partner'
         LEFT JOIN message r ON r.id = m.reply_to
         LEFT JOIN attachment a ON a.id = m.attachment_id
+        LEFT JOIN sticker s ON m.kind = 'Sticker' AND s.hash = a.content_hash
         WHERE m.created_at > :afterCreated OR (m.created_at = :afterCreated AND m.id >= :afterId)
         ORDER BY m.created_at DESC, m.id DESC
         LIMIT :cap
@@ -304,14 +307,16 @@ interface TransferDao {
     fun find(id: String): AttachmentEntity?
 
     /**
-     * Accepted incoming items still to fetch, in the order PROTOCOL.md section 7 gives: voice notes, photos, videos,
-     * files, oldest first. A range on the transfer index, then a sort of the p waiting items: O(p log p + log n).
+     * Accepted incoming items still to fetch, in the order PROTOCOL.md section 7 gives: stickers (tiny, shown inline),
+     * voice notes, photos, videos, files, oldest first. A range on the transfer index, then a sort of the p waiting
+     * items: O(p log p + log n).
      */
     @Query(
         """
         SELECT * FROM attachment INDEXED BY index_attachment_transfer
         WHERE transfer_state IN ('Pending', 'Transferring') AND source = 'Received' AND accepted = 1
-        ORDER BY CASE kind WHEN 'VoiceNote' THEN 0 WHEN 'Photo' THEN 1 WHEN 'Video' THEN 2 ELSE 3 END, created_at, id
+        ORDER BY CASE kind WHEN 'Sticker' THEN 0 WHEN 'VoiceNote' THEN 1 WHEN 'Photo' THEN 2 WHEN 'Video' THEN 3
+            ELSE 4 END, created_at, id
         LIMIT :limit
         """,
     )
@@ -367,6 +372,19 @@ interface TransferDao {
         """,
     )
     fun completeIncoming(id: String, fileName: String, wrappedFileKey: ByteArray): Int
+
+    /**
+     * A received sticker is in the sticker library (ADR-070): its file belongs to the sticker row, named by content
+     * hash, so this row keeps no file; the transfer key and the partial file's name go as in [completeIncoming].
+     */
+    @Query(
+        """
+        UPDATE attachment SET transfer_key = NULL, partial_file_name = NULL, transfer_state = 'Complete',
+            bytes_transferred = byte_size, failure_code = NULL
+        WHERE id = :id AND source = 'Received' AND kind = 'Sticker' AND transfer_state IN ('Pending', 'Transferring')
+        """,
+    )
+    fun completeSticker(id: String): Int
 
     /** The partner stored the file: this phone's copy of the transfer key is dropped. */
     @Query(

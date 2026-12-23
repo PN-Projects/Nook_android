@@ -65,7 +65,12 @@ fun VaultButton(onOpen: () -> Unit, modifier: Modifier = Modifier) {
  * (FR-MEDIA-3). Long press selects for a crypto-shredding delete; the viewer offers delete and export.
  */
 @Composable
-fun VaultScreen(viewModel: VaultViewModel, freshness: LockFreshness, onBack: () -> Unit) {
+fun VaultScreen(
+    viewModel: VaultViewModel,
+    freshness: LockFreshness,
+    onBack: () -> Unit,
+    makeSticker: MakeSticker? = null,
+) {
     val filter by viewModel.filter.collectAsStateWithLifecycle()
     val grid by viewModel.grid.collectAsStateWithLifecycle()
     val selected by viewModel.selected.collectAsStateWithLifecycle()
@@ -114,7 +119,7 @@ fun VaultScreen(viewModel: VaultViewModel, freshness: LockFreshness, onBack: () 
             danger = true,
         )
     }
-    open?.let { entry -> VaultViewer(entry, viewModel, onClose = { open = null }) }
+    open?.let { entry -> VaultViewer(entry, viewModel, makeSticker, onClose = { open = null }) }
 }
 
 @Composable

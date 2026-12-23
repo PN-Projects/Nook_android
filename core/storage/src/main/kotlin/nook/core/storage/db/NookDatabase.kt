@@ -33,6 +33,10 @@ import nook.core.crypto.SecretBytes
         SharedCollectionEntity::class,
         SharedOpEntity::class,
         SharedItemEntity::class,
+        StickerEntity::class,
+        StickerPackEntity::class,
+        StickerMembershipEntity::class,
+        StickerTagEntity::class,
     ],
     version = NookDatabase.VERSION,
     exportSchema = true,
@@ -50,9 +54,10 @@ abstract class NookDatabase : RoomDatabase() {
     abstract fun reactionDao(): ReactionDao
     abstract fun transferDao(): TransferDao
     abstract fun sharedDao(): SharedDao
+    abstract fun stickerDao(): StickerDao
 
     companion object {
-        const val VERSION = 5
+        const val VERSION = 6
         const val FILE_NAME = "nook.db"
 
         /** Every migration, in order. Destructive fallback is forbidden (DATA_MODEL.md section 4). */
@@ -61,6 +66,7 @@ abstract class NookDatabase : RoomDatabase() {
             Migration2To3,
             Migration3To4,
             Migration4To5,
+            Migration5To6,
         )
     }
 }
@@ -120,6 +126,7 @@ object Migration2To3 : androidx.room.migration.Migration(2, CHAT_SCHEMA) {
 /** The schema version that added shared collections (M5A). */
 private const val SHARED_SCHEMA = 4
 private const val ATTACHMENT_SCHEMA = 5
+private const val STICKER_SCHEMA = 6
 
 /** M5A (ADR-066): shared collections, their operations and materialized items. Adds tables only. */
 object Migration3To4 : androidx.room.migration.Migration(CHAT_SCHEMA, SHARED_SCHEMA) {
@@ -202,6 +209,43 @@ object Migration4To5 : androidx.room.migration.Migration(SHARED_SCHEMA, ATTACHME
         )
     }
 }
+
+/**
+ * M6A (ADR-070): the sticker library. Adds tables only; existing rows are untouched (a sticker message is an
+ * attachment row of the new kind Sticker, stored as text like every kind).
+ */
+object Migration5To6 : androidx.room.migration.Migration(ATTACHMENT_SCHEMA, STICKER_SCHEMA) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        STICKER_TABLES.forEach(db::execSQL)
+    }
+}
+
+/** The sticker tables exactly as Room creates them (schemas/6.json); MigrationTest compares the two. */
+private val STICKER_TABLES = listOf(
+    "CREATE TABLE IF NOT EXISTS `sticker` (`hash` BLOB NOT NULL, `file_id` TEXT, `vault_file_name` TEXT, " +
+        "`wrapped_file_key` BLOB, `animated` INTEGER NOT NULL, `width` INTEGER NOT NULL, `height` INTEGER NOT NULL, " +
+        "`frames` INTEGER NOT NULL, `duration_ms` INTEGER NOT NULL, `byte_size` INTEGER NOT NULL, " +
+        "`sensitive` INTEGER NOT NULL, `source` TEXT NOT NULL, `created_at` INTEGER NOT NULL, " +
+        "`use_count` INTEGER NOT NULL, `last_used_at` INTEGER, `favorite` INTEGER NOT NULL, `thumbnail` BLOB, " +
+        "PRIMARY KEY(`hash`))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS `index_sticker_vault_file` ON `sticker` (`vault_file_name`)",
+    "CREATE INDEX IF NOT EXISTS `index_sticker_recent` ON `sticker` (`last_used_at`)",
+    "CREATE INDEX IF NOT EXISTS `index_sticker_favorite` ON `sticker` (`favorite`, `last_used_at`)",
+    "CREATE TABLE IF NOT EXISTS `sticker_pack` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `cover_hash` BLOB, " +
+        "`origin` TEXT NOT NULL, `locked` INTEGER NOT NULL, `position` TEXT NOT NULL, `created_at` INTEGER NOT NULL, " +
+        "`updated_at` INTEGER NOT NULL, `collection_id` TEXT, PRIMARY KEY(`id`))",
+    "CREATE INDEX IF NOT EXISTS `index_sticker_pack_position` ON `sticker_pack` (`position`)",
+    "CREATE TABLE IF NOT EXISTS `sticker_membership` (`pack_id` TEXT NOT NULL, `hash` BLOB NOT NULL, " +
+        "`position` TEXT NOT NULL, `added_at` INTEGER NOT NULL, PRIMARY KEY(`pack_id`, `hash`), " +
+        "FOREIGN KEY(`pack_id`) REFERENCES `sticker_pack`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE , " +
+        "FOREIGN KEY(`hash`) REFERENCES `sticker`(`hash`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    "CREATE INDEX IF NOT EXISTS `index_sticker_membership_order` ON `sticker_membership` (`pack_id`, `position`)",
+    "CREATE INDEX IF NOT EXISTS `index_sticker_membership_hash` ON `sticker_membership` (`hash`)",
+    "CREATE TABLE IF NOT EXISTS `sticker_tag` (`tag` TEXT NOT NULL, `hash` BLOB NOT NULL, " +
+        "PRIMARY KEY(`tag`, `hash`), " +
+        "FOREIGN KEY(`hash`) REFERENCES `sticker`(`hash`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    "CREATE INDEX IF NOT EXISTS `index_sticker_tag_hash` ON `sticker_tag` (`hash`)",
+)
 
 /**
  * Opens the SQLCipher database (SECURITY_AND_THREAT_MODEL.md section 4.5).

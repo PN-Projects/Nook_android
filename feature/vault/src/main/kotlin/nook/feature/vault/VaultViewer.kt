@@ -38,16 +38,24 @@ import nook.core.media.VaultEntry
 import nook.core.media.VaultImage
 import nook.core.media.VaultKind
 import nook.core.media.VaultPlayer
+import nook.core.media.VaultRef
 import nook.core.media.reauthenticate
 import java.io.FileNotFoundException
+
+/**
+ * "Make sticker" from a vault photo or GIF (FR-STK-2), supplied by the app: features never import features. It gets
+ * the item, whether it is a GIF, and whether it must be sensitive (its sender protected it), and closes itself.
+ */
+typealias MakeSticker = @Composable (ref: VaultRef, gif: Boolean, sensitive: Boolean, onClose: () -> Unit) -> Unit
 
 /**
  * One vault item, full screen, the plaintext only in memory (FR-MEDIA-4). A sender-protected item keeps the window
  * secure while open (ADR-059). Delete crypto-shreds it; export needs the switch, a warning and re-authentication.
  */
 @Composable
-internal fun VaultViewer(entry: VaultEntry, viewModel: VaultViewModel, onClose: () -> Unit) {
+internal fun VaultViewer(entry: VaultEntry, viewModel: VaultViewModel, makeSticker: MakeSticker?, onClose: () -> Unit) {
     var confirmDelete by remember { mutableStateOf(false) }
+    var making by remember { mutableStateOf(false) }
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.Inherit),
@@ -76,8 +84,17 @@ internal fun VaultViewer(entry: VaultEntry, viewModel: VaultViewModel, onClose: 
             }
             Row(horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
                 ExportButton(entry, viewModel)
+                // Protected or disappearing items never become stickers: a sticker would outlive the sender's
+                // protection and timer (security review M6A H1, M3; ADR-070).
+                val keepable = !entry.captureProtected && !entry.disappears
+                if (makeSticker != null && entry.kind == VaultKind.Photos && keepable) {
+                    NookQuietButton(text = stringResource(R.string.vault_make_sticker), onClick = { making = true })
+                }
                 NookQuietButton(text = stringResource(R.string.vault_delete), onClick = { confirmDelete = true })
             }
+        }
+        if (making && makeSticker != null) {
+            makeSticker(entry.ref, entry.mediaType == GIF_TYPE, false) { making = false }
         }
         if (confirmDelete) {
             NookConfirmDialog(
@@ -98,6 +115,8 @@ internal fun VaultViewer(entry: VaultEntry, viewModel: VaultViewModel, onClose: 
         CoverAndLockInWindow()
     }
 }
+
+private const val GIF_TYPE = "image/gif"
 
 @Composable
 private fun Content(entry: VaultEntry, viewModel: VaultViewModel, modifier: Modifier) {

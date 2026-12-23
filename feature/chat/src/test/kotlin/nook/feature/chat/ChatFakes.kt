@@ -29,6 +29,8 @@ import nook.core.storage.db.MessageEntity
 import nook.core.storage.db.MessageKind
 import nook.core.storage.db.MessageState
 import nook.core.storage.db.ReactionEntity
+import nook.core.storage.db.StickerEntity
+import nook.core.storage.db.StickerSource
 import nook.core.storage.db.TransferState
 import java.util.TreeMap
 
@@ -49,6 +51,12 @@ class MemoryChatStore : ChatStore {
         private set
     var attachments = HashMap<String, AttachmentEntity>()
         private set
+
+    /** The sticker library's rows by hex hash, and their tags (as StickerDao). */
+    var stickers = HashMap<String, StickerEntity>()
+        private set
+    var stickerTags = HashMap<String, List<String>>()
+        private set
     var locked = false
 
     override suspend fun <T> transaction(block: (ChatTx) -> T): Outcome<T> = mutex.withLock {
@@ -59,6 +67,8 @@ class MemoryChatStore : ChatStore {
             HashMap(settings),
             records.snapshot(),
             HashMap(attachments),
+            HashMap(stickers),
+            HashMap(stickerTags),
         )
         try {
             Outcome.Success(block(Tx()))
@@ -68,6 +78,8 @@ class MemoryChatStore : ChatStore {
             settings = saved.settings
             records = saved.records
             attachments = saved.attachments
+            stickers = saved.stickers
+            stickerTags = saved.stickerTags
             throw error
         }
     }
@@ -85,12 +97,15 @@ class MemoryChatStore : ChatStore {
         val settings: HashMap<String, String>,
         val records: MemoryRatchetRecords,
         val attachments: HashMap<String, AttachmentEntity>,
+        val stickers: HashMap<String, StickerEntity>,
+        val stickerTags: HashMap<String, List<String>>,
     )
 
     @Suppress("TooManyFunctions")
     private inner class Tx : ChatTx {
         override val records: RatchetRecords get() = this@MemoryChatStore.records
         override val transfers: TransferTx = Transfers()
+        override val stickers: StickerTx = Stickers()
 
         override fun insert(message: MessageEntity): Boolean {
             if (messages.containsKey(message.id)) return false
@@ -279,6 +294,16 @@ class MemoryChatStore : ChatStore {
             )
         }
 
+        override fun completeSticker(id: String): Boolean = change(id) {
+            it.takeIf { it.source == AttachmentSource.Received && it.kind == MessageKind.Sticker }?.copy(
+                transferKey = null,
+                partialFileName = null,
+                transferState = TransferState.Complete,
+                bytesTransferred = it.byteSize,
+                failureCode = null,
+            )
+        }
+
         override fun completeOutgoing(id: String): Boolean = change(id) {
             it.takeIf { it.source == AttachmentSource.Sent }?.copy(
                 transferKey = null,
@@ -307,10 +332,96 @@ class MemoryChatStore : ChatStore {
         }
     }
 
+    /** As StickerDao: insert ignores a known hash; a file is attached only to a row without one. */
+    private inner class Stickers : StickerTx {
+        override fun find(hash: ByteArray): StickerEntity? = stickers[hex(hash)]
+
+        override fun tags(hash: ByteArray): List<String> = stickerTags[hex(hash)].orEmpty()
+
+        override fun offered(sticker: StickerEntity) {
+            val key = hex(sticker.hash)
+            val known = stickers[key]
+            if (known == null) {
+                stickers[key] = sticker
+            } else if (sticker.sensitive) {
+                stickers[key] = known.copy(sensitive = true)
+            }
+        }
+
+        override fun attachFile(sticker: StickerEntity): Boolean {
+            val key = hex(sticker.hash)
+            val known = stickers[key]?.takeIf { it.vaultFileName == null } ?: return false
+            stickers[key] = known.copy(
+                fileId = sticker.fileId,
+                vaultFileName = sticker.vaultFileName,
+                wrappedFileKey = sticker.wrappedFileKey,
+                byteSize = sticker.byteSize,
+                animated = sticker.animated,
+                width = sticker.width,
+                height = sticker.height,
+                frames = sticker.frames,
+                durationMs = sticker.durationMs,
+            )
+            return true
+        }
+
+        override fun markUsed(hash: ByteArray, at: Long) {
+            val key = hex(hash)
+            stickers[key]?.let { stickers[key] = it.copy(useCount = it.useCount + 1, lastUsedAt = at) }
+        }
+    }
+
+    /** Adds a sticker of this phone's library with its bytes in [files]' vault (as StickerLibrary.save). */
+    fun ownSticker(files: MemoryAttachmentFiles, bytes: ByteArray, sensitive: Boolean = false): StickerEntity {
+        val info = (nook.core.stickers.webp.WebPContainer.inspect(bytes) as Outcome.Success).value
+        val stored = files.put(bytes)
+        val sticker = StickerEntity(
+            hash = stored.contentHash,
+            fileId = "sticker-" + hex(stored.contentHash),
+            vaultFileName = stored.fileName,
+            wrappedFileKey = stored.wrappedFileKey,
+            animated = info.animated,
+            width = info.width,
+            height = info.height,
+            frames = info.frames,
+            durationMs = info.durationMs,
+            byteSize = bytes.size,
+            sensitive = sensitive,
+            source = StickerSource.Image,
+            createdAt = 0,
+        )
+        stickers[hex(sticker.hash)] = sticker
+        return sticker
+    }
+
+    fun sticker(hash: ByteArray): StickerEntity? = stickers[hex(hash)]
+
+    fun putSticker(sticker: StickerEntity) {
+        stickers[hex(sticker.hash)] = sticker
+    }
+
+    /** As StickerLibrary.collect: a sticker no message names (and no pack, here none) is shredded. */
+    fun collectStickers(files: MemoryAttachmentFiles) {
+        val named = attachments.values.filter { it.kind == MessageKind.Sticker }.map { hex(it.contentHash) }.toSet()
+        stickers.values.filter { hex(it.hash) !in named && !it.favorite }.forEach { sticker ->
+            sticker.vaultFileName?.let(files.vault::remove)
+            stickers.remove(hex(sticker.hash))
+            stickerTags.remove(hex(sticker.hash))
+        }
+    }
+
     private companion object {
+        fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
+
         val UNDELIVERED = setOf(MessageState.Queued, MessageState.Sending, MessageState.Sent)
         val ACTIVE = setOf(TransferState.Pending, TransferState.Transferring)
-        val ORDER = listOf(MessageKind.VoiceNote, MessageKind.Photo, MessageKind.Video, MessageKind.File)
+        val ORDER = listOf(
+            MessageKind.Sticker,
+            MessageKind.VoiceNote,
+            MessageKind.Photo,
+            MessageKind.Video,
+            MessageKind.File
+        )
     }
 }
 

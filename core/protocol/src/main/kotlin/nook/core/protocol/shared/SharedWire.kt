@@ -21,6 +21,9 @@ object ProtocolFeatures {
     /** Attachments: chat types 8 to 10 and the transfer channel (PROTOCOL.md sections 6.2 and 7, ADR-068). */
     const val ATTACHMENTS = 1L shl 17
 
+    /** Stickers: chat type 11 and hash-first transfer (PROTOCOL.md sections 6.2 and 13, ADR-070). Needs ATTACHMENTS. */
+    const val STICKERS = 1L shl 18
+
     fun has(features: Long, feature: Long): Boolean = features and feature == feature
 }
 

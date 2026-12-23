@@ -215,6 +215,57 @@ class ChatCodecTest {
         assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, ChatCodec.encode(timer).code())
     }
 
+    @Test
+    fun `sticker bounds are enforced on encode and decode`() {
+        val id = MessageId.of(1, ByteArray(10))
+        val good = sticker(id, animated = true, frames = 120, duration = 6_000, tags = listOf("❤️", "kiss", "x"))
+        assertEquals(DecodedChat.Message(good), ChatCodec.decode(ChatCodec.encode(good).value(), 1).value())
+        val invalid = listOf(
+            sticker(id, sensitive = true, captureProtected = false),
+            sticker(id, width = 0),
+            sticker(id, width = ChatCodec.MAX_STICKER_SIDE + 1),
+            sticker(id, frames = 2), // A static sticker is one frame.
+            sticker(id, duration = 100),
+            sticker(id, animated = true, frames = 0, duration = 100),
+            sticker(id, animated = true, frames = ChatCodec.MAX_STICKER_FRAMES + 1, duration = 100),
+            sticker(id, animated = true, frames = 2, duration = ChatCodec.MAX_STICKER_MILLIS + 1),
+            sticker(id, tags = listOf("a", "b", "c", "d")),
+            sticker(id, tags = listOf("")),
+            sticker(id, tags = listOf("a\u0000")),
+            sticker(id, hash = ByteArray(31)),
+        )
+        invalid.forEach { assertEquals(it.toString(), ErrorCode.PROTOCOL_INVALID_FIELD, ChatCodec.encode(it).code()) }
+        val oversize = listOf(
+            sticker(id, size = ChatCodec.MAX_STATIC_STICKER_BYTES + 1),
+            sticker(id, animated = true, frames = 2, duration = 100, size = ChatCodec.MAX_STICKER_BYTES + 1),
+            sticker(id, size = 0),
+            sticker(id, tags = listOf("x".repeat(ChatCodec.MAX_STICKER_TAG_BYTES + 1))),
+        )
+        oversize.forEach { assertEquals(it.toString(), ErrorCode.PROTOCOL_OVERSIZE, ChatCodec.encode(it).code()) }
+        // The decoder checks the same: a sensitive flag without capture protection is refused.
+        val bytes = ChatCodec.encode(sticker(id)).value()
+        bytes[2 + 1 + MessageId.SIZE + Long.SIZE_BYTES] = 2
+        assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, ChatCodec.decode(bytes, ProtocolVersion.MINOR).code())
+        assertTrue("kiss" !in sticker(id, tags = listOf("kiss")).toString())
+    }
+
+    @Suppress("LongParameterList")
+    private fun sticker(
+        id: MessageId,
+        animated: Boolean = false,
+        sensitive: Boolean = false,
+        captureProtected: Boolean = true,
+        size: Int = 1000,
+        hash: ByteArray = ByteArray(ChatCodec.HASH_SIZE),
+        width: Int = 512,
+        frames: Int = 1,
+        duration: Int = 0,
+        tags: List<String> = emptyList(),
+    ) = ChatMessage.Sticker(
+        id, 0, captureProtected, sensitive, null, 0, animated, size, hash, ByteArray(ChatCodec.TRANSFER_KEY_SIZE),
+        width, 400, frames, duration, tags,
+    )
+
     @Suppress("LongParameterList")
     private fun photo(
         id: MessageId,
@@ -323,6 +374,7 @@ object ChatGenerators {
         Arb.boolean().map { ChatMessage.Typing(it) },
         Arb.byteArray(Arb.int(1..ChatCodec.MAX_SHARED_BYTES), Arb.byte()).map { ChatMessage.Shared(it) },
         arbitrary { attachment.bind() },
+        arbitrary { sticker.bind() },
         arbitrary { ChatMessage.ViewOnceOpened(id.bind(), Arb.long().bind()) },
         arbitrary { ChatMessage.DisappearTimer(Arb.int(0..ChatCodec.MAX_DISAPPEAR_SECONDS).bind(), Arb.long().bind()) },
     )
@@ -357,6 +409,31 @@ object ChatGenerators {
             thumbnail = Arb.byteArray(Arb.int(0..ChatCodec.MAX_THUMBNAIL_BYTES), Arb.byte()).bind(),
             caption = Arb.choice(Arb.constant(""), text.map { it.take(200) }).bind(),
             name = if (kind == AttachmentKind.File) fileNames.bind() else "",
+        )
+    }
+
+    private val tag = Arb.choice(Arb.constant("❤️"), Arb.constant("kiss"), Arb.constant("é".repeat(16)))
+    private val tags = Arb.list(tag, 0..3)
+
+    val sticker: Arb<ChatMessage.Sticker> = arbitrary {
+        val animated = Arb.boolean().bind()
+        val sensitive = Arb.boolean().bind()
+        ChatMessage.Sticker(
+            id = id.bind(),
+            sentAtMillis = Arb.long().bind(),
+            captureProtected = sensitive || Arb.boolean().bind(),
+            sensitive = sensitive,
+            replyTo = id.orNull().bind(),
+            disappearAfterSeconds = Arb.int(0..ChatCodec.MAX_DISAPPEAR_SECONDS).bind(),
+            animated = animated,
+            size = Arb.int(1..if (animated) ChatCodec.MAX_STICKER_BYTES else ChatCodec.MAX_STATIC_STICKER_BYTES).bind(),
+            contentHash = Arb.byteArray(Arb.constant(ChatCodec.HASH_SIZE), Arb.byte()).bind(),
+            transferKey = Arb.byteArray(Arb.constant(ChatCodec.TRANSFER_KEY_SIZE), Arb.byte()).bind(),
+            width = Arb.int(1..ChatCodec.MAX_STICKER_SIDE).bind(),
+            height = Arb.int(1..ChatCodec.MAX_STICKER_SIDE).bind(),
+            frames = if (animated) Arb.int(1..ChatCodec.MAX_STICKER_FRAMES).bind() else 1,
+            durationMillis = if (animated) Arb.int(1..ChatCodec.MAX_STICKER_MILLIS).bind() else 0,
+            tags = tags.bind(),
         )
     }
 

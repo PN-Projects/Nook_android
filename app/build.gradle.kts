@@ -152,6 +152,7 @@ dependencies {
     implementation(project(":core:signaling"))
     implementation(project(":core:rtc"))
     implementation(project(":core:shared"))
+    implementation(project(":core:stickers"))
     implementation(project(":core:update"))
     implementation(project(":feature:call"))
     implementation(project(":feature:chat"))
@@ -161,6 +162,7 @@ dependencies {
     implementation(project(":feature:qualitylab"))
     implementation(project(":feature:room"))
     implementation(project(":feature:settings"))
+    implementation(project(":feature:stickers"))
     implementation(project(":feature:vault"))
 
     implementation(libs.androidx.core.ktx)

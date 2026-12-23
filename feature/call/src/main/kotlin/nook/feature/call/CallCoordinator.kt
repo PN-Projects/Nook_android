@@ -195,9 +195,8 @@ class CallCoordinator(
         appVersionCode = appVersionCode,
         logger = logger,
         device = device?.state ?: MutableStateFlow(DeviceState()),
-        // This build carries shared collections sync in the chat ratchet (ADR-066); announced so the partner uses it.
-        // Shared sync (ADR-066) and attachments (ADR-068): both ride the session's own channels.
-        localFeatures = ProtocolFeatures.SHARED_SYNC or ProtocolFeatures.ATTACHMENTS,
+        // Shared sync (ADR-066), attachments (ADR-068) and stickers (ADR-070): all ride the session's own channels.
+        localFeatures = ProtocolFeatures.SHARED_SYNC or ProtocolFeatures.ATTACHMENTS or ProtocolFeatures.STICKERS,
         mailboxSeeds = ::adoptMailboxSeed,
         placedCalls = ::invite,
         cancelledInvitations = ::cancelInvitation,

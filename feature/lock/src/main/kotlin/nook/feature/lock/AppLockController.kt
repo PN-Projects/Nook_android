@@ -60,6 +60,24 @@ class AppLockController(
     @Volatile
     private var lockDelay = LockDelay.DEFAULT
 
+    /** Boot-elapsed time of the last successful authentication (unlock or re-authentication); null while locked. */
+    @Volatile
+    private var authenticatedAt: Long? = null
+
+    /**
+     * Whether the person authenticated within [windowMillis] (UX_SPEC.md 3.7: opening a vault item needs a fresh
+     * lock). Boot-elapsed time, so changing the wall clock cannot stretch the window.
+     */
+    fun authenticatedWithin(windowMillis: Long): Boolean {
+        val at = authenticatedAt ?: return false
+        return mutableState.value == LockState.Unlocked && clock.bootElapsedMillis() - at in 0..windowMillis
+    }
+
+    /** A re-authentication prompt succeeded while unlocked (vault, export). */
+    fun noteAuthenticated() {
+        if (mutableState.value == LockState.Unlocked) authenticatedAt = clock.bootElapsedMillis()
+    }
+
     @Volatile
     private var backgroundedAt: Long? = null
 
@@ -163,6 +181,7 @@ class AppLockController(
                     storage.afterFirstUnlock()
                 }
                 lockDelay = LockDelay.parse(storage.storedLockDelay())
+                authenticatedAt = clock.bootElapsedMillis()
                 mutableState.value = LockState.Unlocked
             }
         }
@@ -170,6 +189,7 @@ class AppLockController(
 
     /** Caller holds [transitions]. State changes first so content leaves the screen before keys are zeroed. */
     private suspend fun lockLocked() {
+        authenticatedAt = null
         if (mutableState.value != LockState.DeviceNotSecure) mutableState.value = LockState.Locked
         storage.lock()
     }

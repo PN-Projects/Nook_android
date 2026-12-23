@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import nook.core.common.error.ErrorCode
 import nook.core.common.log.LogEvent
 import nook.core.common.log.LogField
@@ -38,6 +39,7 @@ import nook.core.storage.db.Direction
 import nook.core.storage.db.TransferState
 import java.security.MessageDigest
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 /** Progress of the transfer running now in one direction, for the screen; never names a file. */
 data class TransferProgress(val messageId: String, val done: Long, val total: Long)
@@ -170,6 +172,15 @@ class TransferEngine(
 
     /** Stop sending an own item: it fails on both phones. */
     suspend fun cancel(messageId: String): Outcome<Unit> = command(TransferCommand.Cancel(messageId))
+
+    /**
+     * Message [messageId] was deleted or expired and its attachment is about to be crypto-shredded (FR-MEDIA-8):
+     * whatever is moving for it stops first, so no stream reads a file being shredded. The wait is bounded, so the
+     * caller (the chat engine's single writer) can never be held up by this one.
+     */
+    suspend fun release(messageId: String) {
+        withTimeoutOrNull(RELEASE_WAIT) { command(TransferCommand.Release(messageId)) }
+    }
 
     private suspend fun command(command: TransferCommand): Outcome<Unit> {
         val reply = CompletableDeferred<Outcome<Unit>>()
@@ -607,6 +618,7 @@ class TransferEngine(
     }
 
     private suspend fun onCommand(command: TransferCommand): Outcome<Unit> {
+        if (command is TransferCommand.Release) return releaseActive(command.messageId)
         val since = pairing()?.pairedAtMillis ?: return failure(ErrorCode.PEER_NO_PARTNER)
         val found = store.transaction { tx ->
             tx.find(command.messageId)?.takeIf { it.createdAt >= since }?.let { message ->
@@ -636,6 +648,21 @@ class TransferEngine(
                 failure(ErrorCode.STORAGE_NOT_FOUND)
             }
         }
+    }
+
+    /** Drops the running transfer of [messageId], if any; the partner is told, so its side stops waiting. */
+    private suspend fun releaseActive(messageId: String): Outcome<Unit> {
+        val current = session ?: return Outcome.Unit
+        current.receiving?.takeIf { it.id.text == messageId }?.let { receiving ->
+            stopReceiving(current, receiving)
+            if (current.allowed) control(current, TransferMessage.Abort(receiving.id, AbortReason.Declined))
+        }
+        current.sending?.takeIf { it.id.text == messageId }?.let { sending ->
+            closeSending(sending)
+            current.sending = null
+            if (current.allowed) control(current, TransferMessage.Abort(sending.id, AbortReason.Cancelled))
+        }
+        return Outcome.Unit
     }
 
     /** Ends an item on this phone and tells the partner if a session is up (best effort otherwise). */
@@ -680,6 +707,9 @@ class TransferEngine(
     companion object {
         const val INPUT_CAPACITY = 256
 
+        /** At most this long for [release]: the transfer loop answers within one chunk's work. */
+        val RELEASE_WAIT = 2.seconds
+
         /** Chunks in flight beyond the last Ack (PROTOCOL.md section 7). */
         const val WINDOW = 64
 
@@ -716,4 +746,7 @@ sealed interface TransferCommand {
     class Decline(override val messageId: String) : TransferCommand
 
     class Cancel(override val messageId: String) : TransferCommand
+
+    /** The message is gone: stop moving its file (no state change; the caller shreds the attachment). */
+    class Release(override val messageId: String) : TransferCommand
 }

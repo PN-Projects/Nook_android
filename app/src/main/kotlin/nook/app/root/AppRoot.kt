@@ -42,6 +42,7 @@ import nook.feature.call.presence
 import nook.feature.chat.ChatEntry
 import nook.feature.chat.ChatScreen
 import nook.feature.chat.ChatViewModel
+import nook.feature.lock.AppLockController
 import nook.feature.onboarding.OnboardingRoute
 import nook.feature.pairing.PairingCoordinator
 import nook.feature.pairing.PairingPhase
@@ -53,6 +54,9 @@ import nook.feature.settings.PrivacySettings
 import nook.feature.settings.SettingsScreen
 import nook.feature.settings.UpdateSettings
 import nook.feature.settings.UpdateStatus
+import nook.feature.vault.LockFreshness
+import nook.feature.vault.VaultButton
+import nook.feature.vault.VaultScreen
 import javax.inject.Inject
 
 /** Whether onboarding made the identity; null while storage is locked or not read yet. */
@@ -62,6 +66,7 @@ class AppRootViewModel @Inject constructor(
     private val identities: IdentityStore,
     private val coordinator: PairingCoordinator,
     trust: PartnerTrust,
+    private val lock: AppLockController,
 ) : ViewModel() {
     private val identity = MutableStateFlow<Boolean?>(null)
 
@@ -89,6 +94,14 @@ class AppRootViewModel @Inject constructor(
     }
 
     suspend fun revokePartner(block: Boolean): Boolean = coordinator.revokePartner(block) is Outcome.Success
+
+    /** The vault asks the lock whether the person authenticated recently (UX_SPEC.md 3.7). */
+    val lockFreshness = LockFreshness(isFresh = lock::authenticatedWithin, onAuthenticated = lock::noteAuthenticated)
+
+    /** FR-MEDIA-16: locks at once; the lock gate then stops composing every private screen. */
+    fun lockNow() {
+        viewModelScope.launch { lock.lockNow() }
+    }
 }
 
 /**
@@ -110,6 +123,13 @@ fun AppRoot(
         if (callView.presence() == CallPresence.InCall) {
             CallScreen(call, quality = { onClose -> QualityLabPanel(hiltViewModel(), onClose) })
         }
+        // FR-MEDIA-16: above everything, a running call included.
+        CoverAndLockTab(
+            onCoverAndLock = {
+                call.cover()
+                viewModel.lockNow()
+            },
+        )
     }
 }
 
@@ -120,10 +140,12 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
     val pairing by viewModel.pairing.collectAsStateWithLifecycle()
     var settings by rememberSaveable { mutableStateOf(false) }
     var chat by rememberSaveable { mutableStateOf(false) }
+    var vault by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(partner) {
         if (partner !is PartnerStatus.Paired) {
             settings = false
             chat = false
+            vault = false
         }
     }
     val pairingActive = pairing !is PairingPhase.Idle && pairing !is PairingPhase.Locked
@@ -149,13 +171,19 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
             } else if (chat && verified) {
                 BackHandler { chat = false }
                 ChatScreen(hiltViewModel(), onBack = { chat = false })
+            } else if (vault) {
+                BackHandler { vault = false }
+                VaultScreen(hiltViewModel(), viewModel.lockFreshness, onBack = { vault = false })
             } else {
                 RoomScreen(
                     verified = verified,
                     onOpenSettings = { settings = true },
                     callPanel = { RoomCallPanel(call, enabled = verified) },
                     // Chat runs only with a verified partner, like calls (the ratchet is bound to that pairing).
-                    chatEntry = { if (verified) ChatEntry(onOpen = { chat = true }) },
+                    chatEntry = {
+                        if (verified) ChatEntry(onOpen = { chat = true })
+                        VaultButton(onOpen = { vault = true })
+                    },
                 )
             }
         }

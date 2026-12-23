@@ -35,4 +35,7 @@
     <string name="update_notice_body">Once a day, Nook can ask GitHub, where its releases are published, whether a new version exists. GitHub then sees your phone\'s internet address, when it asked, and which version of Nook you have, but nothing you share in Nook. Updates install only after you confirm. You can change this any time in Settings.</string>
     <string name="update_notice_keep">Keep daily checks on</string>
     <string name="update_notice_off">Turn them off</string>
+    <!-- FR-MEDIA-16: the edge tab, then the armed action. -->
+    <string name="cover_and_lock_tab">Lock</string>
+    <string name="cover_and_lock_now">Cover and lock now</string>
 </resources>

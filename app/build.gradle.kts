@@ -160,6 +160,7 @@ dependencies {
     implementation(project(":feature:qualitylab"))
     implementation(project(":feature:room"))
     implementation(project(":feature:settings"))
+    implementation(project(":feature:vault"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

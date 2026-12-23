@@ -101,6 +101,9 @@ class CallViewModel @Inject constructor(
 
     fun toggleCover() = coordinator.setCovered(!view.value.covered)
 
+    /** "Cover and lock now" (FR-MEDIA-16): camera and microphone off before the app locks; harmless with no call. */
+    fun cover() = coordinator.setCovered(true)
+
     fun toggleLowData() = coordinator.setLowData(!view.value.lowData)
 
     private companion object {

@@ -33,6 +33,12 @@ object ChatSettingKeys {
     /** "Pause incoming media": nothing is fetched, offers wait (FR-MEDIA-6); a preference. */
     const val MEDIA_PAUSED = "chat.mediaPaused"
 
+    /** The once-only notice before the first media send was shown (INTIMATE_MEDIA_PROTECTION.md section 6). */
+    const val MEDIA_INTRO_SEEN = "chat.mediaIntroSeen"
+
+    /** The first-use warning about gallery originals was shown (FR-MEDIA-9). */
+    const val GALLERY_NOTICE_SEEN = "chat.galleryNoticeSeen"
+
     /** Reset when the partner changes; [CHANGES_SENT_AT] is then set to the revocation time instead. */
     val PAIRING_SCOPED = listOf(
         READ_MARKER,

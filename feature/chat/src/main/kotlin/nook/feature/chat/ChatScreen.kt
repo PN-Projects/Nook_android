@@ -87,6 +87,7 @@ fun ChatScreen(viewModel: ChatViewModel, onBack: () -> Unit, media: ChatMediaVie
     val busy by media.busy.collectAsStateWithLifecycle()
     val problem by media.problem.collectAsStateWithLifecycle()
     val partnerName by media.partnerName.collectAsStateWithLifecycle()
+    val deleteOffer by media.deleteOffer.collectAsStateWithLifecycle()
     var viewing by remember { mutableStateOf<String?>(null) }
     var camera by rememberSaveable { mutableStateOf(false) }
     var voice by rememberSaveable { mutableStateOf(false) }
@@ -150,6 +151,7 @@ fun ChatScreen(viewModel: ChatViewModel, onBack: () -> Unit, media: ChatMediaVie
     items.firstOrNull { it.id == viewing }?.let { item -> MediaViewer(item, media, onClose = { viewing = null }) }
     if (camera) CameraOverlay(media, onClose = { camera = false })
     draft?.let { SendPreview(it, partnerName, replyTo?.id, media) }
+    deleteOffer?.let { DeleteOriginalOffer(it, media) }
 }
 
 private fun problemText(code: ErrorCode): Int = when (code) {

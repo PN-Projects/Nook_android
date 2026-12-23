@@ -1,0 +1,72 @@
+package nook.app.root
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import nook.app.R
+import nook.core.designsystem.theme.Nook
+
+/**
+ * "Cover and lock now" (FR-MEDIA-16), over every unlocked screen: a small tab on the edge. The first tap opens it,
+ * the second covers the camera and microphone of a running call and locks Nook at once, so it is two taps from
+ * anywhere and one stray touch never locks by itself. The open tab folds back after a few seconds.
+ */
+@Composable
+internal fun BoxScope.CoverAndLockTab(onCoverAndLock: () -> Unit) {
+    var armed by remember { mutableStateOf(false) }
+    LaunchedEffect(armed) {
+        if (armed) {
+            delay(FOLD_AFTER_MILLIS)
+            armed = false
+        }
+    }
+    val shape = RoundedCornerShape(topStart = CORNER, bottomStart = CORNER)
+    Box(
+        Modifier
+            .align(Alignment.CenterEnd)
+            .safeDrawingPadding()
+            .sizeIn(minWidth = TOUCH, minHeight = TOUCH)
+            .background(if (armed) Nook.colors.danger else Nook.colors.surface.copy(alpha = IDLE_ALPHA), shape)
+            .clickable(role = Role.Button) {
+                if (armed) {
+                    armed = false
+                    onCoverAndLock()
+                } else {
+                    armed = true
+                }
+            }
+            .padding(horizontal = Nook.spacing.xs, vertical = Nook.spacing.sm),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            stringResource(if (armed) R.string.cover_and_lock_now else R.string.cover_and_lock_tab),
+            style = Nook.type.caption,
+            color = if (armed) Nook.colors.background else Nook.colors.textSecondary,
+        )
+    }
+}
+
+private const val FOLD_AFTER_MILLIS = 4_000L
+private const val IDLE_ALPHA = 0.85f
+private val CORNER = 12.dp
+
+/** The minimum touch target (UX_SPEC.md accessibility: 48 dp). */
+private val TOUCH = 48.dp

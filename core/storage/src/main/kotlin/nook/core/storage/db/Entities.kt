@@ -351,3 +351,11 @@ data class ChatCursor(
     @ColumnInfo(name = "created_at") val createdAt: Long,
     val id: String,
 )
+
+/** One vault grid item: the attachment and whether its sender asked for capture protection (ADR-059). */
+data class VaultRow(
+    @Embedded val attachment: AttachmentEntity,
+    @ColumnInfo(name = "vault_capture_protected") val captureProtected: Boolean,
+) {
+    override fun toString(): String = "VaultRow(${attachment.kind})"
+}

@@ -115,6 +115,8 @@ class ChatEngine(
     private val files: AttachmentFiles? = null,
     /** Called after an attachment offer is stored, so transfers look for work (M6). */
     private val onAttachments: () -> Unit = {},
+    /** Called with a message id before its attachment is shredded, so a transfer of it stops first (FR-MEDIA-8). */
+    private val beforeShred: suspend (String) -> Unit = {},
 ) {
     private sealed interface Input {
         class Link(val link: ChatLink?) : Input
@@ -595,6 +597,8 @@ class ChatEngine(
         val offer: Boolean = false,
         /** The disappearing deadline of what was stored, for the sweeper's timer. */
         val deadline: Long? = null,
+        /** A message the partner deleted that had an attachment: (message id, attachment id), to crypto-shred. */
+        val removed: Pair<String, String>? = null,
     )
 
     /** What one opened envelope turned out to be. */
@@ -651,6 +655,7 @@ class ChatEngine(
             onIncoming(1)
         }
         if (received.offer) onAttachments()
+        received.removed?.let { (message, attachment) -> shredFor(message, attachment) }
         received.deadline?.let(::armSweep)
         if (received.firstContact) {
             current.wantRestart = false
@@ -707,10 +712,11 @@ class ChatEngine(
                 tx.edit(message.target.text, Direction.Incoming, message.body, message.editedAtMillis)
             }
         }
-        is ChatMessage.Delete -> Received().also {
-            if (ofThisPairing(tx, message.target, since)) {
-                tx.delete(message.target.text, Direction.Incoming, message.atMillis)
-            }
+        is ChatMessage.Delete -> {
+            val target = message.target.text
+            val gone = ofThisPairing(tx, message.target, since) &&
+                tx.delete(target, Direction.Incoming, message.atMillis)
+            Received(removed = if (gone) tx.find(target)?.attachmentId?.let { target to it } else null)
         }
         is ChatMessage.Reaction -> Received().also { applyReaction(tx, message, since) }
         is ChatMessage.Receipt -> Received().also {
@@ -881,9 +887,7 @@ class ChatEngine(
                 local(command.id) { tx, at -> tx.edit(command.id, Direction.Outgoing, body, at) }
             }
         }
-        is ChatCommand.Delete -> local(command.id) { tx, at ->
-            tx.delete(command.id, Direction.Outgoing, at) || tx.delete(command.id, Direction.Incoming, at)
-        }
+        is ChatCommand.Delete -> deleteMessage(command.id)
         is ChatCommand.React -> if (command.emoji.isNotEmpty() && !fits(command.emoji, ChatCodec.MAX_EMOJI_BYTES)) {
             failure(ErrorCode.PROTOCOL_INVALID_FIELD)
         } else {
@@ -1026,6 +1030,24 @@ class ChatEngine(
         return Outcome.Success(id)
     }
 
+    /** Deletes [id] for both phones; an attachment it had is crypto-shredded here at once (FR-MEDIA-8). */
+    private suspend fun deleteMessage(id: String): Outcome<String> {
+        var attachment: String? = null
+        val deleted = local(id) { tx, at ->
+            val found = tx.find(id)?.attachmentId
+            (tx.delete(id, Direction.Outgoing, at) || tx.delete(id, Direction.Incoming, at))
+                .also { if (it) attachment = found }
+        }
+        attachment?.let { shredFor(id, it) }
+        return deleted
+    }
+
+    /** Stops any transfer of [messageId]'s file, then crypto-shreds [attachmentId] (row, key, file, partial). */
+    private suspend fun shredFor(messageId: String, attachmentId: String) {
+        beforeShred(messageId)
+        files?.shredAttachment(attachmentId)
+    }
+
     /** A new timer for messages written from now on; the partner adopts it if it is the latest. */
     private suspend fun setTimer(seconds: Int): Outcome<String> {
         if (seconds !in 0..ChatCodec.MAX_DISAPPEAR_SECONDS) return failure(ErrorCode.PROTOCOL_INVALID_FIELD)
@@ -1056,7 +1078,7 @@ class ChatEngine(
             val page = (store.transaction { it.expired(clock.nowEpochMillis(), PAGE) } as? Outcome.Success)?.value
                 .orEmpty()
             for (row in page) {
-                row.attachmentId?.let { files?.shredAttachment(it) }
+                row.attachmentId?.let { shredFor(row.id, it) }
                 if ((store.transaction { it.remove(row.id) } as? Outcome.Success)?.value == true) removed++
             }
             // A short page (or a locked store) means nothing more is due now.

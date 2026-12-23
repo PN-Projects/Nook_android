@@ -46,7 +46,7 @@ A multi-module Gradle project enforces boundaries. Arrows show allowed dependenc
 - **core:protocol** — message envelope definitions, binary framing, versioning, codec, validation, fuzz-safe parsing. Pure Kotlin so it is fast to unit test.
 - **core:signaling** — Signaling Transport interface, MQTT transport, manual QR/text transport, multi-broker fan-out and de-duplication, topic derivation, rate limits.
 - **core:rtc** — Peer Session manager (state machine), PeerConnection wrapper, data channel multiplexer, media track control, stats collection, ICE configuration and restart logic.
-- **core:media** — Media3 integration, custom range data source, track inspection, fingerprinting, subtitle handling, audio routing and ducking.
+- **core:media** — Media3 integration, custom range data source, track inspection, fingerprinting, subtitle handling, audio routing and ducking (Watch Together). Since M6 also the attachment media pipeline (ADR-068, ADR-069): metadata stripping, import from the photo picker and documents into the vault, in-app capture with CameraX and the voice recorder, in-memory viewing and MediaDataSource playback of vault files, and the vault library (paged queries, crypto-shredding delete, export through the stripper).
 - **core:designsystem** — theme, tokens, typography, reusable composables, haptics, motion specs.
 - **core:testing** — fakes: in-memory signaling hub, loopback peer link, deterministic clock, fake keystore, test vectors.
 - **core:shared** — shared collections sync engine (operations, logical clock, conflict rules, summaries, compaction) built on core:protocol and core:storage; every collaborative feature is a thin typed layer over it.
@@ -135,6 +135,7 @@ Reactions and on-screen text are tiny envelopes on the overlay channel, rendered
 
 - One encrypted database. Key material: a random database key wrapped by an Android Keystore key. When the app lock is set to "require biometric to unlock keys", the wrapping key requires user authentication.
 - Attachments are individual encrypted files in the app's private directory. File names are random identifiers; metadata lives in the database.
+- Attachment transfers (M6, ADR-068): the offer is a chat message inside the ratchet; feature:chat's TransferEngine pulls chunks over the transfer channel (receiver-driven, a window of 64 chunks), keeps them sealed in a partial file in the private no-backup directory, and decrypts them into the vault with a hash check at the end. Recordings and temporary files live only in the private temporary directory and are shredded after use and at every start.
 - Large result sets use keyset pagination on indexed columns so every page costs time proportional to page size, not history size.
 - Writes go through a single-writer coroutine dispatcher per aggregate to avoid contention and to guarantee ordering of message state transitions.
 - Migrations are tested from every earlier schema version.

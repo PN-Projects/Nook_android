@@ -2,8 +2,14 @@ package nook.feature.chat
 
 import android.Manifest
 import android.content.Context
+import android.content.IntentSender
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.DocumentsContract
+import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -43,6 +49,7 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import nook.core.common.error.ErrorCode
+import nook.core.designsystem.component.NookConfirmDialog
 import nook.core.designsystem.component.NookMessageField
 import nook.core.designsystem.component.NookPrimaryButton
 import nook.core.designsystem.component.NookQuietButton
@@ -63,9 +70,18 @@ import nook.core.storage.db.ChatRow
 import nook.core.storage.db.MessageKind
 import nook.core.storage.db.TransferState
 import java.io.File
+import java.io.FileNotFoundException
 
 /** The media choices that live on this phone (FR-MEDIA-6) and the chat's disappearing timer. */
-data class MediaSettings(val autoAccept: Boolean = false, val paused: Boolean = false, val disappearSeconds: Int = 0)
+data class MediaSettings(
+    val autoAccept: Boolean = false,
+    val paused: Boolean = false,
+    val disappearSeconds: Int = 0,
+    /** The section 6 notice was shown; until then the first send waits for it (INTIMATE_MEDIA_PROTECTION.md). */
+    val introSeen: Boolean = true,
+    /** The gallery warning was shown (FR-MEDIA-9). */
+    val galleryNoticeSeen: Boolean = true,
+)
 
 /** What a message's attachment row says, for the bubble. Never prints content or names. */
 // A flat view model: one value per thing the bubble shows.
@@ -284,7 +300,9 @@ internal fun MediaViewer(item: ChatItem, viewModel: ChatMediaViewModel, onClose:
 /** What the attach button offers: the photo picker, the in-app camera, a voice note, a document. */
 @Composable
 internal fun AttachButton(viewModel: ChatMediaViewModel, onCamera: () -> Unit, onVoice: () -> Unit) {
+    val settings by viewModel.mediaSettings.collectAsStateWithLifecycle()
     var open by remember { mutableStateOf(false) }
+    var galleryNotice by remember { mutableStateOf(false) }
     // The system photo picker: no storage permission, only what the person picks (FR-MEDIA-9).
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         uri?.let { viewModel.import(it, asFile = false) }
@@ -297,7 +315,11 @@ internal fun AttachButton(viewModel: ChatMediaViewModel, onCamera: () -> Unit, o
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             MenuItem(R.string.media_pick) {
                 open = false
-                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                if (settings.galleryNoticeSeen) {
+                    picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                } else {
+                    galleryNotice = true
+                }
             }
             MenuItem(R.string.media_camera) {
                 open = false
@@ -313,6 +335,96 @@ internal fun AttachButton(viewModel: ChatMediaViewModel, onCamera: () -> Unit, o
             }
         }
     }
+    if (galleryNotice) {
+        // FR-MEDIA-9, once: a gallery photo may already be in cloud backup; Nook's own camera never leaves a copy.
+        NookConfirmDialog(
+            title = stringResource(R.string.media_gallery_title),
+            body = stringResource(R.string.media_gallery_body),
+            confirmText = stringResource(R.string.media_gallery_continue),
+            dismissText = stringResource(R.string.chat_cancel),
+            onConfirm = {
+                galleryNotice = false
+                viewModel.markGalleryNoticeSeen()
+                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+            },
+            onDismiss = { galleryNotice = false },
+            extraText = stringResource(R.string.media_gallery_camera),
+            onExtra = {
+                galleryNotice = false
+                viewModel.markGalleryNoticeSeen()
+                onCamera()
+            },
+        )
+    }
+}
+
+/**
+ * After an item from the gallery or files is sent: offer to delete the original there (FR-MEDIA-9). The system asks
+ * the person to confirm; where the system cannot delete it (the photo picker may hand out copies), the dialog says
+ * to delete it in the gallery app instead of pretending.
+ */
+@Composable
+internal fun DeleteOriginalOffer(uri: Uri, viewModel: ChatMediaViewModel) {
+    val context = LocalContext.current
+    var manual by remember(uri) { mutableStateOf(false) }
+    val request = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
+        viewModel.dismissDeleteOffer()
+    }
+    if (manual) {
+        NookConfirmDialog(
+            title = stringResource(R.string.media_delete_original_manual_title),
+            body = stringResource(R.string.media_delete_original_manual_body),
+            confirmText = stringResource(R.string.media_close),
+            dismissText = stringResource(R.string.chat_cancel),
+            onConfirm = viewModel::dismissDeleteOffer,
+            onDismiss = viewModel::dismissDeleteOffer,
+        )
+        return
+    }
+    NookConfirmDialog(
+        title = stringResource(R.string.media_delete_original_title),
+        body = stringResource(R.string.media_delete_original_body),
+        confirmText = stringResource(R.string.media_delete_original),
+        dismissText = stringResource(R.string.media_keep_original),
+        onConfirm = {
+            when (deleteOriginal(context, uri) { request.launch(IntentSenderRequest.Builder(it).build()) }) {
+                DeleteRoute.SystemAsks -> Unit
+                DeleteRoute.Deleted -> viewModel.dismissDeleteOffer()
+                DeleteRoute.Manual -> manual = true
+            }
+        },
+        onDismiss = viewModel::dismissDeleteOffer,
+    )
+}
+
+private enum class DeleteRoute { SystemAsks, Deleted, Manual }
+
+/** The system's own delete confirmation for media items (API 30+), else a document delete, else by hand. */
+private fun deleteOriginal(context: Context, uri: Uri, ask: (IntentSender) -> Unit): DeleteRoute {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && uri.authority == MediaStore.AUTHORITY) {
+        try {
+            ask(MediaStore.createDeleteRequest(context.contentResolver, listOf(uri)).intentSender)
+            return DeleteRoute.SystemAsks
+        } catch (_: IllegalArgumentException) {
+            // A photo picker address is not a media store item: fall through.
+        } catch (_: SecurityException) {
+            // Not allowed for this address: fall through.
+        }
+    }
+    if (DocumentsContract.isDocumentUri(context, uri)) {
+        try {
+            if (DocumentsContract.deleteDocument(context.contentResolver, uri)) return DeleteRoute.Deleted
+        } catch (_: FileNotFoundException) {
+            return DeleteRoute.Deleted
+        } catch (_: SecurityException) {
+            // The provider refuses: by hand.
+        } catch (_: UnsupportedOperationException) {
+            // The provider cannot delete: by hand.
+        } catch (_: IllegalArgumentException) {
+            // Not a deletable document: by hand.
+        }
+    }
+    return DeleteRoute.Manual
 }
 
 @Composable
@@ -432,6 +544,7 @@ internal fun VoiceBar(viewModel: ChatMediaViewModel, onDone: () -> Unit) {
  */
 @Composable
 internal fun SendPreview(item: ImportedMedia, partnerName: String, replyTo: String?, viewModel: ChatMediaViewModel) {
+    val settings by viewModel.mediaSettings.collectAsStateWithLifecycle()
     var protect by rememberSaveable { mutableStateOf(false) }
     var viewOnce by rememberSaveable { mutableStateOf(false) }
     val caption = rememberTextFieldState()
@@ -471,11 +584,24 @@ internal fun SendPreview(item: ImportedMedia, partnerName: String, replyTo: Stri
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
-                NookPrimaryButton(text = stringResource(R.string.chat_send), onClick = {
-                    viewModel.sendDraft(caption.text.toString(), protect, viewOnce, replyTo)
-                })
+                NookPrimaryButton(
+                    text = stringResource(R.string.chat_send),
+                    onClick = { viewModel.sendDraft(caption.text.toString(), protect, viewOnce, replyTo) },
+                    enabled = settings.introSeen,
+                )
                 NookQuietButton(text = stringResource(R.string.chat_cancel), onClick = viewModel::discardDraft)
             }
+        }
+        if (!settings.introSeen) {
+            // INTIMATE_MEDIA_PROTECTION.md section 6: once, before the first media send.
+            NookConfirmDialog(
+                title = stringResource(R.string.media_intro_title),
+                body = stringResource(R.string.media_intro_body),
+                confirmText = stringResource(R.string.media_intro_ok),
+                dismissText = stringResource(R.string.chat_cancel),
+                onConfirm = viewModel::markIntroSeen,
+                onDismiss = viewModel::discardDraft,
+            )
         }
     }
 }

@@ -29,7 +29,7 @@ Access patterns (M5): the chat window is the newest N rows with both reactions a
 Settings the chat keeps: `chat.readMarker`, `chat.readMarkerSent`, `chat.changesSentAt` (reset when the partner changes; the change marker is then set to the removal time), `chat.lastChangeAt` (own change times stay increasing across restarts) and `chat.notificationsHidden`. Sharing toggles: `share.typingAndRead` and `share.presence` (absent means on). Removing or replacing the partner also erases RatchetRecord and marks every undelivered outgoing message Failed (PEER_REVOKED), in the same transaction.
 
 ### Attachment
-Identifier, message identifier, kind, file name stored in vault (random), display name, byte size, MIME type, content hash, wrapped per-file key, thumbnail blob (small), width, height, duration, transfer state (Pending, Transferring, Complete, Failed), bytes transferred (for resume), source (Sent, Received), saved-to-vault flag, exported flag.
+Identifier, message identifier, kind, file name stored in vault (random), display name, byte size, MIME type, content hash, wrapped per-file key, thumbnail blob (small), width, height, duration, transfer state (Pending, Transferring, Complete, Failed), bytes transferred (for resume), source (Sent, Received), saved-to-vault flag, exported flag. Schema 5 (M6, ADR-068) adds: the transfer key (the key the file's chunks are sealed under on the transfer channel; kept only while a transfer may need it, then cleared), the partial file name (an incoming transfer's chunks, still sealed), the accepted flag, and the failure code. The vault file name and wrapped key are null until a received file is complete. The failure code is an ErrorCode stable number when this phone failed the item (for example STORAGE_FULL), or the negative abort reason identifier (PROTOCOL.md section 7; for example declined or cancelled) when either phone ended it on purpose. Indexes: (message identifier); (kind, created time) for the vault; unique vault file name; content hash; (transfer state, source, created time) for the transfers to run.
 
 ### Reaction
 Message identifier, author (Me or Partner), emoji, time. Unique on (message identifier, author). Index (author, time) finds this phone's reaction changes still to send (schema 3); an empty emoji is a removal, kept so that it can be sent.
@@ -132,7 +132,8 @@ Both are crypto-shredded when the partner is removed or unverified and on wipe; 
 | Duplicate detection on receive | Unique constraint on the identifier, checked in the transaction that stores the message (ADR-065 item 4); signaling frames keep the bounded in-memory set | O(log n) |
 | Outbox scan | Index on state (ADR-035) | O(log n + q) where q is queue size |
 | Expiry sweep | Index on disappear deadline, ordered (ADR-035) | O(k + log n) where k is expired items |
-| Vault grid | Index on (kind, created time) with keyset paging and thumbnail blobs only | O(page size + log n) |
+| Vault grid | Index on (kind, created time), keyset on (created time, identifier), complete items only, joined to the message for view-once, deleted and capture protection (ADR-069); a sent-or-received filter can scan past rows of the other source | O(page size + log n), O(page size + skipped + log n) with the filter |
+| Transfers to run | Index on (transfer state, source, created time), accepted incoming items ordered by kind priority | O(log n + k) for k waiting items, k bounded per call |
 | Message search (local full-text, P2) | FTS index on body | O(log n + matches) |
 | Resume position lookup | Primary key | O(log n) |
 | Sticker lookup by hash (dedupe) | Unique index on hash | O(log n) |
@@ -153,13 +154,16 @@ Both are crypto-shredded when the partner is removed or unverified and on wipe; 
 
 ## 3. Retention and Cleanup
 
-- Disappearing messages and view-once content are removed by a sweeper that runs on app foreground, on connect, and on a coarse timer while the service is active. Deleting an attachment overwrites the file content once with random bytes, then deletes the file, then removes the wrapped key row.
+- Disappearing messages are removed by a sweeper that runs at start, on every session, and when the earliest deadline comes: one timer armed at the next deadline, capped at one hour so wall-clock changes are noticed (ADR-068). View-once items are crypto-shredded when consumed. Deleting a message also crypto-shreds its attachment, on both phones (ADR-069).
+- Deleting an attachment (crypto-shredding) removes the row holding the wrapped key and thumbnail first, then checkpoints and truncates the write-ahead log so no old page with that row stays, then overwrites the file once with random bytes and deletes it. The startup sweeper shreds temporary files, vault files no row names, and partial files no row names.
 - The sweeper processes in bounded batches so a large expiry set never blocks.
 - SessionLog and CrashRecord are pruned by count on insert.
 
 ## 4. Migration Policy
 
 Schema 3 (M5) adds RatchetRecord, the message capture-protected flag and edited time, the message (edited time), (direction, created time, identifier) and (state, direction, identifier) indexes (the last replacing (state)) and the reaction (author, time) index, in one migration from schema 2.
+
+Schema 4 (M5A) adds the shared collection tables (ADR-066). Schema 5 (M6) rebuilds the attachment table with the transfer columns above (vault file name and wrapped key become nullable) and adds the transfer index (ADR-068).
 
 Every schema change increments the version, ships an explicit migration, and is covered by a migration test that opens a database built at each previous version with representative data. Destructive fallback migration is forbidden.
 

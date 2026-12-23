@@ -38,6 +38,10 @@ class ChatMediaViewModel @Inject constructor(
     private val mediaProblem = MutableStateFlow<ErrorCode?>(null)
     private val settingsState = MutableStateFlow(MediaSettings())
     private val partner = MutableStateFlow("")
+    private val deleteOfferState = MutableStateFlow<Uri?>(null)
+
+    /** Where the current draft came from (picker or document), to offer deleting the original after it is sent. */
+    private var draftOrigin: Uri? = null
 
     /** An item imported into the vault and waiting for the send preview (FR-MEDIA-5, FR-MEDIA-19). */
     val draft: StateFlow<ImportedMedia?> = draftState
@@ -48,17 +52,21 @@ class ChatMediaViewModel @Inject constructor(
     /** The verified partner's name, for "Encrypted for ..." on the send screen. */
     val partnerName: StateFlow<String> = partner
 
+    /** A sent item that came from the gallery or files: offer to delete the original there (FR-MEDIA-9). */
+    val deleteOffer: StateFlow<Uri?> = deleteOfferState
+
     init {
         reloadSettings()
     }
 
     /** A photo, video or document from the system picker; [asFile] sends media as a document. */
-    fun import(uri: Uri, asFile: Boolean) = importWith { importer.fromUri(uri, asFile) }
+    fun import(uri: Uri, asFile: Boolean) = importWith(origin = uri) { importer.fromUri(uri, asFile) }
 
     fun importPhoto(jpeg: ByteArray, rotationDegrees: Int) =
-        importWith { importer.fromCameraJpeg(jpeg, rotationDegrees) }
+        importWith(origin = null) { importer.fromCameraJpeg(jpeg, rotationDegrees) }
 
-    fun importRecording(file: File, kind: AttachmentKind) = importWith { importer.fromRecording(file, kind) }
+    fun importRecording(file: File, kind: AttachmentKind) =
+        importWith(origin = null) { importer.fromRecording(file, kind) }
 
     /** A file for a recording in the private no-backup temporary directory; null while locked. */
     fun newRecording(suffix: String): File? = (importer.newRecording(suffix) as? Outcome.Success)?.value
@@ -68,13 +76,14 @@ class ChatMediaViewModel @Inject constructor(
         importer.discardRecording(file)
     }
 
-    private fun importWith(block: suspend () -> Outcome<ImportedMedia>) {
+    private fun importWith(origin: Uri?, block: suspend () -> Outcome<ImportedMedia>) {
         viewModelScope.launch {
             importing.value = true
             mediaProblem.value = null
             when (val imported = block()) {
                 is Outcome.Success -> {
                     draftState.value?.let { importer.discard(it) }
+                    draftOrigin = origin
                     draftState.value = imported.value
                 }
                 is Outcome.Failure -> mediaProblem.value = imported.error.code
@@ -87,6 +96,7 @@ class ChatMediaViewModel @Inject constructor(
     fun sendDraft(caption: String, protect: Boolean, viewOnce: Boolean, replyTo: String?) {
         val item = draftState.value ?: return
         draftState.value = null
+        val origin = draftOrigin.also { draftOrigin = null }
         val once = viewOnce && item.kind in VIEW_ONCE_KINDS
         val offer = AttachmentDraft(
             attachmentId = item.attachmentId,
@@ -105,10 +115,12 @@ class ChatMediaViewModel @Inject constructor(
             replyTo = replyTo,
         )
         viewModelScope.launch {
-            val sent = engine.sendAttachment(offer)
-            if (sent is Outcome.Failure) {
-                importer.discard(item)
-                mediaProblem.value = sent.error.code
+            when (val sent = engine.sendAttachment(offer)) {
+                is Outcome.Failure -> {
+                    importer.discard(item)
+                    mediaProblem.value = sent.error.code
+                }
+                is Outcome.Success -> deleteOfferState.value = origin
             }
         }
     }
@@ -116,8 +128,17 @@ class ChatMediaViewModel @Inject constructor(
     fun discardDraft() {
         val item = draftState.value ?: return
         draftState.value = null
+        draftOrigin = null
         viewModelScope.launch { importer.discard(item) }
     }
+
+    fun dismissDeleteOffer() {
+        deleteOfferState.value = null
+    }
+
+    fun markIntroSeen() = putSetting(ChatSettingKeys.MEDIA_INTRO_SEEN, true)
+
+    fun markGalleryNoticeSeen() = putSetting(ChatSettingKeys.GALLERY_NOTICE_SEEN, true)
 
     fun dismissProblem() {
         mediaProblem.value = null
@@ -167,6 +188,8 @@ class ChatMediaViewModel @Inject constructor(
                     autoAccept = tx.setting(ChatSettingKeys.AUTO_ACCEPT_MEDIA) == "1",
                     paused = tx.setting(ChatSettingKeys.MEDIA_PAUSED) == "1",
                     disappearSeconds = tx.setting(ChatSettingKeys.DISAPPEAR_SECONDS)?.toIntOrNull() ?: 0,
+                    introSeen = tx.setting(ChatSettingKeys.MEDIA_INTRO_SEEN) == "1",
+                    galleryNoticeSeen = tx.setting(ChatSettingKeys.GALLERY_NOTICE_SEEN) == "1",
                 )
             }
             (loaded as? Outcome.Success)?.value?.let { settingsState.value = it }

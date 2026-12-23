@@ -31,8 +31,8 @@ BROKERS_KT = os.path.join(ROOT, "core", "signaling", "src", "main", "kotlin", "n
 ICE_KT = os.path.join(ROOT, "core", "rtc", "src", "main", "kotlin", "nook", "core", "rtc", "IceServers.kt")
 STALE_DNS = "unresolvable.invalid"
 # Scenarios that connect to the brokers: after any of them the gate must have seen a broker (positive control).
-CONNECTING = {"pair", "call", "chat", "ring", "negatives", "offline", "unreachable", "block"}
-SCENARIOS = ["install", "pair", "call", "chat", "ring", "logs", "negatives", "offline", "unreachable", "block"]
+CONNECTING = {"pair", "call", "chat", "attach", "ring", "negatives", "offline", "unreachable", "block"}
+SCENARIOS = ["install", "pair", "call", "chat", "attach", "ring", "logs", "negatives", "offline", "unreachable", "block"]
 # Runtime permission dialogs differ by Android version; the first of these that is on screen is tapped.
 ALLOW_LABELS = ("While using the app", "Only this time", "Allow")
 
@@ -264,6 +264,57 @@ class Run:
         for d in (a, b):
             self.r.check(f"{d.serial} shows no safety notice",
                          d.find(text="did not come from the phone you verified", contains=True) is None)
+            d.key("KEYCODE_BACK")
+            time.sleep(1)
+
+    def attach(self) -> None:
+        """M6 (INTIMATE_MEDIA_PROTECTION.md section 7, tests 1 and 3): a photo taken with Nook's own camera reaches
+        the partner only after the tap, opens in the viewer, and neither phone holds a plaintext copy or adds
+        anything to the shared media index."""
+        a, b = self.a, self.b
+        indexed = {d.serial: media_index_count(d) for d in (a, b)}
+        for d in (a, b):
+            if d.find(text="Our room") is None:
+                self.app.home(d)
+            d.tap_text("Messages")
+            self.allow_permissions(d)
+            self.wait_text(d, "Here now", 120)
+        a.tap_text("Attach")
+        a.tap_text("Camera")
+        self.allow_permissions(a)  # Camera, then microphone (for videos), the first time.
+        shutter = self.wait_text(a, "Take photo", 30)
+        self.r.check("A opens Nook's own camera (FR-MEDIA-1)", shutter is not None)
+        if shutter is None:
+            return
+        time.sleep(2)  # The emulator's scene needs a moment before the first frame.
+        a.tap_text("Take photo")
+        if self.wait_text(a, "I understand", 30) is not None:
+            # Section 6: the once-only notice comes before the first media send.
+            a.tap_text("I understand")
+        self.r.check("A's send screen names the verified partner (FR-MEDIA-5)",
+                     self.wait_text(a, "Encrypted for", 20) is not None)
+        a.tap_text("Send")
+        offer = self.wait_text(b, "Download", 60)
+        self.r.check("B sees the offer and fetches nothing before the tap (FR-MEDIA-6)", offer is not None)
+        if offer is None:
+            return
+        b.tap_text("Download")
+        ready = self.wait_text(b, "Tap to view", 120)
+        self.r.check("B receives the photo after the tap", ready is not None)
+        if ready is not None:
+            b.tap_text("Tap to view")
+            self.r.check("B opens it in the in-memory viewer", self.wait_text(b, "Viewing", 20) is not None)
+            b.tap_text("Close")
+        for d in (a, b):
+            plain = plaintext_media_files(d, self.app.package)
+            if plain is None:
+                self.r.check(f"{d.serial} private files scanned for plaintext media", True,
+                             "not scanned: the release build cannot be inspected with run-as")
+            else:
+                self.r.check(f"{d.serial} keeps no plaintext photo in its private files", not plain,
+                             f"{len(plain)} plaintext files")
+            self.r.check(f"{d.serial} added nothing to the shared media index",
+                         media_index_count(d) == indexed[d.serial])
             d.key("KEYCODE_BACK")
             time.sleep(1)
 
@@ -636,6 +687,30 @@ class Run:
         unlabeled, small = redact(unlabeled), redact(small)
         self.r.check(f"a11y {screen}: {count} controls labelled and at least 48 dp", not unlabeled and not small,
                      f"unlabeled={unlabeled} small={small}" if unlabeled or small else "")
+
+
+def media_index_count(d: Device) -> int:
+    """Rows in the shared image and video index (the gallery); Nook must never add one."""
+    total = 0
+    for uri in ("content://media/external/images/media", "content://media/external/video/media"):
+        out = d.sh(f"content query --uri {uri} --projection _id", check=False)
+        total += sum(1 for line in out.splitlines() if line.startswith("Row:"))
+    return total
+
+
+def plaintext_media_files(d: Device, package: str) -> list[str] | None:
+    """Files in the app's private directory that start like a JPEG, PNG or MP4: every vault and partial file is
+    ciphertext, so any hit is a leak. None when run-as is unavailable (release builds)."""
+    script = (
+        "for f in $(find . -type f -size +0); do "
+        "h=$(head -c 12 \"$f\" | od -An -tx1 | tr -d \" \\n\"); "
+        "case $h in ffd8ff*|89504e47*|????????66747970*) echo \"$f\";; esac; done"
+    )
+    # run-as reports refusals on stderr: probe first, so an uninspectable app is never reported as clean.
+    if d.sh(f"run-as {package} echo inspectable", check=False).strip() != "inspectable":
+        return None
+    out = d.sh(f"run-as {package} sh -c '{script}'", check=False)
+    return [line for line in out.splitlines() if line.strip()]
 
 
 def broker_connections(d: Device, package: str) -> int:

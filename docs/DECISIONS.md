@@ -1383,3 +1383,25 @@ Consequences:
 - The sending phone keeps its vault file until Done; deleting it before then makes the transfer unavailable on the partner's side.
 - A Request the partner never answers keeps that item "receiving" until the session ends; the next session resumes it.
 - Declining while no session is up fails the offer here only; the partner's copy stays waiting.
+
+## ADR-069 — Vault screens, Cover and lock now, and deleting attachments with their message (M6)
+
+Status: Accepted (M6, 2026-12-23).
+
+Context: M6 asks for vault screens, secure delete and export with confirmation. INTIMATE_MEDIA_PROTECTION.md asks for crypto-shredding of all vault items and of chat message deletion (FR-MEDIA-8), a gallery-origin warning and an offer to delete the original (FR-MEDIA-9), a "Cover and lock now" action two taps from anywhere (FR-MEDIA-16), export off by default with re-authentication and a warning (FR-MEDIA-17, P1), and a once-only notice before the first media send (section 6). UX_SPEC.md 3.7 says opening any vault item requires the lock to be fresh "within the configured window" and asks for multi-select delete or export. Features never import other features, so feature:vault cannot use feature:lock.
+
+Decision:
+1. **The vault lists finished items only.** The grid shows complete attachments that have a vault file, by kind (photos, videos, voice notes, files) and by sent, received or both, newest first. It never shows view-once items or deleted messages. Pages use a (created_at, id) keyset on index_attachment_kind_created: 60 per page, at most 2,000 held at once. Thumbnails are shown blurred (FR-MEDIA-3).
+2. **Fresh lock.** Opening an item needs an authentication (unlock or re-authentication) within the last 5 minutes, measured on boot-elapsed time so a changed wall clock cannot stretch it. Otherwise the system prompt asks again, with the same authenticators as the app lock (ADR-037). Every failure is a refusal. The app passes the check in as a LockFreshness value, so feature:vault does not import feature:lock. 5 minutes is the "configured window" until a setting exists.
+3. **Delete is crypto-shredding on this phone.** The row with the wrapped key and thumbnail is deleted, the WAL is checkpointed and truncated, then the file is shredded (UnlockedStorage.shredAttachment). The chat message stays and shows "No longer on this phone"; the partner's copy is not touched. Multi-select by long press deletes several items.
+4. **Deleting a message shreds its attachment on both phones.** A local delete and a delete that arrives from the partner both crypto-shred the message's attachment. A transfer still moving it is stopped first (TransferEngine.release, bounded at 2 s), and the partner is told with Abort. Previously the message was marked deleted while its file and key stayed.
+5. **Export (FR-MEDIA-17).** Off until "Allow export" is turned on in the vault options. Then each export takes three steps: a plain warning that the copy leaves Nook's protection, device authentication, and the system's "save as" screen (Storage Access Framework, no storage permission). Photos and videos go through the metadata stripper again on the way out, in case a modified partner app sent them uncleaned. A document left half-written by a failure is deleted where the provider allows it. The item is then marked exported, and the viewer says so. Multi-select export is not offered: each copy is a separate, deliberate step.
+6. **Cover and lock now (FR-MEDIA-16).** A small "Lock" tab sits on the end edge of every unlocked screen, above a running call. The first tap shows "Cover and lock now"; the second turns the call's camera and microphone off and locks at once. The armed tab folds back after 4 seconds, so a single stray touch never locks. Shake is part of the panic gesture (FR-SEC-6, M10).
+7. **Gallery origin (FR-MEDIA-9).** The first time the person picks from the gallery, a notice says that gallery copies may already be in cloud backup and offers Nook's camera instead. After a gallery or file item is sent, Nook offers to delete the original. It asks the system first (MediaStore.createDeleteRequest on API 30 and later, with the system's own confirmation), then a document delete. Where Android refuses, for example for photo picker addresses that are not media store items, the dialog says to delete it in the gallery app.
+8. **First media send (section 6).** The send preview keeps Send disabled until the once-only notice has been acknowledged. The notice covers what is protected, what is not, and the two habits.
+
+Consequences:
+- Opening the vault more than 5 minutes after unlocking costs one extra prompt.
+- A partner on an older build that does not shred on delete still keeps its copy; this phone cannot force it.
+- Exported copies are outside Nook's protection by design, and the app says so before each one.
+- Whether the photo picker's addresses can be deleted depends on the Android version and device. Where they cannot, the person is told to delete the original themselves. This needs checking on physical phones.

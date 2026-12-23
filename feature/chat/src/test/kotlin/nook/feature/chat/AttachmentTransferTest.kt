@@ -56,6 +56,7 @@ class AttachmentTransferTest {
             shareTypingAndRead = { true },
             files = files,
             onAttachments = transfer::wake,
+            beforeShred = transfer::release,
         )
 
         init {
@@ -314,6 +315,51 @@ class AttachmentTransferTest {
         world.b.transfer.wake()
         settle()
         assertEquals(listOf(voice, photo), requests.map { it.text })
+    }
+
+    @Test
+    fun deletingADeliveredPhotoCryptoShredsItOnBothPhones() = runTest {
+        val world = connected()
+        world.b.autoAccept()
+        val (id, mine) = world.a.send(bytes(THREE_CHUNKS))
+        settle()
+        assertEquals(TransferState.Complete, world.b.received(id).transferState)
+
+        assertEquals(Outcome.Success(id), world.a.chat.delete(id))
+        settle()
+
+        assertNull("the sender's row and wrapped key are gone (FR-MEDIA-8)", world.a.store.attachments[mine])
+        assertTrue("the sender's vault file is shredded", world.a.files.vault.isEmpty())
+        assertTrue(world.b.store.messages.getValue(id).deleted)
+        assertNull("the partner's copy is shredded when the delete arrives", world.b.store.attachments[id])
+        assertTrue(world.b.files.vault.isEmpty())
+    }
+
+    @Test
+    fun deletingDuringATransferStopsItBeforeShredding() = runTest {
+        val world = connected()
+        world.b.autoAccept()
+        var chunks = 0
+        world.pipe.offerer.tapTransfer = { payload ->
+            // Stalls the channel part-way, as a slow network would, so the transfer is still running.
+            if (payload[0] == CHUNK && ++chunks == CUT_AFTER) world.pipe.offerer.transferBusy = Int.MAX_VALUE
+            payload
+        }
+        val (id, mine) = world.a.send(bytes(HUNDRED_CHUNKS))
+        settle()
+        assertEquals(TransferState.Transferring, world.b.received(id).transferState)
+
+        world.pipe.offerer.transferBusy = 0
+        world.pipe.offerer.tapTransfer = { it }
+        world.a.chat.delete(id)
+        val readsAfterDelete = world.a.files.reads
+        settle()
+
+        assertEquals("no chunk is read once the message is deleted", readsAfterDelete, world.a.files.reads)
+        assertNull(world.a.store.attachments[mine])
+        assertTrue(world.a.files.vault.isEmpty())
+        assertNull("the receiving side drops its row", world.b.store.attachments[id])
+        assertTrue("and its partial file", world.b.files.partials.isEmpty())
     }
 
     @Test

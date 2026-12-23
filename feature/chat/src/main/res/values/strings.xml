@@ -99,4 +99,19 @@
     <string name="media_disappear_hour">1 hour</string>
     <string name="media_disappear_day">1 day</string>
     <string name="media_disappear_week">1 week</string>
+    <!-- INTIMATE_MEDIA_PROTECTION.md section 6, shown once before the first media send. -->
+    <string name="media_intro_title">Before your first photo or video</string>
+    <string name="media_intro_body">What is protected: no server can read what you send, and Nook never saves it to your gallery or the cloud.\n\nWhat is not: a screenshot or a photo of the screen taken by the other person, harmful apps on either phone, or a copy you already had in your own gallery.\n\nTwo habits matter most: take photos and videos inside Nook, and keep both phones locked, updated and free of apps you do not know.</string>
+    <string name="media_intro_ok">I understand</string>
+    <!-- FR-MEDIA-9 -->
+    <string name="media_gallery_title">Photos from your gallery</string>
+    <string name="media_gallery_body">A photo or video already in your gallery may also be in a cloud backup, and Nook cannot reach that copy. Taking it with Nook\'s camera keeps it only in Nook.</string>
+    <string name="media_gallery_continue">Pick from gallery</string>
+    <string name="media_gallery_camera">Use Nook\'s camera</string>
+    <string name="media_delete_original_title">Delete the original?</string>
+    <string name="media_delete_original_body">Nook keeps its own encrypted copy. The original is still in your gallery or files, and maybe in a cloud backup.</string>
+    <string name="media_delete_original">Delete original</string>
+    <string name="media_keep_original">Keep it</string>
+    <string name="media_delete_original_manual_title">Delete it in your gallery app</string>
+    <string name="media_delete_original_manual_body">Android did not let Nook delete this original. Open your gallery or files app to delete it, and check your cloud backup too.</string>
 </resources>

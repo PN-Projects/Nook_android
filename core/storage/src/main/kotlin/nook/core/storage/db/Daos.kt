@@ -93,14 +93,33 @@ interface AttachmentDao {
     @Query("SELECT * FROM attachment WHERE id = :id")
     suspend fun byId(id: String): AttachmentEntity?
 
-    /** Vault grid: (kind, created_at) keyset, newest first, O(page + log n). */
+    /**
+     * Vault grid (UX_SPEC.md 3.7): complete items of one kind, newest first, by (kind, created_at) keyset, so a page
+     * costs O(page + log n) on index_attachment_kind_created (more when [source] filters most rows out). View-once
+     * items never appear here: they exist to be seen once, in the chat. Ties on created_at are broken by id.
+     */
     @Query(
         """
-        SELECT * FROM attachment WHERE kind = :kind AND created_at < :beforeCreatedAt
-        ORDER BY created_at DESC LIMIT :pageSize
+        SELECT a.*, m.capture_protected AS vault_capture_protected FROM attachment a
+        JOIN message m ON m.id = a.message_id
+        WHERE a.kind = :kind AND a.transfer_state = 'Complete' AND a.vault_file_name IS NOT NULL
+            AND m.view_once = 0 AND m.deleted = 0
+            AND (:source IS NULL OR a.source = :source)
+            AND (a.created_at < :beforeCreatedAt OR (a.created_at = :beforeCreatedAt AND a.id < :beforeId))
+        ORDER BY a.created_at DESC, a.id DESC LIMIT :pageSize
         """,
     )
-    suspend fun vaultPage(kind: MessageKind, beforeCreatedAt: Long, pageSize: Int): List<AttachmentEntity>
+    suspend fun vaultPage(
+        kind: MessageKind,
+        source: AttachmentSource?,
+        beforeCreatedAt: Long,
+        beforeId: String,
+        pageSize: Int,
+    ): List<VaultRow>
+
+    /** The person exported this item out of the vault (FR-MEDIA-17); shown on the item afterwards. */
+    @Query("UPDATE attachment SET exported = 1 WHERE id = :id")
+    suspend fun markExported(id: String): Int
 
     /** Every vault file name, for the startup reconciliation (bounded by the number of attachments). */
     @Query("SELECT vault_file_name FROM attachment WHERE vault_file_name IS NOT NULL")

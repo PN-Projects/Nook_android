@@ -109,6 +109,7 @@ object ChatModule {
             shared = shared,
             files = files,
             onAttachments = transfers::wake,
+            beforeShred = transfers::release,
         ).also { it.start() }
     }
 

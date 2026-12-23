@@ -235,6 +235,8 @@ Reconnect policy, once confirmed:
 - If it fails, the offerer performs an ICE restart: a new Offer with `iceRestart`, under the same nonce and fingerprint.
 - Restarts use exponential back-off with jitter. The base is 1, 2, 4 seconds and so on, capped at 60 seconds. The actual wait is drawn uniformly between half the base and the full base ("equal jitter", ADR-060). This keeps a floor on the wait, so a restart is not retried at once.
 - A restart drops any candidates still buffered for an earlier, unanswered generation.
+- Restart offers are best effort: a failed send never ends the call. With the path down, the wait for the answer shrinks to the Degraded grace, and the next restart counts against the budget below.
+- Handover (ADR-063): when the default network changes, the offerer restarts at once, with a 10-second answer timer. Handovers are spaced 5, 10, 20, 40 and then 60 seconds apart until the network has been quiet for two minutes. This is a guard, not a scheduled retry, so it has no jitter; a change inside the spacing is left to the ordinary recovery. While the old path stays up the call stays Connected, and the restart answer, or the timer, ends the restart. If the path drops while a restart is in flight, the restart keeps its own timer rather than starting a Degraded grace, so a second offer never races the first one's answer. A restart that went unanswered over a live path restores the ufrag in use, so the partner's trickled candidates are accepted again.
 - Remote candidates are matched to their ICE generation by ufrag. Candidates of a newer generation wait (at most 64) until its description is applied.
 - A restart answer that arrives after the path recovered by itself is applied, but does not start another cycle.
 - One outage counts once: a transport failure that follows the Degraded grace, or that happens while a restart is in flight, does not start a second cycle. A path that comes back resets the count. After 3 recovery cycles in a row without the path returning, the session ends with PEER_CONNECTION_FAILED. The person can call again, which starts a new session with a new nonce.
@@ -252,7 +254,7 @@ Reconnect policy, once confirmed:
 
 Ending:
 - **Hang-up.** When the session is confirmed, the control Hangup is sealed and queued first, while the keys still exist. The local session (media, transport and keys) is then torn down at once, and a signaling Bye (Hangup) follows. Either message ends the partner's session. A slow broker never delays the local teardown.
-- **Best effort.** Bye, Candidates and CandidateEnd are best effort. When the outgoing queue is full or a broker refuses them, they are dropped without failing anything (essential messages that overflow the queue fail the attempt with PLATFORM_RESOURCE_EXHAUSTED). The partner's own timeouts end its side. Hello, Offer and Answer are essential: if one cannot be sent, the attempt fails with the sending error.
+- **Best effort.** Bye, Candidates and CandidateEnd are best effort. When the outgoing queue is full or a broker refuses them, they are dropped without failing anything (essential messages that overflow the queue fail the attempt with PLATFORM_RESOURCE_EXHAUSTED). The partner's own timeouts end its side. Hello, Offer and Answer are essential: if one cannot be sent, the attempt fails with the sending error. The exception is a restart (an Offer or Answer with `iceRestart`, section 4): it is best effort, because a call that is already up must not end over a broker outage, and its timers and the reconnect budget recover a lost one.
 - **Failure.** A phone whose attempt fails tells the partner with Bye (Failure), or with Bye (Incompatible) for a major version mismatch, unless the failure was itself caused by the partner's Bye.
 - **Resource limits.** The session's input queues are bounded: 64 person commands, 32 timers, 1,024 network and engine events, and 64 outgoing signaling messages. An overflow fails the attempt with PLATFORM_RESOURCE_EXHAUSTED instead of losing events silently.
 
@@ -369,7 +371,7 @@ Larger logical messages are split by the layer above. A frame larger than its ch
 
 Implemented in v1.0 (M4), as type byte then body:
 - **Ready (1):** key confirmation (section 3, step 8).
-- **Caps (2):** app version code (u32), protocol minor (u8), feature bits (u32).
+- **Caps (2):** app version code (u32), protocol minor (u8), feature bits (u32). Feature bits (ADR-063): bit 0 means this phone encodes and decodes AV1 in hardware (stated but unused: AV1 is refused under frame encryption), and bit 1 means the same for VP9. All other bits are reserved: they are sent as 0 and ignored on receipt. The partner's bits order the next call's video codecs (CALL_QUALITY.md section 4.2); an older build sends 0, which counts as software.
 - **Media (3):** flags byte; bit 0 is microphone on, bit 1 is camera on.
 - **Ping (4) / Pong (5):** 64-bit token.
 - **Hangup (6).**
@@ -498,6 +500,8 @@ Mailbox frame kinds: Hello (call invitation), Nudge, Pulse, CheckIn, TalkRequest
 **GameInvite, GameAccept, GameDecline, GameMove** (sequence, move payload), **GameStateHash**, **GameRepairRequest, GameRepairData**, **GameEnd, Rematch**, **DeckCommit, DeckReveal** (commit-reveal for hidden information and dice), **BoundariesCommit and BoundariesReveal** (intimacy mode), **ActivityPause, ActivityResume, ActivityStop** (mutual pause and stop, honored immediately), **BreathSync** (timed phase markers for synchronized breathing).
 
 ## 19. Call Quality Negotiation Additions
+
+Implemented so far (ADR-063): hardware AV1 and VP9 support as Caps feature bits (section 3.3). Not implemented: the connection test judges the call's own statistics instead of a ProbeStart / ProbeData / ProbeResult burst, and media frame encryption is mandatory (ADR-062), so FrameCryptoEnable is not used. The rest is planned:
 
 Capabilities carry per-codec encode and decode support with hardware flags, supported audio profiles, stereo support, maximum resolution and fps per codec, thermal state band, battery band and a per-device processing profile identifier. Additional control messages: **ProbeStart / ProbeData / ProbeResult** for the connection probe; **QualityPreset** (partner's requested ceiling); **ThermalNotice**; **FrameCryptoEnable** (optional media frame encryption with key identifier).
 

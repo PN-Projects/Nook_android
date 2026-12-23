@@ -35,6 +35,7 @@
     <string name="call_uncover">Uncover</string>
     <string name="call_low_data_on">Low data: on</string>
     <string name="call_low_data_off">Low data: off</string>
+    <string name="call_quality">Quality</string>
     <string name="call_end">End</string>
     <string name="call_close">Close</string>
     <string name="call_partner_video">Your partner\'s video</string>

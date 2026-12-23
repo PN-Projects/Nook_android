@@ -127,6 +127,8 @@ class FoundationSmokeTest {
             Manifest.permission.FOREGROUND_SERVICE,
             Manifest.permission.FOREGROUND_SERVICE_MICROPHONE,
             Manifest.permission.FOREGROUND_SERVICE_CAMERA,
+            // Call quality (M4A, ADR-063): Wi-Fi and CPU locks held only during a call.
+            Manifest.permission.WAKE_LOCK,
             "${context.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
         )
         assertEquals(expected, info.requestedPermissions.orEmpty().toSet())

@@ -9,6 +9,11 @@ import nook.core.protocol.session.SessionChannel
 import nook.core.protocol.signaling.DecodedSignal
 import nook.core.protocol.signaling.IceCandidate
 import nook.core.protocol.signaling.SignalingMessage
+import nook.core.rtc.quality.CodecSupport
+import nook.core.rtc.quality.QualityTarget
+import nook.core.rtc.quality.StatEntry
+import nook.core.rtc.quality.VideoCodec
+import nook.core.rtc.quality.VideoStep
 import nook.core.rtc.session.MediaKeys
 import nook.core.signaling.SessionNonce
 import nook.core.signaling.VerifiedSignal
@@ -27,6 +32,14 @@ class FakeNetwork {
     /** Real stacks usually stay "connected" through an ICE restart: no new Connected event after a restart. */
     var silentRestart = false
     var path = PathKind.Direct
+
+    /** What the congestion controller estimates for each phone's uplink, and the fraction of its packets lost. */
+    var uplinkBps = 10_000_000.0
+    var uplinkLoss = 0.0
+
+    /** What the sender reports: the video codec in use and whether a hardware encoder runs it. */
+    var sendingCodec = "video/VP9"
+    var hardwareEncoder = true
 
     /** Every frame on a channel passes through here; return null to drop it. */
     var onFrame: (from: FakeConnection, channel: SessionChannel, frame: ByteArray) -> ByteArray? = { _, _, f -> f }
@@ -80,9 +93,17 @@ class FakeRtcEngine(private val network: FakeNetwork) : RtcEngine {
     /** New connections refuse remote descriptions ([FakeConnection.refuseDescriptions]). */
     var refuseDescriptionsNext = false
 
+    /** This phone's hardware codecs, and the media options of the last connection opened. */
+    var codecSupport: Map<VideoCodec, CodecSupport> = emptyMap()
+    var lastMedia: MediaOptions? = null
+        private set
+
+    override fun videoCodecSupport(): Map<VideoCodec, CodecSupport> = codecSupport
+
     override fun open(config: IceConfig, media: MediaOptions, events: RtcEvents): Outcome<RtcConnection> {
         if (failOpen) return failure(ErrorCode.PEER_CONNECTION_FAILED)
         opened++
+        lastMedia = media
         val connection = FakeConnection(this, network, events, network.nextFingerprint(), media.video)
         connection.refuseMediaKeys = refuseMediaKeys
         connection.autoAuthentic = autoAuthentic
@@ -104,7 +125,11 @@ class FakeConnection(
     var microphone = true
     var camera = true
     var speaker = false
-    var lowDataOn = false
+
+    /** Every quality decision applied, in order. */
+    val qualities = ArrayList<QualityTarget>()
+    val quality: QualityTarget? get() = qualities.lastOrNull()
+    val lowDataOn: Boolean get() = quality?.videoStep?.atOrBelow(VideoStep.Sd) == true
     var cameraSwitches = 0
     var restartOffers = 0
     val remoteCandidates = ArrayList<IceCandidate>()
@@ -184,6 +209,12 @@ class FakeConnection(
         events.onLocalCandidate(IceCandidate("0", 0, host))
         events.onLocalCandidate(IceCandidate("0", 0, reflexive))
         events.onGatheringComplete()
+    }
+
+    /** Continual gathering: one more candidate of the current generation (a new network on this phone). */
+    fun trickle() {
+        val line = "candidate:3 1 udp 2122260222 192.0.2.99 4002 typ host ufrag g$generation"
+        events.onLocalCandidate(IceCandidate("0", 0, line))
     }
 
     override fun addRemoteCandidate(candidate: IceCandidate) {
@@ -273,8 +304,30 @@ class FakeConnection(
         speaker = enabled
     }
 
-    override fun setLowData(enabled: Boolean) {
-        lowDataOn = enabled
+    /** The library refuses the next settings (setParameters returned false). */
+    var refuseQuality = false
+
+    override fun applyQuality(target: QualityTarget): Boolean {
+        qualities += target
+        return !refuseQuality
+    }
+
+    /** A report shaped like the native one, from the fake network's uplink; null while the path is down. */
+    override suspend fun qualityReport(): Map<String, StatEntry>? {
+        if (closed || !connected) return null
+        return mapOf(
+            "T" to StatEntry("transport", mapOf("selectedCandidatePairId" to "P")),
+            "P" to StatEntry(
+                "candidate-pair",
+                mapOf("availableOutgoingBitrate" to network.uplinkBps, "currentRoundTripTime" to 0.05),
+            ),
+            "R" to StatEntry("remote-inbound-rtp", mapOf("fractionLost" to network.uplinkLoss)),
+            "V" to StatEntry(
+                "outbound-rtp",
+                mapOf("kind" to "video", "codecId" to "C", "powerEfficientEncoder" to network.hardwareEncoder),
+            ),
+            "C" to StatEntry("codec", mapOf("mimeType" to network.sendingCodec)),
+        )
     }
 
     override suspend fun selectedPath(): PathKind = if (connected) network.path else PathKind.Unknown
@@ -316,6 +369,9 @@ class FakeSignaling : SignalingPort {
     /** A broken port (a bug below the session): every send throws. */
     var throwOnSend = false
 
+    /** Sends that fail as the brokers would (for example every broker reconnecting): the code, or null to send. */
+    var refuse: (SignalingMessage) -> ErrorCode? = { null }
+
     /** Stamps signals with the sender's time, as the real envelope does; null stamps 0. */
     var clock: nook.core.common.platform.NookClock? = null
     val delivered = ArrayList<VerifiedSignal>()
@@ -328,6 +384,7 @@ class FakeSignaling : SignalingPort {
     override suspend fun send(message: SignalingMessage, nonce: SessionNonce): Outcome<Unit> {
         if (delayMillis > 0) kotlinx.coroutines.delay(delayMillis)
         check(!throwOnSend) { "fake port failure" }
+        refuse(message)?.let { return failure(it) }
         sent += message
         val changed = tamper(message) ?: return Outcome.Success(Unit)
         // Counters are time-based and increasing per sender, as SignalingKeyring makes them.

@@ -33,6 +33,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -189,8 +190,9 @@ private fun Message(text: String, color: Color) {
  * screen stays on for the whole call (FR-CALL-3).
  */
 @Composable
-fun CallScreen(viewModel: CallViewModel) {
+fun CallScreen(viewModel: CallViewModel, quality: (@Composable (onClose: () -> Unit) -> Unit)? = null) {
     val view by viewModel.view.collectAsStateWithLifecycle()
+    var showQuality by rememberSaveable { mutableStateOf(false) }
     KeepScreenOn()
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         val partnerVideo = view.state == PeerState.Connected && view.partner?.cameraOn == true
@@ -209,7 +211,14 @@ fun CallScreen(viewModel: CallViewModel) {
             Spacer(Modifier.weight(1f))
             if (view.covered) Message(stringResource(R.string.call_covered), Color.White)
             Spacer(Modifier.height(Nook.spacing.md))
-            Controls(view, viewModel)
+            Controls(view, viewModel, onQuality = quality?.let { { showQuality = true } })
+        }
+        // The Quality Lab (feature:qualitylab, provided by the app) over the call; End stays one tap away behind it.
+        if (showQuality && quality != null) {
+            Box(
+                Modifier.fillMaxSize().safeDrawingPadding().padding(Nook.spacing.md),
+                contentAlignment = Alignment.BottomCenter,
+            ) { quality { showQuality = false } }
         }
     }
 }
@@ -334,7 +343,7 @@ private fun duration(millis: Long): String {
 }
 
 @Composable
-private fun Controls(view: CallView, viewModel: CallViewModel) {
+private fun Controls(view: CallView, viewModel: CallViewModel, onQuality: (() -> Unit)?) {
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs, Alignment.CenterHorizontally),
         verticalArrangement = Arrangement.spacedBy(Nook.spacing.xs),
@@ -362,6 +371,7 @@ private fun Controls(view: CallView, viewModel: CallViewModel) {
             active = view.lowData,
             onClick = viewModel::toggleLowData,
         )
+        onQuality?.let { ControlButton(R.string.call_quality, active = false, onClick = it) }
     }
     Spacer(Modifier.height(Nook.spacing.sm))
     Row(horizontalArrangement = Arrangement.spacedBy(Nook.spacing.sm)) {

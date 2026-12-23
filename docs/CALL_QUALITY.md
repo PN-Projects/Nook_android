@@ -48,6 +48,8 @@ These are acceptance targets, measured in the lab and on two real phones. Any sh
 | Quiet Voice (Sleep and night calls) | Whispers and low volume | 40 kbps | Fullband mono | 20 ms | Gain control tuned to lift quiet speech; no comfort-noise artifacts (DTX off) |
 | Data Saver | Weak networks | 16 to 24 kbps | Wideband mono | 40 ms | DTX on, FEC on |
 
+Privacy (ADR-063, ADR-062): every profile uses constant bitrate with DTX off, Data Saver included, because silence suppression shows when someone speaks; Data Saver keeps 20 ms frames. Stereo and wideband limits are set in the description at call start, and the bitrate range applies at once.
+
 Rules: constant adaptation only within the active profile's range; Auto escalates a profile only after 20 seconds of healthy statistics and drops immediately on sustained loss.
 
 ### 3.3 Receive path
@@ -66,6 +68,8 @@ Rules: constant adaptation only within the active profile's range; Auto escalate
 ### 4.2 Codec selection
 At call start each phone reports (inside the signed capabilities) its encode and decode support with hardware flags for H.264, VP8, VP9, AV1 (and others the library offers). Selection rule: choose the best codec that both can encode and decode in hardware; priority by quality-per-bit and power: AV1 if both have hardware encode and decode, otherwise VP9 where both have hardware support, otherwise H.264 High profile with hardware, otherwise VP8 software. Record the choice in diagnostics. Never select a software-only codec for 1080p.
 
+Implementation (ADR-063, ADR-062): Nook offers VP9 (when both phones run it in hardware) and VP8 only. H.264 and AV1 are refused, because frame encryption does not carry them cleanly in the current library; AV1 returns only after it passes the frame-encryption loopback test.
+
 ### 4.3 Encoder configuration
 - Low-latency rate control with tight bitrate adherence, no B-frames, short group of pictures, key frames only on request or on recovery, no periodic key frame storms.
 - Temporal layers (scalability) when the codec offers them so frame-rate drops are instant and smooth.
@@ -81,6 +85,8 @@ At call start each phone reports (inside the signed capabilities) its encode and
 | 5 | 640 by 360 at 15 | 0.3 to 0.5 Mbps |
 | 6 | 320 by 180 at 15 | 0.12 to 0.3 Mbps |
 | 7 | Video paused, audio only, avatar shown | under 0.05 Mbps |
+
+Implementation note (ADR-063): while a higher step is allowed, the encoder limit of a step is raised to 125 percent of the next step's minimum (720p up to about 4.4 Mbps, 540p up to about 1.9 Mbps), because the library's estimate cannot prove more than what is sent. Low-data mode caps video at step 6. 1080p is used only when this phone encodes and the partner decodes the codec in use in hardware; VP8 has no capability bit, so a VP8 call never uses 1080p.
 
 - Presets: Max quality (up to step 1, high bitrate ceiling, requires Wi-Fi or strong 5G), Balanced (default; step 2 ceiling on mobile data, step 1 on Wi-Fi), Data saver (step 4 ceiling).
 - Receiving side: hardware decoding, low-latency decode flag where the platform supports it, render with hardware scaling; if frames arrive late, show the last frame softened and a small indicator instead of freezing the UI.
@@ -99,6 +105,8 @@ When a movie plays alongside a call, the call video is capped at step 4 by defau
 - Thermal and battery: read the platform thermal status; at Moderate lower the video ladder one step, at Severe cap at step 4 and offer audio-only; below 10 percent battery offer Data Saver.
 
 ## 6. Quality Lab (in-app diagnostics, local only)
+
+Implementation (ADR-063): a panel over the call in feature:qualitylab. Samples stay in memory only and are kept until the next call starts, which serves as the replay. "Test our connection" judges ten seconds of the call's own statistics instead of sending a probe burst.
 
 Live view during a call (swipe-up panel) and a replay of the last call: round-trip time, jitter, packet loss per direction, bitrate sent and received, frame rate, resolution, quantizer, encode and decode times, freeze count and duration, audio level, concealment ratio, jitter buffer delay, A/V sync estimate, candidate pair type, codec chosen, thermal state, battery. A "Test our connection" button runs a 10-second probe with the partner and gives a plain-language verdict and a recommended preset. All data stays on the device and is redacted of addresses.
 

@@ -137,6 +137,23 @@ class Device:
         self.tap_node(self.wait(text=text, contains=contains, timeout=timeout))
         time.sleep(0.8)
 
+    def scroll_to_text(self, text: str, contains: bool = False, swipes: int = 8, down: bool = True,
+                       last: bool = False) -> ET.Element | None:
+        """Scrolls a vertical list (down: towards its end) until [text] is on screen; None if it never appears.
+        [last] picks the last match on screen, for a button that repeats a heading's words."""
+        size = self.sh("wm size", check=False).strip().split()[-1]
+        width, height = (int(v) for v in size.split("x")) if "x" in size else (1080, 2400)
+        for _ in range(swipes + 1):
+            nodes = self.nodes()
+            matches = [n for n in nodes if self.find(text=text, contains=contains, nodes=[n]) is not None]
+            if matches and (not last or len(matches) > 1):
+                return matches[-1] if last else matches[0]
+            x = width // 2
+            start, end = (height * 7 // 10, height * 3 // 10) if down else (height * 3 // 10, height * 7 // 10)
+            self.sh(f"input swipe {x} {start} {x} {end} 300", check=False)
+            time.sleep(0.8)
+        return None
+
     def key(self, code: int | str) -> None:
         self.sh(f"input keyevent {code}")
 

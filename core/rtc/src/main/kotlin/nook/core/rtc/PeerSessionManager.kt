@@ -53,6 +53,18 @@ import nook.core.protocol.signaling.IceCandidate
 import nook.core.protocol.signaling.SessionDescription
 import nook.core.protocol.signaling.SignalingBodies
 import nook.core.protocol.signaling.SignalingMessage
+import nook.core.rtc.quality.AudioProfile
+import nook.core.rtc.quality.CallQuality
+import nook.core.rtc.quality.CodecFeatures
+import nook.core.rtc.quality.CodecRanking
+import nook.core.rtc.quality.CodecSupport
+import nook.core.rtc.quality.DeviceState
+import nook.core.rtc.quality.QualityChoices
+import nook.core.rtc.quality.QualityTarget
+import nook.core.rtc.quality.QualityView
+import nook.core.rtc.quality.StatEntry
+import nook.core.rtc.quality.VideoCodec
+import nook.core.rtc.quality.VideoPreset
 import nook.core.rtc.session.EstablishedSession
 import nook.core.rtc.session.HandshakeParameters
 import nook.core.rtc.session.SdpFingerprint
@@ -103,6 +115,9 @@ data class CallView(
     val covered: Boolean = false,
     /** Low-data mode (FR-CALL-2): video capped, audio untouched. */
     val lowData: Boolean = false,
+    /** The video preset and audio profile chosen in the Quality Lab (CALL_QUALITY.md sections 3.2 and 4.3). */
+    val preset: VideoPreset = VideoPreset.Balanced,
+    val audioProfile: AudioProfile = AudioProfile.SpeechStandard,
     val connectedAtMillis: Long? = null,
     val lastEnd: CallEnd = CallEnd.None,
     val error: ErrorCode? = null,
@@ -218,6 +233,7 @@ class PeerSessionManager(
     private val appVersionCode: Long,
     private val timeouts: SessionTimeouts = SessionTimeouts(),
     private val logger: NookLogger = NoOpLogger(),
+    private val device: StateFlow<DeviceState> = MutableStateFlow(DeviceState()),
 ) {
     private sealed interface Event {
         data class Command(val command: UserCommand) : Event
@@ -229,8 +245,14 @@ class PeerSessionManager(
         data class Timeout(val generation: Long, val kind: TimerKind) : Event
 
         data class SendFailed(val attempt: Int, val code: ErrorCode) : Event
+        data class RestartUnsent(val attempt: Int, val generation: Long) : Event
 
         data class Path(val attempt: Int, val path: PathKind) : Event
+
+        /** One statistics report, read off the loop; [atMillis] is monotonic. */
+        class Quality(val attempt: Int, val atMillis: Long, val report: Map<String, StatEntry>) : Event
+
+        data class Device(val state: DeviceState) : Event
     }
 
     private sealed interface UserCommand {
@@ -243,6 +265,9 @@ class PeerSessionManager(
         data class Speaker(val on: Boolean) : UserCommand
         data class Cover(val on: Boolean) : UserCommand
         data class LowData(val on: Boolean) : UserCommand
+        data class Preset(val preset: VideoPreset) : UserCommand
+        data class Audio(val profile: AudioProfile) : UserCommand
+        data object NetworkChanged : UserCommand
     }
 
     private sealed interface EngineEvent {
@@ -277,6 +302,11 @@ class PeerSessionManager(
         val nonce: SessionNonce,
         val attempt: Int?,
         val essential: Boolean,
+        /**
+         * The restart generation of a restart offer (0 for anything else): a failed send shortens that restart's
+         * wait instead of ending the call (H1), and a failure of an older generation is ignored.
+         */
+        val restart: Long = 0,
     )
 
     /** One attempt to establish (and keep) a session under one nonce. */
@@ -323,6 +353,17 @@ class PeerSessionManager(
         var limit: Job? = null
         var limitGeneration = 0L
 
+        /** Call quality (M4A): adaptation state and the once-a-second statistics reader. */
+        var quality: CallQuality? = null
+        var sampler: Job? = null
+
+        /** Network-change restarts (handovers) in the current burst, and when the last one began (monotonic ms). */
+        var handovers = 0
+        var lastHandoverAt: Long? = null
+
+        /** Restart offers sent in this attempt: a send failure names its generation, so a stale one is ignored. */
+        var restarts = 0L
+
         /** The first offer and its candidates, kept (bounded) to answer a late glare Hello with a re-send. */
         var lastOffer: SignalingMessage.Offer? = null
         val sentCandidates = ArrayDeque<IceCandidate>()
@@ -349,6 +390,7 @@ class PeerSessionManager(
             resend?.cancel()
             mediaCheck?.cancel()
             limit?.cancel()
+            sampler?.cancel()
             handshake?.close()
             session?.cipher?.close()
             peer.close()
@@ -388,6 +430,18 @@ class PeerSessionManager(
 
     val view: StateFlow<CallView> = viewState.asStateFlow()
 
+    /**
+     * The Quality Lab's live view (CALL_QUALITY.md section 6): the current call's last minute of statistics and the
+     * adaptation's decisions, kept after the call until the next one starts (the replay). Memory only; nothing here
+     * is sent, stored or logged, and it holds no addresses.
+     */
+    val quality: StateFlow<QualityView?> get() = qualityState.asStateFlow()
+    private val qualityState = MutableStateFlow<QualityView?>(null)
+
+    /** The partner's hardware codecs from the last call's capabilities (memory only); null: unknown, as software. */
+    /** The partner's video capabilities (Caps), with the signing key they belong to: a new partner starts unknown. */
+    private var partnerVideo: Pair<ByteArray, Map<VideoCodec, CodecSupport>>? = null
+
     /** Starts consuming events and sending signaling. Call once. */
     fun start() {
         check(!started) { "Invariant: session manager started once" }
@@ -396,6 +450,7 @@ class PeerSessionManager(
             scope.launch { consume() },
             scope.launch { for (item in outbound) deliver(item) },
             scope.launch { receive() },
+            scope.launch { device.collect { postLossy(Event.Device(it)) } },
         )
     }
 
@@ -429,6 +484,14 @@ class PeerSessionManager(
 
     fun setLowData(on: Boolean) = command(UserCommand.LowData(on))
 
+    fun setPreset(preset: VideoPreset) = command(UserCommand.Preset(preset))
+
+    /** The bitrate range applies at once; stereo and packet time apply from the next call (they are in the SDP). */
+    fun setAudioProfile(profile: AudioProfile) = command(UserCommand.Audio(profile))
+
+    /** The default network changed (Wi-Fi to mobile data): the offerer restarts ICE at once (section 5). */
+    fun onNetworkChanged() = command(UserCommand.NetworkChanged)
+
     /** A tap that does not fit 64 pending commands is dropped: the person can tap again. */
     private fun command(command: UserCommand) {
         commands.trySend(command)
@@ -436,6 +499,14 @@ class PeerSessionManager(
 
     private fun post(event: Event) {
         if (!events.trySend(event).isSuccess) overflowed.set(true)
+    }
+
+    /**
+     * For advisory events (quality samples, device changes) that a later one supersedes: when the queue is full the
+     * event is dropped instead of failing the call (protocol review L1); the essential events keep their guarantee.
+     */
+    private fun postLossy(event: Event) {
+        events.trySend(event)
     }
 
     private fun postTimer(event: Event.Timeout) {
@@ -495,15 +566,28 @@ class PeerSessionManager(
             is Event.Engine -> attempt?.takeIf { it.id == event.attempt }?.let { onEngine(it, event.event) }
             is Event.Timeout -> onTimeout(event)
             is Event.SendFailed -> attempt?.takeIf { it.id == event.attempt }?.let { fail(it, event.code) }
+            is Event.RestartUnsent -> attempt?.takeIf { it.id == event.attempt && it.restarts == event.generation }
+                ?.let(::onRestartUnsent)
             is Event.Path -> if (attempt?.id == event.attempt) viewState.update { it.copy(path = event.path) }
+            is Event.Quality -> onQuality(event)
+            // Lossy, so the latest state is read rather than the event's: a dropped event loses nothing.
+            is Event.Device -> attempt?.let { current ->
+                current.quality?.onDevice(device.value)?.let { target -> applyTarget(current, target) }
+            }
         }
     }
 
     // ---- Outbound signaling -------------------------------------------------------------------------------------
 
     /** Queues a signaling message; [forAttempt] makes a failed send fail that attempt (null: best effort). */
-    private fun send(message: SignalingMessage, nonce: SessionNonce, forAttempt: Attempt?, essential: Boolean = true) {
-        val queued = outbound.trySend(Outbound(message, nonce, forAttempt?.id, essential)).isSuccess
+    private fun send(
+        message: SignalingMessage,
+        nonce: SessionNonce,
+        forAttempt: Attempt?,
+        essential: Boolean = true,
+        restart: Long = 0,
+    ) {
+        val queued = outbound.trySend(Outbound(message, nonce, forAttempt?.id, essential, restart)).isSuccess
         if (!queued && forAttempt != null && essential) overflowed.set(true)
     }
 
@@ -519,7 +603,12 @@ class PeerSessionManager(
             failure(ErrorCode.PLATFORM_INTERNAL)
         }
         val id = item.attempt
-        if (sent is Outcome.Failure && id != null && item.essential) post(Event.SendFailed(id, sent.error.code))
+        if (sent is Outcome.Failure && id != null) {
+            when {
+                item.essential -> post(Event.SendFailed(id, sent.error.code))
+                item.restart > 0 -> post(Event.RestartUnsent(id, item.restart))
+            }
+        }
     }
 
     /** Supervised like [deliver]: a failing port stops incoming signaling, never the session loop. */
@@ -558,9 +647,87 @@ class PeerSessionManager(
             }
             is UserCommand.LowData -> {
                 viewState.update { it.copy(lowData = command.on) }
-                attempt?.connection?.setLowData(command.on)
+                applyChoices()
+            }
+            is UserCommand.Preset -> {
+                viewState.update { it.copy(preset = command.preset) }
+                applyChoices()
+            }
+            is UserCommand.Audio -> {
+                viewState.update { it.copy(audioProfile = command.profile) }
+                applyChoices()
+            }
+            UserCommand.NetworkChanged -> attempt?.let { restartForNetwork(it) }
+        }
+    }
+
+    private fun choices(): QualityChoices =
+        viewState.value.let { view -> QualityChoices(view.preset, view.audioProfile, view.lowData) }
+
+    private fun applyChoices() {
+        val current = attempt ?: return
+        current.quality?.onChoices(choices())?.let { target -> applyTarget(current, target) }
+    }
+
+    /** A refused setting is applied again with the next sample instead of being remembered as applied (L6). */
+    private fun applyTarget(current: Attempt, target: QualityTarget) {
+        val connection = current.connection ?: return
+        if (!connection.applyQuality(target)) current.quality?.retry()
+    }
+
+    private fun partnerVideo(current: Attempt): Map<VideoCodec, CodecSupport>? =
+        partnerVideo?.takeIf { (key, _) -> key.contentEquals(current.peer.partnerSigningKey) }?.second
+
+    /**
+     * Handover (CALL_QUALITY.md section 5): the offerer restarts ICE at once instead of waiting for the old path to
+     * time out; media pipelines stay up. The answerer's new candidates reach the offerer by trickle (continual
+     * gathering). Bounded (protocol review M1, security review L2): a restart in flight is not repeated, and
+     * successive ones are spaced 5 s, 10 s, 20 s ... up to 60 s apart until the network has been quiet for two
+     * minutes (ARCHITECTURE.md section 5 back-off); a change inside the spacing is left to the ordinary recovery.
+     * The restart offer is best effort (H1): signaling is often reconnecting at this very moment, so a failed send
+     * falls back to the ordinary, budgeted reconnect when the short answer timer ends instead of failing the call.
+     * The call shows Reconnecting only when the path is actually down: when the old path stays up
+     * (make-before-break) the call stays Connected throughout (H2).
+     */
+    private suspend fun restartForNetwork(current: Attempt) {
+        if (!current.confirmed || !current.offerer) return
+        if (viewState.value.state !in RESTARTABLE) return
+        if (current.awaitingAnswer && current.timerKind == TimerKind.Ice) return
+        val now = clock.monotonicNanos() / NANOS_PER_MILLI
+        val last = current.lastHandoverAt
+        if (last != null && now - last > HANDOVER_QUIET_MILLIS) current.handovers = 0
+        if (last != null && now - last < handoverSpacing(current.handovers)) return
+        current.handovers++
+        current.lastHandoverAt = now
+        disarm(current)
+        if (current.transport != TransportState.Connected) setState(PeerState.Reconnecting)
+        restartIce(current, handover = true)
+    }
+
+    private fun handoverSpacing(handovers: Int): Long =
+        minOf(HANDOVER_SPACING_MILLIS shl (handovers - 1).coerceIn(0, MAX_BACKOFF_SHIFT), HANDOVER_SPACING_CAP_MILLIS)
+
+    /** Once a second while confirmed, off the loop: a slow stats read never delays an event. */
+    private fun startSampler(current: Attempt) {
+        if (current.sampler != null) return
+        val connection = current.connection ?: return
+        val id = current.id
+        current.sampler = scope.launch {
+            while (true) {
+                delay(QUALITY_PERIOD)
+                val report = connection.qualityReport() ?: continue
+                postLossy(Event.Quality(id, clock.monotonicNanos() / NANOS_PER_MILLI, report))
             }
         }
+    }
+
+    private fun onQuality(event: Event.Quality) {
+        val current = attempt?.takeIf { it.id == event.attempt } ?: return
+        val quality = current.quality ?: return
+        // The device state is re-read each second: a dropped (lossy) Device event is never lost for long.
+        quality.onDevice(device.value)?.let { target -> applyTarget(current, target) }
+        quality.onReport(event.atMillis, event.report)?.let { target -> applyTarget(current, target) }
+        qualityState.value = quality.view()
     }
 
     private suspend fun startOrJoin() {
@@ -592,6 +759,7 @@ class PeerSessionManager(
         }
         val current = Attempt(++attemptIds, joining ?: SessionNonce.random(random), peer, clock.nowEpochMillis())
         attempt = current
+        qualityState.value = null // The last call's numbers are never shown as this call's (L3).
         clearIncoming(remember = false)
         viewState.update {
             CallView(
@@ -600,6 +768,8 @@ class PeerSessionManager(
                 speakerphone = it.speakerphone,
                 covered = it.covered,
                 lowData = it.lowData,
+                preset = it.preset,
+                audioProfile = it.audioProfile,
             )
         }
         send(SignalingMessage.Hello(HelloIntent.Connect), current.nonce, current)
@@ -911,7 +1081,9 @@ class PeerSessionManager(
             is Outcome.Success -> created.value
         }
         val fingerprint = ownFingerprint(current, sdp) ?: return false
-        send(SignalingMessage.Answer(description(iceRestart, fingerprint, sdp)), current.nonce, current)
+        // A restart answer is best effort, like the restart offer (protocol re-review): the offerer's timer and
+        // back-off recover a lost one, so a broker outage on this phone's own network change never ends the call.
+        send(SignalingMessage.Answer(description(iceRestart, fingerprint, sdp)), current.nonce, current, !iceRestart)
         return true
     }
 
@@ -943,9 +1115,13 @@ class PeerSessionManager(
         current.awaitingAnswer = false
         if (!applyRemote(current, connection, isOffer = false, description.sdp)) return
         if (!description.iceRestart && !current.confirmed) setState(PeerState.Connecting)
-        // A restart answer that arrives after the path recovered on its own must not start an ICE timer that no
-        // Connected event will ever cancel (the aggregate state usually stays connected through a restart).
-        if (!(description.iceRestart && current.transport == TransportState.Connected)) {
+        if (description.iceRestart && current.transport == TransportState.Connected) {
+            // The path is up (it recovered, or the old one stayed up through a handover) and the aggregate state
+            // usually stays connected through a restart, so no Connected event will follow: the restart ends here
+            // instead of leaving the call shown as Reconnecting until its timer runs out (protocol review H2).
+            if (current.timerKind == TimerKind.Ice) disarm(current)
+            if (current.confirmed) setState(PeerState.Connected)
+        } else {
             arm(current, TimerKind.Ice, timeouts.ice)
         }
     }
@@ -1033,7 +1209,16 @@ class PeerSessionManager(
         }
         // The camera track always exists (capture stays off until confirmed and while the camera is off), so the
         // camera can be turned on mid-call. An engine without camera access downgrades to receive-only video.
-        val media = MediaOptions(audio = true, video = true)
+        val media = MediaOptions(
+            audio = true,
+            video = true,
+            audioProfile = viewState.value.audioProfile,
+            videoCodecs = CodecRanking.rank(
+                VideoCodec.entries.toSet(),
+                engine.videoCodecSupport(),
+                partnerVideo(current),
+            ),
+        )
         // Unreadable settings or relay-only without a usable relay fail the attempt: never a quiet direct path.
         val opened = when (val config = iceConfig()) {
             is Outcome.Failure -> config
@@ -1055,7 +1240,9 @@ class PeerSessionManager(
                 connection.setCameraEnabled(false)
                 connection.setReceiving(false)
                 connection.setSpeakerphone(viewState.value.speakerphone)
-                connection.setLowData(viewState.value.lowData)
+                val quality = CallQuality(choices(), device.value)
+                current.quality = quality
+                applyTarget(current, quality.initial())
             }
         }
     }
@@ -1129,9 +1316,15 @@ class PeerSessionManager(
                     arm(current, TimerKind.Handshake, timeouts.handshake)
                 }
             }
-            TransportState.Disconnected -> if (current.confirmed && viewState.value.state == PeerState.Connected) {
-                setState(PeerState.Degraded)
-                arm(current, TimerKind.Degraded, timeouts.degradedGrace)
+            TransportState.Disconnected -> when {
+                !current.confirmed || viewState.value.state != PeerState.Connected -> Unit
+                // A restart is already under way (a handover over a path that has now gone): its own timer stays, so
+                // no second offer races the first one's answer.
+                current.awaitingAnswer && current.timerKind == TimerKind.Ice -> setState(PeerState.Reconnecting)
+                else -> {
+                    setState(PeerState.Degraded)
+                    arm(current, TimerKind.Degraded, timeouts.degradedGrace)
+                }
             }
             // One outage, one restart: a Failed that follows the Degraded grace (or a restart in flight) is the same
             // outage, so it does not count again (protocol review N4).
@@ -1145,6 +1338,17 @@ class PeerSessionManager(
             TransportState.Closed -> if (current.confirmed) end(current, CallEnd.PartnerHungUp)
             TransportState.New, TransportState.Connecting -> Unit
         }
+    }
+
+    /**
+     * A restart offer could not be sent (every broker reconnecting, protocol review H1). The call does not end: with
+     * the path down, the restart's wait shrinks to the Degraded grace, after which the ordinary reconnect (counted
+     * against the budget, backed off) sends another, so the brokers get time to come back and the budget still
+     * bounds it. With the path up the restart's own timer ends it quietly.
+     */
+    private fun onRestartUnsent(current: Attempt) {
+        if (!current.confirmed || !current.awaitingAnswer || current.timerKind != TimerKind.Ice) return
+        if (current.transport != TransportState.Connected) arm(current, TimerKind.Ice, timeouts.degradedGrace)
     }
 
     /** ICE restart by the offerer with exponential back-off and jitter; the answerer waits for the restart offer. */
@@ -1162,7 +1366,7 @@ class PeerSessionManager(
         }
     }
 
-    private suspend fun restartIce(current: Attempt) {
+    private suspend fun restartIce(current: Attempt, handover: Boolean = false) {
         val connection = current.connection ?: return fail(current, ErrorCode.PEER_CONNECTION_FAILED)
         val created = connection.createOffer(iceRestart = true)
         if (!alive(current)) return
@@ -1176,8 +1380,17 @@ class PeerSessionManager(
         // A new offer supersedes any unanswered generation: its buffered candidates go (protocol review L6).
         current.remoteUfrag = null
         current.pendingRemote.clear()
-        send(SignalingMessage.Offer(description(true, fingerprint, sdp)), current.nonce, current)
-        arm(current, TimerKind.Ice, timeouts.ice)
+        // A restart offer is best effort (H1): a failed send shortens its wait ([onRestartUnsent]). A handover's
+        // answer timer is short; when it ends without the path, the ordinary reconnect (counted, backed off) follows.
+        current.restarts++
+        send(
+            SignalingMessage.Offer(description(true, fingerprint, sdp)),
+            current.nonce,
+            current,
+            essential = false,
+            restart = current.restarts,
+        )
+        arm(current, TimerKind.Ice, if (handover) timeouts.degradedGrace * 2 else timeouts.ice)
     }
 
     /** Off the event loop: stats can take up to 2 s and must never delay a hang-up. */
@@ -1240,7 +1453,13 @@ class PeerSessionManager(
         }
         when (message) {
             ControlMessage.Ready -> if (!current.confirmed) onConfirmed(current)
-            is ControlMessage.Caps -> current.partnerCaps = message.capabilities
+            is ControlMessage.Caps -> {
+                current.partnerCaps = message.capabilities
+                val video = CodecFeatures.decode(message.capabilities.features)
+                partnerVideo = current.peer.partnerSigningKey.copyOf() to video
+                val decoded = video.filterValues { it.hardwareDecode }.keys
+                current.quality?.onPartnerVideo(decoded)?.let { target -> applyTarget(current, target) }
+            }
             is ControlMessage.Media -> viewState.update { it.copy(partner = message.state) }
             is ControlMessage.Ping -> sendControl(current, ControlMessage.Pong(message.token))
             is ControlMessage.Pong -> if (current.probeNonce != null && message.token == current.probeToken) {
@@ -1361,13 +1580,15 @@ class PeerSessionManager(
         viewState.update { it.copy(connectedAtMillis = clock.nowEpochMillis(), error = null, securityAlert = false) }
         setState(PeerState.Connected)
         current.connection?.setReceiving(true)
-        sendControl(current, ControlMessage.Caps(Capabilities(appVersionCode, ProtocolVersion.MINOR, features = 0)))
+        val features = CodecFeatures.encode(engine.videoCodecSupport())
+        sendControl(current, ControlMessage.Caps(Capabilities(appVersionCode, ProtocolVersion.MINOR, features)))
         if (!alive(current)) return
         // A grace period already running (partner frames failed before Ready) is kept, not extended.
         if (!current.partnerAuthentic && current.mediaCheck == null) {
             armMediaCheck(current, timeouts.mediaVerify, grace = false)
         }
         armLimit(current)
+        startSampler(current)
         applyMedia()
         if (alive(current)) refreshPath(current)
     }
@@ -1443,8 +1664,13 @@ class PeerSessionManager(
             }
             TimerKind.Ice -> when {
                 !current.confirmed -> fail(current, ErrorCode.PEER_ICE_TIMEOUT)
-                // The path recovered without a new Connected event (common during a restart): nothing to do.
-                current.transport == TransportState.Connected -> setState(PeerState.Connected)
+                // The path recovered without a new Connected event (common during a restart), or a handover's offer
+                // went unanswered while the old path stayed up: the partner's candidates under the ufrag in use are
+                // accepted again (they were held back for the restart's answer); a late answer is still taken.
+                current.transport == TransportState.Connected -> {
+                    if (current.remoteUfrag == null) current.remoteUfrag = current.appliedUfrags.lastOrNull()
+                    setState(PeerState.Connected)
+                }
                 else -> reconnect(current)
             }
             TimerKind.Handshake -> fail(current, ErrorCode.CRYPTO_HANDSHAKE_TIMEOUT)
@@ -1571,6 +1797,8 @@ class PeerSessionManager(
                 covered = it.covered,
                 speakerphone = it.speakerphone,
                 lowData = it.lowData,
+                preset = it.preset,
+                audioProfile = it.audioProfile,
             )
         }
         log(PeerState.Idle)
@@ -1599,6 +1827,8 @@ class PeerSessionManager(
                 covered = it.covered,
                 speakerphone = it.speakerphone,
                 lowData = it.lowData,
+                preset = it.preset,
+                audioProfile = it.audioProfile,
             )
         }
         log(PeerState.Failed)
@@ -1622,6 +1852,13 @@ class PeerSessionManager(
         val TRANSITION = LogEvent.of("session.transition")
         val RECEIVE_FAILED = LogEvent.of("session.receiveFailed")
         val RECOVERY_TIMERS = setOf(TimerKind.Ice, TimerKind.Degraded, TimerKind.Restart)
+
+        /** States from which a network change restarts ICE at once (handover). */
+        val RESTARTABLE = setOf(PeerState.Connected, PeerState.Degraded, PeerState.Reconnecting)
+
+        /** One statistics sample a second (CALL_QUALITY.md section 6). */
+        val QUALITY_PERIOD = 1.seconds
+        const val NANOS_PER_MILLI = 1_000_000L
         const val COMMAND_CAPACITY = 64
         const val TIMER_CAPACITY = 32
         const val EVENT_CAPACITY = 1_024
@@ -1639,6 +1876,9 @@ class PeerSessionManager(
         const val MAX_GENERATIONS = 8
         const val MAX_BACKOFF_SHIFT = 6
         const val BACKOFF_BASE_MILLIS = 1_000L
+        const val HANDOVER_SPACING_MILLIS = 5_000L
+        const val HANDOVER_SPACING_CAP_MILLIS = 60_000L
+        const val HANDOVER_QUIET_MILLIS = 120_000L
     }
 }
 

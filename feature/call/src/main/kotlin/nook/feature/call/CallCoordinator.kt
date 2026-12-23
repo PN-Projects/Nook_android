@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -36,6 +37,11 @@ import nook.core.rtc.PeerSessionManager
 import nook.core.rtc.PeerState
 import nook.core.rtc.RtcEngine
 import nook.core.rtc.SignalingPort
+import nook.core.rtc.quality.AudioProfile
+import nook.core.rtc.quality.DeviceState
+import nook.core.rtc.quality.QualityControls
+import nook.core.rtc.quality.QualityView
+import nook.core.rtc.quality.VideoPreset
 import nook.core.signaling.BrokerFanout
 import nook.core.signaling.BrokerState
 import nook.core.signaling.RoomTopics
@@ -91,12 +97,13 @@ class CallCoordinator(
     private val fanout: BrokerFanout,
     private val settings: ConnectionSettingsStore,
     engine: RtcEngine,
+    private val device: CallDeviceMonitor?,
     private val clock: NookClock,
     private val random: SecureRandomSource,
     private val scope: CoroutineScope,
     appVersionCode: Long,
     private val logger: NookLogger,
-) {
+) : QualityControls {
     /** The signaling stack of one listening period; everything here is zeroed or closed by [close]. */
     private class Listening(
         val keys: LocalIdentityKeys,
@@ -142,6 +149,7 @@ class CallCoordinator(
         random = random,
         appVersionCode = appVersionCode,
         logger = logger,
+        device = device?.state ?: MutableStateFlow(DeviceState()),
     )
 
     val view: StateFlow<CallView> = manager.view
@@ -157,6 +165,15 @@ class CallCoordinator(
             }.distinctUntilChanged().collect { wanted -> apply(wanted) }
         }
         scope.launch { manager.view.collect(::record) }
+        device?.let { monitor ->
+            // The phone's network, heat and battery are watched only while a call is active.
+            scope.launch {
+                manager.view.map { it.state.isActive() }.distinctUntilChanged().collect { active ->
+                    if (active) monitor.start() else monitor.stop()
+                }
+            }
+            scope.launch { monitor.networkChanges.collect { manager.onNetworkChanged() } }
+        }
         scope.launch {
             fanout.health.collect { brokers ->
                 diagnosticsState.value = diagnosticsState.value.copy(
@@ -188,7 +205,16 @@ class CallCoordinator(
 
     fun setCovered(on: Boolean) = manager.setCovered(on)
 
-    fun setLowData(on: Boolean) = manager.setLowData(on)
+    override fun setLowData(on: Boolean) = manager.setLowData(on)
+
+    override fun setPreset(preset: VideoPreset) = manager.setPreset(preset)
+
+    override fun setAudioProfile(profile: AudioProfile) = manager.setAudioProfile(profile)
+
+    override val call: StateFlow<CallView> get() = manager.view
+
+    /** The Quality Lab's live view (CALL_QUALITY.md section 6); memory only. */
+    override val quality: StateFlow<QualityView?> get() = manager.quality
 
     /** Reads the recent calls into [diagnostics]. O(cap) with the session log capped by storage. */
     suspend fun refreshDiagnostics() {

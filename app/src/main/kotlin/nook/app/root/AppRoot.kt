@@ -41,6 +41,7 @@ import nook.feature.onboarding.OnboardingRoute
 import nook.feature.pairing.PairingCoordinator
 import nook.feature.pairing.PairingPhase
 import nook.feature.pairing.ui.PairingRoute
+import nook.feature.qualitylab.QualityLabPanel
 import nook.feature.room.RoomScreen
 import nook.feature.settings.PartnerSummary
 import nook.feature.settings.PrivacySettings
@@ -101,7 +102,9 @@ fun AppRoot(
         // ADR-057: the update card sits over every unlocked screen, inside the same secure window.
         UpdateCardHost(updates)
         // ADR-061: an active call covers everything, so its controls (End above all) are always one tap away.
-        if (callView.presence() == CallPresence.InCall) CallScreen(call)
+        if (callView.presence() == CallPresence.InCall) {
+            CallScreen(call, quality = { onClose -> QualityLabPanel(hiltViewModel(), onClose) })
+        }
     }
 }
 

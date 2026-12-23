@@ -1168,6 +1168,20 @@ class PeerSessionManagerTest {
         assertConnected(world)
     }
 
+    /** Protocol re-review (round 3): a restart answer that cannot be sent never ends the answerer's call. */
+    @Test
+    fun aRestartAnswerThatCannotBeSentNeverEndsTheCall() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        val restartAnswer = { m: SignalingMessage -> m is SignalingMessage.Answer && m.description.iceRestart }
+        world.answerer.signaling.refuse = { if (restartAnswer(it)) ErrorCode.SIGNALING_ALL_BROKERS_DOWN else null }
+        world.network.silentRestart = true
+        world.offerer.manager.onNetworkChanged()
+        advanceTimeBy(12.seconds)
+        runCurrent()
+        assertConnected(world) // The old path stayed up; neither phone failed.
+    }
+
     /** Protocol re-review 3: the path dies during a handover; no second offer races the first one's answer. */
     @Test
     fun aPathThatDiesDuringAHandoverWaitsForItsAnswer() = runTest {

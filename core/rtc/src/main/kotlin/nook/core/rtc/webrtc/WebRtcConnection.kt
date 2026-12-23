@@ -368,15 +368,19 @@ internal class WebRtcConnection private constructor(
      */
     private fun sendsProtectedMedia(): Boolean {
         val stable = runCatching { peer.signalingState() == PeerConnection.SignalingState.STABLE }.getOrDefault(false)
+        // Every sender is judged (no early return), and once negotiation is complete a sender must report its codec.
         val audio = audioSender?.let { sender ->
-            val codec = runCatching { sender.parameters.codecs.firstOrNull() }.getOrElse { return false }
-                ?: return !stable
-            val parameters = codec.parameters.orEmpty()
-            codec.name.equals(OPUS, ignoreCase = true) && parameters["cbr"] == "1" && parameters["usedtx"] != "1"
+            when (val codec = runCatching { sender.parameters.codecs.firstOrNull() }.getOrElse { return false }) {
+                null -> !stable
+                else -> codec.name.equals(OPUS, ignoreCase = true) &&
+                    codec.parameters.orEmpty()["cbr"] == "1" && codec.parameters.orEmpty()["usedtx"] != "1"
+            }
         } ?: true
         val video = videoSender?.let { sender ->
-            val codec = runCatching { sender.parameters.codecs.firstOrNull() }.getOrElse { return false }
-            codec == null || SENT_VIDEO_CODECS.any { it.equals(codec.name, ignoreCase = true) }
+            when (val codec = runCatching { sender.parameters.codecs.firstOrNull() }.getOrElse { return false }) {
+                null -> !stable
+                else -> SENT_VIDEO_CODECS.any { it.equals(codec.name, ignoreCase = true) }
+            }
         } ?: true
         return audio && video
     }

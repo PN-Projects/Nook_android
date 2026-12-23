@@ -245,7 +245,7 @@ class PeerSessionManager(
         data class Timeout(val generation: Long, val kind: TimerKind) : Event
 
         data class SendFailed(val attempt: Int, val code: ErrorCode) : Event
-        data class RestartUnsent(val attempt: Int) : Event
+        data class RestartUnsent(val attempt: Int, val generation: Long) : Event
 
         data class Path(val attempt: Int, val path: PathKind) : Event
 
@@ -302,8 +302,11 @@ class PeerSessionManager(
         val nonce: SessionNonce,
         val attempt: Int?,
         val essential: Boolean,
-        /** A restart offer: a failed send spends one reconnect from the budget instead of ending the call (H1). */
-        val restart: Boolean = false,
+        /**
+         * The restart generation of a restart offer (0 for anything else): a failed send shortens that restart's
+         * wait instead of ending the call (H1), and a failure of an older generation is ignored.
+         */
+        val restart: Long = 0,
     )
 
     /** One attempt to establish (and keep) a session under one nonce. */
@@ -357,6 +360,9 @@ class PeerSessionManager(
         /** Network-change restarts (handovers) in the current burst, and when the last one began (monotonic ms). */
         var handovers = 0
         var lastHandoverAt: Long? = null
+
+        /** Restart offers sent in this attempt: a send failure names its generation, so a stale one is ignored. */
+        var restarts = 0L
 
         /** The first offer and its candidates, kept (bounded) to answer a late glare Hello with a re-send. */
         var lastOffer: SignalingMessage.Offer? = null
@@ -560,7 +566,8 @@ class PeerSessionManager(
             is Event.Engine -> attempt?.takeIf { it.id == event.attempt }?.let { onEngine(it, event.event) }
             is Event.Timeout -> onTimeout(event)
             is Event.SendFailed -> attempt?.takeIf { it.id == event.attempt }?.let { fail(it, event.code) }
-            is Event.RestartUnsent -> attempt?.takeIf { it.id == event.attempt }?.let(::onRestartUnsent)
+            is Event.RestartUnsent -> attempt?.takeIf { it.id == event.attempt && it.restarts == event.generation }
+                ?.let(::onRestartUnsent)
             is Event.Path -> if (attempt?.id == event.attempt) viewState.update { it.copy(path = event.path) }
             is Event.Quality -> onQuality(event)
             // Lossy, so the latest state is read rather than the event's: a dropped event loses nothing.
@@ -578,7 +585,7 @@ class PeerSessionManager(
         nonce: SessionNonce,
         forAttempt: Attempt?,
         essential: Boolean = true,
-        restart: Boolean = false,
+        restart: Long = 0,
     ) {
         val queued = outbound.trySend(Outbound(message, nonce, forAttempt?.id, essential, restart)).isSuccess
         if (!queued && forAttempt != null && essential) overflowed.set(true)
@@ -599,7 +606,7 @@ class PeerSessionManager(
         if (sent is Outcome.Failure && id != null) {
             when {
                 item.essential -> post(Event.SendFailed(id, sent.error.code))
-                item.restart -> post(Event.RestartUnsent(id))
+                item.restart > 0 -> post(Event.RestartUnsent(id, item.restart))
             }
         }
     }
@@ -1074,7 +1081,9 @@ class PeerSessionManager(
             is Outcome.Success -> created.value
         }
         val fingerprint = ownFingerprint(current, sdp) ?: return false
-        send(SignalingMessage.Answer(description(iceRestart, fingerprint, sdp)), current.nonce, current)
+        // A restart answer is best effort, like the restart offer (protocol re-review): the offerer's timer and
+        // back-off recover a lost one, so a broker outage on this phone's own network change never ends the call.
+        send(SignalingMessage.Answer(description(iceRestart, fingerprint, sdp)), current.nonce, current, !iceRestart)
         return true
     }
 
@@ -1371,14 +1380,15 @@ class PeerSessionManager(
         // A new offer supersedes any unanswered generation: its buffered candidates go (protocol review L6).
         current.remoteUfrag = null
         current.pendingRemote.clear()
-        // A restart offer is best effort (H1): a failed send spends one reconnect ([onRestartUnsent]). A handover's
+        // A restart offer is best effort (H1): a failed send shortens its wait ([onRestartUnsent]). A handover's
         // answer timer is short; when it ends without the path, the ordinary reconnect (counted, backed off) follows.
+        current.restarts++
         send(
             SignalingMessage.Offer(description(true, fingerprint, sdp)),
             current.nonce,
             current,
             essential = false,
-            restart = true,
+            restart = current.restarts,
         )
         arm(current, TimerKind.Ice, if (handover) timeouts.degradedGrace * 2 else timeouts.ice)
     }

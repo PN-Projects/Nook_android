@@ -64,6 +64,11 @@ class MediaSdpTest {
         assertFalse(MediaSdp.encryptsCleanly(sdp("m=video 9 x 96 102", vp8, "a=rtpmap:102 H264/90000")))
         assertTrue(MediaSdp.encryptsCleanly(sdp("m=video 0 x 45", "a=rtpmap:45 AV1/90000"))) // A rejected section.
         assertFalse(MediaSdp.encryptsCleanly(sdp("m=video 9 x", vp8))) // No format at all.
+        // Bundle-only: port 0 but active, so it must lead with VP8 or VP9 too (security re-review).
+        assertFalse(MediaSdp.encryptsCleanly(sdp("m=video 0 x 45", "a=bundle-only", "a=rtpmap:45 AV1/90000")))
+        assertTrue(MediaSdp.encryptsCleanly(sdp("m=video 0 x 96", "a=bundle-only", vp8)))
+        // A malformed format never matches a malformed rtpmap (both used to map to the same missing key).
+        assertFalse(MediaSdp.encryptsCleanly(sdp("m=video 9 x abc", "a=rtpmap:abc VP8/90000")))
     }
 
     @Test

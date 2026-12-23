@@ -295,6 +295,23 @@ class AdaptationControllerTest {
         assertTrue("seconds of video in an hour: $videoSeconds", videoSeconds <= tries * 4)
     }
 
+    /** Protocol re-review: a resume the estimate proved keeps the usual 120 s cap, however often it fails. */
+    @Test
+    fun aProvenResumeNeverWaitsLongerThanTheUsualCap() {
+        val controller = AdaptationController(wifi).warm()
+        controller.run(2, mbps = 0.1) // Paused.
+        repeat(6) {
+            var waited = 0
+            while (controller.target().videoStep == VideoStep.Paused) {
+                controller.run(1, mbps = 0.3) // 0.3 Mbps leaves room for 180p: a proven resume.
+                waited++
+                assertTrue("waited $waited s", waited <= AdaptationController.MAX_UP_HOLD_SECONDS + 1)
+            }
+            controller.run(warmupSeconds + 2, mbps = 0.1) // It fails as soon as the warm-up ends.
+            assertEquals(VideoStep.Paused, controller.target().videoStep)
+        }
+    }
+
     @Test
     fun anotherNetworkForgetsTheLongHold() {
         val controller = AdaptationController(wifi).warm()

@@ -44,6 +44,9 @@ class AdaptationController(conditions: QualityConditions = QualityConditions(), 
     private var lastUpAt: Long? = null
     private var warmUntil: Long? = null
 
+    /** The last resume from paused was a try (the estimate only echoed the audio), not proven by the estimate. */
+    private var triedResume = false
+
     fun target(): QualityTarget {
         val next = step.higher()
         val headroom = if (step != VideoStep.Paused && next != step && next.atOrBelow(ceiling())) {
@@ -95,7 +98,8 @@ class AdaptationController(conditions: QualityConditions = QualityConditions(), 
         goodRun = if (healthy) goodRun + 1 else 0
         when {
             badRun >= DOWN_SAMPLES -> stepDown(trusted, sample.atMillis)
-            goodRun >= upHold && next != step && next.atOrBelow(ceiling()) -> stepUp(next, sample.atMillis)
+            goodRun >= upHold && next != step && next.atOrBelow(ceiling()) ->
+                stepUp(next, sample.atMillis, proven = budget != null && budget >= next.minBps * UP_MARGIN)
         }
     }
 
@@ -131,7 +135,8 @@ class AdaptationController(conditions: QualityConditions = QualityConditions(), 
             if (up != null && atMillis - up <= REVERSAL_WINDOW_MS) {
                 // A failed resume of paused video backs off much further: on a link that cannot carry even the
                 // smallest rung, each try costs audio some seconds of congestion (rule 16).
-                val cap = if (next == VideoStep.Paused) MAX_RESUME_HOLD_SECONDS else MAX_UP_HOLD_SECONDS
+                // Only a resume that was a try backs off that far; one the estimate proved keeps the usual cap.
+                val cap = if (next == VideoStep.Paused && triedResume) MAX_RESUME_HOLD_SECONDS else MAX_UP_HOLD_SECONDS
                 upHold = minOf(upHold * 2, cap)
             }
             lastUpAt = null
@@ -140,7 +145,8 @@ class AdaptationController(conditions: QualityConditions = QualityConditions(), 
         restartVideoRuns()
     }
 
-    private fun stepUp(next: VideoStep, atMillis: Long) {
+    private fun stepUp(next: VideoStep, atMillis: Long, proven: Boolean) {
+        triedResume = step == VideoStep.Paused && !proven
         step = next
         lastUpAt = atMillis
         warmUntil = atMillis + WARMUP_MS

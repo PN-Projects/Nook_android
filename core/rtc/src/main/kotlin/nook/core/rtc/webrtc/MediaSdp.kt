@@ -29,6 +29,7 @@ internal object MediaSdp {
     private const val FMTP = "a=fmtp:"
     private const val H264 = "H264"
     private const val FLEXFEC = "flexfec"
+    private const val BUNDLE_ONLY = "a=bundle-only"
     private val LEADING = listOf("VP8", "VP9")
     private val ALLOWED = listOf("VP8", "VP9", "rtx", "red", "ulpfec")
     private const val OPUS = "opus"
@@ -46,7 +47,8 @@ internal object MediaSdp {
         if (videoCodecs(sdp).any { it.equals(H264, ignoreCase = true) }) return false
         return videoSections(sdp).all { section ->
             val first = section.header.split(' ').getOrNull(FORMATS_FROM)?.let(::payloadNumber)
-            section.port == 0 || section.names[first]?.let { name -> LEADING.any { it.equals(name, true) } } == true
+            val name = first?.let { section.names[it] }
+            !section.active || name?.let { leading -> LEADING.any { it.equals(leading, true) } } == true
         }
     }
 
@@ -58,22 +60,28 @@ internal object MediaSdp {
         ALLOWED.any { name.equals(it, ignoreCase = true) } || name.startsWith(FLEXFEC, ignoreCase = true)
     }
 
-    private class VideoSection(val header: String, val port: Int?, val names: Map<Int?, String>)
+    /** [active]: a port other than 0, or bundle-only (port 0 but carried on the bundle, security re-review). */
+    private class VideoSection(val header: String, val active: Boolean, val names: Map<Int, String>)
 
     private fun videoSections(sdp: String): List<VideoSection> {
         val sections = ArrayList<VideoSection>()
         var header: String? = null
-        var names = HashMap<Int?, String>()
+        var bundleOnly = false
+        var names = HashMap<Int, String>()
         fun close() {
-            header?.let { sections += VideoSection(it, it.split(' ').getOrNull(1)?.toIntOrNull(), names) }
+            header?.let { sections += VideoSection(it, it.split(' ').getOrNull(1) != "0" || bundleOnly, names) }
         }
         for (line in lines(sdp)) {
             if (line.startsWith(MEDIA)) {
                 close()
                 header = line.takeIf { it.startsWith(VIDEO) }
+                bundleOnly = false
                 names = HashMap()
             }
-            if (header != null && line.startsWith(RTPMAP)) encodingName(line)?.let { names[payloadType(line)] = it }
+            if (header != null && line == BUNDLE_ONLY) bundleOnly = true
+            // A malformed payload type has no key, so it can never match a malformed format (parsers are total).
+            val payload = if (header != null && line.startsWith(RTPMAP)) payloadType(line) else null
+            if (payload != null) encodingName(line)?.let { names[payload] = it }
         }
         close()
         return sections

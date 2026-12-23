@@ -258,14 +258,20 @@ class TransferEngine(
 
     private suspend fun begin(current: Session, row: AttachmentEntity): Begin {
         val id = MessageId.parse(row.messageId)
-        val keyBytes = row.transferKey
-        if (id == null || keyBytes == null || keyBytes.size != TransferChunks.KEY_SIZE || row.byteSize !in 1..MAX_SIZE) {
+        val keyBytes = row.transferKey?.takeIf { it.size == TransferChunks.KEY_SIZE }
+        if (id == null || keyBytes == null || row.byteSize !in 1..MAX_SIZE) {
             store.transaction { it.transfers.fail(row.id, ErrorCode.PROTOCOL_INVALID_FIELD.stableId, false) }
             return Begin.Skip
         }
         val partial = row.partialFileName?.let { held(it, row.byteSize) } ?: newPartial(row) ?: return Begin.Skip
         val receiving = Receiving(
-            id, row.id, row.byteSize, partial.first, SecretBytes.copyOf(keyBytes), row.contentHash, partial.second,
+            id,
+            row.id,
+            row.byteSize,
+            partial.first,
+            SecretBytes.copyOf(keyBytes),
+            row.contentHash,
+            partial.second,
         )
         current.receiving = receiving
         incomingState.value = TransferProgress(row.messageId, receiving.next, receiving.total)
@@ -310,7 +316,11 @@ class TransferEngine(
         val expectedLast = index == receiving.total - 1
         val fits = index == receiving.next && chunk.last == expectedLast &&
             chunk.sealed.size == TransferCodec.chunkLength(receiving.size, index) + TransferChunks.TAG_SIZE
-        val opened = if (fits) TransferChunks.open(receiving.key, receiving.id.bytes, index, chunk.last, chunk.sealed) else null
+        val opened = if (fits) {
+            TransferChunks.open(receiving.key, receiving.id.bytes, index, chunk.last, chunk.sealed)
+        } else {
+            null
+        }
         if (opened !is Outcome.Success) return abortIncoming(current, receiving, AbortReason.Corrupt)
         opened.value.fill(0)
         when (val appended = files.append(receiving.partial, receiving.size, index, chunk.sealed)) {
@@ -328,7 +338,8 @@ class TransferEngine(
         if (chunk.last) return finish(current, receiving)
         if (receiving.unacked >= ACK_EVERY) {
             receiving.unacked = 0
-            store.transaction { it.transfers.progress(receiving.attachmentId, receiving.next * TransferCodec.CHUNK_SIZE) }
+            val done = receiving.next * TransferCodec.CHUNK_SIZE
+            store.transaction { it.transfers.progress(receiving.attachmentId, done) }
             control(current, TransferMessage.Ack(receiving.id, receiving.next))
         }
     }
@@ -336,7 +347,11 @@ class TransferEngine(
     /** Decrypts into the vault while hashing; only a matching hash completes the item (PROTOCOL.md section 7). */
     private suspend fun finish(current: Session, receiving: Receiving) {
         val stored = files.complete(
-            receiving.attachmentId, receiving.partial, receiving.size, receiving.id.bytes, receiving.key,
+            receiving.attachmentId,
+            receiving.partial,
+            receiving.size,
+            receiving.id.bytes,
+            receiving.key,
         )
         val file = when (stored) {
             is Outcome.Success -> stored.value
@@ -393,18 +408,17 @@ class TransferEngine(
     // ---- Sending ----------------------------------------------------------------------------------------------------
 
     private suspend fun onRequest(current: Session, request: TransferMessage.Request) {
-        val row = ownAttachment(request.id)
-        val total = row?.byteSize?.takeIf { it in 1..MAX_SIZE }?.let(TransferCodec::chunkCount)
-        val fileName = row?.vaultFileName
-        val wrapped = row?.wrappedFileKey
-        val key = row?.transferKey?.takeIf { it.size == TransferChunks.KEY_SIZE }
-        if (total == null || fileName == null || wrapped == null || key == null || request.firstChunk >= total) {
+        val ready = sendable(request)
+        if (ready == null) {
             control(current, TransferMessage.Abort(request.id, AbortReason.Unavailable))
             return
         }
+        val row = ready.row
+        val key = ready.key
+        val total = ready.total
         current.sending?.let(::closeSending)
         current.sending = null
-        val source = when (val opened = files.openSource(row.id, fileName, wrapped)) {
+        val source = when (val opened = files.openSource(row.id, ready.fileName, ready.wrapped)) {
             is Outcome.Success -> opened.value
             is Outcome.Failure -> {
                 // Locked: the partner asks again next session. Anything else: the file is gone.
@@ -419,6 +433,27 @@ class TransferEngine(
         store.transaction { it.transfers.progress(row.id, request.firstChunk * TransferCodec.CHUNK_SIZE) }
         outgoingState.value = TransferProgress(row.messageId, request.firstChunk, total)
         pump(current)
+    }
+
+    /** What a Request needs: an own item still to send, with its file and keys, asked from a chunk it has. */
+    private suspend fun sendable(request: TransferMessage.Request): Sendable? {
+        val row = ownAttachment(request.id) ?: return null
+        val total = row.byteSize.takeIf { it in 1..MAX_SIZE }?.let(TransferCodec::chunkCount)
+            ?.takeIf { request.firstChunk < it } ?: return null
+        val key = row.transferKey?.takeIf { it.size == TransferChunks.KEY_SIZE } ?: return null
+        val fileName = row.vaultFileName ?: return null
+        val wrapped = row.wrappedFileKey ?: return null
+        return Sendable(row, fileName, wrapped, key, total)
+    }
+
+    private class Sendable(
+        val row: AttachmentEntity,
+        val fileName: String,
+        val wrapped: ByteArray,
+        val key: ByteArray,
+        val total: Long,
+    ) {
+        override fun toString(): String = "Sendable(redacted)"
     }
 
     /** Own item [id] still to send, of this pairing; null for anything else. */
@@ -459,7 +494,11 @@ class TransferEngine(
         val plain = when (read) {
             is Outcome.Success -> read.value
             is Outcome.Failure -> {
-                stopSending(current, sending, if (read.error.code == ErrorCode.STORAGE_LOCKED) null else read.error.code)
+                stopSending(
+                    current,
+                    sending,
+                    if (read.error.code == ErrorCode.STORAGE_LOCKED) null else read.error.code
+                )
                 return null
             }
         }
@@ -600,7 +639,12 @@ class TransferEngine(
     }
 
     /** Ends an item on this phone and tells the partner if a session is up (best effort otherwise). */
-    private suspend fun stop(id: MessageId, row: AttachmentEntity, reason: AbortReason, dropThumbnail: Boolean): Outcome<Unit> {
+    private suspend fun stop(
+        id: MessageId,
+        row: AttachmentEntity,
+        reason: AbortReason,
+        dropThumbnail: Boolean
+    ): Outcome<Unit> {
         val current = session
         current?.receiving?.takeIf { it.id == id }?.let { stopReceiving(current, it) }
         current?.sending?.takeIf { it.id == id }?.let {

@@ -730,7 +730,14 @@ class ChatEngine(
             Received(delivered = message.id.text, stored = stored, offer = stored, deadline = deadline)
         }
         is ChatMessage.ViewOnceOpened -> Received().also {
-            if (ofThisPairing(tx, message.target, since)) tx.consumeViewOnce(message.target.text, Direction.Outgoing, now)
+            if (ofThisPairing(
+                    tx,
+                    message.target,
+                    since
+                )
+            ) {
+                tx.consumeViewOnce(message.target.text, Direction.Outgoing, now)
+            }
         }
         is ChatMessage.DisappearTimer -> Received().also { applyTimer(tx, message, now) }
     }
@@ -758,7 +765,10 @@ class ChatEngine(
         maxOf(since, minOf(id.timeMillis, now + MAX_CLOCK_AHEAD_MILLIS))
 
     /** A disappearing message received now goes [seconds] from now (ADR-068); 0 is off. */
-    private fun deadline(seconds: Int, from: Long): Long? = if (seconds > 0) from + seconds * MILLIS_PER_SECOND else null
+    private fun deadline(
+        seconds: Int,
+        from: Long
+    ): Long? = if (seconds > 0) from + seconds * MILLIS_PER_SECOND else null
 
     private fun incomingOffer(message: ChatMessage.Attachment, now: Long, since: Long) = MessageEntity(
         id = message.id.text,
@@ -1041,14 +1051,16 @@ class ChatEngine(
         sweepAt = null
         var removed = 0
         var rounds = 0
-        while (rounds++ < MAX_SWEEP_PAGES) {
+        var more = true
+        while (more && rounds++ < MAX_SWEEP_PAGES) {
             val page = (store.transaction { it.expired(clock.nowEpochMillis(), PAGE) } as? Outcome.Success)?.value
-            if (page.isNullOrEmpty()) break
+                .orEmpty()
             for (row in page) {
                 row.attachmentId?.let { files?.shredAttachment(it) }
                 if ((store.transaction { it.remove(row.id) } as? Outcome.Success)?.value == true) removed++
             }
-            if (page.size < PAGE) break
+            // A short page (or a locked store) means nothing more is due now.
+            more = page.size == PAGE
         }
         if (removed > 0) files?.checkpoint()
         // Locked: nothing is armed; the next session or unlock sweeps again.

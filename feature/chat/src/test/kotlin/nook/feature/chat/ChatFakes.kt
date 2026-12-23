@@ -54,7 +54,11 @@ class MemoryChatStore : ChatStore {
     override suspend fun <T> transaction(block: (ChatTx) -> T): Outcome<T> = mutex.withLock {
         if (locked) return@withLock failure(ErrorCode.STORAGE_LOCKED)
         val saved = Snapshot(
-            TreeMap(messages), HashMap(reactions), HashMap(settings), records.snapshot(), HashMap(attachments),
+            TreeMap(messages),
+            HashMap(reactions),
+            HashMap(settings),
+            records.snapshot(),
+            HashMap(attachments),
         )
         try {
             Outcome.Success(block(Tx()))
@@ -150,8 +154,8 @@ class MemoryChatStore : ChatStore {
 
         override fun edit(id: String, direction: Direction, body: String, at: Long): Boolean {
             val m = messages[id] ?: return false
-            val newer = (m.editedAt ?: Long.MIN_VALUE) < at
-            if (m.direction != direction || m.deleted || m.viewOnce || !newer) return false
+            val editable = m.direction == direction && !m.deleted && !m.viewOnce
+            if (!editable || (m.editedAt ?: Long.MIN_VALUE) >= at) return false
             messages[id] = m.copy(body = body, edited = true, editedAt = at)
             return true
         }
@@ -200,7 +204,8 @@ class MemoryChatStore : ChatStore {
         }
 
         override fun consumedSince(at: Long, limit: Int): List<MessageEntity> = messages.values
-            .filter { it.direction == Direction.Incoming && it.viewOnceConsumed && (it.editedAt ?: Long.MIN_VALUE) > at }
+            .filter { it.direction == Direction.Incoming && it.viewOnceConsumed }
+            .filter { (it.editedAt ?: Long.MIN_VALUE) > at }
             .sortedBy { it.editedAt }
             .take(limit)
 
@@ -259,23 +264,34 @@ class MemoryChatStore : ChatStore {
 
         override fun completeIncoming(id: String, fileName: String, wrappedFileKey: ByteArray): Boolean = change(id) {
             it.takeIf { it.source == AttachmentSource.Received }?.copy(
-                vaultFileName = fileName, wrappedFileKey = wrappedFileKey, transferKey = null, partialFileName = null,
-                transferState = TransferState.Complete, bytesTransferred = it.byteSize, failureCode = null,
+                vaultFileName = fileName,
+                wrappedFileKey = wrappedFileKey,
+                transferKey = null,
+                partialFileName = null,
+                transferState = TransferState.Complete,
+                bytesTransferred = it.byteSize,
+                failureCode = null,
                 savedToVault = true,
             )
         }
 
         override fun completeOutgoing(id: String): Boolean = change(id) {
             it.takeIf { it.source == AttachmentSource.Sent }?.copy(
-                transferKey = null, transferState = TransferState.Complete, bytesTransferred = it.byteSize,
+                transferKey = null,
+                transferState = TransferState.Complete,
+                bytesTransferred = it.byteSize,
                 failureCode = null,
             )
         }
 
         override fun fail(id: String, code: Int, dropThumbnail: Boolean): Boolean = change(id) {
             it.copy(
-                transferState = TransferState.Failed, failureCode = code, transferKey = null, partialFileName = null,
-                accepted = false, thumbnail = if (dropThumbnail) null else it.thumbnail,
+                transferState = TransferState.Failed,
+                failureCode = code,
+                transferKey = null,
+                partialFileName = null,
+                accepted = false,
+                thumbnail = if (dropThumbnail) null else it.thumbnail,
             )
         }
 

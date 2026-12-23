@@ -47,6 +47,8 @@ class ChatItem(
     val myReaction: String?,
     val partnerReaction: String?,
     val captureProtected: Boolean,
+    /** The photo, video, voice note or file this message offers (M6); null for text. */
+    val attachment: AttachmentView? = null,
 ) {
     override fun toString(): String = "ChatItem($state)"
 
@@ -79,6 +81,7 @@ class ChatItem(
                 myReaction = row.myReaction?.takeIf { it.isNotEmpty() },
                 partnerReaction = row.partnerReaction?.takeIf { it.isNotEmpty() },
                 captureProtected = message.captureProtected,
+                attachment = AttachmentView.of(row),
             )
         }
     }

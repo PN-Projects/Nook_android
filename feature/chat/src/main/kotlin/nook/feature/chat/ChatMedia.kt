@@ -1,0 +1,550 @@
+package nook.feature.chat
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import nook.core.common.error.ErrorCode
+import nook.core.designsystem.component.NookMessageField
+import nook.core.designsystem.component.NookPrimaryButton
+import nook.core.designsystem.component.NookQuietButton
+import nook.core.designsystem.secure.ProtectFromCapture
+import nook.core.designsystem.theme.Nook
+import nook.core.media.BlurredPreview
+import nook.core.media.CameraTexts
+import nook.core.media.ImportedMedia
+import nook.core.media.InAppCamera
+import nook.core.media.VaultImage
+import nook.core.media.VaultPlayer
+import nook.core.media.VaultRef
+import nook.core.media.VoiceRecorder
+import nook.core.protocol.chat.AttachmentKind
+import nook.core.protocol.chat.ChatCodec
+import nook.core.protocol.transfer.AbortReason
+import nook.core.storage.db.ChatRow
+import nook.core.storage.db.MessageKind
+import nook.core.storage.db.TransferState
+import java.io.File
+
+/** The media choices that live on this phone (FR-MEDIA-6) and the chat's disappearing timer. */
+data class MediaSettings(val autoAccept: Boolean = false, val paused: Boolean = false, val disappearSeconds: Int = 0)
+
+/** What a message's attachment row says, for the bubble. Never prints content or names. */
+// A flat view model: one value per thing the bubble shows.
+@Suppress("LongParameterList")
+class AttachmentView(
+    val kind: MessageKind,
+    /** Null once the row is gone: consumed, shredded or deleted from the vault. */
+    val state: TransferState?,
+    val size: Long,
+    val done: Long,
+    thumbnail: ByteArray?,
+    val accepted: Boolean,
+    val failure: Int?,
+    val name: String?,
+    val ref: VaultRef?,
+    val viewOnce: Boolean,
+    val consumed: Boolean,
+) {
+    val thumbnail: ByteArray? = thumbnail?.copyOf()
+
+    override fun toString(): String = "AttachmentView($kind, $state)"
+
+    companion object {
+        fun of(row: ChatRow): AttachmentView? {
+            val message = row.message
+            if (message.kind == MessageKind.Text || message.kind == MessageKind.System) return null
+            val file = row.attachmentFile
+            val key = row.attachmentKey
+            val id = message.attachmentId
+            return AttachmentView(
+                kind = message.kind,
+                state = row.attachmentState,
+                size = row.attachmentSize ?: 0,
+                done = row.attachmentDone ?: 0,
+                thumbnail = row.attachmentThumbnail,
+                accepted = row.attachmentAccepted == true,
+                failure = row.attachmentFailure,
+                name = row.attachmentName,
+                ref = if (file != null && key != null && id != null) VaultRef(id, file, key) else null,
+                viewOnce = message.viewOnce,
+                consumed = message.viewOnceConsumed,
+            )
+        }
+    }
+}
+
+/** The attachment part of a bubble: what it is, how far it got, and what can be done with it. */
+@Composable
+internal fun AttachmentContent(
+    item: ChatItem,
+    attachment: AttachmentView,
+    viewModel: ChatMediaViewModel,
+    onOpen: () -> Unit
+) {
+    val settings by viewModel.mediaSettings.collectAsStateWithLifecycle()
+    val label = kindLabel(attachment)
+    Column(verticalArrangement = Arrangement.spacedBy(Nook.spacing.xxs)) {
+        val state = attachment.state
+        when {
+            state == null -> Caption(
+                stringResource(
+                    if (attachment.consumed || attachment.viewOnce) R.string.media_opened else R.string.media_gone
+                ),
+            )
+            state == TransferState.Failed -> Caption(stringResource(failureText(attachment.failure, item.mine)))
+            !item.mine && state != TransferState.Complete && !attachment.accepted -> Offer(
+                item,
+                attachment,
+                label,
+                settings,
+                viewModel
+            )
+            state != TransferState.Complete && (!item.mine || state == TransferState.Transferring) -> Progress(
+                item,
+                attachment,
+                viewModel
+            )
+            else -> Openable(attachment, label, onOpen)
+        }
+        if (attachment.viewOnce && state != null) Caption(stringResource(R.string.media_view_once))
+    }
+}
+
+@Composable
+private fun Offer(
+    item: ChatItem,
+    attachment: AttachmentView,
+    label: String,
+    settings: MediaSettings,
+    viewModel: ChatMediaViewModel,
+) {
+    BlurredPreview(attachment.thumbnail, label, Modifier.size(PREVIEW))
+    if (attachment.failure == ErrorCode.STORAGE_FULL.stableId) Caption(stringResource(R.string.media_no_space))
+    if (settings.paused) Caption(stringResource(R.string.media_paused_note))
+    Row(horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
+        NookPrimaryButton(text = stringResource(R.string.media_download), onClick = { viewModel.accept(item.id) })
+        NookQuietButton(text = stringResource(R.string.media_decline), onClick = { viewModel.decline(item.id) })
+    }
+}
+
+@Composable
+private fun Progress(item: ChatItem, attachment: AttachmentView, viewModel: ChatMediaViewModel) {
+    val fraction = if (attachment.size > 0) (attachment.done.toFloat() / attachment.size).coerceIn(0f, 1f) else 0f
+    val percent = (fraction * PERCENT).toInt()
+    Caption(stringResource(if (item.mine) R.string.media_sending else R.string.media_receiving, percent))
+    LinearProgressIndicator(progress = { fraction }, color = Nook.colors.us, modifier = Modifier.fillMaxWidth())
+    if (item.mine) {
+        NookQuietButton(text = stringResource(R.string.media_cancel), onClick = { viewModel.cancelSending(item.id) })
+    }
+}
+
+@Composable
+private fun Openable(attachment: AttachmentView, label: String, onOpen: () -> Unit) {
+    val tapLabel = stringResource(R.string.media_tap_to_view)
+    // Always blurred until tapped (FR-MEDIA-3), even the sender's own copy.
+    BlurredPreview(
+        attachment.thumbnail,
+        "$label · $tapLabel",
+        Modifier
+            .size(PREVIEW)
+            .clickable(enabled = attachment.ref != null, role = Role.Button, onClick = onOpen),
+    )
+}
+
+@Composable
+private fun kindLabel(attachment: AttachmentView): String {
+    val kind = when (attachment.kind) {
+        MessageKind.Photo -> stringResource(R.string.media_photo)
+        MessageKind.Video -> stringResource(R.string.media_video)
+        MessageKind.VoiceNote -> stringResource(R.string.media_voice)
+        else -> attachment.name ?: stringResource(R.string.media_file)
+    }
+    return "$kind · ${size(attachment.size)}"
+}
+
+private fun failureText(failure: Int?, mine: Boolean): Int = when (failure) {
+    TransferEngine.abortCode(
+        AbortReason.Declined
+    ) -> if (mine) R.string.media_declined_by_partner else R.string.media_declined
+    TransferEngine.abortCode(AbortReason.Cancelled) -> R.string.media_cancelled
+    else -> if (mine) R.string.media_send_failed else R.string.media_receive_failed
+}
+
+private fun size(bytes: Long): String = when {
+    bytes >= MIB -> "%.1f MB".format(bytes / MIB.toDouble())
+    bytes >= KIB -> "${bytes / KIB} KB"
+    else -> "$bytes B"
+}
+
+@Composable
+private fun Caption(text: String) {
+    Text(text, style = Nook.type.caption, color = Nook.colors.textSecondary)
+}
+
+/**
+ * The viewer: full screen, the plaintext only in memory. A protected or view-once item keeps the window secure while
+ * it is open (ADR-059); closing a partner's view-once item consumes it for good (FR-MEDIA-7).
+ */
+@Composable
+internal fun MediaViewer(item: ChatItem, viewModel: ChatMediaViewModel, onClose: () -> Unit) {
+    val attachment = item.attachment ?: return
+    val ref = attachment.ref ?: return
+    val consumeOnClose = !item.mine && attachment.viewOnce
+    val close = {
+        if (consumeOnClose) viewModel.consumeViewOnce(item.id)
+        onClose()
+    }
+    Dialog(
+        onDismissRequest = close,
+        properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.Inherit),
+    ) {
+        if (item.captureProtected || attachment.viewOnce) ProtectFromCapture()
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(Nook.colors.background)
+                .safeDrawingPadding()
+                .padding(Nook.spacing.sm),
+            verticalArrangement = Arrangement.spacedBy(Nook.spacing.sm),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    stringResource(if (consumeOnClose) R.string.media_view_once_closing else R.string.media_viewer),
+                    style = Nook.type.caption,
+                    color = Nook.colors.textSecondary,
+                    modifier = Modifier.weight(1f),
+                )
+                NookQuietButton(text = stringResource(R.string.media_close), onClick = close)
+            }
+            val failed = stringResource(R.string.media_open_failed)
+            val content = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+            when (attachment.kind) {
+                MessageKind.Photo -> VaultImage(viewModel.media, ref, failed, content)
+                MessageKind.Video, MessageKind.VoiceNote -> VaultPlayer(
+                    media = viewModel.media,
+                    ref = ref,
+                    video = attachment.kind == MessageKind.Video,
+                    playText = stringResource(R.string.media_play),
+                    pauseText = stringResource(R.string.media_pause),
+                    failedText = failed,
+                    modifier = content,
+                )
+                else -> Text(
+                    stringResource(R.string.media_file_in_vault),
+                    style = Nook.type.body,
+                    color = Nook.colors.textPrimary
+                )
+            }
+            item.body?.let { Text(it, style = Nook.type.body, color = Nook.colors.textPrimary) }
+        }
+    }
+}
+
+/** What the attach button offers: the photo picker, the in-app camera, a voice note, a document. */
+@Composable
+internal fun AttachButton(viewModel: ChatMediaViewModel, onCamera: () -> Unit, onVoice: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    // The system photo picker: no storage permission, only what the person picks (FR-MEDIA-9).
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        uri?.let { viewModel.import(it, asFile = false) }
+    }
+    val documents = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.import(it, asFile = true) }
+    }
+    Box {
+        NookQuietButton(text = stringResource(R.string.media_attach), onClick = { open = true })
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            MenuItem(R.string.media_pick) {
+                open = false
+                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+            }
+            MenuItem(R.string.media_camera) {
+                open = false
+                onCamera()
+            }
+            MenuItem(R.string.media_record_voice) {
+                open = false
+                onVoice()
+            }
+            MenuItem(R.string.media_document) {
+                open = false
+                documents.launch(arrayOf("*/*"))
+            }
+        }
+    }
+}
+
+@Composable
+private fun MenuItem(label: Int, onClick: () -> Unit) {
+    DropdownMenuItem(text = { Text(stringResource(label), style = Nook.type.body) }, onClick = onClick)
+}
+
+/** The in-app camera over the chat, after asking for the camera (and, for sound in videos, the microphone). */
+@Composable
+internal fun CameraOverlay(viewModel: ChatMediaViewModel, onClose: () -> Unit) {
+    val context = LocalContext.current
+    var granted by remember {
+        mutableStateOf(hasPermission(context, Manifest.permission.CAMERA))
+    }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        granted = result[Manifest.permission.CAMERA] == true
+        if (!granted) onClose()
+    }
+    DisposableEffect(Unit) {
+        if (!granted) ask.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+        onDispose { }
+    }
+    if (!granted) return
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.Inherit),
+    ) {
+        InAppCamera(
+            texts = CameraTexts(
+                photo = stringResource(R.string.camera_photo_mode),
+                video = stringResource(R.string.camera_video_mode),
+                shutter = stringResource(R.string.camera_shutter),
+                record = stringResource(R.string.camera_record),
+                stop = stringResource(R.string.camera_stop),
+                flip = stringResource(R.string.camera_flip),
+                close = stringResource(R.string.media_close),
+                failed = stringResource(R.string.camera_failed),
+            ),
+            newVideoFile = { viewModel.newRecording("mp4") },
+            onPhoto = { jpeg, rotation ->
+                viewModel.importPhoto(jpeg, rotation)
+                jpeg.fill(0)
+                onClose()
+            },
+            onVideo = { file ->
+                viewModel.importRecording(file, AttachmentKind.Video)
+                onClose()
+            },
+            onClose = onClose,
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding(),
+        )
+    }
+}
+
+/** Recording a voice note: started on show, sent to the preview on Stop, shredded on Cancel. */
+@Composable
+internal fun VoiceBar(viewModel: ChatMediaViewModel, onDone: () -> Unit) {
+    val context = LocalContext.current
+    val recorder = remember { VoiceRecorder(context) }
+    var file by remember { mutableStateOf<File?>(null) }
+    var granted by remember {
+        mutableStateOf(hasPermission(context, Manifest.permission.RECORD_AUDIO))
+    }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        granted = ok
+        if (!ok) onDone()
+    }
+    DisposableEffect(granted) {
+        if (!granted) {
+            ask.launch(Manifest.permission.RECORD_AUDIO)
+        } else {
+            val target = viewModel.newRecording("m4a")
+            if (target == null || !recorder.start(target)) onDone() else file = target
+        }
+        onDispose { if (recorder.isRecording) recorder.cancel() }
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(Nook.spacing.sm),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs),
+    ) {
+        Text(
+            stringResource(R.string.media_recording),
+            style = Nook.type.body,
+            color = Nook.colors.danger,
+            modifier = Modifier.weight(1f)
+        )
+        NookPrimaryButton(text = stringResource(R.string.camera_stop), onClick = {
+            val recorded = file
+            val usable = recorder.stop()
+            if (recorded != null) {
+                // Nothing captured (stopped at once): the empty file is shredded, never offered.
+                if (usable) {
+                    viewModel.importRecording(recorded, AttachmentKind.VoiceNote)
+                } else {
+                    viewModel.discardRecording(recorded)
+                }
+            }
+            onDone()
+        })
+        NookQuietButton(text = stringResource(R.string.chat_cancel), onClick = {
+            recorder.cancel()
+            // The importer shreds the file whatever happens; a cancelled one is never offered.
+            file?.let { viewModel.discardRecording(it) }
+            onDone()
+        })
+    }
+}
+
+/**
+ * The send preview (FR-MEDIA-5, FR-MEDIA-19, INTIMATE_MEDIA_PROTECTION.md section 6): who it goes to and how, the
+ * screenshot protection switch (locked on for view-once), view-once for photos and videos, a caption.
+ */
+@Composable
+internal fun SendPreview(item: ImportedMedia, partnerName: String, replyTo: String?, viewModel: ChatMediaViewModel) {
+    var protect by rememberSaveable { mutableStateOf(false) }
+    var viewOnce by rememberSaveable { mutableStateOf(false) }
+    val caption = rememberTextFieldState()
+    val canViewOnce = item.kind == AttachmentKind.Photo || item.kind == AttachmentKind.Video
+    Dialog(
+        onDismissRequest = viewModel::discardDraft,
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.Inherit),
+    ) {
+        // What is about to be sent is treated as protected while it is on screen.
+        ProtectFromCapture()
+        Column(
+            Modifier
+                .background(Nook.colors.surfaceRaised, Nook.shapes.card)
+                .padding(Nook.spacing.md),
+            verticalArrangement = Arrangement.spacedBy(Nook.spacing.xs),
+        ) {
+            val title = item.displayName.ifEmpty { stringResource(R.string.media_ready) }
+            BlurredPreview(item.thumbnail, title, Modifier.size(PREVIEW))
+            val verified = if (partnerName.isEmpty()) {
+                stringResource(R.string.media_verified_plain)
+            } else {
+                stringResource(R.string.media_verified, partnerName)
+            }
+            Text(
+                verified,
+                style = Nook.type.body,
+                color = Nook.colors.success,
+            )
+            if (!item.cleaned) Caption(stringResource(R.string.media_not_cleaned))
+            Toggle(R.string.media_protect, protect || viewOnce, enabled = !viewOnce) { protect = it }
+            if (protect || viewOnce) Caption(stringResource(R.string.media_protect_best_effort))
+            if (canViewOnce) Toggle(R.string.media_view_once_switch, viewOnce, enabled = true) { viewOnce = it }
+            NookMessageField(
+                state = caption,
+                label = stringResource(R.string.media_caption),
+                maxLength = ChatCodec.MAX_CAPTION_BYTES / MAX_BYTES_PER_CODE_POINT,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
+                NookPrimaryButton(text = stringResource(R.string.chat_send), onClick = {
+                    viewModel.sendDraft(caption.text.toString(), protect, viewOnce, replyTo)
+                })
+                NookQuietButton(text = stringResource(R.string.chat_cancel), onClick = viewModel::discardDraft)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Toggle(label: Int, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text(
+            stringResource(label),
+            style = Nook.type.body,
+            color = Nook.colors.textPrimary,
+            modifier = Modifier.weight(1f)
+        )
+        Switch(checked = checked, onCheckedChange = onChange, enabled = enabled)
+    }
+}
+
+/** Media and disappearing choices, from the chat header. */
+@Composable
+internal fun MediaSettingsButton(viewModel: ChatMediaViewModel) {
+    val settings by viewModel.mediaSettings.collectAsStateWithLifecycle()
+    var open by remember { mutableStateOf(false) }
+    Box {
+        NookQuietButton(text = stringResource(R.string.media_settings), onClick = { open = true })
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            Column(
+                Modifier.padding(horizontal = Nook.spacing.sm),
+                verticalArrangement = Arrangement.spacedBy(Nook.spacing.xxs)
+            ) {
+                Toggle(
+                    R.string.media_auto_accept,
+                    settings.autoAccept,
+                    enabled = !settings.paused
+                ) { viewModel.setAutoAccept(it) }
+                Toggle(R.string.media_pause_downloads, settings.paused, enabled = true) { viewModel.setMediaPaused(it) }
+                Text(
+                    stringResource(R.string.media_disappear),
+                    style = Nook.type.label,
+                    color = Nook.colors.textSecondary
+                )
+            }
+            DISAPPEAR_CHOICES.forEach { (seconds, label) ->
+                DropdownMenuItem(
+                    text = {
+                        val mark = if (settings.disappearSeconds == seconds) "✓ " else ""
+                        Text(mark + stringResource(label), style = Nook.type.body)
+                    },
+                    onClick = {
+                        viewModel.setDisappearSeconds(seconds)
+                        open = false
+                    },
+                )
+            }
+            Box(Modifier.height(Nook.spacing.xxs))
+        }
+    }
+}
+
+private fun hasPermission(context: Context, permission: String): Boolean =
+    ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
+private val PREVIEW = 180.dp
+private const val PERCENT = 100
+private const val KIB = 1024L
+private const val MIB = 1024L * 1024
+private const val MAX_BYTES_PER_CODE_POINT = 4
+private val DISAPPEAR_CHOICES = listOf(
+    0 to R.string.media_disappear_off,
+    3_600 to R.string.media_disappear_hour,
+    86_400 to R.string.media_disappear_day,
+    604_800 to R.string.media_disappear_week,
+)

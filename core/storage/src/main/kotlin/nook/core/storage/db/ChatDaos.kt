@@ -25,17 +25,22 @@ interface ChatDao {
     fun find(id: String): MessageEntity?
 
     /**
-     * Every message at or after the cursor, newest first, with both reactions and the replied-to message (primary-key
-     * lookups). O(window + log n): the cursor bounds the window, never the history size.
+     * Every message at or after the cursor, newest first, with both reactions, the replied-to message and the
+     * attachment (primary-key lookups). O(window + log n): the cursor bounds the window, never the history size.
      */
     @Query(
         """
         SELECT m.*, rm.emoji AS my_reaction, rp.emoji AS partner_reaction, r.body AS reply_body,
-            r.direction AS reply_direction, r.deleted AS reply_deleted, r.capture_protected AS reply_capture_protected
+            r.direction AS reply_direction, r.deleted AS reply_deleted, r.capture_protected AS reply_capture_protected,
+            a.transfer_state AS att_state, a.byte_size AS att_size, a.bytes_transferred AS att_done,
+            a.thumbnail AS att_thumbnail, a.accepted AS att_accepted, a.failure_code AS att_failure,
+            a.mime_type AS att_type, a.display_name AS att_name, a.vault_file_name AS att_file,
+            a.wrapped_file_key AS att_key, a.duration_ms AS att_duration
         FROM message m
         LEFT JOIN reaction rm ON rm.message_id = m.id AND rm.author = 'Me'
         LEFT JOIN reaction rp ON rp.message_id = m.id AND rp.author = 'Partner'
         LEFT JOIN message r ON r.id = m.reply_to
+        LEFT JOIN attachment a ON a.id = m.attachment_id
         WHERE m.created_at > :afterCreated OR (m.created_at = :afterCreated AND m.id >= :afterId)
         ORDER BY m.created_at DESC, m.id DESC
         LIMIT :cap
@@ -340,7 +345,9 @@ interface TransferDao {
     fun progress(id: String, bytes: Long): Int
 
     /** Why an item waits (for example no space); it stays waiting and is tried again on the next session. */
-    @Query("UPDATE attachment SET failure_code = :code WHERE id = :id AND transfer_state IN ('Pending', 'Transferring')")
+    @Query(
+        "UPDATE attachment SET failure_code = :code WHERE id = :id AND transfer_state IN ('Pending', 'Transferring')"
+    )
     fun waiting(id: String, code: Int): Int
 
     /**

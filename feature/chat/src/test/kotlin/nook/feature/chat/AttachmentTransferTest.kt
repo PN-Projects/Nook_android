@@ -158,8 +158,8 @@ class AttachmentTransferTest {
         val partial = world.b.received(id)
         assertEquals(TransferState.Transferring, partial.transferState)
         assertEquals("the partial file stays for the resume", 1, world.b.files.partials.size)
-        val held = (world.b.files.chunksHeld(checkNotNull(partial.partialFileName), file.size.toLong()) as Outcome.Success)
-            .value
+        val partialName = checkNotNull(partial.partialFileName)
+        val held = (world.b.files.chunksHeld(partialName, file.size.toLong()) as Outcome.Success).value
         assertTrue("part of the file arrived before the cut", held in 1..CUT_AFTER.toLong())
 
         val readsBefore = world.a.files.reads
@@ -194,8 +194,11 @@ class AttachmentTransferTest {
         world.b.autoAccept()
         var chunks = 0
         world.pipe.offerer.tapTransfer = { payload ->
-            if (payload[0] == CHUNK && ++chunks == 2) payload.copyOf().also { it[it.size - 1] = (it.last() + 1).toByte() }
-            else payload
+            if (payload[0] == CHUNK && ++chunks == 2) {
+                payload.copyOf().also { it[it.size - 1] = (it.last() + 1).toByte() }
+            } else {
+                payload
+            }
         }
         val (id, mine) = world.a.send(bytes(THREE_CHUNKS))
         settle()
@@ -206,7 +209,10 @@ class AttachmentTransferTest {
         assertNull(failed.transferKey)
         assertTrue("what arrived is shredded", world.b.files.partials.isEmpty())
         assertEquals(TransferState.Failed, world.a.store.attachments.getValue(mine).transferState)
-        assertTrue("the session is not ended", world.pipe.offerer.aborted.isEmpty() && world.pipe.responder.aborted.isEmpty())
+        assertTrue(
+            "the session is not ended",
+            world.pipe.offerer.aborted.isEmpty() && world.pipe.responder.aborted.isEmpty()
+        )
 
         val text = (world.a.chat.send("still here") as Outcome.Success).value
         settle()
@@ -219,7 +225,8 @@ class AttachmentTransferTest {
         world.b.autoAccept()
         val real = bytes(THREE_CHUNKS)
         val stored = world.a.files.put(real)
-        val forged = StoredAttachment(stored.fileName, stored.byteSize, MemoryAttachmentFiles.sha256(bytes(4)), byteArrayOf(9))
+        val forged =
+            StoredAttachment(stored.fileName, stored.byteSize, MemoryAttachmentFiles.sha256(bytes(4)), byteArrayOf(9))
         val (id, _) = world.a.send(real, file = forged)
         settle()
         assertEquals(TransferState.Failed, world.b.received(id).transferState)
@@ -356,7 +363,9 @@ class AttachmentTransferTest {
         }
         val unknown = MessageId.of(1, ByteArray(10) { 5 })
         for (target in listOf(unknown, checkNotNull(MessageId.parse(incoming)))) {
-            world.pipe.offerer.injectTransfer((TransferCodec.encode(TransferMessage.Request(target, 0)) as Outcome.Success).value)
+            world.pipe.offerer.injectTransfer(
+                (TransferCodec.encode(TransferMessage.Request(target, 0)) as Outcome.Success).value
+            )
         }
         settle()
         assertEquals(

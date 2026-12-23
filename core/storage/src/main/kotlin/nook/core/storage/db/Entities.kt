@@ -330,6 +330,18 @@ data class ChatRow(
     @ColumnInfo(name = "reply_deleted") val replyDeleted: Boolean?,
     /** The quoted message is capture-protected: its text shows inside this row's bubble too. */
     @ColumnInfo(name = "reply_capture_protected") val replyCaptureProtected: Boolean?,
+    /** The attachment, when the message has one still stored (M6); null otherwise. */
+    @ColumnInfo(name = "att_state") val attachmentState: TransferState? = null,
+    @ColumnInfo(name = "att_size") val attachmentSize: Long? = null,
+    @ColumnInfo(name = "att_done") val attachmentDone: Long? = null,
+    @ColumnInfo(name = "att_thumbnail") val attachmentThumbnail: ByteArray? = null,
+    @ColumnInfo(name = "att_accepted") val attachmentAccepted: Boolean? = null,
+    @ColumnInfo(name = "att_failure") val attachmentFailure: Int? = null,
+    @ColumnInfo(name = "att_type") val attachmentType: String? = null,
+    @ColumnInfo(name = "att_name") val attachmentName: String? = null,
+    @ColumnInfo(name = "att_file") val attachmentFile: String? = null,
+    @ColumnInfo(name = "att_key") val attachmentKey: ByteArray? = null,
+    @ColumnInfo(name = "att_duration") val attachmentDuration: Long? = null,
 ) {
     override fun toString(): String = "ChatRow(redacted)"
 }

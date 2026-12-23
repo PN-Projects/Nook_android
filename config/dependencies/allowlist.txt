@@ -201,3 +201,37 @@ org.signal:libsignal-client
 # (Apache-2.0) is not a runtime dependency, but D8 compiles its backported java.* classes into the APK, so it is
 # listed and checked like one (the check also reads the coreLibraryDesugaring declarations). It has no network code.
 com.android.tools:desugar_jdk_libs
+# M6 addition (2026-12-23, ADR-068): CameraX 1.7.0 for in-app capture in core:media (FR-MEDIA-1: the system camera
+#   is never launched, so nothing lands in the shared gallery). camera-core, camera2, camera2-pipe, camera-common,
+#   camera-lifecycle, camera-video, camera-view, viewfinder-core and featurecombinationquery. camera-video pulls
+#   androidx.media3 common, container and muxer 1.9.0 (local MP4 muxing only; Media3 playback is not used, ADR-068),
+#   exifinterface, concurrent-futures-ktx, core-backported-fixes, tracing-ktx and kotlinx atomicfu. CameraX also pulls
+#   full Guava 33.3.1-android with failureaccess and its annotation-only jars (checker-qual, j2objc, auto-value
+#   annotations); kotlin-bom is a platform POM with no code. Jars scanned 2026-12-23 for Socket, URLConnection,
+#   HttpURLConnection, DatagramSocket and javax.net.ssl: all zero except Guava, where only Resources.UrlByteSource
+#   (URL.openStream) can open a connection and InetAddresses parses literals without DNS. Nook never calls either,
+#   and R8 removes them from the release dex.
+androidx.camera.featurecombinationquery:featurecombinationquery
+androidx.camera.viewfinder:viewfinder-core
+androidx.camera:camera-camera2
+androidx.camera:camera-camera2-pipe
+androidx.camera:camera-common
+androidx.camera:camera-core
+androidx.camera:camera-lifecycle
+androidx.camera:camera-video
+androidx.camera:camera-view
+androidx.concurrent:concurrent-futures-ktx
+androidx.core:core-backported-fixes
+androidx.exifinterface:exifinterface
+androidx.media3:media3-common
+androidx.media3:media3-container
+androidx.media3:media3-muxer
+androidx.tracing:tracing-ktx
+com.google.auto.value:auto-value-annotations
+com.google.guava:failureaccess
+com.google.guava:guava
+com.google.j2objc:j2objc-annotations
+org.checkerframework:checker-qual
+org.jetbrains.kotlin:kotlin-bom
+org.jetbrains.kotlinx:atomicfu
+org.jetbrains.kotlinx:atomicfu-jvm

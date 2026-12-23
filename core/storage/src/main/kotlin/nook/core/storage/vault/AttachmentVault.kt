@@ -60,49 +60,75 @@ class AttachmentVault(
      * Streams [source] into the vault. Fails with MEDIA_SIZE_LIMIT_EXCEEDED once more than [maxBytes] arrive (the
      * partial file is shredded). O(size) time, O(buffer) memory.
      */
-    fun write(vaultKey: SecretBytes, attachmentId: String, source: InputStream, maxBytes: Long): Outcome<StoredFile> {
+    fun write(vaultKey: SecretBytes, attachmentId: String, source: InputStream, maxBytes: Long): Outcome<StoredFile> =
+        writeWith(vaultKey, attachmentId, maxBytes) { out ->
+            copy(source, out)
+            Outcome.Unit
+        }
+
+    /**
+     * Like [write], but [producer] writes the plaintext itself (for example the metadata stripper copying from a
+     * picker stream), on the calling thread, so no plaintext ever sits in a pipe or a file. A failure from [producer]
+     * shreds what was written and is returned as is. The stream counts, hashes and bounds what passes through it.
+     */
+    fun writeWith(
+        vaultKey: SecretBytes,
+        attachmentId: String,
+        maxBytes: Long,
+        producer: (OutputStream) -> Outcome<Unit>,
+    ): Outcome<StoredFile> {
         require(maxBytes > 0) { "Invariant: size limit must be positive" }
         val fileKey = StreamingFileCipher.newFileKey(random)
         return try {
             // Sealing first means a locked or closed vault key fails before any file exists.
             when (val wrapped = fileKey.read { XChaCha20Poly1305.seal(vaultKey, it, keyAd(attachmentId), random) }) {
                 is Outcome.Failure -> wrapped
-                is Outcome.Success -> encryptToVault(fileKey, attachmentId, source, maxBytes, wrapped.value)
+                is Outcome.Success -> encryptToVault(fileKey, attachmentId, maxBytes, wrapped.value, producer)
             }
         } finally {
             fileKey.close()
         }
     }
 
-    private class Written(val total: Long, val hash: ByteArray)
+    /** Encrypts what [producer] writes into [raw], counted, hashed and bounded by [maxBytes]; [raw] stays open. */
+    private fun encryptInto(
+        raw: FileOutputStream,
+        fileKey: SecretBytes,
+        attachmentId: String,
+        maxBytes: Long,
+        producer: (OutputStream) -> Outcome<Unit>,
+    ): Outcome<Measured> =
+        when (val opened = StreamingFileCipher.encryptingStream(fileKey, KeepOpen(raw), contentAd(attachmentId))) {
+            is Outcome.Failure -> opened
+            is Outcome.Success -> opened.value.use { encrypting ->
+                val measured = Measured(encrypting, maxBytes)
+                when (val produced = producer(measured)) {
+                    is Outcome.Failure -> produced
+                    is Outcome.Success -> Outcome.Success(measured)
+                }
+            }
+        }
 
     /** Streams into a temporary file, syncs, then renames atomically; any failure shreds the temporary file. */
     private fun encryptToVault(
         fileKey: SecretBytes,
         attachmentId: String,
-        source: InputStream,
         maxBytes: Long,
         wrappedKey: ByteArray,
+        producer: (OutputStream) -> Outcome<Unit>,
     ): Outcome<StoredFile> {
         directory.mkdirs()
         val fileName = newFileName()
         val temp = File(directory, fileName + TEMP_SUFFIX)
         return try {
             val written = FileOutputStream(temp).use { raw ->
-                val result = when (
-                    val opened = StreamingFileCipher.encryptingStream(fileKey, KeepOpen(raw), contentAd(attachmentId))
-                ) {
-                    is Outcome.Failure -> opened
-                    is Outcome.Success -> Outcome.Success(opened.value.use { copyBounded(source, it, maxBytes) })
-                }
-                raw.fd.sync()
-                result
+                encryptInto(raw, fileKey, attachmentId, maxBytes, producer).also { raw.fd.sync() }
             }
             when (written) {
                 is Outcome.Failure -> written.also { shredQuietly(temp) }
                 is Outcome.Success -> {
                     WrappedKeyFile.moveAtomically(temp, File(directory, fileName))
-                    Outcome.Success(StoredFile(fileName, written.value.total, written.value.hash, wrappedKey))
+                    Outcome.Success(StoredFile(fileName, written.value.total, written.value.hash(), wrappedKey))
                 }
             }
         } catch (limit: SizeLimitExceeded) {
@@ -114,24 +140,39 @@ class AttachmentVault(
         }
     }
 
-    /** Copies through one bounded buffer, hashing the plaintext; the buffer is zeroed afterwards. O(size). */
-    private fun copyBounded(source: InputStream, out: OutputStream, maxBytes: Long): Written {
-        val digest = MessageDigest.getInstance("SHA-256")
+    /** Copies through one bounded buffer; the buffer is zeroed afterwards. O(size). */
+    private fun copy(source: InputStream, out: OutputStream) {
         val buffer = ByteArray(BUFFER_SIZE)
-        var total = 0L
         try {
             var read = source.read(buffer)
             while (read >= 0) {
-                total += read
-                if (total > maxBytes) throw SizeLimitExceeded()
-                digest.update(buffer, 0, read)
                 out.write(buffer, 0, read)
                 read = source.read(buffer)
             }
         } finally {
             buffer.fill(0)
         }
-        return Written(total, digest.digest())
+    }
+
+    /** Counts, hashes and bounds the plaintext on its way into the encrypting stream. */
+    private class Measured(out: OutputStream, private val maxBytes: Long) : FilterOutputStream(out) {
+        private val digest = MessageDigest.getInstance("SHA-256")
+        var total = 0L
+            private set
+
+        override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            total += len
+            if (total > maxBytes) throw SizeLimitExceeded()
+            digest.update(b, off, len)
+            out.write(b, off, len)
+        }
+
+        /** The encrypting stream is closed by its owner, never by the producer. */
+        override fun close() = flush()
+
+        fun hash(): ByteArray = digest.digest()
     }
 
     /**

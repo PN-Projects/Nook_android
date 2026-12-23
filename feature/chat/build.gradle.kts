@@ -5,6 +5,7 @@ plugins {
 dependencies {
     // Core modules only (ARCHITECTURE.md section 3): the chat pipe comes from core:rtc's ChatTransport.
     implementation(project(":core:crypto"))
+    implementation(project(":core:media"))
     implementation(project(":core:protocol"))
     implementation(project(":core:ratchet"))
     implementation(project(":core:rtc"))

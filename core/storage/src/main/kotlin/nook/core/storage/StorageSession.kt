@@ -36,7 +36,9 @@ import nook.core.storage.vault.Revocable
 import nook.core.storage.vault.RevocableChannel
 import nook.core.storage.vault.RevocableInputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.nio.channels.SeekableByteChannel
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -88,6 +90,13 @@ class UnlockedVault internal constructor(private val vault: AttachmentVault, pri
 
     fun write(attachmentId: String, source: InputStream, maxBytes: Long): Outcome<AttachmentVault.StoredFile> =
         vault.write(key, attachmentId, source, maxBytes)
+
+    /** [AttachmentVault.writeWith]: the producer writes the plaintext straight into the encrypting stream. */
+    fun writeWith(
+        attachmentId: String,
+        maxBytes: Long,
+        producer: (OutputStream) -> Outcome<Unit>,
+    ): Outcome<AttachmentVault.StoredFile> = vault.writeWith(key, attachmentId, maxBytes, producer)
 
     fun openStream(attachmentId: String, fileName: String, wrappedFileKey: ByteArray): Outcome<InputStream> =
         when (val opened = vault.openStream(key, attachmentId, fileName, wrappedFileKey)) {
@@ -217,6 +226,31 @@ class StorageSession(
 
     /** True while unlocked. Observed by the lock screen and by features that must hide content when locked. */
     val isUnlocked: StateFlow<Boolean> = stateFlow.asStateFlow()
+
+    /**
+     * A new, empty file with a random name in the private no-backup temporary directory, for a video or voice
+     * recording that is stripped into the vault straight after and then shredded (FR-MEDIA-1). Every start shreds
+     * whatever is left there (FR-MEDIA-18). Refused while locked: nothing is recorded that could not be sealed.
+     * [suffix] is a short lower-case extension such as "mp4".
+     */
+    fun newTemporaryFile(suffix: String): Outcome<File> {
+        if (open == null) return failure(ErrorCode.STORAGE_LOCKED)
+        if (!TEMP_SUFFIX.matches(suffix)) return failure(ErrorCode.PROTOCOL_INVALID_FIELD)
+        return try {
+            layout.temporaryDirectory.mkdirs()
+            val name = random.nextBytes(TEMP_NAME_BYTES).joinToString("") { "%02x".format(it.toInt() and BYTE_MASK) }
+            val file = File(layout.temporaryDirectory, "$name.$suffix")
+            if (file.createNewFile()) Outcome.Success(file) else failure(ErrorCode.STORAGE_IO)
+        } catch (io: IOException) {
+            failure(ErrorCode.STORAGE_IO, cause = io)
+        }
+    }
+
+    /** Overwrites and removes a temporary file; anything outside the temporary directory is refused. */
+    fun shredTemporaryFile(file: File): Boolean {
+        val inside = file.canonicalFile.parentFile == layout.temporaryDirectory.canonicalFile
+        return inside && Shredder(random).shredQuietly(file)
+    }
 
     /**
      * Non-cancellable: if the caller is cancelled while keys are being unwrapped, the session still ends up
@@ -381,6 +415,9 @@ class StorageSession(
     companion object {
         val DEFAULT_LOCK_GRACE: Duration = 2.seconds
         private const val SQL_VARIABLE_CHUNK = 500
+        private const val TEMP_NAME_BYTES = 16
+        private const val BYTE_MASK = 0xFF
+        private val TEMP_SUFFIX = Regex("[a-z0-9]{1,8}")
 
         /** Plaintext bytes per transfer chunk; must equal TransferCodec.CHUNK_SIZE (checked by feature:chat tests). */
         const val TRANSFER_CHUNK_SIZE = 16_000

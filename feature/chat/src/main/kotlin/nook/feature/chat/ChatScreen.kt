@@ -529,14 +529,32 @@ private fun rememberViewerOpener(
     val context = LocalContext.current
     val title = stringResource(R.string.media_reauth_title)
     return remember(freshness, media, scope, context, title) {
-        { item ->
-            scope.launch {
-                val attachment = item.attachment ?: return@launch
-                val guarded = item.captureProtected || attachment.viewOnce
-                if (guarded && !freshEnough(freshness, context, title)) return@launch
-                if (item.viewOnceHere && !media.openViewOnce(item.id)) return@launch
-                show(item)
+        // One opening at a time: a second tap while the prompt is up must not consume or show anything twice.
+        var opening = false
+        val open: (ChatItem) -> Unit = { item ->
+            val attachment = item.attachment
+            if (!opening && attachment?.ref != null) {
+                opening = true
+                scope.launch {
+                    var consumed = false
+                    var shown = false
+                    try {
+                        val guarded = item.captureProtected || attachment.viewOnce
+                        if (guarded && !freshEnough(freshness, context, title)) return@launch
+                        if (item.viewOnceHere) {
+                            consumed = media.openViewOnce(item.id)
+                            if (!consumed) return@launch
+                        }
+                        show(item)
+                        shown = true
+                    } finally {
+                        opening = false
+                        // Used up but never shown (the screen went away): the copy still goes (security re-review L2).
+                        if (consumed && !shown) media.shredViewOnce(item.id)
+                    }
+                }
             }
         }
+        open
     }
 }

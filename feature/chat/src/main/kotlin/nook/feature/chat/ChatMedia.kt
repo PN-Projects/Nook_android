@@ -565,47 +565,57 @@ internal fun SendPreview(item: ImportedMedia, partnerName: String, replyTo: Stri
     var viewOnce by rememberSaveable { mutableStateOf(false) }
     val caption = rememberTextFieldState()
     val canViewOnce = item.kind == AttachmentKind.Photo || item.kind == AttachmentKind.Video
+    // Full screen, so the window behind never shows around it and the cover hides the whole of it (security
+    // re-review L6).
     Dialog(
         onDismissRequest = viewModel::discardDraft,
-        properties = DialogProperties(securePolicy = SecureFlagPolicy.Inherit),
+        properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.Inherit),
     ) {
         // What is about to be sent is treated as protected while it is on screen.
         ProtectFromCapture()
-        Column(
+        Box(
             Modifier
-                .background(Nook.colors.surfaceRaised, Nook.shapes.card)
+                .fillMaxSize()
+                .background(Nook.colors.background)
                 .padding(Nook.spacing.md),
-            verticalArrangement = Arrangement.spacedBy(Nook.spacing.xs),
+            contentAlignment = Alignment.Center,
         ) {
-            val title = item.displayName.ifEmpty { stringResource(R.string.media_ready) }
-            BlurredPreview(item.thumbnail, title, Modifier.size(PREVIEW))
-            val verified = if (partnerName.isEmpty()) {
-                stringResource(R.string.media_verified_plain)
-            } else {
-                stringResource(R.string.media_verified, partnerName)
-            }
-            Text(
-                verified,
-                style = Nook.type.body,
-                color = Nook.colors.success,
-            )
-            if (!item.cleaned) Caption(stringResource(R.string.media_not_cleaned))
-            Toggle(R.string.media_protect, protect || viewOnce, enabled = !viewOnce) { protect = it }
-            if (protect || viewOnce) Caption(stringResource(R.string.media_protect_best_effort))
-            if (canViewOnce) Toggle(R.string.media_view_once_switch, viewOnce, enabled = true) { viewOnce = it }
-            NookMessageField(
-                state = caption,
-                label = stringResource(R.string.media_caption),
-                maxLength = ChatCodec.MAX_CAPTION_BYTES / MAX_BYTES_PER_CODE_POINT,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
-                NookPrimaryButton(
-                    text = stringResource(R.string.chat_send),
-                    onClick = { viewModel.sendDraft(caption.text.toString(), protect, viewOnce, replyTo) },
-                    enabled = settings.introSeen,
+            Column(
+                Modifier
+                    .background(Nook.colors.surfaceRaised, Nook.shapes.card)
+                    .padding(Nook.spacing.md),
+                verticalArrangement = Arrangement.spacedBy(Nook.spacing.xs),
+            ) {
+                val title = item.displayName.ifEmpty { stringResource(R.string.media_ready) }
+                BlurredPreview(item.thumbnail, title, Modifier.size(PREVIEW))
+                val verified = if (partnerName.isEmpty()) {
+                    stringResource(R.string.media_verified_plain)
+                } else {
+                    stringResource(R.string.media_verified, partnerName)
+                }
+                Text(
+                    verified,
+                    style = Nook.type.body,
+                    color = Nook.colors.success,
                 )
-                NookQuietButton(text = stringResource(R.string.chat_cancel), onClick = viewModel::discardDraft)
+                if (!item.cleaned) Caption(stringResource(R.string.media_not_cleaned))
+                Toggle(R.string.media_protect, protect || viewOnce, enabled = !viewOnce) { protect = it }
+                if (protect || viewOnce) Caption(stringResource(R.string.media_protect_best_effort))
+                if (canViewOnce) Toggle(R.string.media_view_once_switch, viewOnce, enabled = true) { viewOnce = it }
+                NookMessageField(
+                    state = caption,
+                    label = stringResource(R.string.media_caption),
+                    maxLength = ChatCodec.MAX_CAPTION_BYTES / MAX_BYTES_PER_CODE_POINT,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
+                    NookPrimaryButton(
+                        text = stringResource(R.string.chat_send),
+                        onClick = { viewModel.sendDraft(caption.text.toString(), protect, viewOnce, replyTo) },
+                        enabled = settings.introSeen,
+                    )
+                    NookQuietButton(text = stringResource(R.string.chat_cancel), onClick = viewModel::discardDraft)
+                }
             }
         }
         if (!settings.introSeen) {

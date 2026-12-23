@@ -278,8 +278,19 @@ class StorageSession(
         }
     }
 
-    /** Non-cancellable: a lock interrupted half-way could leave keys in memory. */
-    suspend fun lock() = withContext(NonCancellable) { transitions.withLock { lockLocked() } }
+    /**
+     * Non-cancellable: a lock interrupted half-way could leave keys in memory. Plaintext of an import or recording
+     * cut short by the lock goes right after, outside this session's transition lock (security review M7, re-review
+     * L5). The screen is already locked by then. The app lock waits for the whole call, so an unlock that follows at
+     * once waits for the shred too; it can never overlap a new import.
+     */
+    suspend fun lock() = withContext(NonCancellable) {
+        if (transitions.withLock { lockLocked() }) shredTemporary()
+    }
+
+    private suspend fun shredTemporary() {
+        withContext(dispatchers.io) { Shredder(random).shredTree(layout.temporaryDirectory, keepRoot = true) }
+    }
 
     /**
      * Locks, marks the session wiped for the rest of the process, then runs [block] while still holding the
@@ -288,7 +299,7 @@ class StorageSession(
     internal suspend fun <T> wipe(block: suspend () -> T): T = withContext(NonCancellable) {
         transitions.withLock {
             wiped = true
-            lockLocked()
+            if (lockLocked()) shredTemporary()
             block()
         }
     }
@@ -332,12 +343,13 @@ class StorageSession(
     }
 
     /**
-     * After every unlock (security review H2 and M7): view-once items consumed but not yet shredded are crypto-shredded,
-     * and temporary plaintext an interrupted import or recording left behind is shredded. Nothing is on screen yet,
-     * so nothing in use is removed. O(attachments + temporary files); at most [SWEEP_PAGES] pages of shreds.
+     * After every unlock (security review H2 and M7): view-once items consumed but not yet shredded are
+     * crypto-shredded, and temporary plaintext an interrupted import or recording left behind is shredded. Nothing is
+     * on screen yet, so nothing in use is removed. O(attachments + temporary files); at most [SWEEP_PAGES] pages of
+     * shreds.
      */
     suspend fun sweepAfterUnlock(): Outcome<Int> = withStorage { storage ->
-        withContext(dispatchers.io) { Shredder(random).shredTree(layout.temporaryDirectory, keepRoot = true) }
+        shredTemporary()
         var shredded = 0
         var pages = 0
         var ids = storage.database.attachmentDao().consumedViewOnce(SWEEP_PAGE)
@@ -348,22 +360,18 @@ class StorageSession(
         shredded
     }
 
-    /** Caller holds [transitions] in a non-cancellable context. */
-    private suspend fun lockLocked() {
-        val current = open ?: return
+    /** Caller holds [transitions] in a non-cancellable context. True when storage was open and is now closed. */
+    private suspend fun lockLocked(): Boolean {
+        val current = open ?: return false
         accepting = false
         stateFlow.value = false
         try {
             withTimeoutOrNull(lockGrace) { leases.first { it == 0 } }
         } finally {
             open = null
-            withContext(dispatchers.io) {
-                closeQuietly(current)
-                // Plaintext of an import or recording cut short by the lock goes now, not at the next unlock
-                // (security review M7); the screen is already locked, so this never delays hiding content.
-                Shredder(random).shredTree(layout.temporaryDirectory, keepRoot = true)
-            }
+            withContext(dispatchers.io) { closeQuietly(current) }
         }
+        return true
     }
 
     private fun acquire(): Open? {

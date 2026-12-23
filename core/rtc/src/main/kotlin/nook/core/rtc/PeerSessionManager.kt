@@ -2176,11 +2176,14 @@ class PeerSessionManager(
 
     /** Chat may flow from now on: frames that arrived before the partner's Ready are opened first, in order. */
     private fun openChat(current: Attempt) {
+        if (!alive(current)) return
+        // The link first: a consumer on another thread that sees an early frame then always finds its session's link
+        // (protocol re-review M1).
+        linkState.value = ChatLink(current.id, current.offerer, current.partnerMinor, !current.room)
         while (alive(current) && current.earlyChat.isNotEmpty()) deliverChat(current, current.earlyChat.removeFirst())
         while (alive(current) && current.earlyTransfer.isNotEmpty()) {
             deliverTransfer(current, current.earlyTransfer.removeFirst())
         }
-        if (alive(current)) linkState.value = ChatLink(current.id, current.offerer, current.partnerMinor, !current.room)
     }
 
     /**

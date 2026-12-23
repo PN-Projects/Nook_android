@@ -50,5 +50,7 @@ object ChatSettingKeys {
         DISAPPEAR_SECONDS,
         DISAPPEAR_AT,
         DISAPPEAR_SENT_AT,
+        // Message ids of one pairing: never sent to the next partner (protocol re-review M4).
+        TRANSFER_DONE_OWED,
     )
 }

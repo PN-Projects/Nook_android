@@ -2,6 +2,45 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## M6 — Attachments and Vault (2026-12-23)
+
+### Added
+- **Photos, videos, voice notes and files in chat** (ADR-068).
+  - The offer travels inside the chat ratchet with a tiny blurred thumbnail, and nothing is fetched until the partner taps Download, unless they turned on automatic downloads. "Pause downloads" stops all fetching.
+  - The file moves over the transfer channel in 16,000-byte chunks, each sealed with XChaCha20-Poly1305 under a per-file key that rides inside the ratchet. The receiver pulls, so a dropped connection resumes from the first chunk it does not hold, and the whole file is checked against its hash before it enters the vault.
+  - Sending needs a verified partner, and the send screen says who it is encrypted for (FR-MEDIA-5).
+- **Nook's own camera and voice recorder** (FR-MEDIA-1). Photos stay in memory until they are encrypted into the vault; videos and voice notes are recorded into the private temporary folder and shredded once stored. The system camera app is never used and nothing is written to the gallery.
+- **Metadata stripping** (FR-MEDIA-2). JPEG, PNG, WebP and GIF lose location, device and time tags without re-compression, and MP4 and MOV containers lose theirs without re-encoding. HEIF, AVIF and rotated JPEGs are re-encoded, and other files are sent as files with a warning.
+- **View-once and disappearing messages** (FR-MEDIA-7). A view-once item is used up the moment it opens, and its file is crypto-shredded on both phones when the viewer goes, however it goes; anything a lock or a crash left behind is shredded at the next unlock. Disappearing messages follow the chat's timer (Off, 1 hour, 1 day, 1 week), and a sweeper wakes at the earliest deadline.
+- **Sender-chosen screenshot protection** (FR-MEDIA-19). It is always on for view-once. The receiving phone shows the item only in a secure window, and the send screen says that another camera can still photograph the screen.
+- **The vault** (UX_SPEC.md 3.7, ADR-069).
+  - Photos, videos, voice notes and files are listed by kind and by sent or received, always blurred until opened. Opening an item needs an authentication within the last 5 minutes.
+  - Delete crypto-shreds an item on this phone, one at a time or by long-press selection.
+  - Export is off by default and needs a warning, device authentication and the system "save as" screen. Photos, videos and voice notes are stripped again on the way out, and refused if their format is unknown.
+- **Cover and lock now** (FR-MEDIA-16). A small Lock tab sits on the edge of every unlocked screen, viewers and the camera included; two taps cover a running call's camera and microphone and lock Nook.
+- **Received files at rest.** While a download is unfinished, its key is kept sealed under the vault key, so the database key alone cannot open what has arrived (ADR-069 point 9).
+- **Transfers recover by themselves.** A stalled download asks again after 30 seconds, a lost "done" is repeated on later connections, and pausing incoming media also stops a download that is running.
+- **Gallery originals** (FR-MEDIA-9). A first-use notice explains that gallery photos may already be in cloud backup and offers Nook's camera instead. After sending a gallery or file item, Nook offers to delete the original through Android's own confirmation.
+- **A once-only notice before the first media send** (INTIMATE_MEDIA_PROTECTION.md section 6): what is protected, what is not, and the two habits that matter most.
+
+### Known limitations
+- The 500 MB transfer with a forced disconnect was not run; the resume is tested with a 1.6 MB file in JVM tests and a photo between two emulators.
+- Disappearing timers count from when a message was written (sender) or arrived (receiver), not from when it was read, so an unread message can disappear unseen.
+- A download the partner never answers keeps asking for a short while, then waits for the next connection. Declining while offline is not sent to the partner.
+- Videos with any track other than video and sound (GoPro, some iPhone and action-camera files), fragmented MP4 files and files that point to media elsewhere cannot be sent. The coded video and audio streams themselves are not examined.
+- Deleting the gallery original depends on the Android version and device, and needs checking on real phones. Multi-select export is not offered.
+- A received item's key is in the encrypted database in plain form from the offer's arrival until its download starts. The sender keeps its own copy in the same form until the partner confirms or cancels.
+- The shake panic gesture arrives with M10. Two physical phones were not available.
+
+### Changed
+- Deleting a message now crypto-shreds its attachment on both phones; a transfer of it still running stops first.
+- The chat screen's attachment state lives in its own view model.
+- The temporary folder is shredded at every lock and after every unlock.
+- During a call, nothing behind the call screen takes a touch or is read by TalkBack. Before this, a tap on the partner's video could open the screen behind it.
+
+### Dependencies
+- CameraX 1.7.0 (with camera-video's local MP4 muxer from Media3, full Guava and kotlinx atomicfu), allow-listed after a scan for network APIs (ADR-068). Playback uses the platform MediaPlayer; Media3 playback is not used for attachments.
+
 ## M5B — Mailbox Ratchet and Companion Link (2026-12-23)
 
 ### Added

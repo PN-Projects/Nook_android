@@ -749,17 +749,21 @@ class ChatEngine(
             val deadline = row.disappearDeadline.takeIf { stored }
             Received(delivered = message.id.text, stored = stored, offer = stored, deadline = deadline)
         }
-        is ChatMessage.ViewOnceOpened -> {
-            val target = message.target.text
-            val own = ofThisPairing(tx, message.target, since) &&
-                tx.find(target)?.let { it.direction == Direction.Outgoing && it.viewOnce } == true
-            if (own) tx.consumeViewOnce(target, Direction.Outgoing, now)
-            // Opened there means it arrived whole: this phone's copy goes even if the transfer's Done was lost
-            // (protocol review H2), so a view-once item never stays on the sender's phone.
-            val attachment = if (own) tx.find(target)?.attachmentId else null
-            Received(removed = attachment?.let { target to it })
-        }
+        is ChatMessage.ViewOnceOpened -> viewOnceOpened(tx, message.target, now, since)
         is ChatMessage.DisappearTimer -> Received().also { applyTimer(tx, message, now) }
+    }
+
+    /**
+     * The partner opened this phone's view-once item. Opened there means it arrived whole: this phone's copy goes even
+     * if the transfer's Done was lost (protocol review H2), so a view-once item never stays on the sender's phone.
+     */
+    private fun viewOnceOpened(tx: ChatTx, target: MessageId, now: Long, since: Long): Received {
+        val id = target.text
+        val own = ofThisPairing(tx, target, since) &&
+            tx.find(id)?.let { it.direction == Direction.Outgoing && it.viewOnce } == true
+        if (!own) return Received()
+        tx.consumeViewOnce(id, Direction.Outgoing, now)
+        return Received(removed = tx.find(id)?.attachmentId?.let { id to it })
     }
 
     /** Offers are fetched without a tap only when the person chose that and has not paused incoming media. */
@@ -821,7 +825,7 @@ class ChatEngine(
         kind = message.kind.toMessageKind(),
         vaultFileName = null,
         // Format characters (bidi overrides among them) could disguise an extension on export: never kept (L7).
-        displayName = message.name.filterNot { Character.getType(it) == Character.FORMAT.toInt() }.ifEmpty { null },
+        displayName = shownName(message.name),
         byteSize = message.size,
         mimeType = message.mediaType,
         contentHash = message.contentHash,
@@ -1030,7 +1034,10 @@ class ChatEngine(
     private suspend fun consume(id: String): Outcome<String> {
         val now = clock.nowEpochMillis()
         val consumed = store.transaction { tx ->
-            tx.find(id)?.takeIf { it.direction == Direction.Incoming && it.viewOnce && !it.viewOnceConsumed }
+            val row = tx.find(id)?.takeIf { it.direction == Direction.Incoming && it.viewOnce && !it.viewOnceConsumed }
+                ?: return@transaction null
+            // Only a copy that is fully here can be opened, so only that one can be used up (security re-review L2).
+            row.attachmentId?.let(tx.transfers::find)?.takeIf { it.transferState == TransferState.Complete }
                 ?: return@transaction null
             val at = maxOf(now, (tx.setting(ChatSettingKeys.LAST_CHANGE_AT)?.toLongOrNull() ?: Long.MIN_VALUE) + 1)
             tx.consumeViewOnce(id, Direction.Incoming, at)
@@ -1133,16 +1140,21 @@ class ChatEngine(
         }
     }
 
-    /** The partner's feature bits; offers held back for want of them go now. */
+    /**
+     * The partner's feature bits. Offers held back for want of them go now, if it announced attachments. Notices
+     * waiting for the answer go on either way: sent if it did, skipped if it did not (protocol re-review M3), so the
+     * changes behind them are never held for the whole session.
+     */
     private fun onFeatures(features: PartnerFeatures?) {
         partnerFeatures = features
         val current = state ?: return
-        if (!attachmentsAllowed(current)) return
-        val rewind = current.heldOffersFrom
+        val announced = attachmentsAnnounced(current) ?: return
+        val rewind = current.heldOffersFrom.takeIf { announced }
         if (rewind == null && !current.heldNotices) return
-        current.heldOffersFrom = null
+        if (announced) current.heldOffersFrom = null
         current.heldNotices = false
-        rewind?.let { current.sentUpTo = it }
+        // Never forward: a rewind only ever re-reads rows (protocol re-review L2).
+        rewind?.let { current.sentUpTo = minOf(current.sentUpTo, it) }
         requestFlush()
     }
 
@@ -1625,4 +1637,28 @@ internal fun MessageKind.toAttachmentKind(): AttachmentKind? = when (this) {
     MessageKind.VoiceNote -> AttachmentKind.VoiceNote
     MessageKind.File -> AttachmentKind.File
     MessageKind.Text, MessageKind.System -> null
+}
+
+/** Character types never kept in a received file name: they can hide or reorder what the name shows (L7). */
+private val HIDDEN_TYPES = setOf(
+    Character.FORMAT.toInt(),
+    Character.CONTROL.toInt(),
+    Character.LINE_SEPARATOR.toInt(),
+    Character.PARAGRAPH_SEPARATOR.toInt(),
+)
+
+/**
+ * A received name as shown and exported: format (bidi overrides, tag characters), control and line-breaking code
+ * points removed. Works on code points, so supplementary ones such as tag characters are caught too (protocol
+ * re-review L6). O(n) in the name, bounded by the codec.
+ */
+internal fun shownName(name: String): String? {
+    val kept = StringBuilder(name.length)
+    var at = 0
+    while (at < name.length) {
+        val point = name.codePointAt(at)
+        if (Character.getType(point) !in HIDDEN_TYPES) kept.appendCodePoint(point)
+        at += Character.charCount(point)
+    }
+    return kept.toString().ifEmpty { null }
 }

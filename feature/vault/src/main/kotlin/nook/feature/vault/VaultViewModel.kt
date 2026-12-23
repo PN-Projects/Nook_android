@@ -136,8 +136,9 @@ class VaultViewModel @Inject constructor(
         if (!exportState.value) return false
         val written = withContext(dispatchers.io) {
             try {
-                val photoOrVideo = entry.kind == VaultKind.Photos || entry.kind == VaultKind.Videos
-                open()?.use { media.export(entry.ref, it, entry.byteSize, media = photoOrVideo) }
+                // Everything but plain files leaves only in a format the stripper knows (security re-review L7).
+                val strict = entry.kind != VaultKind.Files
+                open()?.use { media.export(entry.ref, it, entry.byteSize, media = strict) }
             } catch (_: IOException) {
                 null
             } catch (_: SecurityException) {

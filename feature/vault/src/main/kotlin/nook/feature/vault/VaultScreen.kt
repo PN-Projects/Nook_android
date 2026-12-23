@@ -1,6 +1,5 @@
 package nook.feature.vault
 
-import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background

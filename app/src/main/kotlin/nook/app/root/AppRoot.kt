@@ -2,6 +2,8 @@ package nook.app.root
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -14,8 +16,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -144,11 +148,23 @@ private fun RootContent(
     cover: CoverAndLock,
 ) {
     Box(Modifier.fillMaxSize()) {
-        Screens(viewModel, updates, call)
-        // ADR-057: the update card sits over every unlocked screen, inside the same secure window.
-        UpdateCardHost(updates)
+        // Under a call the screens stay composed (their state survives the call) but are hidden from accessibility
+        // services, so TalkBack never reads or offers the room behind the call.
+        Box(if (inCall) Modifier.fillMaxSize().clearAndSetSemantics {} else Modifier.fillMaxSize()) {
+            Screens(viewModel, updates, call)
+            // ADR-057: the update card sits over every unlocked screen, inside the same secure window.
+            UpdateCardHost(updates)
+        }
         // ADR-061: an active call covers everything, so its controls (End above all) are always one tap away.
         if (inCall) {
+            // Nothing beneath a call takes a touch: a tap on the partner's video or a label must never open the
+            // chat, the vault or Settings behind it. A layer with pointer input wins the hit test over its lower
+            // siblings, so every touch the call screen does not use ends here.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false) } },
+            )
             CallScreen(call, quality = { onClose -> QualityLabPanel(hiltViewModel(), onClose) })
         }
         // FR-MEDIA-16: above everything, a running call included.

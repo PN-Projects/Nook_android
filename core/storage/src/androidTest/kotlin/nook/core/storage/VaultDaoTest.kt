@@ -93,6 +93,16 @@ class VaultDaoTest {
         assertTrue(checkNotNull(dao.byId("mine")).exported)
     }
 
+    @Test
+    fun theUnlockSweepFindsOnlyConsumedViewOnceItemsInBoundedPages() = runBlocking {
+        put("plain", at = 1)
+        put("waiting", at = 2, viewOnce = true)
+        (1..5).forEach { put("seen$it", at = 10L + it, viewOnce = true, consumed = true) }
+        val dao = database.attachmentDao()
+        assertEquals((1..5).map { "seen$it" }.toSet(), dao.consumedViewOnce(PAGE).toSet())
+        assertEquals("a page never exceeds its limit", 2, dao.consumedViewOnce(2).size)
+    }
+
     // A test fixture: one switch per thing the query filters on.
     @Suppress("LongParameterList")
     private suspend fun put(
@@ -102,6 +112,7 @@ class VaultDaoTest {
         state: TransferState = TransferState.Complete,
         source: AttachmentSource = AttachmentSource.Received,
         viewOnce: Boolean = false,
+        consumed: Boolean = false,
         deleted: Boolean = false,
         file: Boolean = true,
         protectedBySender: Boolean = false,
@@ -111,7 +122,7 @@ class VaultDaoTest {
                 id = "m-$id", direction = Direction.Incoming, kind = kind, body = null, replyTo = null,
                 state = MessageState.Delivered, failureCode = null, createdAt = at, sentAt = null, deliveredAt = null,
                 readAt = null, disappearAfterSeconds = null, disappearDeadline = null, viewOnce = viewOnce,
-                viewOnceConsumed = false, edited = false, deleted = deleted, attachmentId = id, retryCount = 0,
+                viewOnceConsumed = consumed, edited = false, deleted = deleted, attachmentId = id, retryCount = 0,
                 nextAttemptAt = null, captureProtected = protectedBySender || viewOnce,
             ),
         )

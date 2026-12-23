@@ -302,7 +302,9 @@ class Run:
         ready = self.wait_text(b, "Tap to view", 120)
         self.r.check("B receives the photo after the tap", ready is not None)
         if ready is not None:
-            b.tap_text("Tap to view")
+            # The bubble merges its labels into one node ("Photo · 138 KB · Tap to view"): tap the node found.
+            b.tap_node(ready)
+            time.sleep(0.8)
             self.r.check("B opens it in the in-memory viewer", self.wait_text(b, "Viewing", 20) is not None)
             b.tap_text("Close")
         for d in (a, b):

@@ -97,7 +97,10 @@ class MetadataStripperTest {
         val stbl = box("stbl", box("stco", ByteArray(12) { 1 }))
         val udta = box("udta", box("\u00a9xyz", location.toByteArray()) + box("\u00a9mod", device.toByteArray()))
         val meta = fullBox("meta", 0, box("ilst", "com.android.version$device".toByteArray()))
-        val trak = box("trak", tkhd + box("mdia", mdhd + box("minf", stbl)) + udta)
+        // The handler name can carry the recording app or device: zeroed, the handler type kept.
+        val hdlr = fullBox("hdlr", 0, ByteArray(4) + "vide".toByteArray() + ByteArray(12) + device.toByteArray())
+        val vendor = box("sefd", location.toByteArray())
+        val trak = box("trak", tkhd + box("mdia", mdhd + hdlr + box("minf", stbl + vendor)) + udta + vendor)
         val moov = box("moov", mvhd + trak + meta + udta)
         val dirty = box("ftyp", "isom".toByteArray() + ByteArray(4) + "isommp42".toByteArray()) + moov +
             box("mdat", payload) + box("uuid", ByteArray(16) + device.toByteArray())
@@ -110,6 +113,7 @@ class MetadataStripperTest {
             assertFalse("times zeroed", out.indexOf(ByteArray(8) { mark.toByte() }) >= 0)
         }
         assertTrue("the sample table is kept", out.indexOf(box("stco", ByteArray(12) { 1 })) >= 0)
+        assertTrue("the handler type is kept", out.indexOf("vide".toByteArray()) >= 0)
     }
 
     @Test
@@ -117,24 +121,70 @@ class MetadataStripperTest {
         val ftyp = box("ftyp", "isom".toByteArray() + ByteArray(4) + "isommp42".toByteArray())
         val mvhd = fullBox("mvhd", 0, ByteArray(96))
         val payload = ByteArray(300) { (it * 3).toByte() }
-        // A vendor box the stripper has never heard of, carrying a location: neutralized by the allowlist.
+        // A vendor box the stripper has never heard of, carrying a location: neutralized by the allowlist. Padding
+        // keeps its size but not its contents.
         val vendor = box("sefd", location.toByteArray() + device.toByteArray())
-        val clean = ftyp + box("moov", mvhd) + box("mdat", payload) + vendor
+        val padding = box("free", device.toByteArray()) + box("skip", location.toByteArray())
+        val clean = ftyp + box("moov", mvhd) + padding + box("mdat", payload) + vendor
         val (out, _) = strip(StripFormat.IsoMedia, clean)
         assertEquals(clean.size, out.size)
         assertNoMetadata(out)
         assertTrue(out.indexOf(payload) >= 0)
 
-        // GoPro GPMF and camm tracks keep their samples (a GPS track) in mdat: such a file is refused outright.
-        for (handler in listOf("meta", "camm")) {
+        // Timed metadata (GoPro GPMF, camm), text, subtitles and timecode keep their samples (a GPS track, a reel
+        // name) in mdat: such a file is refused outright, as is a track with no handler.
+        for (handler in listOf("meta", "camm", "text", "sbtl", "subt", "tmcd", "hint")) {
             val hdlr = fullBox("hdlr", 0, ByteArray(4) + handler.toByteArray() + ByteArray(12))
             val trak = box("trak", fullBox("tkhd", 0, ByteArray(80)) + box("mdia", hdlr))
             val gps = ftyp + box("moov", mvhd + trak) + box("mdat", payload)
             assertEquals(ErrorCode.MEDIA_UNSUPPORTED_FORMAT, fail(StripFormat.IsoMedia, gps))
         }
+        val bare = box("trak", fullBox("tkhd", 0, ByteArray(80)))
+        assertEquals(ErrorCode.MEDIA_UNSUPPORTED_FORMAT, fail(StripFormat.IsoMedia, ftyp + box("moov", mvhd + bare)))
+        // Fragmented files keep per-fragment boxes that are not walked: refused.
+        for (fragment in listOf("moof", "sidx", "styp", "mfra")) {
+            val fragmented = ftyp + box("moov", mvhd) + box(fragment, ByteArray(8)) + box("mdat", payload)
+            assertEquals(ErrorCode.MEDIA_UNSUPPORTED_FORMAT, fail(StripFormat.IsoMedia, fragmented))
+        }
+        val mvex = ftyp + box("moov", mvhd + box("mvex", ByteArray(8))) + box("mdat", payload)
+        assertEquals(ErrorCode.MEDIA_UNSUPPORTED_FORMAT, fail(StripFormat.IsoMedia, mvex))
         val video = box("trak", box("mdia", fullBox("hdlr", 0, ByteArray(4) + "vide".toByteArray() + ByteArray(12))))
         val (kept, _) = strip(StripFormat.IsoMedia, ftyp + box("moov", mvhd + video) + box("mdat", payload))
         assertTrue("an ordinary video track is kept", kept.indexOf("vide".toByteArray()) >= 0)
+    }
+
+    @Test
+    fun `mp4 sample entries lose the compressor name and vendor boxes and only self-contained data is accepted`() {
+        val ftyp = box("ftyp", "isom".toByteArray() + ByteArray(4) + "isommp42".toByteArray())
+        val mvhd = fullBox("mvhd", 0, ByteArray(96))
+        val avcC = box("avcC", ByteArray(12) { 0x42 })
+        // A video sample entry: 8 bytes of SampleEntry, then VisualSampleEntry; the 32-byte compressor name is at 42.
+        val fields = ByteArray(78).also { device.take(32).toByteArray().copyInto(it, 42) }
+        val avc1 = box("avc1", fields + avcC + box("Xvnd", location.toByteArray()) + ByteArray(4))
+        val stsd = fullBox("stsd", 0, byteArrayOf(0, 0, 0, 1) + avc1)
+        val stbl = box("stbl", stsd + box("stco", ByteArray(12) { 1 }) + box("Xtbl", location.toByteArray()))
+        fun dref(entry: ByteArray) = box("dinf", fullBox("dref", 0, byteArrayOf(0, 0, 0, 1) + entry))
+        fun movie(entry: ByteArray, mdias: Int = 1): ByteArray {
+            val hdlr = fullBox("hdlr", 0, ByteArray(4) + "vide".toByteArray() + ByteArray(12))
+            val minf = box("minf", fullBox("vmhd", 0, ByteArray(8)) + dref(entry) + stbl)
+            val mdia = box("mdia", fullBox("mdhd", 0, ByteArray(20)) + hdlr + minf)
+            val trak = box("trak", fullBox("tkhd", 0, ByteArray(80)) + List(mdias) { mdia }.reduce(ByteArray::plus))
+            return ftyp + box("moov", mvhd + trak) + box("mdat", ByteArray(64) { 9 })
+        }
+        // A self-contained reference (flag 1) whose payload is a desktop path: kept, the payload zeroed.
+        val selfContained = box("url ", byteArrayOf(0, 0, 0, 1) + location.toByteArray())
+        val dirty = movie(selfContained)
+        val (out, _) = strip(StripFormat.IsoMedia, dirty)
+        assertEquals(dirty.size, out.size)
+        assertNoMetadata(out)
+        assertTrue("codec configuration is kept", out.indexOf(avcC) >= 0)
+        assertTrue("the sample table is kept", out.indexOf(box("stco", ByteArray(12) { 1 })) >= 0)
+        // An external reference (an alias to a file elsewhere) names a path: refused.
+        val external = box("alis", byteArrayOf(0, 0, 0, 0) + device.toByteArray())
+        assertEquals(ErrorCode.MEDIA_UNSUPPORTED_FORMAT, fail(StripFormat.IsoMedia, movie(external)))
+        assertEquals(ErrorCode.MEDIA_UNSUPPORTED_FORMAT, fail(StripFormat.IsoMedia, movie(box("urn ", ByteArray(8)))))
+        // A second mdia could hide a metadata track behind the video handler that was checked.
+        assertEquals(ErrorCode.MEDIA_UNSUPPORTED_FORMAT, fail(StripFormat.IsoMedia, movie(selfContained, mdias = 2)))
     }
 
     @Test

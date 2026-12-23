@@ -277,7 +277,7 @@ class AttachmentTransferTest {
 
         assertEquals(Outcome.Success(id), world.b.chat.consumeViewOnce(id))
         settle()
-        assertTrue("consumed as it opens, before the viewer closes", world.b.store.messages.getValue(id).viewOnceConsumed)
+        assertTrue("consumed as it opens", world.b.store.messages.getValue(id).viewOnceConsumed)
         assertEquals(Outcome.Success(id), world.b.chat.shredViewOnce(id))
         assertNull("wrapped key and thumbnail gone (FR-MEDIA-7)", world.b.store.attachments[id])
         assertTrue("file gone", world.b.files.vault.isEmpty())
@@ -595,6 +595,35 @@ class AttachmentTransferTest {
         world.b.transfer.wake()
         settle()
         assertArrayEquals(file, world.b.fileOf(id))
+    }
+
+    @Test
+    fun aPauseFromTheSwitchMidTransferAndAQuickResumeLoseNothingAndAbortNothing() = runTest {
+        val world = connected()
+        world.b.autoAccept()
+        var chunks = 0
+        world.pipe.offerer.tapTransfer = { payload ->
+            if (payload[0] == CHUNK && ++chunks == CUT_AFTER) {
+                // The person pauses while the sender's window is still arriving (security re-review M1).
+                world.b.store.settings[ChatSettingKeys.MEDIA_PAUSED] = "1"
+                world.b.transfer.mediaPaused(true)
+            }
+            payload
+        }
+        val fromB = ArrayList<TransferMessage>()
+        world.pipe.responder.tapTransfer = { payload -> payload.also { fromB += decode(it) } }
+        val file = bytes(HUNDRED_CHUNKS)
+        val (id, _) = world.a.send(file)
+        settle()
+        assertEquals(TransferState.Transferring, world.b.received(id).transferState)
+
+        // Resumed at once. The fake pipe delivers in order without delay, so this does not reproduce chunks of the
+        // first stream overlapping the new Request (re-review H1); it checks the switch path end to end.
+        world.b.store.settings.remove(ChatSettingKeys.MEDIA_PAUSED)
+        world.b.transfer.mediaPaused(false)
+        settle()
+        assertArrayEquals(file, world.b.fileOf(id))
+        assertTrue("no chunk was taken as corrupt", fromB.none { it is TransferMessage.Abort })
     }
 
     private fun decode(payload: ByteArray): TransferMessage {

@@ -25,6 +25,8 @@ import javax.inject.Inject
  * the media settings. Every message change still goes through the chat engine's single writer, and every transfer
  * through the transfer engine's.
  */
+// One small action per thing the attachment screens can do; each delegates to an engine or the importer.
+@Suppress("TooManyFunctions")
 @HiltViewModel
 class ChatMediaViewModel @Inject constructor(
     private val engine: ChatEngine,
@@ -192,7 +194,14 @@ class ChatMediaViewModel @Inject constructor(
 
     fun setAutoAccept(on: Boolean) = putSetting(ChatSettingKeys.AUTO_ACCEPT_MEDIA, on)
 
-    fun setMediaPaused(on: Boolean) = putSetting(ChatSettingKeys.MEDIA_PAUSED, on)
+    fun setMediaPaused(on: Boolean) {
+        viewModelScope.launch {
+            val stored = store.transaction { it.putSetting(ChatSettingKeys.MEDIA_PAUSED, if (on) "1" else "0") }
+            // The running transfer sees the change on its next chunk, not after queued input (security re-review M1).
+            if (stored is Outcome.Success) transfers.mediaPaused(on)
+            reloadSettings()
+        }
+    }
 
     private fun putSetting(key: String, on: Boolean) {
         viewModelScope.launch {

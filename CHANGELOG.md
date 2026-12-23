@@ -53,6 +53,7 @@ All notable changes, one section per milestone (docs/ROADMAP.md). Generated code
 - Protocol minor version 1. Older builds ignore the new RoomHello signal.
 - Database schema 3, with a tested migration. The message (state) index becomes (state, direction, identifier), and chat queries name their index so the planner cannot fall back to a scan.
 - The app now needs core library desugaring (for libsignal), and pins an NDK only to strip native libraries.
+  - CI and the release pipeline install that NDK. A release build without it now fails: the first v0.4.0 attempt packaged unstripped libraries (about 430 MB), and the release manifest refused it, so nothing was published.
 
 ### Known limitations
 - Chat flows only while both phones have Nook open, or during a call. Messages written meanwhile wait on the sender's phone. Delivery while the partner's app is closed needs the Companion Link and mailbox (M5B).

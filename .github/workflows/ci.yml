@@ -88,6 +88,13 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2 (last MIT-licensed major; v6+ bundles a proprietary caching component)
+      # The pinned NDK (gradle/libs.versions.toml) strips the prebuilt native libraries; nothing is compiled with it.
+      # sdkmanager verifies the package against Google's repository checksums; without it the release build fails.
+      - name: Install the pinned NDK
+        run: |
+          ndk=$(sed -n 's/^ndk = "\([0-9.]*\)"$/\1/p' gradle/libs.versions.toml)
+          [ -n "$ndk" ] || { echo "::error::No NDK version in gradle/libs.versions.toml"; exit 1; }
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
       # The milestone gate: debug and (unsigned) release builds, lint, Detekt, manifest hardening, forbidden
       # dependencies and APIs, module boundaries, hard-coded endpoints (egress allowlist) and asset licences.
       # Dependency checksums are verified on every resolution (gradle/verification-metadata.xml).

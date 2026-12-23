@@ -110,6 +110,32 @@ Still open:
 Deliverables: transfer channel with resume and hash verification; thumbnails; media capture and picker integrations; voice notes; view-once and disappearing; vault screens; secure delete; export with confirmation; pause-incoming-media.
 Also deliver everything in INTIMATE_MEDIA_PROTECTION.md marked P0 (in-app capture, metadata stripping, vault-only storage, crypto-shredding, secure lock requirement, sensitive-by-default blur, send gating on verified sessions, startup sweeper) with its acceptance tests.
 Acceptance: all acceptance tests in INTIMATE_MEDIA_PROTECTION.md section 7 that are automatable pass; 20 mixed attachments including a 500 MB video transfer with a forced disconnect resume correctly; view-once consumed once; no plaintext attachment files anywhere on disk.
+Status (2026-12-23, ADR-068, ADR-069):
+- Photos, videos, voice notes and files travel as offers inside the chat ratchet. The file follows over the transfer channel in chunks sealed with XChaCha20-Poly1305 under a per-file key. The receiver pulls, resumes from the first chunk it does not hold, and checks the SHA-256 before the file enters the vault.
+- Nothing is written in plaintext to disk. Chunks are appended still sealed. While a partial file exists its key is kept sealed under the vault key. Temporary capture files are shredded at every lock and after every unlock.
+- Nook's own camera and voice recorder are used; the system camera app never is. JPEG, PNG, WebP, GIF, MP4 and MOV metadata is stripped by allowlist.
+- View-once is consumed as it opens and shredded on both phones. Disappearing messages follow the chat timer. Sender-chosen screenshot protection is honored, and is always on for view-once.
+- The vault lists items blurred and asks for authentication within 5 minutes before opening one. Delete is crypto-shredding. Export is off by default and needs a warning plus authentication. "Cover and lock now" is on every unlocked screen.
+- Send is gated on a verified partner. A once-only notice comes before the first media send. Gallery originals can be deleted after a send.
+- Tests pass:
+  - JVM: transfer, engine and stripper tests, including resume, pause and resume, lost Ack and Done, early Request, and view-once with a lost Done;
+  - instrumented: storage tests on an emulator;
+  - fuzz: the strippers and transfer codec.
+- The security and protocol reviews passed after three rounds; their findings are fixed or listed in ADR-069.
+- Emulator E2E, debug 79/79 and release 79/79:
+  - Nook's camera takes a photo, and the partner's phone fetches nothing before the tap;
+  - the photo arrives and opens in the in-memory viewer;
+  - neither phone adds anything to the media index;
+  - the debug build keeps no plaintext photo in its private files (the release build cannot be inspected);
+  - the call screen exposes only its own controls.
+
+Still open:
+- the 500 MB transfer with a forced disconnect and the run of 20 mixed attachments (the resume is tested with 1.6 MB in JVM tests, and one photo end to end);
+- disappearing timers count from write or arrival, not from the read;
+- videos with tracks other than video and sound, and fragmented MP4, cannot be sent;
+- deleting gallery originals depends on the device;
+- the shake gesture (M10);
+- two physical phones.
 
 ## M6A — Stickers and Sticker Packs
 

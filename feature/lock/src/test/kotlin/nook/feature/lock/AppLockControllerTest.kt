@@ -17,11 +17,16 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AppLockControllerTest {
+    private companion object {
+        const val WINDOW = 5 * 60 * 1000L
+    }
+
     private class FakeStorage : LockableStorage {
         var open = false
         var unlocks = 0
         var locks = 0
         var sweeps = 0
+        var unlockSweeps = 0
         var delay: String? = null
         var failWith: ErrorCode? = null
 
@@ -41,6 +46,10 @@ class AppLockControllerTest {
             sweeps++
         }
 
+        override suspend fun afterUnlock() {
+            unlockSweeps++
+        }
+
         override suspend fun storedLockDelay(): String? = delay
     }
 
@@ -58,6 +67,21 @@ class AppLockControllerTest {
     private suspend fun AppLockController.unlockNow() {
         assertTrue(beginAuthentication())
         onAuthenticationResult(AuthenticationResult.Success)
+    }
+
+    @Test
+    fun `the lock is fresh only for the window after an authentication, and never while locked`() = runTest {
+        val lock = controller()
+        assertFalse("locked: never fresh", lock.authenticatedWithin(WINDOW))
+        lock.unlockNow()
+        assertTrue(lock.authenticatedWithin(WINDOW))
+        clock.advanceMillis(WINDOW + 1)
+        assertFalse("the window passed", lock.authenticatedWithin(WINDOW))
+        lock.noteAuthenticated()
+        assertTrue("a re-authentication renews it", lock.authenticatedWithin(WINDOW))
+        lock.lockNow()
+        lock.noteAuthenticated()
+        assertFalse("a prompt result while locked changes nothing", lock.authenticatedWithin(WINDOW))
     }
 
     @Test
@@ -191,6 +215,7 @@ class AppLockControllerTest {
         assertFalse(storage.open)
         lock.unlockNow()
         assertEquals(1, storage.sweeps)
+        assertEquals("the view-once and temporary sweep runs after every unlock", 2, storage.unlockSweeps)
         assertEquals(2, storage.unlocks)
     }
 

@@ -147,6 +147,7 @@ dependencies {
     coreLibraryDesugaring(libs.desugar.jdk.libs)
     implementation(project(":core:common"))
     implementation(project(":core:designsystem"))
+    implementation(project(":core:media"))
     implementation(project(":core:storage"))
     implementation(project(":core:signaling"))
     implementation(project(":core:rtc"))
@@ -160,6 +161,7 @@ dependencies {
     implementation(project(":feature:qualitylab"))
     implementation(project(":feature:room"))
     implementation(project(":feature:settings"))
+    implementation(project(":feature:vault"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

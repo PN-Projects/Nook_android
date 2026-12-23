@@ -34,6 +34,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -47,16 +48,22 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
+import nook.core.common.error.ErrorCode
 import nook.core.designsystem.component.NookMessageField
 import nook.core.designsystem.component.NookPrimaryButton
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.secure.ProtectFromCapture
 import nook.core.designsystem.secure.SensitiveClipboard
 import nook.core.designsystem.theme.Nook
+import nook.core.media.LockFreshness
+import nook.core.media.freshEnough
 import nook.core.protocol.chat.ChatCodec
 import nook.core.storage.db.MessageState
 import java.text.DateFormat
@@ -73,14 +80,33 @@ fun ChatEntry(onOpen: () -> Unit, modifier: Modifier = Modifier) {
  * Long-press a message for reply, react, copy, edit and delete.
  */
 @Composable
-fun ChatScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
+fun ChatScreen(
+    viewModel: ChatViewModel,
+    freshness: LockFreshness,
+    onBack: () -> Unit,
+    media: ChatMediaViewModel = hiltViewModel(),
+) {
     val items by viewModel.items.collectAsStateWithLifecycle()
     val waiting by viewModel.waiting.collectAsStateWithLifecycle()
     val presence by viewModel.presence.collectAsStateWithLifecycle()
     val typing by viewModel.partnerTyping.collectAsStateWithLifecycle()
     val alert by viewModel.securityAlert.collectAsStateWithLifecycle()
     val hidden by viewModel.notificationsHidden.collectAsStateWithLifecycle()
+    val draft by media.draft.collectAsStateWithLifecycle()
+    val busy by media.busy.collectAsStateWithLifecycle()
+    val problem by media.problem.collectAsStateWithLifecycle()
+    val partnerName by media.partnerName.collectAsStateWithLifecycle()
+    val deleteOffer by media.deleteOffer.collectAsStateWithLifecycle()
+    var viewing by remember { mutableStateOf<ChatItem?>(null) }
+    val opener = rememberViewerOpener(freshness, media) { viewing = it }
+    var camera by rememberSaveable { mutableStateOf(false) }
+    var voice by rememberSaveable { mutableStateOf(false) }
     VisibleWhileResumed(viewModel)
+    // The partner may have changed the disappearing timer while the chat was away.
+    LifecycleResumeEffect(media) {
+        media.reloadSettings()
+        onPauseOrDispose { }
+    }
     AskForNotifications(hidden)
     // ADR-059: a message its sender protected keeps the window secure while it can be on screen.
     if (items.any { it.protectsWindow }) ProtectFromCapture()
@@ -93,11 +119,20 @@ fun ChatScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
             .safeDrawingPadding()
             .imePadding(),
     ) {
-        Header(presence, typing, onBack)
+        Header(presence, typing, onBack, media)
         if (alert) Notice(stringResource(R.string.chat_security_alert))
+        if (busy) Notice(stringResource(R.string.media_preparing))
+        problem?.let { code ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { Notice(stringResource(problemText(code))) }
+                NookQuietButton(text = stringResource(R.string.media_close), onClick = media::dismissProblem)
+            }
+        }
         Messages(
             items = items,
             viewModel = viewModel,
+            media = media,
+            onView = opener,
             onReply = {
                 editing = null
                 replyTo = it
@@ -109,6 +144,7 @@ fun ChatScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
             modifier = Modifier.weight(1f),
         )
         if (waiting > 0) Notice(pluralStringResource(R.plurals.chat_waiting, waiting, waiting))
+        if (voice) VoiceBar(media, onDone = { voice = false })
         Composer(
             viewModel = viewModel,
             replyTo = replyTo,
@@ -117,8 +153,28 @@ fun ChatScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
                 replyTo = null
                 editing = null
             },
+            media = media,
+            onCamera = { camera = true },
+            onVoice = { voice = true },
         )
     }
+    viewing?.let { opened ->
+        // A partner's view-once item is consumed as it opens, so the viewer keeps what it opened with; anything else
+        // follows the list and closes when it is deleted.
+        val shown = if (opened.viewOnceHere) opened else items.firstOrNull { it.id == opened.id }
+        shown?.let { MediaViewer(it, media, onClose = { viewing = null }) }
+    }
+    if (camera) CameraOverlay(media, onClose = { camera = false })
+    draft?.let { SendPreview(it, partnerName, replyTo?.id, media) }
+    deleteOffer?.let { DeleteOriginalOffer(it, media) }
+}
+
+private fun problemText(code: ErrorCode): Int = when (code) {
+    ErrorCode.MEDIA_SIZE_LIMIT_EXCEEDED -> R.string.media_problem_size
+    ErrorCode.MEDIA_UNSUPPORTED_FORMAT, ErrorCode.MEDIA_DECODER_FAILURE -> R.string.media_problem_format
+    ErrorCode.CRYPTO_IDENTITY_CHANGED, ErrorCode.PEER_NO_PARTNER -> R.string.media_problem_unverified
+    ErrorCode.STORAGE_LOCKED -> R.string.media_problem_locked
+    else -> R.string.media_problem_other
 }
 
 @Composable
@@ -156,7 +212,7 @@ private fun AskForNotifications(hidden: Boolean) {
 }
 
 @Composable
-private fun Header(presence: Presence, typing: Boolean, onBack: () -> Unit) {
+private fun Header(presence: Presence, typing: Boolean, onBack: () -> Unit, media: ChatMediaViewModel) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -180,6 +236,7 @@ private fun Header(presence: Presence, typing: Boolean, onBack: () -> Unit) {
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
+        MediaSettingsButton(media)
     }
 }
 
@@ -207,6 +264,8 @@ private fun Notice(text: String) {
 private fun Messages(
     items: List<ChatItem>,
     viewModel: ChatViewModel,
+    media: ChatMediaViewModel,
+    onView: (ChatItem) -> Unit,
     onReply: (ChatItem) -> Unit,
     onEdit: (ChatItem) -> Unit,
     modifier: Modifier,
@@ -236,14 +295,28 @@ private fun Messages(
         verticalArrangement = Arrangement.spacedBy(Nook.spacing.xs),
     ) {
         items(items, key = { it.id }) { item ->
-            Bubble(item, viewModel, onReply = { onReply(item) }, onEdit = { onEdit(item) })
+            Bubble(
+                item = item,
+                viewModel = viewModel,
+                media = media,
+                onView = { onView(item) },
+                onReply = { onReply(item) },
+                onEdit = { onEdit(item) },
+            )
         }
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Bubble(item: ChatItem, viewModel: ChatViewModel, onReply: () -> Unit, onEdit: () -> Unit) {
+private fun Bubble(
+    item: ChatItem,
+    viewModel: ChatViewModel,
+    media: ChatMediaViewModel,
+    onView: () -> Unit,
+    onReply: () -> Unit,
+    onEdit: () -> Unit,
+) {
     var menu by remember { mutableStateOf(false) }
     val alignment = if (item.mine) Alignment.CenterEnd else Alignment.CenterStart
     Box(Modifier.fillMaxWidth().padding(horizontal = Nook.spacing.sm), contentAlignment = alignment) {
@@ -259,11 +332,15 @@ private fun Bubble(item: ChatItem, viewModel: ChatViewModel, onReply: () -> Unit
                 .padding(Nook.spacing.sm),
         ) {
             item.reply?.let { ReplyStrip(it) }
-            Text(
-                if (item.deleted) stringResource(R.string.chat_deleted) else item.body.orEmpty(),
-                style = Nook.type.body,
-                color = if (item.deleted) Nook.colors.textSecondary else Nook.colors.textPrimary,
-            )
+            val attachment = item.attachment
+            if (attachment != null && !item.deleted) AttachmentContent(item, attachment, media, onOpen = onView)
+            if (attachment == null || item.deleted || !item.body.isNullOrEmpty()) {
+                Text(
+                    if (item.deleted) stringResource(R.string.chat_deleted) else item.body.orEmpty(),
+                    style = Nook.type.body,
+                    color = if (item.deleted) Nook.colors.textSecondary else Nook.colors.textPrimary,
+                )
+            }
             Meta(item)
             Menu(item, menu, viewModel, onDismiss = { menu = false }, onReply = onReply, onEdit = onEdit)
         }
@@ -337,7 +414,7 @@ private fun Menu(
         if (!item.captureProtected) {
             Action(R.string.chat_copy) { SensitiveClipboard.copy(context, item.body.orEmpty()).also { onDismiss() } }
         }
-        if (item.mine) Action(R.string.chat_edit) { onEdit().also { onDismiss() } }
+        if (item.mine && item.attachment == null) Action(R.string.chat_edit) { onEdit().also { onDismiss() } }
         Action(if (item.mine) R.string.chat_delete_both else R.string.chat_delete) {
             viewModel.delete(item.id)
             onDismiss()
@@ -351,7 +428,15 @@ private fun Action(label: Int, onClick: () -> Unit) {
 }
 
 @Composable
-private fun Composer(viewModel: ChatViewModel, replyTo: ChatItem?, editing: ChatItem?, onDone: () -> Unit) {
+private fun Composer(
+    viewModel: ChatViewModel,
+    replyTo: ChatItem?,
+    editing: ChatItem?,
+    onDone: () -> Unit,
+    media: ChatMediaViewModel,
+    onCamera: () -> Unit,
+    onVoice: () -> Unit,
+) {
     val state = rememberTextFieldState()
     var protect by rememberSaveable { mutableStateOf(false) }
     // What is typed into a protected message is protected before it is sent too (security review L7).
@@ -381,6 +466,7 @@ private fun Composer(viewModel: ChatViewModel, replyTo: ChatItem?, editing: Chat
             }
         }
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
+            if (editing == null) AttachButton(media, onCamera = onCamera, onVoice = onVoice)
             NookMessageField(
                 state = state,
                 label = stringResource(R.string.chat_composer),
@@ -425,3 +511,50 @@ private val REACTIONS = listOf(
     "\uD83D\uDC4D",
     "\uD83D\uDE4F",
 )
+
+/** A partner's view-once item, which opening consumes on this phone. */
+internal val ChatItem.viewOnceHere: Boolean get() = !mine && attachment?.viewOnce == true
+
+/**
+ * Opens an item in the viewer: a protected or view-once one only with a fresh lock or a new authentication (UX_SPEC.md
+ * 3.7, security review M6), and a partner's view-once item only once it is consumed (security review H2).
+ */
+@Composable
+private fun rememberViewerOpener(
+    freshness: LockFreshness,
+    media: ChatMediaViewModel,
+    show: (ChatItem) -> Unit,
+): (ChatItem) -> Unit {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val title = stringResource(R.string.media_reauth_title)
+    return remember(freshness, media, scope, context, title) {
+        // One opening at a time: a second tap while the prompt is up must not consume or show anything twice.
+        var opening = false
+        val open: (ChatItem) -> Unit = { item ->
+            val attachment = item.attachment
+            if (!opening && attachment?.ref != null) {
+                opening = true
+                scope.launch {
+                    var consumed = false
+                    var shown = false
+                    try {
+                        val guarded = item.captureProtected || attachment.viewOnce
+                        if (guarded && !freshEnough(freshness, context, title)) return@launch
+                        if (item.viewOnceHere) {
+                            consumed = media.openViewOnce(item.id)
+                            if (!consumed) return@launch
+                        }
+                        show(item)
+                        shown = true
+                    } finally {
+                        opening = false
+                        // Used up but never shown (the screen went away): the copy still goes (security re-review L2).
+                        if (consumed && !shown) media.shredViewOnce(item.id)
+                    }
+                }
+            }
+        }
+        open
+    }
+}

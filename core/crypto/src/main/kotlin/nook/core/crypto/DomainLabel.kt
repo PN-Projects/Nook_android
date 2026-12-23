@@ -14,6 +14,9 @@ enum class DomainLabel(val value: String) {
     VaultFileKey("nook/v1/vault/file-key"),
     VaultFileContent("nook/v1/vault/file-content"),
 
+    // A received item's transfer key while its sealed chunks sit in a partial file (ADR-069 point 9).
+    VaultTransferKey("nook/v1/vault/transfer-key"),
+
     // Signaling and pairing (PROTOCOL.md sections 2.6 to 2.8, ADR-039 to ADR-042).
     SignalingSenderTag("nook/v1/signaling/sender-tag"),
     SignalingSeal("nook/v1/signaling/seal"),
@@ -75,6 +78,9 @@ enum class DomainLabel(val value: String) {
     MailboxSignature("nook/v1/mailbox/signature"),
     TopicMailbox("nook/v1/topic/mailbox"),
     WrapMailbox("nook/v1/wrap/mailbox"),
+
+    // Attachment transfer chunks (ADR-068, PROTOCOL.md section 7).
+    TransferChunk("nook/v1/transfer/chunk"),
     ;
 
     val bytes: ByteArray get() = value.toByteArray(Charsets.UTF_8)

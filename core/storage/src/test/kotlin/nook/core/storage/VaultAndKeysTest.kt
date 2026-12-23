@@ -3,6 +3,7 @@ package nook.core.storage
 import nook.core.common.error.ErrorCode
 import nook.core.common.platform.JvmSecureRandomSource
 import nook.core.common.result.Outcome
+import nook.core.common.result.failure
 import nook.core.crypto.DomainLabel
 import nook.core.crypto.SecretBytes
 import nook.core.crypto.primitive.StreamingFileCipher
@@ -93,6 +94,21 @@ class VaultAndKeysTest {
     }
 
     @Test
+    fun `transfer keys are sealed under the vault key and bound to their attachment`() {
+        val vault = vault()
+        val transferKey = ByteArray(32) { (it + 1).toByte() }
+        val sealed = vault.sealTransferKey(vaultKey, "a1", transferKey).value()
+        assertTrue("the stored form never contains the key", sealed.indexOf(transferKey) < 0)
+        val opened = vault.openTransferKey(vaultKey, "a1", sealed).value()
+        assertTrue(opened.read { it.contentEquals(transferKey) })
+        assertEquals(ErrorCode.CRYPTO_AUTHENTICATION_FAILED, vault.openTransferKey(vaultKey, "a2", sealed).code())
+        val otherKey = SecretBytes.random(32, random)
+        assertEquals(ErrorCode.CRYPTO_AUTHENTICATION_FAILED, vault.openTransferKey(otherKey, "a1", sealed).code())
+        sealed[sealed.size - 1] = (sealed.last() + 1).toByte()
+        assertEquals(ErrorCode.CRYPTO_AUTHENTICATION_FAILED, vault.openTransferKey(vaultKey, "a1", sealed).code())
+    }
+
+    @Test
     fun `tampered files fail closed with the authentication error`() {
         val dir = temp.newFolder("t")
         val vault = vault(dir)
@@ -114,6 +130,46 @@ class VaultAndKeysTest {
             ErrorCode.CRYPTO_AUTHENTICATION_FAILED,
             vault.openSeekable(vaultKey, "a", stored.fileName, stored.wrappedFileKey).code(),
         )
+    }
+
+    @Test
+    fun `the streaming writer stores exactly what the producer writes, counted and hashed`() {
+        val dir = temp.newFolder("w")
+        val vault = vault(dir)
+        val plain = ByteArray(StreamingFileCipher.SEGMENT_SIZE + 999) { (it % 241).toByte() }
+        val stored = vault.writeWith(vaultKey, "att-w", plain.size.toLong()) { out ->
+            // A media pipeline writes in uneven pieces, as an encoder or a stripper does.
+            out.write(plain, 0, 10)
+            out.write(plain[10].toInt())
+            out.write(plain, 11, plain.size - 11)
+            Outcome.Unit
+        }.value()
+        assertEquals(plain.size.toLong(), stored.byteSize)
+        assertArrayEquals(MessageDigest.getInstance("SHA-256").digest(plain), stored.contentHash)
+        val read = vault.openStream(vaultKey, "att-w", stored.fileName, stored.wrappedFileKey).value().use {
+            it.readBytes()
+        }
+        assertArrayEquals(plain, read)
+        assertEquals("no temporary file is left", setOf(stored.fileName), dir.list().orEmpty().toSet())
+    }
+
+    @Test
+    fun `the streaming writer keeps nothing when the producer fails or writes too much`() {
+        val dir = temp.newFolder("wf")
+        val vault = vault(dir)
+        val refused = vault.writeWith(vaultKey, "a", 100) { out ->
+            out.write(ByteArray(50))
+            failure(ErrorCode.MEDIA_UNSUPPORTED_FORMAT)
+        }
+        assertEquals(ErrorCode.MEDIA_UNSUPPORTED_FORMAT, refused.code())
+        val tooMuch = vault.writeWith(vaultKey, "b", 100) { out ->
+            out.write(ByteArray(101))
+            Outcome.Unit
+        }
+        assertEquals(ErrorCode.MEDIA_SIZE_LIMIT_EXCEEDED, tooMuch.code())
+        val thrown = vault.writeWith(vaultKey, "c", 100) { throw IOException("encoder") }
+        assertEquals(ErrorCode.STORAGE_IO, thrown.code())
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
     }
 
     @Test

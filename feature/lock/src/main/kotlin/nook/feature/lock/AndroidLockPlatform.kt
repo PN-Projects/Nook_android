@@ -28,6 +28,18 @@ class StorageSessionLockable(private val session: StorageSession) : LockableStor
         session.sweepOnStart()
     }
 
+    // Best effort, as documented: an unexpected failure is retried at the next unlock and never blocks this one.
+    @Suppress("TooGenericExceptionCaught")
+    override suspend fun afterUnlock() {
+        try {
+            session.sweepAfterUnlock()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: RuntimeException) {
+            // Nothing about the failure is logged: it could name a file (rule 2).
+        }
+    }
+
     override suspend fun storedLockDelay(): String? =
         when (val value = session.withStorage { it.database.settingDao().get(LockDelay.SETTING_KEY) }) {
             is nook.core.common.result.Outcome.Success -> value.value

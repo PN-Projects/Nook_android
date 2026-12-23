@@ -29,6 +29,9 @@ interface LockableStorage {
     /** Runs once per process after the first unlock (startup sweeper, FR-MEDIA-18). Failures do not block unlock. */
     suspend fun afterFirstUnlock()
 
+    /** Runs after every unlock, before anything is shown (view-once and temporary sweep). Failures do not block. */
+    suspend fun afterUnlock()
+
     /** The stored lock delay, read while unlocked; null when unset or unreadable. */
     suspend fun storedLockDelay(): String?
 }
@@ -59,6 +62,24 @@ class AppLockController(
 
     @Volatile
     private var lockDelay = LockDelay.DEFAULT
+
+    /** Boot-elapsed time of the last successful authentication (unlock or re-authentication); null while locked. */
+    @Volatile
+    private var authenticatedAt: Long? = null
+
+    /**
+     * Whether the person authenticated within [windowMillis] (UX_SPEC.md 3.7: opening a vault item needs a fresh
+     * lock). Boot-elapsed time, so changing the wall clock cannot stretch the window.
+     */
+    fun authenticatedWithin(windowMillis: Long): Boolean {
+        val at = authenticatedAt ?: return false
+        return mutableState.value == LockState.Unlocked && clock.bootElapsedMillis() - at in 0..windowMillis
+    }
+
+    /** A re-authentication prompt succeeded while unlocked (vault, export). */
+    fun noteAuthenticated() {
+        if (mutableState.value == LockState.Unlocked) authenticatedAt = clock.bootElapsedMillis()
+    }
 
     @Volatile
     private var backgroundedAt: Long? = null
@@ -162,7 +183,9 @@ class AppLockController(
                     sweptThisProcess = true
                     storage.afterFirstUnlock()
                 }
+                storage.afterUnlock()
                 lockDelay = LockDelay.parse(storage.storedLockDelay())
+                authenticatedAt = clock.bootElapsedMillis()
                 mutableState.value = LockState.Unlocked
             }
         }
@@ -170,6 +193,7 @@ class AppLockController(
 
     /** Caller holds [transitions]. State changes first so content leaves the screen before keys are zeroed. */
     private suspend fun lockLocked() {
+        authenticatedAt = null
         if (mutableState.value != LockState.DeviceNotSecure) mutableState.value = LockState.Locked
         storage.lock()
     }

@@ -48,14 +48,20 @@ abstract class NookDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
     abstract fun ratchetDao(): RatchetDao
     abstract fun reactionDao(): ReactionDao
+    abstract fun transferDao(): TransferDao
     abstract fun sharedDao(): SharedDao
 
     companion object {
-        const val VERSION = 4
+        const val VERSION = 5
         const val FILE_NAME = "nook.db"
 
         /** Every migration, in order. Destructive fallback is forbidden (DATA_MODEL.md section 4). */
-        val MIGRATIONS = arrayOf<androidx.room.migration.Migration>(Migration1To2, Migration2To3, Migration3To4)
+        val MIGRATIONS = arrayOf<androidx.room.migration.Migration>(
+            Migration1To2,
+            Migration2To3,
+            Migration3To4,
+            Migration4To5,
+        )
     }
 }
 
@@ -113,6 +119,7 @@ object Migration2To3 : androidx.room.migration.Migration(2, CHAT_SCHEMA) {
 
 /** The schema version that added shared collections (M5A). */
 private const val SHARED_SCHEMA = 4
+private const val ATTACHMENT_SCHEMA = 5
 
 /** M5A (ADR-066): shared collections, their operations and materialized items. Adds tables only. */
 object Migration3To4 : androidx.room.migration.Migration(CHAT_SCHEMA, SHARED_SCHEMA) {
@@ -148,6 +155,50 @@ object Migration3To4 : androidx.room.migration.Migration(CHAT_SCHEMA, SHARED_SCH
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_shared_item_type` ON `shared_item` (`collection`, `type`)")
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS `index_shared_item_gc` ON `shared_item` (`collection`, `gc_pending`, `item`)",
+        )
+    }
+}
+
+/**
+ * M6 (ADR-068): attachments can exist before their file (an incoming offer), so the vault file name and wrapped key
+ * become nullable, and the transfer key, partial file, acceptance and failure columns are added. SQLite cannot relax
+ * NOT NULL in place, so the table is rebuilt and its rows copied in one transaction (Room runs migrations in one).
+ */
+object Migration4To5 : androidx.room.migration.Migration(SHARED_SCHEMA, ATTACHMENT_SCHEMA) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `attachment_new` (`id` TEXT NOT NULL, `message_id` TEXT NOT NULL, " +
+                "`kind` TEXT NOT NULL, `vault_file_name` TEXT, `display_name` TEXT, `byte_size` INTEGER NOT NULL, " +
+                "`mime_type` TEXT NOT NULL, `content_hash` BLOB NOT NULL, `wrapped_file_key` BLOB, " +
+                "`thumbnail` BLOB, `width` INTEGER, `height` INTEGER, `duration_ms` INTEGER, " +
+                "`transfer_state` TEXT NOT NULL, `bytes_transferred` INTEGER NOT NULL, `source` TEXT NOT NULL, " +
+                "`saved_to_vault` INTEGER NOT NULL, `exported` INTEGER NOT NULL, `created_at` INTEGER NOT NULL, " +
+                "`transfer_key` BLOB, `partial_file_name` TEXT, `accepted` INTEGER NOT NULL DEFAULT 0, " +
+                "`failure_code` INTEGER, PRIMARY KEY(`id`), FOREIGN KEY(`message_id`) REFERENCES `message`(`id`) " +
+                "ON UPDATE NO ACTION ON DELETE CASCADE )",
+        )
+        db.execSQL(
+            "INSERT INTO `attachment_new` (`id`, `message_id`, `kind`, `vault_file_name`, `display_name`, " +
+                "`byte_size`, `mime_type`, `content_hash`, `wrapped_file_key`, `thumbnail`, `width`, `height`, " +
+                "`duration_ms`, `transfer_state`, `bytes_transferred`, `source`, `saved_to_vault`, `exported`, " +
+                "`created_at`, `accepted`) SELECT `id`, `message_id`, `kind`, `vault_file_name`, `display_name`, " +
+                "`byte_size`, `mime_type`, `content_hash`, `wrapped_file_key`, `thumbnail`, `width`, `height`, " +
+                "`duration_ms`, `transfer_state`, `bytes_transferred`, `source`, `saved_to_vault`, `exported`, " +
+                "`created_at`, 1 FROM `attachment`",
+        )
+        db.execSQL("DROP TABLE `attachment`")
+        db.execSQL("ALTER TABLE `attachment_new` RENAME TO `attachment`")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_attachment_message` ON `attachment` (`message_id`)")
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_attachment_kind_created` ON `attachment` (`kind`, `created_at`)",
+        )
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS `index_attachment_vault_file` ON `attachment` (`vault_file_name`)",
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_attachment_content_hash` ON `attachment` (`content_hash`)")
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_attachment_transfer` ON `attachment` " +
+                "(`transfer_state`, `source`, `created_at`)",
         )
     }
 }

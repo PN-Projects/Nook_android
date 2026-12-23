@@ -1,6 +1,7 @@
 package nook.core.protocol
 
 import nook.core.common.result.Outcome
+import nook.core.protocol.chat.AttachmentKind
 import nook.core.protocol.chat.ChatCodec
 import nook.core.protocol.chat.ChatFrame
 import nook.core.protocol.chat.ChatFrames
@@ -39,6 +40,17 @@ class ChatGoldenCorpusTest {
         ChatMessage.Typing(true) to "0601",
         // Added with ADR-066 (shared sync, gated by a Caps feature bit rather than a minor version).
         ChatMessage.Shared(byteArrayOf(0xAA.toByte(), 0xBB.toByte(), 0xCC.toByte())) to "070003aabbcc",
+        // Added with ADR-068 (attachments, gated by Caps feature bit 17).
+        ChatMessage.Attachment(
+            id, T, captureProtected = true, viewOnce = false, replyTo = null, disappearAfterSeconds = 0,
+            kind = AttachmentKind.Photo, size = 1234, mediaType = "image/jpeg", contentHash = ByteArray(32) { 0x22 },
+            transferKey = ByteArray(32) { 0x33 }, width = 640, height = 480, durationMillis = 0,
+            thumbnail = byteArrayOf(0xAA.toByte(), 0xBB.toByte()), caption = "hi", name = "",
+        ) to "080102030405060708090a0b0c0d0e0f100000019b796dd6000100000000000100000000000004d20a696d6167652f6a7065" +
+            "6722222222222222222222222222222222222222222222222222222222222222223333333333333333333333333333333333" +
+            "333333333333333333333333333333028001e0000000000002aabb0002686900",
+        ChatMessage.ViewOnceOpened(id, T + 4) to "090102030405060708090a0b0c0d0e0f100000019b796dd604",
+        ChatMessage.DisappearTimer(3600, T + 5) to "0a00000e100000019b796dd605",
     )
 
     @Test

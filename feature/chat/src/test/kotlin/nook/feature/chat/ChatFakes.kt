@@ -19,11 +19,17 @@ import nook.core.rtc.ChatSend
 import nook.core.rtc.ChatTransport
 import nook.core.rtc.PartnerFeatures
 import nook.core.rtc.RoomView
+import nook.core.rtc.TransferInbound
+import nook.core.rtc.TransferTransport
+import nook.core.storage.db.AttachmentEntity
+import nook.core.storage.db.AttachmentSource
 import nook.core.storage.db.Author
 import nook.core.storage.db.Direction
 import nook.core.storage.db.MessageEntity
+import nook.core.storage.db.MessageKind
 import nook.core.storage.db.MessageState
 import nook.core.storage.db.ReactionEntity
+import nook.core.storage.db.TransferState
 import java.util.TreeMap
 
 /**
@@ -41,11 +47,19 @@ class MemoryChatStore : ChatStore {
         private set
     var records = MemoryRatchetRecords()
         private set
+    var attachments = HashMap<String, AttachmentEntity>()
+        private set
     var locked = false
 
     override suspend fun <T> transaction(block: (ChatTx) -> T): Outcome<T> = mutex.withLock {
         if (locked) return@withLock failure(ErrorCode.STORAGE_LOCKED)
-        val saved = Snapshot(TreeMap(messages), HashMap(reactions), HashMap(settings), records.snapshot())
+        val saved = Snapshot(
+            TreeMap(messages),
+            HashMap(reactions),
+            HashMap(settings),
+            records.snapshot(),
+            HashMap(attachments),
+        )
         try {
             Outcome.Success(block(Tx()))
         } catch (error: IllegalStateException) {
@@ -53,6 +67,7 @@ class MemoryChatStore : ChatStore {
             reactions = saved.reactions
             settings = saved.settings
             records = saved.records
+            attachments = saved.attachments
             throw error
         }
     }
@@ -69,11 +84,13 @@ class MemoryChatStore : ChatStore {
         val reactions: HashMap<Pair<String, Author>, ReactionEntity>,
         val settings: HashMap<String, String>,
         val records: MemoryRatchetRecords,
+        val attachments: HashMap<String, AttachmentEntity>,
     )
 
     @Suppress("TooManyFunctions")
     private inner class Tx : ChatTx {
         override val records: RatchetRecords get() = this@MemoryChatStore.records
+        override val transfers: TransferTx = Transfers()
 
         override fun insert(message: MessageEntity): Boolean {
             if (messages.containsKey(message.id)) return false
@@ -137,8 +154,8 @@ class MemoryChatStore : ChatStore {
 
         override fun edit(id: String, direction: Direction, body: String, at: Long): Boolean {
             val m = messages[id] ?: return false
-            val newer = (m.editedAt ?: Long.MIN_VALUE) < at
-            if (m.direction != direction || m.deleted || !newer) return false
+            val editable = m.direction == direction && !m.deleted && !m.viewOnce
+            if (!editable || (m.editedAt ?: Long.MIN_VALUE) >= at) return false
             messages[id] = m.copy(body = body, edited = true, editedAt = at)
             return true
         }
@@ -178,13 +195,122 @@ class MemoryChatStore : ChatStore {
             settings[key] = value
         }
 
+        override fun consumeViewOnce(id: String, direction: Direction, at: Long): Boolean {
+            val m = messages[id] ?: return false
+            if (m.direction != direction || !m.viewOnce || m.viewOnceConsumed) return false
+            val editedAt = if (direction == Direction.Incoming) at else m.editedAt
+            messages[id] = m.copy(viewOnceConsumed = true, body = null, editedAt = editedAt)
+            return true
+        }
+
+        override fun consumedSince(at: Long, limit: Int): List<MessageEntity> = messages.values
+            .filter { it.direction == Direction.Incoming && it.viewOnceConsumed }
+            .filter { (it.editedAt ?: Long.MIN_VALUE) > at }
+            .sortedBy { it.editedAt }
+            .take(limit)
+
+        override fun expired(now: Long, limit: Int): List<MessageEntity> = messages.values
+            .filter { (it.disappearDeadline ?: Long.MAX_VALUE) <= now }
+            .sortedBy { it.disappearDeadline }
+            .take(limit)
+
+        override fun remove(id: String): Boolean {
+            messages.remove(id) ?: return false
+            // The foreign keys cascade.
+            reactions.keys.removeAll { it.first == id }
+            attachments.values.removeAll { it.messageId == id }
+            return true
+        }
+
+        override fun nextDeadline(): Long? = messages.values.mapNotNull { it.disappearDeadline }.minOrNull()
+
         private fun update(id: String, change: (MessageEntity) -> MessageEntity) {
             messages[id]?.let { messages[id] = change(it) }
         }
     }
 
+    /** As TransferDao: state only moves forward, each update names the states it may leave. */
+    @Suppress("TooManyFunctions")
+    private inner class Transfers : TransferTx {
+        override fun insert(attachment: AttachmentEntity) {
+            check(attachment.id !in attachments) { "unique" }
+            check(messages.containsKey(attachment.messageId)) { "foreign key" }
+            attachments[attachment.id] = attachment
+        }
+
+        override fun find(id: String): AttachmentEntity? = attachments[id]
+
+        override fun waitingIncoming(limit: Int): List<AttachmentEntity> = attachments.values
+            .filter { it.transferState in ACTIVE && it.source == AttachmentSource.Received && it.accepted }
+            .sortedWith(compareBy<AttachmentEntity> { ORDER.indexOf(it.kind) }.thenBy { it.createdAt }.thenBy { it.id })
+            .take(limit)
+
+        override fun accept(id: String): Boolean = change(id) {
+            it.takeIf { it.source == AttachmentSource.Received }?.copy(accepted = true, failureCode = null)
+        }
+
+        override fun startIncoming(id: String, partialName: String, sealedKey: ByteArray): Boolean = change(id) {
+            it.takeIf { it.source == AttachmentSource.Received }?.copy(
+                partialFileName = partialName,
+                transferKey = sealedKey.copyOf(),
+                transferState = TransferState.Transferring,
+                failureCode = null,
+            )
+        }
+
+        override fun progress(id: String, bytes: Long) {
+            change(id) { it.copy(bytesTransferred = bytes, transferState = TransferState.Transferring) }
+        }
+
+        override fun waiting(id: String, code: Int) {
+            change(id) { it.copy(failureCode = code) }
+        }
+
+        override fun completeIncoming(id: String, fileName: String, wrappedFileKey: ByteArray): Boolean = change(id) {
+            it.takeIf { it.source == AttachmentSource.Received }?.copy(
+                vaultFileName = fileName,
+                wrappedFileKey = wrappedFileKey,
+                transferKey = null,
+                partialFileName = null,
+                transferState = TransferState.Complete,
+                bytesTransferred = it.byteSize,
+                failureCode = null,
+                savedToVault = true,
+            )
+        }
+
+        override fun completeOutgoing(id: String): Boolean = change(id) {
+            it.takeIf { it.source == AttachmentSource.Sent }?.copy(
+                transferKey = null,
+                transferState = TransferState.Complete,
+                bytesTransferred = it.byteSize,
+                failureCode = null,
+            )
+        }
+
+        override fun fail(id: String, code: Int, dropThumbnail: Boolean): Boolean = change(id) {
+            it.copy(
+                transferState = TransferState.Failed,
+                failureCode = code,
+                transferKey = null,
+                partialFileName = null,
+                accepted = false,
+                thumbnail = if (dropThumbnail) null else it.thumbnail,
+            )
+        }
+
+        /** Only rows still Pending or Transferring change. */
+        private fun change(id: String, update: (AttachmentEntity) -> AttachmentEntity?): Boolean {
+            val row = attachments[id]?.takeIf { it.transferState in ACTIVE } ?: return false
+            attachments[id] = update(row) ?: return false
+            return true
+        }
+    }
+
     private companion object {
         val UNDELIVERED = setOf(MessageState.Queued, MessageState.Sending, MessageState.Sent)
+        val ACTIVE = setOf(TransferState.Pending, TransferState.Transferring)
+        val ORDER = listOf(MessageKind.VoiceNote, MessageKind.Photo, MessageKind.Video, MessageKind.File)
     }
 }
 
@@ -221,7 +347,7 @@ class FakeChatPipe {
         responder.partnerFeatures.value = null
     }
 
-    inner class End(val isOfferer: Boolean) : ChatTransport {
+    inner class End(val isOfferer: Boolean) : ChatTransport, TransferTransport {
         lateinit var peer: End
         override val link = MutableStateFlow<ChatLink?>(null)
         override val room = MutableStateFlow(RoomView())
@@ -231,6 +357,16 @@ class FakeChatPipe {
         var drop: (ByteArray) -> Boolean = { false }
         var busy = 0
         var frames = 0
+            private set
+        private val transferInbox = Channel<TransferInbound>(Channel.UNLIMITED)
+        override val transferInbound: Flow<TransferInbound> = transferInbox.receiveAsFlow()
+
+        /** Rewrites (or, returning null, loses) a transfer payload on its way to the partner. */
+        var tapTransfer: (ByteArray) -> ByteArray? = { it }
+
+        /** The next this many transfer sends find the channel full. */
+        var transferBusy = 0
+        var transferFrames = 0
             private set
 
         /** Sessions ended as a security failure. */
@@ -267,6 +403,25 @@ class FakeChatPipe {
             val theirs = peer.link.value ?: return ChatSend.Closed
             frames++
             if (!drop(payload)) peer.inbox.send(ChatInbound(theirs.epoch, payload))
+            return ChatSend.Sent
+        }
+
+        /** Delivers a transfer payload to this phone as if the partner had sent it on the current session. */
+        suspend fun injectTransfer(payload: ByteArray) {
+            val mine = link.value ?: return
+            transferInbox.send(TransferInbound(mine.epoch, payload))
+        }
+
+        override suspend fun sendTransfer(epoch: Int, payload: ByteArray): ChatSend {
+            val mine = link.value ?: return ChatSend.Closed
+            if (mine.epoch != epoch) return ChatSend.Closed
+            if (transferBusy > 0) {
+                transferBusy--
+                return ChatSend.Busy
+            }
+            val theirs = peer.link.value ?: return ChatSend.Closed
+            transferFrames++
+            tapTransfer(payload)?.let { peer.transferInbox.send(TransferInbound(theirs.epoch, it)) }
             return ChatSend.Sent
         }
     }

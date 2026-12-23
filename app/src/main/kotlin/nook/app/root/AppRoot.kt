@@ -2,17 +2,24 @@ package nook.app.root
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -22,11 +29,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import nook.app.R
 import nook.app.update.UpdateCardHost
 import nook.app.update.UpdateViewModel
 import nook.core.common.result.Outcome
+import nook.core.designsystem.component.CoverAndLock
+import nook.core.designsystem.component.CoverAndLockTab
+import nook.core.designsystem.component.LocalCoverAndLock
 import nook.core.designsystem.secure.ScreenCapture
 import nook.core.designsystem.theme.Nook
+import nook.core.media.LockFreshness
 import nook.core.storage.StorageSession
 import nook.core.storage.partner.IdentityStore
 import nook.core.storage.partner.PartnerStatus
@@ -42,6 +54,7 @@ import nook.feature.call.presence
 import nook.feature.chat.ChatEntry
 import nook.feature.chat.ChatScreen
 import nook.feature.chat.ChatViewModel
+import nook.feature.lock.AppLockController
 import nook.feature.onboarding.OnboardingRoute
 import nook.feature.pairing.PairingCoordinator
 import nook.feature.pairing.PairingPhase
@@ -53,6 +66,8 @@ import nook.feature.settings.PrivacySettings
 import nook.feature.settings.SettingsScreen
 import nook.feature.settings.UpdateSettings
 import nook.feature.settings.UpdateStatus
+import nook.feature.vault.VaultButton
+import nook.feature.vault.VaultScreen
 import javax.inject.Inject
 
 /** Whether onboarding made the identity; null while storage is locked or not read yet. */
@@ -62,6 +77,7 @@ class AppRootViewModel @Inject constructor(
     private val identities: IdentityStore,
     private val coordinator: PairingCoordinator,
     trust: PartnerTrust,
+    private val lock: AppLockController,
 ) : ViewModel() {
     private val identity = MutableStateFlow<Boolean?>(null)
 
@@ -89,6 +105,14 @@ class AppRootViewModel @Inject constructor(
     }
 
     suspend fun revokePartner(block: Boolean): Boolean = coordinator.revokePartner(block) is Outcome.Success
+
+    /** The vault asks the lock whether the person authenticated recently (UX_SPEC.md 3.7). */
+    val lockFreshness = LockFreshness(isFresh = lock::authenticatedWithin, onAuthenticated = lock::noteAuthenticated)
+
+    /** FR-MEDIA-16: locks at once; the lock gate then stops composing every private screen. */
+    fun lockNow() {
+        viewModelScope.launch { lock.lockNow() }
+    }
 }
 
 /**
@@ -102,14 +126,49 @@ fun AppRoot(
     call: CallViewModel = hiltViewModel(),
 ) {
     val callView by call.view.collectAsStateWithLifecycle()
+    val idle = stringResource(R.string.cover_and_lock_tab)
+    val armed = stringResource(R.string.cover_and_lock_now)
+    val cover = remember(idle, armed, call, viewModel) {
+        CoverAndLock(idle, armed) {
+            call.cover()
+            viewModel.lockNow()
+        }
+    }
+    // Dialogs (viewers, camera, previews) are windows of their own: they read the tab from here (security M5).
+    val inCall = callView.presence() == CallPresence.InCall
+    CompositionLocalProvider(LocalCoverAndLock provides cover) { RootContent(viewModel, updates, call, inCall, cover) }
+}
+
+@Composable
+private fun RootContent(
+    viewModel: AppRootViewModel,
+    updates: UpdateViewModel,
+    call: CallViewModel,
+    inCall: Boolean,
+    cover: CoverAndLock,
+) {
     Box(Modifier.fillMaxSize()) {
-        Screens(viewModel, updates, call)
-        // ADR-057: the update card sits over every unlocked screen, inside the same secure window.
-        UpdateCardHost(updates)
+        // Under a call the screens stay composed (their state survives the call) but are hidden from accessibility
+        // services, so TalkBack never reads or offers the room behind the call.
+        Box(if (inCall) Modifier.fillMaxSize().clearAndSetSemantics {} else Modifier.fillMaxSize()) {
+            Screens(viewModel, updates, call)
+            // ADR-057: the update card sits over every unlocked screen, inside the same secure window.
+            UpdateCardHost(updates)
+        }
         // ADR-061: an active call covers everything, so its controls (End above all) are always one tap away.
-        if (callView.presence() == CallPresence.InCall) {
+        if (inCall) {
+            // Nothing beneath a call takes a touch: a tap on the partner's video or a label must never open the
+            // chat, the vault or Settings behind it. A layer with pointer input wins the hit test over its lower
+            // siblings, so every touch the call screen does not use ends here.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false) } },
+            )
             CallScreen(call, quality = { onClose -> QualityLabPanel(hiltViewModel(), onClose) })
         }
+        // FR-MEDIA-16: above everything, a running call included.
+        CoverAndLockTab(cover)
     }
 }
 
@@ -120,10 +179,12 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
     val pairing by viewModel.pairing.collectAsStateWithLifecycle()
     var settings by rememberSaveable { mutableStateOf(false) }
     var chat by rememberSaveable { mutableStateOf(false) }
+    var vault by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(partner) {
         if (partner !is PartnerStatus.Paired) {
             settings = false
             chat = false
+            vault = false
         }
     }
     val pairingActive = pairing !is PairingPhase.Idle && pairing !is PairingPhase.Locked
@@ -148,14 +209,20 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
                 )
             } else if (chat && verified) {
                 BackHandler { chat = false }
-                ChatScreen(hiltViewModel(), onBack = { chat = false })
+                ChatScreen(hiltViewModel(), viewModel.lockFreshness, onBack = { chat = false })
+            } else if (vault) {
+                BackHandler { vault = false }
+                VaultScreen(hiltViewModel(), viewModel.lockFreshness, onBack = { vault = false })
             } else {
                 RoomScreen(
                     verified = verified,
                     onOpenSettings = { settings = true },
                     callPanel = { RoomCallPanel(call, enabled = verified) },
                     // Chat runs only with a verified partner, like calls (the ratchet is bound to that pairing).
-                    chatEntry = { if (verified) ChatEntry(onOpen = { chat = true }) },
+                    chatEntry = {
+                        if (verified) ChatEntry(onOpen = { chat = true })
+                        VaultButton(onOpen = { vault = true })
+                    },
                 )
             }
         }

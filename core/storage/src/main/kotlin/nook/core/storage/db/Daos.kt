@@ -93,18 +93,41 @@ interface AttachmentDao {
     @Query("SELECT * FROM attachment WHERE id = :id")
     suspend fun byId(id: String): AttachmentEntity?
 
-    /** Vault grid: (kind, created_at) keyset, newest first, O(page + log n). */
+    /**
+     * Vault grid (UX_SPEC.md 3.7): complete items of one kind, newest first, by (kind, created_at) keyset, so a page
+     * costs O(page + log n) on index_attachment_kind_created (more when [source] filters most rows out). View-once
+     * items never appear here: they exist to be seen once, in the chat. Ties on created_at are broken by id.
+     */
     @Query(
         """
-        SELECT * FROM attachment WHERE kind = :kind AND created_at < :beforeCreatedAt
-        ORDER BY created_at DESC LIMIT :pageSize
+        SELECT a.*, m.capture_protected AS vault_capture_protected FROM attachment a
+        JOIN message m ON m.id = a.message_id
+        WHERE a.kind = :kind AND a.transfer_state = 'Complete' AND a.vault_file_name IS NOT NULL
+            AND m.view_once = 0 AND m.deleted = 0
+            AND (:source IS NULL OR a.source = :source)
+            AND (a.created_at < :beforeCreatedAt OR (a.created_at = :beforeCreatedAt AND a.id < :beforeId))
+        ORDER BY a.created_at DESC, a.id DESC LIMIT :pageSize
         """,
     )
-    suspend fun vaultPage(kind: MessageKind, beforeCreatedAt: Long, pageSize: Int): List<AttachmentEntity>
+    suspend fun vaultPage(
+        kind: MessageKind,
+        source: AttachmentSource?,
+        beforeCreatedAt: Long,
+        beforeId: String,
+        pageSize: Int,
+    ): List<VaultRow>
+
+    /** The person exported this item out of the vault (FR-MEDIA-17); shown on the item afterwards. */
+    @Query("UPDATE attachment SET exported = 1 WHERE id = :id")
+    suspend fun markExported(id: String): Int
 
     /** Every vault file name, for the startup reconciliation (bounded by the number of attachments). */
-    @Query("SELECT vault_file_name FROM attachment")
+    @Query("SELECT vault_file_name FROM attachment WHERE vault_file_name IS NOT NULL")
     suspend fun allVaultFileNames(): List<String>
+
+    /** Every partial file name, for the startup sweep of unfinished transfers (ADR-068). */
+    @Query("SELECT partial_file_name FROM attachment WHERE partial_file_name IS NOT NULL")
+    suspend fun allPartialFileNames(): List<String>
 
     @Query("UPDATE attachment SET transfer_state = 'Failed' WHERE vault_file_name IN (:names)")
     suspend fun markFailed(names: List<String>)
@@ -112,6 +135,20 @@ interface AttachmentDao {
     /** Deleting the row destroys the wrapped file key: the file becomes unreadable (crypto-shredding). */
     @Query("DELETE FROM attachment WHERE id = :id")
     suspend fun delete(id: String): Int
+
+    /**
+     * Attachments of view-once messages already opened, whose files must be gone (FR-MEDIA-7, security review H2):
+     * the viewer that held one was ended by a lock or a crash. A scan of the attachment table with a primary-key
+     * lookup per row: O(attachments).
+     */
+    @Query(
+        """
+        SELECT attachment.id FROM attachment JOIN message ON message.id = attachment.message_id
+        WHERE message.view_once = 1 AND message.view_once_consumed = 1
+        LIMIT :limit
+        """,
+    )
+    suspend fun consumedViewOnce(limit: Int): List<String>
 }
 
 @Dao

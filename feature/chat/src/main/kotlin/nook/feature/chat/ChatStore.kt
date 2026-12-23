@@ -6,6 +6,7 @@ import nook.core.common.result.Outcome
 import nook.core.ratchet.RatchetRecords
 import nook.core.ratchet.RecordKind
 import nook.core.storage.StorageSession
+import nook.core.storage.db.AttachmentEntity
 import nook.core.storage.db.Author
 import nook.core.storage.db.Direction
 import nook.core.storage.db.MessageEntity
@@ -14,6 +15,7 @@ import nook.core.storage.db.RatchetDao
 import nook.core.storage.db.RatchetRecordEntity
 import nook.core.storage.db.ReactionEntity
 import nook.core.storage.db.SettingEntity
+import nook.core.storage.db.TransferDao
 
 /**
  * One atomic piece of chat storage work, run by the chat engine's single writer. Every call is blocking and runs
@@ -24,6 +26,9 @@ import nook.core.storage.db.SettingEntity
 @Suppress("TooManyFunctions")
 interface ChatTx {
     val records: RatchetRecords
+
+    /** Attachment rows (M6), in the same transaction. */
+    val transfers: TransferTx
 
     /** False when the identifier exists already (a duplicate): acknowledged, never applied twice. O(log n). */
     fun insert(message: MessageEntity): Boolean
@@ -69,6 +74,46 @@ interface ChatTx {
     fun setting(key: String): String?
 
     fun putSetting(key: String, value: String)
+
+    /** A view-once item was opened; false when it is not one, or was opened already. O(log n). */
+    fun consumeViewOnce(id: String, direction: Direction, at: Long): Boolean
+
+    /** View-once items this phone opened after [at] (the notices still to send). O(limit + log n). */
+    fun consumedSince(at: Long, limit: Int): List<MessageEntity>
+
+    /** Messages whose disappearing deadline is at or before [now]. O(limit + log n). */
+    fun expired(now: Long, limit: Int): List<MessageEntity>
+
+    /** Removes a message with its reactions (its attachment row too, by cascade). */
+    fun remove(id: String): Boolean
+
+    /** The earliest disappearing deadline, or null. O(log n). */
+    fun nextDeadline(): Long?
+}
+
+/** The attachment table as the chat and transfer engines use it (ADR-068); see TransferDao for each rule. */
+@Suppress("TooManyFunctions") // Mirrors TransferDao.
+interface TransferTx {
+    fun insert(attachment: AttachmentEntity)
+
+    fun find(id: String): AttachmentEntity?
+
+    fun waitingIncoming(limit: Int): List<AttachmentEntity>
+
+    fun accept(id: String): Boolean
+
+    /** Binds the partial file and stores [sealedKey] in place of the plain transfer key (ADR-069 point 9). */
+    fun startIncoming(id: String, partialName: String, sealedKey: ByteArray): Boolean
+
+    fun progress(id: String, bytes: Long)
+
+    fun waiting(id: String, code: Int)
+
+    fun completeIncoming(id: String, fileName: String, wrappedFileKey: ByteArray): Boolean
+
+    fun completeOutgoing(id: String): Boolean
+
+    fun fail(id: String, code: Int, dropThumbnail: Boolean): Boolean
 }
 
 /** Where chat lives. STORAGE_LOCKED while storage is locked; a throwing block rolls the transaction back. */
@@ -92,6 +137,7 @@ private class RoomChatTx(database: NookDatabase) : ChatTx {
     private val chat = database.chatDao()
     private val reactions = database.reactionDao()
     override val records: RatchetRecords = RoomRatchetRecords(database.ratchetDao())
+    override val transfers: TransferTx = RoomTransferTx(database.transferDao())
 
     override fun insert(message: MessageEntity): Boolean = chat.insertIgnoring(message) != -1L
 
@@ -138,6 +184,47 @@ private class RoomChatTx(database: NookDatabase) : ChatTx {
     override fun setting(key: String): String? = chat.setting(key)
 
     override fun putSetting(key: String, value: String) = chat.putSetting(SettingEntity(key, value))
+
+    override fun consumeViewOnce(id: String, direction: Direction, at: Long) =
+        chat.consumeViewOnce(id, direction, at) > 0
+
+    override fun consumedSince(at: Long, limit: Int) = chat.consumedSince(at, limit)
+
+    override fun expired(now: Long, limit: Int) = chat.expired(now, limit)
+
+    override fun remove(id: String) = chat.remove(id) > 0
+
+    override fun nextDeadline(): Long? = chat.nextDeadline()
+}
+
+// Mirrors TransferTx one to one.
+@Suppress("TooManyFunctions")
+private class RoomTransferTx(private val dao: TransferDao) : TransferTx {
+    override fun insert(attachment: AttachmentEntity) = dao.insert(attachment)
+
+    override fun find(id: String): AttachmentEntity? = dao.find(id)
+
+    override fun waitingIncoming(limit: Int) = dao.waitingIncoming(limit)
+
+    override fun accept(id: String) = dao.accept(id) > 0
+
+    override fun startIncoming(id: String, partialName: String, sealedKey: ByteArray) =
+        dao.startIncoming(id, partialName, sealedKey) > 0
+
+    override fun progress(id: String, bytes: Long) {
+        dao.progress(id, bytes)
+    }
+
+    override fun waiting(id: String, code: Int) {
+        dao.waiting(id, code)
+    }
+
+    override fun completeIncoming(id: String, fileName: String, wrappedFileKey: ByteArray) =
+        dao.completeIncoming(id, fileName, wrappedFileKey) > 0
+
+    override fun completeOutgoing(id: String) = dao.completeOutgoing(id) > 0
+
+    override fun fail(id: String, code: Int, dropThumbnail: Boolean) = dao.fail(id, code, dropThumbnail) > 0
 }
 
 /** The ratchet's records as rows of the encrypted database (ADR-064): never outside SQLCipher, never logged. */

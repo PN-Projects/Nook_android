@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vault_open">Vault</string>
+    <string name="vault_title">Vault</string>
+    <string name="vault_back">Back</string>
+    <string name="vault_options">Options</string>
+    <string name="vault_photos">Photos</string>
+    <string name="vault_videos">Videos</string>
+    <string name="vault_voice">Voice notes</string>
+    <string name="vault_files">Files</string>
+    <string name="vault_both">Both of you</string>
+    <string name="vault_sent">Sent</string>
+    <string name="vault_received">Received</string>
+    <string name="vault_empty">Nothing here yet. What you send and receive is kept here, encrypted, and never in your gallery.</string>
+    <string name="vault_locked">Unlock Nook first.</string>
+    <string name="vault_problem">Something went wrong with the vault. Nothing was changed.</string>
+    <string name="vault_close">Close</string>
+    <string name="vault_cancel">Cancel</string>
+    <string name="vault_delete">Delete</string>
+    <plurals name="vault_selected">
+        <item quantity="one">%1$d selected</item>
+        <item quantity="other">%1$d selected</item>
+    </plurals>
+    <plurals name="vault_delete_title">
+        <item quantity="one">Delete %1$d item from this phone?</item>
+        <item quantity="other">Delete %1$d items from this phone?</item>
+    </plurals>
+    <string name="vault_delete_one_title">Delete from this phone?</string>
+    <string name="vault_delete_body">Its key is destroyed, so it cannot be recovered on this phone. Your partner\'s copy is not affected.</string>
+    <string name="vault_reauth_title">Confirm it\'s you to open the vault</string>
+    <string name="vault_reauth_export">Confirm it\'s you to export</string>
+    <string name="vault_open_failed">Could not open this</string>
+    <string name="vault_play">Play</string>
+    <string name="vault_pause">Pause</string>
+    <string name="vault_file_note">This file is kept encrypted in your vault.</string>
+    <string name="vault_exported">A copy of this was exported from Nook.</string>
+    <string name="vault_export">Export</string>
+    <string name="vault_allow_export">Allow export</string>
+    <string name="vault_allow_export_note">Off by default. An exported copy is no longer protected by Nook.</string>
+    <string name="vault_export_off_title">Export is off</string>
+    <string name="vault_export_off_body">Turn on \"Allow export\" in the vault options first.</string>
+    <string name="vault_export_title">Save a copy outside Nook?</string>
+    <string name="vault_export_warning">The copy leaves the encrypted vault. Other apps, cloud backup and anyone who opens your files may see it. Location and camera details are removed from photos and videos first.</string>
+    <string name="vault_export_continue">Continue</string>
+    <string name="vault_export_done">Exported</string>
+    <string name="vault_export_failed">Could not export this.</string>
+</resources>

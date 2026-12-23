@@ -170,6 +170,32 @@ class ChatInbound(val epoch: Int, plaintext: ByteArray) {
 /** What happened to one chat send. Busy: the channel's buffer is full, try again shortly. Closed: no such session. */
 enum class ChatSend { Sent, Busy, Closed }
 
+/** One opened transfer-channel plaintext of session [epoch] (PROTOCOL.md section 7). */
+class TransferInbound(val epoch: Int, plaintext: ByteArray) {
+    val plaintext: ByteArray = plaintext.copyOf()
+
+    override fun toString(): String = "TransferInbound($epoch, size=${plaintext.size})"
+}
+
+/**
+ * The transfer channel of the peer session, for attachments (ADR-068). It opens with [ChatTransport.link] and closes
+ * with it. Payloads are sealed under the session's transfer channel key, in strict order. During a call they are
+ * paced below the media (rule 16); in a quiet session only the channel's buffer limits them.
+ */
+interface TransferTransport {
+    val link: StateFlow<ChatLink?>
+    val partnerFeatures: StateFlow<PartnerFeatures?>
+    val transferInbound: Flow<TransferInbound>
+
+    /** At most [TRANSFER_PAYLOAD_MAX] bytes. Never throws. Busy: try again shortly; Closed: no transfer in [epoch]. */
+    suspend fun sendTransfer(epoch: Int, payload: ByteArray): ChatSend
+
+    companion object {
+        /** A 16 KiB transfer frame less the frame header, nonce and tag (PROTOCOL.md section 4). */
+        const val TRANSFER_PAYLOAD_MAX = 16 * 1024 - 12 - 24 - 16
+    }
+}
+
 /**
  * The chat side of the peer session, for feature:chat (which may depend only on core modules). Payloads are sealed
  * under the session's chat channel key and counted strictly in order; nothing is sent before mutual key confirmation.
@@ -356,7 +382,12 @@ class PeerSessionManager(
         data class Device(val state: DeviceState) : Event
 
         /** Sent by exactly one of the loop or the waiting caller's timeout: whichever claims it first. */
-        class ChatOut(val epoch: Int, val payload: ByteArray, val reply: CompletableDeferred<ChatSend>) : Event {
+        class ChatOut(
+            val epoch: Int,
+            val payload: ByteArray,
+            val reply: CompletableDeferred<ChatSend>,
+            val channel: SessionChannel = SessionChannel.Chat,
+        ) : Event {
             private val claimed = AtomicBoolean(false)
 
             fun claim(): Boolean = claimed.compareAndSet(false, true)
@@ -392,6 +423,8 @@ class PeerSessionManager(
         data class ChannelClosed(val channel: SessionChannel) : EngineEvent
         data class Message(val bytes: ByteArray) : EngineEvent
         class ChatFrame(val bytes: ByteArray) : EngineEvent
+
+        class TransferFrame(val bytes: ByteArray) : EngineEvent
         data object OversizeFrame : EngineEvent
         data object MediaProtectionFailed : EngineEvent
         data class PartnerFrames(val authentic: Boolean) : EngineEvent
@@ -439,8 +472,14 @@ class PeerSessionManager(
         /** Chat frames that arrived after the handshake but before the partner's Ready (other stream): bounded. */
         val earlyChat = ArrayDeque<ByteArray>()
 
+        /** Transfer frames from the same window (ADR-068): only a few requests can be in it, so the bound is small. */
+        val earlyTransfer = ArrayDeque<ByteArray>()
+
         /** The chat channel closed under a call: chat is over for this session, the call goes on. */
         var chatClosed = false
+
+        /** The transfer channel closed: attachments wait for the next session, chat and the call go on. */
+        var transferClosed = false
 
         /** The probe was started by a quiet Hello: if it fails, this phone joins that session instead of ringing. */
         var probeRoom = false
@@ -546,6 +585,7 @@ class PeerSessionManager(
             lastOffer = null
             sentCandidates.clear()
             earlyChat.clear()
+            earlyTransfer.clear()
             connection?.let { native -> runCatching { native.close() } }
         }
     }
@@ -573,6 +613,8 @@ class PeerSessionManager(
     private val featuresState = MutableStateFlow<PartnerFeatures?>(null)
     private val chatIn = Channel<ChatInbound>(CHAT_INBOUND_CAPACITY)
     private val chatOut = Channel<Event.ChatOut>(CHAT_OUTBOUND_CAPACITY)
+    private val transferIn = Channel<TransferInbound>(TRANSFER_INBOUND_CAPACITY)
+    private val transferPacer = ChatPacer(TRANSFER_CALL_RATE_BYTES_PER_SECOND, TRANSFER_CALL_BURST_BYTES)
     private var attempt: Attempt? = null
     private var attemptIds = 0
     private var generations = 0L
@@ -609,6 +651,12 @@ class PeerSessionManager(
      * the session (PLATFORM_RESOURCE_EXHAUSTED) rather than losing a message silently; the sender re-sends.
      */
     val chatInbound: Flow<ChatInbound> = chatIn.receiveAsFlow()
+
+    /**
+     * Opened transfer plaintexts, in order. Bounded: the sender keeps at most 64 chunks in flight, so a partner that
+     * overruns [TRANSFER_INBOUND_CAPACITY] is broken, and the session fails rather than dropping one silently.
+     */
+    val transferInbound: Flow<TransferInbound> = transferIn.receiveAsFlow()
 
     /**
      * The Quality Lab's live view (CALL_QUALITY.md section 6): the current call's last minute of statistics and the
@@ -695,6 +743,16 @@ class PeerSessionManager(
         // Once the loop has claimed the frame, its answer stands (it always gives one). A frame taken back here never
         // left, so a session that is still up says Busy and the sender tries again: Closed would make it start the
         // next envelope while the partner holds this one half-read (protocol review N-H1).
+        return withTimeoutOrNull(CHAT_SEND_TIMEOUT) { reply.await() }
+            ?: if (event.claim()) timedOut(epoch) else reply.await()
+    }
+
+    /** As [sendChat], on the transfer channel (ADR-068). */
+    suspend fun sendTransfer(epoch: Int, payload: ByteArray): ChatSend {
+        if (payload.size > TransferTransport.TRANSFER_PAYLOAD_MAX) return ChatSend.Closed
+        val reply = CompletableDeferred<ChatSend>()
+        val event = Event.ChatOut(epoch, payload.copyOf(), reply, SessionChannel.Transfer)
+        if (!chatOut.trySend(event).isSuccess) return ChatSend.Busy
         return withTimeoutOrNull(CHAT_SEND_TIMEOUT) { reply.await() }
             ?: if (event.claim()) timedOut(epoch) else reply.await()
     }
@@ -1676,22 +1734,23 @@ class PeerSessionManager(
             }
 
             override fun onChannelClosed(channel: SessionChannel) {
-                if (channel != SessionChannel.Control && channel != SessionChannel.Chat) return
+                if (channel !in READ_CHANNELS) return
                 emit(EngineEvent.ChannelClosed(channel))
             }
 
-            /** Filtered before queueing: control and chat are read (M5), and never above their maximum. */
+            /** Filtered before queueing: control, chat (M5) and transfer (M6) are read, never above their maximum. */
             override fun onChannelMessage(channel: SessionChannel, bytes: ByteArray) {
                 when {
-                    channel != SessionChannel.Control && channel != SessionChannel.Chat -> Unit
+                    channel !in READ_CHANNELS -> Unit
                     bytes.size > channel.maxFrame -> emit(EngineEvent.OversizeFrame)
                     channel == SessionChannel.Control -> emit(EngineEvent.Message(bytes))
-                    else -> emit(EngineEvent.ChatFrame(bytes))
+                    channel == SessionChannel.Chat -> emit(EngineEvent.ChatFrame(bytes))
+                    else -> emit(EngineEvent.TransferFrame(bytes))
                 }
             }
 
             override fun onOversizeFrame(channel: SessionChannel) {
-                if (channel == SessionChannel.Control || channel == SessionChannel.Chat) emit(EngineEvent.OversizeFrame)
+                if (channel in READ_CHANNELS) emit(EngineEvent.OversizeFrame)
             }
 
             override fun onMediaProtectionFailed() = emit(EngineEvent.MediaProtectionFailed)
@@ -1776,11 +1835,14 @@ class PeerSessionManager(
                 // only for chat, has failed and backs off rather than being renewed at once.
                 event.channel == SessionChannel.Chat && current.confirmed ->
                     if (current.room) fail(current, ErrorCode.PEER_CONNECTION_FAILED) else current.chatClosed = true
+                // Attachments wait for the next session; chat and the call are not affected (ADR-068).
+                event.channel == SessionChannel.Transfer && current.confirmed -> current.transferClosed = true
                 current.confirmed -> end(current, CallEnd.PartnerHungUp)
                 else -> fail(current, ErrorCode.PEER_CONNECTION_FAILED)
             }
             is EngineEvent.Message -> onControlFrame(current, event.bytes)
             is EngineEvent.ChatFrame -> onChatFrame(current, event.bytes)
+            is EngineEvent.TransferFrame -> onTransferFrame(current, event.bytes)
             EngineEvent.OversizeFrame -> fail(current, ErrorCode.PROTOCOL_OVERSIZE, security = true)
             EngineEvent.MediaProtectionFailed ->
                 fail(current, ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED, security = true)
@@ -2114,8 +2176,14 @@ class PeerSessionManager(
 
     /** Chat may flow from now on: frames that arrived before the partner's Ready are opened first, in order. */
     private fun openChat(current: Attempt) {
+        if (!alive(current)) return
+        // The link first: a consumer on another thread that sees an early frame then always finds its session's link
+        // (protocol re-review M1).
+        linkState.value = ChatLink(current.id, current.offerer, current.partnerMinor, !current.room)
         while (alive(current) && current.earlyChat.isNotEmpty()) deliverChat(current, current.earlyChat.removeFirst())
-        if (alive(current)) linkState.value = ChatLink(current.id, current.offerer, current.partnerMinor, !current.room)
+        while (alive(current) && current.earlyTransfer.isNotEmpty()) {
+            deliverTransfer(current, current.earlyTransfer.removeFirst())
+        }
     }
 
     /**
@@ -2143,17 +2211,42 @@ class PeerSessionManager(
         }
     }
 
+    /** Like [onChatFrame], for the transfer channel (ADR-068); its early bound is smaller. */
+    private fun onTransferFrame(current: Attempt, bytes: ByteArray) {
+        when {
+            current.session == null -> fail(current, ErrorCode.CRYPTO_HANDSHAKE_FAILED, security = true)
+            current.confirmed -> deliverTransfer(current, bytes)
+            current.earlyTransfer.size >= MAX_EARLY_TRANSFER -> fail(current, ErrorCode.PLATFORM_RESOURCE_EXHAUSTED)
+            else -> current.earlyTransfer.addLast(bytes)
+        }
+    }
+
+    private fun deliverTransfer(current: Attempt, bytes: ByteArray) {
+        val session = current.session ?: return
+        when (val opened = session.cipher.open(SessionChannel.Transfer, bytes)) {
+            // Ordered and reliable like chat: a frame that fails here is an attack, never loss (section 4).
+            is Outcome.Failure -> fail(current, opened.error.code, security = true)
+            is Outcome.Success -> if (!transferIn.trySend(TransferInbound(current.id, opened.value)).isSuccess) {
+                fail(current, ErrorCode.PLATFORM_RESOURCE_EXHAUSTED)
+            }
+        }
+    }
+
     /** Back-pressure is checked before sealing, so a full buffer never uses up a counter (section 4). */
     private fun onChatOut(event: Event.ChatOut): ChatSend {
-        val current = attempt?.takeIf { it.id == event.epoch && it.confirmed && !it.chatClosed }
-            ?: return ChatSend.Closed
-        val session = current.session ?: return ChatSend.Closed
-        val connection = current.connection ?: return ChatSend.Closed
-        if (!connection.canSend(SessionChannel.Chat)) return ChatSend.Busy
-        // Audio first (rule 16): during a call chat is paced below the media, before any counter is used.
-        if (!current.room && !chatPacer.take(event.payload.size, clock.bootElapsedMillis())) return ChatSend.Busy
-        val frame = (session.cipher.seal(SessionChannel.Chat, event.payload) as? Outcome.Success)?.value
-        if (frame != null && connection.send(SessionChannel.Chat, frame)) return ChatSend.Sent
+        val transfer = event.channel == SessionChannel.Transfer
+        val current = attempt?.takeIf {
+            it.id == event.epoch && it.confirmed && !(if (transfer) it.transferClosed else it.chatClosed)
+        } ?: return ChatSend.Closed
+        val session = current.session
+        val connection = current.connection
+        if (session == null || connection == null) return ChatSend.Closed
+        if (!connection.canSend(event.channel)) return ChatSend.Busy
+        // Audio first (rule 16): during a call chat and files are paced below the media, before any counter is used.
+        val pacer = if (transfer) transferPacer else chatPacer
+        if (!current.room && !pacer.take(event.payload.size, clock.bootElapsedMillis())) return ChatSend.Busy
+        val frame = (session.cipher.seal(event.channel, event.payload) as? Outcome.Success)?.value
+        if (frame != null && connection.send(event.channel, frame)) return ChatSend.Sent
         // A sealed frame that did not leave is a counter gap the partner would treat as an attack: stop here.
         fail(current, ErrorCode.PEER_CONNECTION_FAILED)
         return ChatSend.Closed
@@ -2489,6 +2582,20 @@ class PeerSessionManager(
 
         /** Chat frames kept between the handshake and the partner's Ready (two streams, no cross-stream order). */
         const val MAX_EARLY_CHAT = 32
+
+        /** The channels this manager reads; the others are not used yet and their frames are ignored. */
+        val READ_CHANNELS = setOf(SessionChannel.Control, SessionChannel.Chat, SessionChannel.Transfer)
+
+        /**
+         * Opened transfer frames waiting for the attachment engine: twice the sender's 64-chunk window plus its
+         * control messages. At most 16 KiB each, so at most about 4 MiB of memory.
+         */
+        const val TRANSFER_INBOUND_CAPACITY = 256
+        const val MAX_EARLY_TRANSFER = 8
+
+        /** During a call: 512 kbit/s for files, well under a call's own budget (CALL_QUALITY.md, rule 16). */
+        const val TRANSFER_CALL_RATE_BYTES_PER_SECOND = 64L * 1024
+        const val TRANSFER_CALL_BURST_BYTES = 32L * 1024
         val CHAT_SEND_TIMEOUT = 5.seconds
 
         /** Failing transitions of the partner's media per call before it ends (at most one per stream is honest). */

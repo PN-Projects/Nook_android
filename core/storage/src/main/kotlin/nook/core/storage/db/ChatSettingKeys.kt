@@ -20,6 +20,37 @@ object ChatSettingKeys {
     /** Whether message notifications hide that a message arrived at all; a preference, kept across pairings. */
     const val NOTIFICATIONS_HIDDEN = "chat.notificationsHidden"
 
+    /** The chat's disappearing timer for new messages, in seconds (absent or 0: off), and when it was set (M6). */
+    const val DISAPPEAR_SECONDS = "chat.disappearSeconds"
+    const val DISAPPEAR_AT = "chat.disappearAt"
+
+    /** The timer change last handed to the partner (or received from it). */
+    const val DISAPPEAR_SENT_AT = "chat.disappearSentAt"
+
+    /** Offers are fetched without a tap (off by default, FR-MEDIA-6); a preference, kept across pairings. */
+    const val AUTO_ACCEPT_MEDIA = "chat.autoAcceptMedia"
+
+    /** "Pause incoming media": nothing is fetched, offers wait (FR-MEDIA-6); a preference. */
+    const val MEDIA_PAUSED = "chat.mediaPaused"
+
+    /** The once-only notice before the first media send was shown (INTIMATE_MEDIA_PROTECTION.md section 6). */
+    const val MEDIA_INTRO_SEEN = "chat.mediaIntroSeen"
+
+    /** The first-use warning about gallery originals was shown (FR-MEDIA-9). */
+    const val GALLERY_NOTICE_SEEN = "chat.galleryNoticeSeen"
+
+    /** Received items whose Done is still sent again each session, with the sessions so far (protocol review H2). */
+    const val TRANSFER_DONE_OWED = "transfer.doneOwed"
+
     /** Reset when the partner changes; [CHANGES_SENT_AT] is then set to the revocation time instead. */
-    val PAIRING_SCOPED = listOf(READ_MARKER, READ_MARKER_SENT, CHANGES_SENT_AT)
+    val PAIRING_SCOPED = listOf(
+        READ_MARKER,
+        READ_MARKER_SENT,
+        CHANGES_SENT_AT,
+        DISAPPEAR_SECONDS,
+        DISAPPEAR_AT,
+        DISAPPEAR_SENT_AT,
+        // Message ids of one pairing: never sent to the next partner (protocol re-review M4).
+        TRANSFER_DONE_OWED,
+    )
 }

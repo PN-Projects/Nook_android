@@ -56,6 +56,8 @@ import nook.core.rtc.PeerState
 import nook.core.rtc.RoomView
 import nook.core.rtc.RtcEngine
 import nook.core.rtc.SignalingPort
+import nook.core.rtc.TransferInbound
+import nook.core.rtc.TransferTransport
 import nook.core.rtc.quality.AudioProfile
 import nook.core.rtc.quality.DeviceState
 import nook.core.rtc.quality.QualityControls
@@ -132,7 +134,7 @@ class CallCoordinator(
     private val presenceShared: Flow<Boolean>,
     /** The asynchronous mailbox (ADR-067): seeded by every confirmed session, invites a closed partner app. */
     private val mailbox: Mailbox? = null,
-) : QualityControls, ChatTransport {
+) : QualityControls, ChatTransport, TransferTransport {
     /** The signaling stack of one listening period; everything here is zeroed or closed by [close]. */
     private class Listening(
         val keys: LocalIdentityKeys,
@@ -194,7 +196,8 @@ class CallCoordinator(
         logger = logger,
         device = device?.state ?: MutableStateFlow(DeviceState()),
         // This build carries shared collections sync in the chat ratchet (ADR-066); announced so the partner uses it.
-        localFeatures = ProtocolFeatures.SHARED_SYNC,
+        // Shared sync (ADR-066) and attachments (ADR-068): both ride the session's own channels.
+        localFeatures = ProtocolFeatures.SHARED_SYNC or ProtocolFeatures.ATTACHMENTS,
         mailboxSeeds = ::adoptMailboxSeed,
         placedCalls = ::invite,
         cancelledInvitations = ::cancelInvitation,
@@ -274,6 +277,10 @@ class CallCoordinator(
     override val partnerFeatures: StateFlow<PartnerFeatures?> get() = manager.partnerFeatures
 
     override suspend fun sendChat(epoch: Int, payload: ByteArray): ChatSend = manager.sendChat(epoch, payload)
+
+    override val transferInbound: Flow<TransferInbound> get() = manager.transferInbound
+
+    override suspend fun sendTransfer(epoch: Int, payload: ByteArray): ChatSend = manager.sendTransfer(epoch, payload)
 
     override fun abortChat(epoch: Int, security: Boolean) = manager.abortChat(epoch, security)
 

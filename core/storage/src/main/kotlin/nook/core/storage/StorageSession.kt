@@ -31,11 +31,14 @@ import nook.core.storage.keys.StorageKey
 import nook.core.storage.keys.WrappedKeyFile
 import nook.core.storage.vault.AttachmentVault
 import nook.core.storage.vault.HandleRegistry
+import nook.core.storage.vault.PartialTransfers
 import nook.core.storage.vault.Revocable
 import nook.core.storage.vault.RevocableChannel
 import nook.core.storage.vault.RevocableInputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.nio.channels.SeekableByteChannel
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -49,6 +52,9 @@ class StorageLayout(
 ) {
     val databaseKeyFile: File get() = File(keyDirectory, "database.key")
     val vaultKeyFile: File get() = File(keyDirectory, "vault.key")
+
+    /** Partial incoming transfers, inside the vault directory (its sweep skips directories). */
+    val partialDirectory: File get() = File(vaultDirectory, "partial")
 
     companion object {
         fun of(context: Context): StorageLayout {
@@ -85,6 +91,13 @@ class UnlockedVault internal constructor(private val vault: AttachmentVault, pri
     fun write(attachmentId: String, source: InputStream, maxBytes: Long): Outcome<AttachmentVault.StoredFile> =
         vault.write(key, attachmentId, source, maxBytes)
 
+    /** [AttachmentVault.writeWith]: the producer writes the plaintext straight into the encrypting stream. */
+    fun writeWith(
+        attachmentId: String,
+        maxBytes: Long,
+        producer: (OutputStream) -> Outcome<Unit>,
+    ): Outcome<AttachmentVault.StoredFile> = vault.writeWith(key, attachmentId, maxBytes, producer)
+
     fun openStream(attachmentId: String, fileName: String, wrappedFileKey: ByteArray): Outcome<InputStream> =
         when (val opened = vault.openStream(key, attachmentId, fileName, wrappedFileKey)) {
             is Outcome.Failure -> opened
@@ -98,6 +111,14 @@ class UnlockedVault internal constructor(private val vault: AttachmentVault, pri
         }
 
     fun shred(fileName: String): Outcome<Unit> = vault.shred(fileName)
+
+    /** [AttachmentVault.sealTransferKey] under this session's vault key. */
+    fun sealTransferKey(attachmentId: String, transferKey: ByteArray): Outcome<ByteArray> =
+        vault.sealTransferKey(key, attachmentId, transferKey)
+
+    /** [AttachmentVault.openTransferKey] under this session's vault key. */
+    fun openTransferKey(attachmentId: String, sealed: ByteArray): Outcome<SecretBytes> =
+        vault.openTransferKey(key, attachmentId, sealed)
 
     /** Open handles right now (diagnostics and tests). */
     val openHandles: Int get() = handles.size
@@ -130,6 +151,8 @@ class UnlockedStorage internal constructor(
     val database: NookDatabase,
     val vault: UnlockedVault,
     private val dispatchers: DispatcherProvider,
+    /** Incoming attachments while they arrive, chunks still sealed (ADR-068). */
+    val partials: PartialTransfers,
 ) {
     /**
      * Deletes an attachment by crypto-shredding (INTIMATE_MEDIA_PROTECTION.md leak path 16, checklist item 14): the
@@ -143,7 +166,11 @@ class UnlockedStorage internal constructor(
     suspend fun shredAttachment(attachmentId: String): Outcome<Unit> {
         val row = database.attachmentDao().byId(attachmentId) ?: return failure(ErrorCode.STORAGE_NOT_FOUND)
         database.attachmentDao().delete(attachmentId)
-        val shredded = withContext(dispatchers.io) { vault.shred(row.vaultFileName) }
+        val shredded = withContext(dispatchers.io) {
+            val file = row.vaultFileName?.let { vault.shred(it) } ?: Outcome.Unit
+            val partial = row.partialFileName?.let { partials.shred(it) } ?: Outcome.Unit
+            if (file is Outcome.Failure) file else partial
+        }
         val checkpointed = checkpointTruncate()
         return if (shredded is Outcome.Failure) shredded else checkpointed
     }
@@ -209,6 +236,31 @@ class StorageSession(
     val isUnlocked: StateFlow<Boolean> = stateFlow.asStateFlow()
 
     /**
+     * A new, empty file with a random name in the private no-backup temporary directory, for a video or voice
+     * recording that is stripped into the vault straight after and then shredded (FR-MEDIA-1). Every start shreds
+     * whatever is left there (FR-MEDIA-18). Refused while locked: nothing is recorded that could not be sealed.
+     * [suffix] is a short lower-case extension such as "mp4".
+     */
+    fun newTemporaryFile(suffix: String): Outcome<File> {
+        if (open == null) return failure(ErrorCode.STORAGE_LOCKED)
+        if (!TEMP_SUFFIX.matches(suffix)) return failure(ErrorCode.PROTOCOL_INVALID_FIELD)
+        return try {
+            layout.temporaryDirectory.mkdirs()
+            val name = random.nextBytes(TEMP_NAME_BYTES).joinToString("") { "%02x".format(it.toInt() and BYTE_MASK) }
+            val file = File(layout.temporaryDirectory, "$name.$suffix")
+            if (file.createNewFile()) Outcome.Success(file) else failure(ErrorCode.STORAGE_IO)
+        } catch (io: IOException) {
+            failure(ErrorCode.STORAGE_IO, cause = io)
+        }
+    }
+
+    /** Overwrites and removes a temporary file; anything outside the temporary directory is refused. */
+    fun shredTemporaryFile(file: File): Boolean {
+        val inside = file.canonicalFile.parentFile == layout.temporaryDirectory.canonicalFile
+        return inside && Shredder(random).shredQuietly(file)
+    }
+
+    /**
      * Non-cancellable: if the caller is cancelled while keys are being unwrapped, the session still ends up
      * consistently open (and the next lock closes it) instead of dropping an open database with live keys.
      */
@@ -226,8 +278,19 @@ class StorageSession(
         }
     }
 
-    /** Non-cancellable: a lock interrupted half-way could leave keys in memory. */
-    suspend fun lock() = withContext(NonCancellable) { transitions.withLock { lockLocked() } }
+    /**
+     * Non-cancellable: a lock interrupted half-way could leave keys in memory. Plaintext of an import or recording
+     * cut short by the lock goes right after, outside this session's transition lock (security review M7, re-review
+     * L5). The screen is already locked by then. The app lock waits for the whole call, so an unlock that follows at
+     * once waits for the shred too; it can never overlap a new import.
+     */
+    suspend fun lock() = withContext(NonCancellable) {
+        if (transitions.withLock { lockLocked() }) shredTemporary()
+    }
+
+    private suspend fun shredTemporary() {
+        withContext(dispatchers.io) { Shredder(random).shredTree(layout.temporaryDirectory, keepRoot = true) }
+    }
 
     /**
      * Locks, marks the session wiped for the rest of the process, then runs [block] while still holding the
@@ -236,7 +299,7 @@ class StorageSession(
     internal suspend fun <T> wipe(block: suspend () -> T): T = withContext(NonCancellable) {
         transitions.withLock {
             wiped = true
-            lockLocked()
+            if (lockLocked()) shredTemporary()
             block()
         }
     }
@@ -267,8 +330,11 @@ class StorageSession(
      */
     suspend fun sweepOnStart(): Outcome<AttachmentVault.SweepReport> = withStorage { storage ->
         val referenced = storage.database.attachmentDao().allVaultFileNames().toHashSet()
+        val partial = storage.database.attachmentDao().allPartialFileNames().toHashSet()
         val report = withContext(dispatchers.io) {
             Shredder(random).shredTree(layout.temporaryDirectory, keepRoot = true)
+            // Unfinished transfers keep their partial file (it resumes); one no row names is shredded (ADR-068).
+            storage.partials.sweep(partial)
             storage.vault.sweep(referenced)
         }
         // Bounded IN lists: SQLite caps bound variables (999 on older engines).
@@ -276,9 +342,27 @@ class StorageSession(
         report
     }
 
-    /** Caller holds [transitions] in a non-cancellable context. */
-    private suspend fun lockLocked() {
-        val current = open ?: return
+    /**
+     * After every unlock (security review H2 and M7): view-once items consumed but not yet shredded are
+     * crypto-shredded, and temporary plaintext an interrupted import or recording left behind is shredded. Nothing is
+     * on screen yet, so nothing in use is removed. O(attachments + temporary files); at most [SWEEP_PAGES] pages of
+     * shreds.
+     */
+    suspend fun sweepAfterUnlock(): Outcome<Int> = withStorage { storage ->
+        shredTemporary()
+        var shredded = 0
+        var pages = 0
+        var ids = storage.database.attachmentDao().consumedViewOnce(SWEEP_PAGE)
+        while (ids.isNotEmpty() && pages++ < SWEEP_PAGES) {
+            ids.forEach { if (storage.shredAttachment(it) is Outcome.Success) shredded++ }
+            ids = storage.database.attachmentDao().consumedViewOnce(SWEEP_PAGE)
+        }
+        shredded
+    }
+
+    /** Caller holds [transitions] in a non-cancellable context. True when storage was open and is now closed. */
+    private suspend fun lockLocked(): Boolean {
+        val current = open ?: return false
         accepting = false
         stateFlow.value = false
         try {
@@ -287,6 +371,7 @@ class StorageSession(
             open = null
             withContext(dispatchers.io) { closeQuietly(current) }
         }
+        return true
     }
 
     private fun acquire(): Open? {
@@ -336,7 +421,9 @@ class StorageSession(
             }
             is Outcome.Success -> {
                 val vault = UnlockedVault(AttachmentVault(layout.vaultDirectory, random), vaultKey)
-                Outcome.Success(Open(UnlockedStorage(database.value, vault, dispatchers), databaseKey, vaultKey))
+                val partials = PartialTransfers(layout.partialDirectory, random, TRANSFER_CHUNK_SIZE)
+                val storage = UnlockedStorage(database.value, vault, dispatchers, partials)
+                Outcome.Success(Open(storage, databaseKey, vaultKey))
             }
         }
     }
@@ -366,5 +453,13 @@ class StorageSession(
     companion object {
         val DEFAULT_LOCK_GRACE: Duration = 2.seconds
         private const val SQL_VARIABLE_CHUNK = 500
+        private const val SWEEP_PAGE = 64
+        private const val SWEEP_PAGES = 16
+        private const val TEMP_NAME_BYTES = 16
+        private const val BYTE_MASK = 0xFF
+        private val TEMP_SUFFIX = Regex("[a-z0-9]{1,8}")
+
+        /** Plaintext bytes per transfer chunk; must equal TransferCodec.CHUNK_SIZE (checked by feature:chat tests). */
+        const val TRANSFER_CHUNK_SIZE = 16_000
     }
 }

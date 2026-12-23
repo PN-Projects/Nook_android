@@ -64,10 +64,35 @@ class MediaKeys internal constructor(val sending: SecretBytes, val receiving: Se
 }
 
 /**
- * A finished handshake: the channel cipher, the media frame keys and the partner's protocol minor (for optional
- * message types).
+ * A session's mailbox seed (ADR-067): [generation] names it on the wire, [initiator] is this phone's role, which
+ * decides which direction is which. Whoever holds it closes it; the mailbox store adopts it once the session is
+ * confirmed by both Ready messages.
  */
-class EstablishedSession(val cipher: ChannelCipher, val media: MediaKeys, val partnerMinor: Int) {
+class MailboxSeedMaterial(val generation: Long, val seed: SecretBytes, val initiator: Boolean) : Closeable {
+    override fun close() = seed.close()
+
+    override fun toString(): String = "MailboxSeedMaterial(redacted)"
+}
+
+/**
+ * A finished handshake: the channel cipher, the media frame keys, the partner's protocol minor (for optional
+ * message types) and the mailbox seed, which [takeMailbox] hands on exactly once.
+ */
+class EstablishedSession(
+    val cipher: ChannelCipher,
+    val media: MediaKeys,
+    val partnerMinor: Int,
+    private var mailbox: MailboxSeedMaterial? = null,
+) {
+    /** The mailbox seed, to its new owner; null after the first call. */
+    fun takeMailbox(): MailboxSeedMaterial? = mailbox.also { mailbox = null }
+
+    /** Zeroes what this session still holds: the channel keys and an untaken mailbox seed. */
+    fun close() {
+        cipher.close()
+        takeMailbox()?.close()
+    }
+
     override fun toString(): String = "EstablishedSession(minor=$partnerMinor)"
 }
 
@@ -262,19 +287,29 @@ class SessionHandshake(
             params.relationshipSecret,
             th,
         ) as? Outcome.Success ?: return null
-        val keys = master.value.use { SessionKeySchedule.sessionKeys(it, th2) } as? Outcome.Success ?: return null
-        val session = keys.value.use { directional ->
-            val media = mediaKeys(directional) ?: return null
+        val (keys, mailbox) = master.value.use { derived(it, th2) } ?: return null
+        val session = keys.use { directional ->
+            val media = mediaKeys(directional) ?: return null.also { mailbox.close() }
             val cipher = ChannelCipher.create(directional, params.role, random) as? Outcome.Success
             if (cipher == null) {
                 media.close()
+                mailbox.close()
                 return null
             }
-            EstablishedSession(cipher.value, media, minor)
+            EstablishedSession(cipher.value, media, minor, mailbox)
         }
         // The ephemeral private keys and the KEM secret are no longer needed: drop them now for forward secrecy.
         close()
         return session
+    }
+
+    /** The session keys and the mailbox seed from ms and TH2 (ADR-067); null on failure, keeping nothing. */
+    private fun derived(master: SecretBytes, th2: ByteArray): Pair<SessionKeys, MailboxSeedMaterial>? {
+        val keys = (SessionKeySchedule.sessionKeys(master, th2) as? Outcome.Success)?.value ?: return null
+        val seed = (SessionKeySchedule.mailboxSeed(master, th2) as? Outcome.Success)?.value
+            ?: return null.also { keys.close() }
+        val generation = SessionKeySchedule.mailboxGeneration(th2)
+        return keys to MailboxSeedMaterial(generation, seed, params.role == SessionRole.Initiator)
     }
 
     private fun mediaKeys(keys: SessionKeys): MediaKeys? {

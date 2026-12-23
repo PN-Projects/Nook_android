@@ -27,6 +27,9 @@ EXPECTED_PERMISSIONS = {
     "android.permission.WAKE_LOCK",
     # Chat (M5, FR-CHAT-9): the neutral "New message" notification, asked when chat first opens.
     "android.permission.POST_NOTIFICATIONS",
+    # Companion Link (M5B, ADR-067): its foreground service type, and the full-screen "Incoming call" notification.
+    "android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING",
+    "android.permission.USE_FULL_SCREEN_INTENT",
 }
 IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 HEX_TOKEN = re.compile(r"(?<![\w:.])[0-9a-f:]{2,39}(?![\w:.])", re.IGNORECASE)

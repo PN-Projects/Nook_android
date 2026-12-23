@@ -114,6 +114,14 @@ Deck identifier, card identifier, level, text, origin (BuiltIn, Custom, Imported
 ### IntimacyProfile and Intimacy Store
 A separate encrypted database file and attachment area under the intimacy key tier: profile (enabled flag, lock policy, levels, safe word label), activities, sealed notes, custom cards, gallery items, boundaries lists (only my own answers; mutual results kept as computed matches), session records. Wrapped key row stored outside, never readable while locked.
 
+### Mailbox records (M5B, ADR-067; not in the database)
+Two Keystore-wrapped files in the no-backup key directory, each a version byte and a mailbox ratchet state (MailboxStateCodec; at most about 44 KiB):
+
+- **Sending** (`mailbox-send.key`, key needs an unlocked device): up to two sending generations, each with its topic and tag keys, its day tree (at most 33 nodes) and its day chain. Rewritten atomically after every send and seeding; never held in memory beyond one operation.
+- **Receiving** (`mailbox-receive.key`, readable while the phone is locked; only while the Companion Link is on): up to two receiving generations, each with its topic and tag keys, its day tree (at most 129 nodes with punctured days), at most two day chains (three transiently) and at most 256 skipped keys with their expiry. Rewritten atomically after every accepted frame and whenever the clock moves its floors.
+
+Both are crypto-shredded when the partner is removed or unverified and on wipe; the receiving one also when the link is turned off. A record that can never open again or does not decode is deleted, and the next session reseeds it.
+
 ## 2. Access Patterns and Complexity Targets
 
 | Pattern | Approach | Target |

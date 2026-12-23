@@ -88,6 +88,22 @@ Still open:
 
 Deliverables: mailbox ratchet with skip window and replay rejection; mailbox message kinds; Companion Link foreground service with multi-broker low-power subscription, health reporting, battery cost display and vendor guidance; incoming-call ringing from the mailbox; neutral notifications.
 Acceptance: a call invitation rings a closed app within 5 seconds on healthy broker connectivity; battery cost measured over 12 hours and reported; ratchet property tests pass; broker outages degrade gracefully.
+Status (2026-12-23, ADR-067):
+- The mailbox ratchet is seeded from the post-quantum hybrid session. It has per-day key trees, a skip window, replay and freshness rejection, and Ed25519 sender signatures. The receiving copy holds only the public key, so it can check messages but cannot forge them.
+- Every frame is 377 bytes. Its topics rotate daily, and an older generation closes once a newer one opens.
+- Property, known-answer (tools/vectors/mailbox_m5b.py) and fuzz tests pass. So do the engine tests for broker outages, floods, restarts and generation changes.
+- The Companion Link is a foreground service, off by default. It subscribes on several brokers and reports their health in Settings. Its ring notification is neutral.
+- A call invitation rings a closed Nook and carries the caller's wait. A Cancel stops the ring when the caller gives up, and glare (both calling at once) is resolved.
+- Locked storage holds an invitation until the phone is unlocked. Losing trust in the partner wipes the mailbox state, and a failed wipe is retried.
+- The security and protocol reviews passed; their findings are fixed or listed in ADR-067.
+- Emulator E2E: a call with the link on seeds the mailbox; a closed Nook shows the incoming call; answering joins the call with post-quantum frame keys. The closed phone posted the incoming call 1.4 s (debug) and 1.3 s (release) after the caller's tap on public brokers (one run each: the post time, corrected for the emulators' clock offset; not a distribution).
+
+Still open:
+- battery cost over 12 hours on a real phone (emulators cannot measure it), and vendor-specific guidance checked on real devices;
+- no start at boot: the link resumes when Nook next opens;
+- Decline on the notification does not tell the caller, whose call ends at the invitation's deadline;
+- no Cancel when the Hello's publish outcome is unknown (protocol review N1), and the clock-skew limits in ADR-067;
+- two physical phones.
 
 ## M6 — Attachments and Vault
 

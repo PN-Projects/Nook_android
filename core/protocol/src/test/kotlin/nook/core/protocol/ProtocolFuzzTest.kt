@@ -7,6 +7,7 @@ import nook.core.protocol.chat.ChatCodec
 import nook.core.protocol.chat.ChatEnvelope
 import nook.core.protocol.chat.ChatFrame
 import nook.core.protocol.chat.ChatFrames
+import nook.core.protocol.mailbox.MailboxCodec
 import nook.core.protocol.pairing.Invitation
 import nook.core.protocol.pairing.InvitationCodec
 import nook.core.protocol.pairing.PairingEnvelope
@@ -152,6 +153,13 @@ class ProtocolFuzzTest {
     @Test
     fun `shared sync parser survives mutation`() {
         fuzz("shared", SharedGenerators.seeds(seed, 32)) { input -> SharedCodec.decode(input) }
+    }
+
+    @Test
+    fun `mailbox parsers survive mutation`() {
+        val seeds = MailboxGenerators.seeds()
+        fuzz("mailbox-frames", seeds) { input -> MailboxCodec.decodeFrame(input) }
+        fuzz("mailbox-messages", seeds) { input -> MailboxCodec.decodeMessage(input) }
     }
 
     @Test

@@ -232,9 +232,9 @@ class BrokerFanoutTest {
     @Test
     fun `subscriptions and topics are bounded`() = runTest {
         val rig = rig(brokers = 1)
-        val subs = List(4) { rig.receiver.subscribe(setOf(topic(10 + it))).value() }
+        val subs = List(FanoutConfig().maxSubscriptions) { rig.receiver.subscribe(setOf(topic(10 + it))).value() }
         assertEquals(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED, rig.receiver.subscribe(setOf(topicA)).code())
-        subs[3].close()
+        subs.last().close()
         assertEquals(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED, rig.receiver.subscribe(emptySet()).code())
         val many = (0 until 5).map { topic(40 + it) }.toSet()
         assertEquals(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED, rig.receiver.subscribe(many).code())

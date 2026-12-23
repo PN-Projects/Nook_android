@@ -12,6 +12,8 @@ dependencies {
     api(project(":core:common"))
     api(project(":core:protocol"))
     api(project(":core:crypto"))
+    // ADR-067: the mailbox symmetric ratchet, under the mailbox engine in this module.
+    implementation(project(":core:ratchet"))
     implementation(libs.kotlinx.coroutines.core)
     // ADR-041: HiveMQ MQTT client. Its optional Netty modules (HTTP codec for WebSockets, proxy, epoll) are not
     // used and are excluded so they never reach the release classpath.

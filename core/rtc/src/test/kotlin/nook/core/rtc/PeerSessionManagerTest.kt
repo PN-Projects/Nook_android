@@ -3,6 +3,7 @@ package nook.core.rtc
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -33,6 +34,7 @@ import nook.core.rtc.quality.Thermal
 import nook.core.rtc.quality.VideoCodec
 import nook.core.rtc.quality.VideoPreset
 import nook.core.rtc.quality.VideoStep
+import nook.core.rtc.session.MailboxSeedMaterial
 import nook.core.signaling.SessionNonce
 import nook.core.testing.FakeClock
 import nook.core.testing.FakeKeyWrapper
@@ -45,6 +47,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
@@ -81,8 +84,14 @@ class PeerSessionManagerTest {
         val device = MutableStateFlow(DeviceState(network = NetworkKind.Wifi))
         var locked = false
         var allowed = true
+
+        /** The trust check suspends, as a real one may: intermediate view states become observable. */
+        var slowTrust = false
         var ice: () -> Outcome<IceConfig> = { Outcome.Success(IceConfig(emptyList())) }
         private val partner = keys(partnerSeed)
+        val mailboxSeeds = ArrayList<MailboxSeedMaterial>()
+        val placedCalls = ArrayList<SessionNonce>()
+        val cancelledInvitations = ArrayList<SessionNonce>()
 
         fun peerIdentity() = PeerIdentity(
             keys(seed),
@@ -95,7 +104,10 @@ class PeerSessionManagerTest {
             scope = scope,
             signaling = signaling,
             engine = engine,
-            callsAllowed = { if (allowed) Outcome.Success(Unit) else failure(ErrorCode.PEER_UNVERIFIED) },
+            callsAllowed = {
+                if (slowTrust) delay(1)
+                if (allowed) Outcome.Success(Unit) else failure(ErrorCode.PEER_UNVERIFIED)
+            },
             identity = { if (locked) failure(ErrorCode.CRYPTO_KEY_UNAVAILABLE) else Outcome.Success(peerIdentity()) },
             iceConfig = { ice() },
             clock = SchedulerClock(test.testScheduler),
@@ -103,6 +115,9 @@ class PeerSessionManagerTest {
             appVersionCode = 1,
             device = device,
             localFeatures = features,
+            mailboxSeeds = { mailboxSeeds += it },
+            placedCalls = { placedCalls += it },
+            cancelledInvitations = { cancelledInvitations += it },
         )
 
         val view get() = manager.view.value
@@ -160,6 +175,338 @@ class PeerSessionManagerTest {
     private fun isHello(message: SignalingMessage) = message is SignalingMessage.Hello
 
     // ---- Calls that work ------------------------------------------------------------------------------------------
+
+    @Test
+    fun confirmedSessionsSeedTheMailboxAndPlacedCallsInviteThroughIt() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        assertEquals(1, world.a.placedCalls.size)
+        assertTrue("answering is not placing a call", world.b.placedCalls.isEmpty())
+        val (seedA, seedB) = world.a.mailboxSeeds.single() to world.b.mailboxSeeds.single()
+        assertEquals(seedA.generation, seedB.generation)
+        assertTrue(seedA.seed.contentEquals(seedB.seed))
+        assertTrue(seedA.initiator != seedB.initiator)
+    }
+
+    @Test
+    fun aMailboxInvitationRingsUnderTheCallersNonceAndAnsweringJoinsThatCall() = runTest {
+        val world = world()
+        // Bob's Nook is closed: the caller's Hello reaches no one.
+        var dropped = 0
+        world.a.signaling.tamper = { message -> if (isHello(message) && dropped++ == 0) null else message }
+        world.a.manager.call()
+        settle()
+        assertFalse(world.b.view.incomingCall)
+        val nonce = world.a.placedCalls.single()
+        // The invitation arrives through the mailbox; Bob opens Nook and answers.
+        world.b.manager.ringFromMailbox(nonce, 45.seconds, SENT_AT)
+        settle()
+        assertTrue(world.b.view.incomingCall)
+        world.b.manager.call()
+        settle()
+        assertConnected(world)
+        // A second invitation for a call already running changes nothing.
+        world.b.manager.ringFromMailbox(nonce, 45.seconds, SENT_AT)
+        settle()
+        assertConnected(world)
+        assertFalse(world.b.view.incomingCall)
+    }
+
+    /**
+     * Protocol review H2: once its invitation went out, a call waits for a partner who has to unlock and open Nook,
+     * and repeats its signaling Hello, so that partner hears the live call (and, later, its end) on room signaling.
+     */
+    @Test
+    fun anInvitedCallWaitsLongerAndRepeatsItsHelloForAPartnerWhoOpensNook() = runTest {
+        val world = world()
+        var closed = true
+        world.a.signaling.tamper = { message -> if (isHello(message) && closed) null else message }
+        world.a.manager.call()
+        settle()
+        world.a.manager.invitationSent(world.a.placedCalls.single(), 89.seconds)
+        advanceTimeBy(50.seconds)
+        assertEquals("past the plain signaling wait", PeerState.Signaling, world.a.view.state)
+        // Bob opens Nook: the next repeated Hello rings there.
+        closed = false
+        advanceTimeBy(11.seconds)
+        assertTrue(world.b.view.incomingCall)
+        world.b.manager.call()
+        settle()
+        assertConnected(world)
+    }
+
+    /** Protocol review M-B: the caller waits what is left of the invitation (capped), then cancels it. */
+    @Test
+    fun anInvitedCallEndsUnansweredWhenItsInvitationEndsAndCancelsIt() = runTest {
+        val world = world()
+        world.a.signaling.tamper = { message -> if (isHello(message)) null else message }
+        world.a.manager.call()
+        settle()
+        val nonce = world.a.placedCalls.single()
+        world.a.manager.invitationSent(nonce, 60.seconds)
+        advanceTimeBy(59.seconds)
+        assertEquals(PeerState.Signaling, world.a.view.state)
+        assertTrue(world.a.cancelledInvitations.isEmpty())
+        advanceTimeBy(2.seconds)
+        assertEquals(CallEnd.NoAnswer, world.a.view.lastEnd)
+        assertEquals(PeerState.Idle, world.a.view.state)
+        assertEquals(listOf(nonce), world.a.cancelledInvitations)
+        // A wait past the cap is capped.
+        world.a.manager.call()
+        settle()
+        world.a.manager.invitationSent(world.a.placedCalls.last(), 10.minutes)
+        advanceTimeBy(SessionTimeouts().invitedWait + 1.seconds)
+        assertEquals(PeerState.Idle, world.a.view.state)
+    }
+
+    /** Protocol review M-B: a hang-up before the partner joined cancels the invitation; their ring stops for good. */
+    @Test
+    fun aCallerCancelStopsTheMailboxRingAndOnlyCallsGivenUpHereAreCancelled() = runTest {
+        val world = world()
+        world.a.signaling.tamper = { null } // Bob's Nook is closed: not even the Bye reaches it.
+        world.a.manager.call()
+        settle()
+        val nonce = world.a.placedCalls.single()
+        world.a.manager.invitationSent(nonce, 80.seconds)
+        world.b.manager.ringFromMailbox(nonce, 80.seconds, SENT_AT)
+        settle()
+        assertTrue(world.b.view.incomingCall)
+        world.a.manager.hangup()
+        settle()
+        assertEquals(listOf(nonce), world.a.cancelledInvitations)
+        world.b.manager.cancelMailboxRing(nonce)
+        settle()
+        assertFalse(world.b.view.incomingCall)
+        world.b.manager.ringFromMailbox(nonce, 70.seconds, SENT_AT)
+        settle()
+        assertFalse("a cancelled call never rings again", world.b.view.incomingCall)
+        // A cancel that arrives before its invitation keeps the invitation from ringing.
+        val early = SessionNonce.random(SeededRandomSource(81))
+        world.b.manager.cancelMailboxRing(early)
+        world.b.manager.ringFromMailbox(early, 70.seconds, SENT_AT)
+        settle()
+        assertFalse(world.b.view.incomingCall)
+        assertTrue(world.b.manager.hasEnded(early))
+        // A call the partner declined, or one that connected, is never cancelled.
+        world.a.signaling.tamper = { it }
+        world.a.manager.call()
+        settle()
+        assertTrue(world.b.view.incomingCall)
+        world.b.manager.decline()
+        settle()
+        assertEquals(CallEnd.PartnerDeclined, world.a.view.lastEnd)
+        connect(world, world.a, world.b)
+        world.a.manager.hangup()
+        settle()
+        assertEquals(listOf(nonce), world.a.cancelledInvitations)
+    }
+
+    /** Protocol review M1: a call given up before its invitation reached a broker still cancels it. */
+    @Test
+    fun aHangUpBeforeTheInvitationWasTakenStillCancelsIt() = runTest {
+        val world = world()
+        world.a.signaling.tamper = { null }
+        world.a.manager.call()
+        settle()
+        val nonce = world.a.placedCalls.single()
+        world.a.manager.hangup()
+        settle()
+        world.a.manager.invitationSent(nonce, 80.seconds) // The broker took it only now.
+        settle()
+        assertEquals(listOf(nonce), world.a.cancelledInvitations)
+        assertEquals(PeerState.Idle, world.a.view.state)
+    }
+
+    /** Protocol review M2: replacing a mailbox ring never shows "not ringing" in between. */
+    @Test
+    fun aReplacedMailboxRingNeverStopsRingingInBetween() = runTest {
+        val world = world()
+        world.b.slowTrust = true
+        world.b.manager.ringFromMailbox(SessionNonce.random(SeededRandomSource(85)), 80.seconds, SENT_AT)
+        settle()
+        val seen = ArrayList<Boolean>()
+        val watch = backgroundScope.launch { world.b.manager.view.collect { seen += it.incomingCall } }
+        world.b.manager.ringFromMailbox(SessionNonce.random(SeededRandomSource(86)), 80.seconds, SENT_AT + 1)
+        settle()
+        watch.cancel()
+        assertTrue("$seen", seen.all { it })
+    }
+
+    /** Protocol review L1 and L2: repeats of the ringing Hello keep the mailbox ring's end; a ring is capped. */
+    @Test
+    fun aMailboxRingKeepsItsEndWhenTheCallersHelloRepeats() = runTest {
+        val world = world()
+        world.a.signaling.tamper = { message -> if (isHello(message)) null else message }
+        world.a.manager.call()
+        settle()
+        val nonce = world.a.placedCalls.single()
+        world.b.manager.ringFromMailbox(nonce, 20.seconds, SENT_AT)
+        world.a.manager.invitationSent(nonce, 85.seconds)
+        settle()
+        world.a.signaling.tamper = { it } // Bob opened Nook: Alice's repeats reach him now.
+        advanceTimeBy(15.seconds)
+        assertTrue(world.b.view.incomingCall)
+        advanceTimeBy(6.seconds)
+        assertFalse("the ring ends with its invitation", world.b.view.incomingCall)
+        // A claimed lifetime past the cap rings only for the cap.
+        world.b.manager.ringFromMailbox(SessionNonce.random(SeededRandomSource(87)), 10.minutes, SENT_AT + 2)
+        settle()
+        assertTrue(world.b.view.incomingCall)
+        advanceTimeBy(SessionTimeouts().invitedWait)
+        assertFalse(world.b.view.incomingCall)
+    }
+
+    /**
+     * Protocol review H1: the invited caller is the offerer and the partner calls back between its Hello repeats,
+     * after the glare window. The offerer says Hello again, so the partner adopts its call and both connect.
+     */
+    @Test
+    fun anInvitedOffererResolvesACallBackBetweenItsRepeats() = runTest {
+        val world = world()
+        val (caller, callee) = world.offerer to world.answerer
+        var closed = true
+        caller.signaling.tamper = { message -> if (isHello(message) && closed) null else message }
+        caller.manager.call()
+        settle()
+        caller.manager.invitationSent(caller.placedCalls.single(), 85.seconds)
+        advanceTimeBy(44.seconds)
+        closed = false
+        callee.manager.call() // Between the repeats at about 41 s and 51 s.
+        advanceTimeBy(5.seconds)
+        runCurrent()
+        assertConnected(world)
+    }
+
+    /** Protocol review L-A: a newer mailbox invitation replaces an older one still ringing; an older one never does. */
+    @Test
+    fun aNewerMailboxInvitationReplacesAnOlderOne() = runTest {
+        val world = world()
+        val first = SessionNonce.random(SeededRandomSource(82))
+        val second = SessionNonce.random(SeededRandomSource(83))
+        val stale = SessionNonce.random(SeededRandomSource(84))
+        world.b.manager.ringFromMailbox(first, 80.seconds, SENT_AT)
+        settle()
+        world.b.manager.ringFromMailbox(second, 80.seconds, SENT_AT + 5_000)
+        settle()
+        world.b.manager.ringFromMailbox(stale, 80.seconds, SENT_AT + 1_000)
+        settle()
+        world.b.manager.cancelMailboxRing(first)
+        world.b.manager.cancelMailboxRing(stale)
+        settle()
+        assertTrue("the newest still rings", world.b.view.incomingCall)
+        world.b.manager.cancelMailboxRing(second)
+        settle()
+        assertFalse(world.b.view.incomingCall)
+    }
+
+    /**
+     * Protocol review M-A: the partner calls back while an invited call still repeats its Hello, later than the glare
+     * window. Both phones see a current call from the other and resolve glare the same way, so they connect.
+     */
+    @Test
+    fun aCallBackDuringAnInvitedWaitResolvesAsGlareOnBothPhones() = runTest {
+        val world = world()
+        var closed = true
+        world.a.signaling.tamper = { message -> if (isHello(message) && closed) null else message }
+        world.a.manager.call()
+        settle()
+        world.a.manager.invitationSent(world.a.placedCalls.single(), 85.seconds)
+        advanceTimeBy(40.seconds)
+        // Bob opens Nook and calls before Alice's next repeat reaches him.
+        closed = false
+        world.b.manager.call()
+        advanceTimeBy(20.seconds)
+        runCurrent()
+        assertConnected(world)
+    }
+
+    /**
+     * Protocol review L3: an invited answerer adopts the partner's later call, which then ends before connecting. It
+     * returns to its own invitation's deadline (not the glare's 45 s), ends unanswered there and cancels it.
+     */
+    @Test
+    fun aWithdrawnGlareReturnsToTheInvitationsDeadline() = runTest {
+        val world = world()
+        val (caller, partner) = world.answerer to world.offerer
+        caller.signaling.tamper = { null } // Nothing from the caller reaches the partner.
+        caller.manager.call()
+        settle()
+        val nonce = caller.placedCalls.single()
+        caller.manager.invitationSent(nonce, 60.seconds)
+        advanceTimeBy(40.seconds)
+        partner.manager.call() // Later than the glare window: the invited caller adopts it.
+        advanceTimeBy(3.seconds)
+        partner.manager.hangup() // Its Bye withdraws the adoption.
+        advanceTimeBy(10.seconds)
+        assertEquals(PeerState.Signaling, caller.view.state)
+        advanceTimeBy(10.seconds)
+        assertEquals(CallEnd.NoAnswer, caller.view.lastEnd)
+        assertEquals(listOf(nonce), caller.cancelledInvitations)
+    }
+
+    /** Protocol review L-I: an answerer whose join Hello was lost sends it again when the caller repeats its own. */
+    @Test
+    fun aLostJoinIsSentAgainWhenTheInvitedCallerRepeatsItsHello() = runTest {
+        val world = world()
+        // The caller offers once it hears the join, so only a lost join leaves the call stuck.
+        val (caller, callee) = world.offerer to world.answerer
+        var closed = true
+        caller.signaling.tamper = { message -> if (isHello(message) && closed) null else message }
+        caller.manager.call()
+        settle()
+        val nonce = caller.placedCalls.single()
+        caller.manager.invitationSent(nonce, 85.seconds)
+        callee.manager.ringFromMailbox(nonce, 80.seconds, SENT_AT)
+        settle()
+        var lost = 0
+        callee.signaling.tamper = { message -> if (isHello(message) && lost++ == 0) null else message }
+        callee.manager.call()
+        settle()
+        assertEquals(PeerState.Signaling, caller.view.state)
+        closed = false
+        advanceTimeBy(15.seconds)
+        runCurrent()
+        assertConnected(world)
+    }
+
+    @Test
+    fun anInvitationWithNoTimeLeftNeverRings() = runTest {
+        val world = world()
+        world.b.manager.ringFromMailbox(SessionNonce.random(SeededRandomSource(78)), Duration.ZERO, SENT_AT)
+        settle()
+        assertFalse(world.b.view.incomingCall)
+        // And one with little left rings only for that long.
+        world.b.manager.ringFromMailbox(SessionNonce.random(SeededRandomSource(79)), 5.seconds, SENT_AT)
+        settle()
+        assertTrue(world.b.view.incomingCall)
+        advanceTimeBy(6.seconds)
+        assertFalse(world.b.view.incomingCall)
+    }
+
+    /** Protocol review M2: a quiet session gives way to a mailbox invitation, which then rings for its own time. */
+    @Test
+    fun aQuietSessionGivesWayToAMailboxInvitation() = runTest {
+        val world = world()
+        world.a.signaling.tamper = { null } // Bob's Nook is closed.
+        world.a.manager.connectRoom()
+        settle()
+        assertEquals(PeerState.Signaling, world.a.manager.room.value.state)
+        world.a.manager.ringFromMailbox(SessionNonce.random(SeededRandomSource(80)), 45.seconds, SENT_AT)
+        settle()
+        assertTrue(world.a.view.incomingCall)
+        assertEquals(PeerState.Idle, world.a.manager.room.value.state)
+        advanceTimeBy(46.seconds)
+        assertFalse("the ring ends on time", world.a.view.incomingCall)
+    }
+
+    @Test
+    fun aMailboxInvitationNeverRingsWhenCallsAreNotAllowed() = runTest {
+        val world = world()
+        world.b.allowed = false
+        world.b.manager.ringFromMailbox(SessionNonce.random(SeededRandomSource(77)), 45.seconds, SENT_AT)
+        settle()
+        assertFalse(world.b.view.incomingCall)
+    }
 
     @Test
     fun eitherPhoneCanCallAndBothConnectThenHangUp() {
@@ -1858,6 +2205,7 @@ class PeerSessionManagerTest {
 
     private companion object {
         const val RELATIONSHIP_SEED = 3L
+        const val SENT_AT = 1_000L
         const val SLOW_OFFER_MILLIS = 10_000L
         const val CHAT_ROUNDS = 20
         const val QUALITY_RING = 60

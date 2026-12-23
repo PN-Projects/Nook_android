@@ -70,6 +70,7 @@ import nook.core.rtc.quality.VideoCodec
 import nook.core.rtc.quality.VideoPreset
 import nook.core.rtc.session.EstablishedSession
 import nook.core.rtc.session.HandshakeParameters
+import nook.core.rtc.session.MailboxSeedMaterial
 import nook.core.rtc.session.SdpFingerprint
 import nook.core.rtc.session.SessionHandshake
 import nook.core.signaling.SessionNonce
@@ -82,6 +83,7 @@ import kotlin.math.abs
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.nanoseconds
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -262,6 +264,14 @@ data class SessionTimeouts(
     val maxCall: Duration = 12.hours,
     /** How long a quiet session's announcement waits for the partner (ADR-065) before it ends quietly. */
     val roomWait: Duration = 60.seconds,
+    /**
+     * The longest a call waits for the partner once its mailbox invitation went out (ADR-067): time for the partner
+     * to see the notification, unlock the phone and Nook, and answer. The caller passes what is left of the
+     * invitation's lifetime, so both phones stop at the same moment (protocol review M-B); this only caps it.
+     */
+    val invitedWait: Duration = 90.seconds,
+    /** While invited and unanswered, the signaling Hello is sent again this often, for a partner who opens Nook. */
+    val helloEvery: Duration = 10.seconds,
 )
 
 /**
@@ -309,6 +319,22 @@ class PeerSessionManager(
     private val device: StateFlow<DeviceState> = MutableStateFlow(DeviceState()),
     /** Protocol feature bits this phone implements (ProtocolFeatures), announced with the codec bits in Caps. */
     private val localFeatures: Long = 0,
+    /**
+     * ADR-067: takes each confirmed session's mailbox seed and owns it from then on (closes it). Called on the loop:
+     * must not block. The default drops it.
+     */
+    private val mailboxSeeds: (MailboxSeedMaterial) -> Unit = { it.close() },
+    /**
+     * ADR-067: told the nonce of each call this phone places, so the mailbox can invite a partner whose Nook is
+     * closed. Called on the loop: must not block.
+     */
+    private val placedCalls: (SessionNonce) -> Unit = {},
+    /**
+     * ADR-067: told the nonce of an invited call this phone gave up before the partner joined (hang-up, no answer,
+     * failure), so the mailbox can stop it ringing on a partner whose Nook is closed. Not called when the partner
+     * ended it. Called on the loop: must not block.
+     */
+    private val cancelledInvitations: (SessionNonce) -> Unit = {},
 ) {
     private sealed interface Event {
         data class Command(val command: UserCommand) : Event
@@ -351,6 +377,9 @@ class PeerSessionManager(
         data class Audio(val profile: AudioProfile) : UserCommand
         data object NetworkChanged : UserCommand
         data object Room : UserCommand
+        class MailboxRing(val nonce: SessionNonce, val remaining: Duration, val sentAt: Long) : UserCommand
+        class MailboxCancel(val nonce: SessionNonce) : UserCommand
+        class InvitationSent(val nonce: SessionNonce, val remaining: Duration) : UserCommand
         data object LeaveRoom : UserCommand
         data class ChatAbort(val epoch: Int, val security: Boolean) : UserCommand
     }
@@ -380,6 +409,7 @@ class PeerSessionManager(
         Resend,
         Media,
         Limit,
+        Hello,
     }
 
     /** [essential]: a failed send fails [attempt]; a full queue fails it either way (nothing is lost silently). */
@@ -474,6 +504,22 @@ class PeerSessionManager(
         var resendGeneration = 0L
         var resend: Job? = null
 
+        /** Signaling Hello re-sends while a mailbox-invited call waits (ADR-067). */
+        var helloGeneration = 0L
+        var hello: Job? = null
+
+        /** This phone's call whose mailbox invitation reached a broker (ADR-067). */
+        var invited = false
+
+        /** This phone placed the call, so an invitation may be on its way: a give-up cancels it (review M1). */
+        var placed = false
+
+        /** When the invitation ends, on the monotonic clock; meaningful only while [invited]. */
+        var invitedUntilNanos = 0L
+
+        /** Join Hellos re-sent by an answerer whose join the offerer has not heard (bounded, protocol review L-I). */
+        var joinResends = 0
+
         /** The answerer's own nonce while it has adopted the offerer's after glare; null otherwise. */
         var adoptedFrom: SessionNonce? = null
 
@@ -490,11 +536,12 @@ class PeerSessionManager(
             timer?.cancel()
             probe?.cancel()
             resend?.cancel()
+            hello?.cancel()
             mediaCheck?.cancel()
             limit?.cancel()
             sampler?.cancel()
             handshake?.close()
-            session?.cipher?.close()
+            session?.close()
             peer.close()
             lastOffer = null
             sentCandidates.clear()
@@ -532,11 +579,18 @@ class PeerSessionManager(
     private var incomingNonce: SessionNonce? = null
     private var ring: Job? = null
     private var ringGeneration = 0L
+
+    /** The caller's send time of the invitation ringing now, when it came through the mailbox; null otherwise. */
+    private var mailboxRingSentAt: Long? = null
     private var lastHelloCounter = Long.MIN_VALUE
     private var lastHelloAt = 0L
     private var roomsWanted = false
     private val chatPacer = ChatPacer()
     private val endedNonces = LinkedHashSet<SessionNonce>()
+
+    /** A copy of [endedNonces] for other threads (bounded the same way); written only on the loop. */
+    @Volatile
+    private var endedSnapshot: Set<SessionNonce> = emptySet()
     private var started = false
 
     val view: StateFlow<CallView> = viewState.asStateFlow()
@@ -589,6 +643,35 @@ class PeerSessionManager(
     }
 
     fun call() = command(UserCommand.Call)
+
+    /**
+     * A call invitation that came through the mailbox (ADR-067), sent at [sentAt] by the caller's clock: rings like a
+     * signaled Hello, under the caller's [nonce], so answering joins that call, for [remaining] (what is left of the
+     * invitation's lifetime, which the caller waits too). A quiet session gives way, as for a signaled Hello; a newer
+     * mailbox invitation replaces an older one still ringing (protocol review L-A). Ignored while a call is being set
+     * up or running, or another call rings; the trust policy and the ended-call list apply as for any Hello. Only
+     * ever a prompt: the call itself still needs the full signed and verified signaling.
+     */
+    fun ringFromMailbox(nonce: SessionNonce, remaining: Duration, sentAt: Long) =
+        command(UserCommand.MailboxRing(nonce, remaining, sentAt))
+
+    /**
+     * True when the call under [nonce] ended here (or was declined, cancelled or replaced): it never rings again.
+     * Thread-safe; reflects the session loop's view a moment ago.
+     */
+    fun hasEnded(nonce: SessionNonce): Boolean = nonce in endedSnapshot
+
+    /** The caller gave up the invited call under [nonce] (ADR-067): it stops ringing and never rings again. */
+    fun cancelMailboxRing(nonce: SessionNonce) = command(UserCommand.MailboxCancel(nonce))
+
+    /**
+     * This phone's invitation for the call under [nonce] reached a broker (ADR-067): the call now waits [remaining]
+     * (what is left of the invitation's lifetime, at most [SessionTimeouts.invitedWait]) for the partner and repeats
+     * its signaling Hello, so a partner who opens Nook from the notification hears the call (and, later, its end) on
+     * room signaling.
+     */
+    fun invitationSent(nonce: SessionNonce, remaining: Duration) =
+        command(UserCommand.InvitationSent(nonce, remaining))
 
     /**
      * Opens a quiet, data-only session for chat (ADR-065) when nothing else is going on: no attempt, no ringing. The
@@ -807,6 +890,9 @@ class PeerSessionManager(
     private suspend fun onCommand(command: UserCommand) {
         when (command) {
             UserCommand.Call -> startOrJoin()
+            is UserCommand.MailboxRing -> onMailboxRing(command.nonce, command.remaining, command.sentAt)
+            is UserCommand.MailboxCancel -> onMailboxCancel(command.nonce)
+            is UserCommand.InvitationSent -> onInvitationSent(command.nonce, command.remaining)
             UserCommand.Decline -> incomingNonce?.let { nonce ->
                 clearIncoming(remember = true)
                 send(SignalingMessage.Bye(ByeReason.Declined), nonce, null)
@@ -952,7 +1038,7 @@ class PeerSessionManager(
                 roomState.value = RoomView(error = loaded.error.code)
                 return
             } else {
-                // The caller is told at once instead of waiting 45 s for a phone that cannot answer.
+                // The caller is told at once instead of waiting out its timer for a phone that cannot answer.
                 joining?.let { nonce ->
                     clearIncoming(remember = true)
                     send(SignalingMessage.Bye(ByeReason.Failure), nonce, null)
@@ -982,6 +1068,11 @@ class PeerSessionManager(
             )
         }
         send(SignalingMessage.Hello(HelloIntent.Connect), current.nonce, current)
+        // A partner whose Nook is closed hears this call only through the mailbox (ADR-067).
+        if (joining == null) {
+            current.placed = true
+            placedCalls(current.nonce)
+        }
         setState(PeerState.Signaling)
         if (joining != null) onPartnerJoined(current) else arm(current, TimerKind.Signaling, timeouts.signaling)
     }
@@ -1152,6 +1243,18 @@ class PeerSessionManager(
         current.adoptedFrom = null
         current.partnerJoined = false
         current.pendingRemote.clear()
+        // Back to waiting for its own invitation: the same deadline, and the Hello repeats again (review L3).
+        if (current.invited) {
+            val left = (current.invitedUntilNanos - clock.monotonicNanos()).nanoseconds
+            if (left > Duration.ZERO) {
+                arm(current, TimerKind.Signaling, left)
+                scheduleHello(current)
+            } else {
+                // The invitation is already over: unanswered now, as its timer would have said (review N4).
+                end(current, CallEnd.NoAnswer)
+                send(SignalingMessage.Bye(ByeReason.Hangup), own, null)
+            }
+        }
     }
 
     private suspend fun onHello(current: Attempt?, verified: VerifiedSignal) {
@@ -1162,13 +1265,20 @@ class PeerSessionManager(
         // freshness (ADR-040) before they get here, so this reopens nothing.
         if (!freshHello(verified)) return
         when {
-            current == null -> ringFor(nonce)
+            // A repeat of the Hello already ringing keeps its ring as it is: its end and whether a newer mailbox
+            // invitation may replace it (protocol review L1).
+            current == null -> if (nonce != incomingNonce) ringFor(nonce)
             // The partner is calling: a quiet chat session gives way (it is newer than everything in it) and rings.
             current.room && !current.owns(nonce) -> {
                 hangUp(current, CallEnd.None)
                 ringFor(nonce)
             }
-            current.owns(nonce) -> if (!current.partnerJoined) onPartnerJoined(current) else scheduleResend(current)
+            current.owns(nonce) -> if (!current.partnerJoined) {
+                onPartnerJoined(current)
+            } else {
+                resendJoin(current)
+                scheduleResend(current)
+            }
             !current.partnerJoined -> onUnjoinedHello(current, verified)
             current.confirmed -> startProbe(current, nonce)
             // Partner signals move the counter baseline, so this Hello is newer than everything of this attempt the
@@ -1187,6 +1297,9 @@ class PeerSessionManager(
      */
     private suspend fun glare(current: Attempt, nonce: SessionNonce) {
         if (current.offerer) {
+            // An invited offerer may glare with a call that started after its last Hello repeat: the partner has not
+            // seen a current Hello from it, so it says so again and the partner adopts (protocol review H1).
+            if (current.invited) send(hello(current), current.nonce, current)
             current.aliases += nonce
         } else {
             current.adoptedFrom = current.nonce
@@ -1201,7 +1314,9 @@ class PeerSessionManager(
      * A partner Hello under another nonce while this phone's call is unanswered. The same rule on both phones
      * (protocol review M2):
      * - sent within [SessionTimeouts.glareWindow] of this attempt's start, either way: both called, resolve glare;
-     * - sent later: the partner gave up waiting and called back, so this call ends quietly and theirs rings;
+     * - sent later: the partner gave up waiting and called back, so this call ends quietly and theirs rings; except
+     *   while this call is invited (ADR-067): it repeats its Hello, so the partner sees it as current and resolves
+     *   glare, and so does this phone (protocol review M-A);
      * - sent earlier: a Hello from an abandoned call that a broker withheld; it changes nothing (review N1).
      * Timestamps come from the partner's clock; with clocks further apart than the window the cases shift, and the
      * attempt times out or rings instead, never connecting the wrong call.
@@ -1211,7 +1326,7 @@ class PeerSessionManager(
         val offset = verified.timestampMillis - current.startedAt
         val window = timeouts.glareWindow.inWholeMilliseconds
         when {
-            abs(offset) <= window -> glare(current, nonce)
+            abs(offset) <= window || (current.invited && offset > window) -> glare(current, nonce)
             offset > window -> {
                 val own = current.nonce
                 end(current, CallEnd.None)
@@ -1219,6 +1334,72 @@ class PeerSessionManager(
                 ringFor(nonce)
             }
             else -> Unit
+        }
+    }
+
+    /**
+     * A mailbox invitation (ADR-067): only when no call is being set up or running, and only for a call this phone
+     * may ring for. A quiet session then gives way, as for a signaled Hello (protocol review M2). Another ringing
+     * call wins unless it too came through the mailbox and was sent earlier: the caller of that one called again.
+     */
+    private suspend fun onMailboxRing(nonce: SessionNonce, remaining: Duration, sentAt: Long) {
+        val current = attempt
+        if (current?.room == false || remaining <= Duration.ZERO || nonce == incomingNonce) return
+        val ringing = incomingNonce
+        val replaces = ringing != null && mailboxRingSentAt?.let { older -> sentAt > older } == true
+        if (ringing != null && !replaces) return
+        if (nonce in endedNonces || callsAllowed() is Outcome.Failure) return
+        // Replaced without showing "not ringing" in between, so the notification for the newer one stays (M2).
+        if (replaces) remember(ringing)
+        if (current != null) hangUp(current, CallEnd.None)
+        // Never longer than an invited call waits, whatever the sender's clock claims (protocol review L2).
+        ringFor(nonce, minOf(remaining, timeouts.invitedWait))
+        if (incomingNonce == nonce) {
+            mailboxRingSentAt = sentAt
+        } else if (replaces) {
+            // The newer one could not ring after all: the replaced one must not keep ringing (review N3).
+            clearIncoming(remember = true)
+        }
+    }
+
+    /** The caller gave up its invited call (ADR-067): a ring for it stops; otherwise it is remembered, never rung. */
+    private fun onMailboxCancel(nonce: SessionNonce) {
+        if (nonce == incomingNonce) clearIncoming(remember = true) else remember(nonce)
+    }
+
+    /** This phone's invitation went out: its call waits until the invitation ends, repeating its Hello. */
+    private fun onInvitationSent(nonce: SessionNonce, remaining: Duration) {
+        val current = attempt?.takeIf { it.waitingForPartner(nonce) } ?: return
+        if (remaining <= Duration.ZERO) return
+        val wait = minOf(remaining, timeouts.invitedWait)
+        current.invited = true
+        current.invitedUntilNanos = clock.monotonicNanos() + wait.inWholeNanoseconds
+        arm(current, TimerKind.Signaling, wait)
+        scheduleHello(current)
+    }
+
+    /**
+     * The offerer repeats its Hello: this answerer joined, yet no offer came, so its join Hello may have been lost.
+     * Sent again, at most [MAX_JOIN_RESENDS] times per attempt (protocol review L-I).
+     */
+    private fun resendJoin(current: Attempt) {
+        if (current.offerer || current.remoteUfrag != null || current.confirmed) return
+        if (current.joinResends >= MAX_JOIN_RESENDS) return
+        current.joinResends++
+        send(hello(current), current.nonce, current)
+    }
+
+    /** This phone's own call, still waiting for the partner's Hello under [nonce]. */
+    private fun Attempt.waitingForPartner(nonce: SessionNonce): Boolean =
+        !room && nonce == this.nonce && !partnerJoined && timerKind == TimerKind.Signaling
+
+    private fun scheduleHello(current: Attempt) {
+        val generation = ++generations
+        current.helloGeneration = generation
+        current.hello?.cancel()
+        current.hello = scope.launch {
+            delay(timeouts.helloEvery)
+            postTimer(Event.Timeout(generation, TimerKind.Hello))
         }
     }
 
@@ -1255,16 +1436,17 @@ class PeerSessionManager(
         scheduleResend(current)
     }
 
-    private suspend fun ringFor(nonce: SessionNonce) {
+    private suspend fun ringFor(nonce: SessionNonce, duration: Duration = timeouts.ring) {
         if (nonce in endedNonces) return
         // Only a partner the trust policy allows to call can make this phone ring (unverified: never).
         if (callsAllowed() is Outcome.Failure) return
         incomingNonce = nonce
+        mailboxRingSentAt = null
         ring?.cancel()
         val generation = ++generations
         ringGeneration = generation
         ring = scope.launch {
-            delay(timeouts.ring)
+            delay(duration)
             postTimer(Event.Timeout(generation, TimerKind.Ring))
         }
         viewState.update { it.copy(incomingCall = true, lastEnd = CallEnd.None) }
@@ -1835,7 +2017,7 @@ class PeerSessionManager(
     }
 
     private fun adoptSession(current: Attempt, handshake: SessionHandshake, established: EstablishedSession) {
-        if (!alive(current)) return established.cipher.close() // Sending failed: never keep a dead session's keys.
+        if (!alive(current)) return established.close() // Sending failed: never keep a dead session's keys.
         current.session = established
         current.partnerMinor = established.partnerMinor
         current.handshake = null
@@ -1859,7 +2041,7 @@ class PeerSessionManager(
         val installed = alive && current.connection?.protectMedia(established.media) == true
         established.media.close()
         if (installed) return true
-        established.cipher.close() // Never keep keys for a dead or unprotected session.
+        established.close() // Never keep keys for a dead or unprotected session.
         if (alive) fail(current, ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED, security = true)
         return false
     }
@@ -1892,6 +2074,8 @@ class PeerSessionManager(
 
     private fun onConfirmed(current: Attempt) {
         current.confirmed = true
+        // Both phones now hold the same keys: the mailbox may seed from this session (ADR-067).
+        current.session?.takeMailbox()?.let(mailboxSeeds)
         // The initial offer and the candidate addresses are never needed again: not held for the whole call.
         current.lastOffer = null
         current.sentCandidates.clear()
@@ -2016,7 +2200,17 @@ class PeerSessionManager(
 
     private suspend fun onTimeout(event: Event.Timeout) {
         when (event.kind) {
-            TimerKind.Ring -> if (event.generation == ringGeneration && attempt == null) clearIncoming(remember = true)
+            // A quiet session never keeps an invitation ringing past its time (protocol review M2).
+            TimerKind.Ring -> if (event.generation == ringGeneration && attempt?.room != false) {
+                clearIncoming(remember = true)
+            }
+            TimerKind.Hello -> attempt?.takeIf { it.helloGeneration == event.generation }?.let { current ->
+                if (current.waitingForPartner(current.nonce)) {
+                    // Best effort: a lost repeat changes nothing, the call's own timer still bounds the wait.
+                    send(SignalingMessage.Hello(HelloIntent.Connect), current.nonce, null)
+                    scheduleHello(current)
+                }
+            }
             TimerKind.Probe -> attempt?.takeIf { it.probeGeneration == event.generation }?.let { current ->
                 val nonce = current.probeNonce ?: return
                 val room = current.probeRoom
@@ -2059,7 +2253,9 @@ class PeerSessionManager(
             TimerKind.Handshake -> fail(current, ErrorCode.CRYPTO_HANDSHAKE_TIMEOUT)
             TimerKind.Degraded -> reconnect(current)
             TimerKind.Restart -> restartIce(current)
-            TimerKind.Ring, TimerKind.Probe, TimerKind.Flush, TimerKind.Resend, TimerKind.Media, TimerKind.Limit -> Unit
+            TimerKind.Ring, TimerKind.Probe, TimerKind.Flush, TimerKind.Resend, TimerKind.Media, TimerKind.Limit,
+            TimerKind.Hello,
+            -> Unit
         }
     }
 
@@ -2151,6 +2347,7 @@ class PeerSessionManager(
     private fun clearIncoming(remember: Boolean) {
         if (remember) incomingNonce?.let(::remember)
         incomingNonce = null
+        mailboxRingSentAt = null
         ring?.cancel()
         ring = null
         ringGeneration = 0
@@ -2162,10 +2359,15 @@ class PeerSessionManager(
         endedNonces.remove(nonce)
         endedNonces += nonce
         while (endedNonces.size > ENDED_NONCES) endedNonces.remove(endedNonces.first())
+        endedSnapshot = endedNonces.toSet()
     }
 
-    private fun retire(current: Attempt) {
+    /** [partnerEnded]: the partner ended it (their Bye), so an invitation needs no cancel. */
+    private fun retire(current: Attempt, partnerEnded: Boolean = false) {
         attempt = null
+        // An invited call given up before the partner joined: the mailbox stops it ringing there (ADR-067).
+        val mayBeInvited = current.invited || current.placed
+        if (mayBeInvited && !current.partnerJoined && !partnerEnded) cancelledInvitations(current.nonce)
         if (linkState.value?.epoch == current.id) linkState.value = null
         if (featuresState.value?.epoch == current.id) featuresState.value = null
         remember(current.nonce)
@@ -2175,7 +2377,7 @@ class PeerSessionManager(
 
     private fun end(current: Attempt, reason: CallEnd) {
         if (!alive(current)) return
-        retire(current)
+        retire(current, partnerEnded = reason in PARTNER_ENDS)
         if (current.room) {
             // One write, so a watcher never sees a plain Idle before "unanswered" (protocol review L3).
             roomState.value = RoomView(unanswered = reason == CallEnd.NoAnswer)
@@ -2206,7 +2408,7 @@ class PeerSessionManager(
     private fun fail(current: Attempt, code: ErrorCode, security: Boolean = false, notify: Boolean = true) {
         if (!alive(current)) return
         val nonce = current.nonce
-        retire(current)
+        retire(current, partnerEnded = !notify)
         val incompatible = code == ErrorCode.PEER_INCOMPATIBLE_VERSION
         // Media that cannot be protected is always a security event, whichever step found it (ADR-062).
         val alert = security || code == ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED
@@ -2276,6 +2478,10 @@ class PeerSessionManager(
         // Quiet sessions end often, so room nonces churn through this set too (protocol review L6).
         const val ENDED_NONCES = 64
         const val MAX_OFFER_RESENDS = 3
+        const val MAX_JOIN_RESENDS = 3
+
+        /** Ends the partner told this phone about: an invitation needs no cancel then. */
+        val PARTNER_ENDS = setOf(CallEnd.PartnerDeclined, CallEnd.PartnerBusy, CallEnd.PartnerHungUp)
 
         /** Opened chat plaintexts waiting for the chat engine; a slower consumer fails the session (no silent loss). */
         const val CHAT_INBOUND_CAPACITY = 1_024

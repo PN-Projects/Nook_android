@@ -149,7 +149,7 @@ The aim is the strongest practical protection of intimate content between two pe
 2. **Transport:** WebRTC DTLS with certificate fingerprints bound to the pinned identities through signed signaling; SRTP media; SCTP data channels over DTLS.
 3. **Application session:** the Noise-style handshake with ephemeral keys per connection (section 4.3) sealing every channel payload.
 4. **Chat and history messages:** an asynchronous **Double Ratchet**, giving forward secrecy and post-compromise recovery even when messages are produced offline and delivered later. Implemented with the Signal protocol library, libsignal (ADR-020, ADR-064): sessions start with PQXDH (X25519 plus ML-KEM-1024) from bundles exchanged only inside a Nook session the pairing keys authenticated, and the ratchet includes libsignal's sparse post-quantum ratchet. The partner's ratchet identity is pinned under the pairing's verification; the records are bound to the pairing and erased when the partner is removed. A custom ratchet would be allowed only with an external review.
-5. **Mailbox ratchet:** for small asynchronous messages through the rendezvous brokers (location updates, pulses, alerts, call invitations): a symmetric hash ratchet per direction, reseeded at every session handshake and daily, with a bounded skip window. Each message uses a one-time key.
+5. **Mailbox ratchet:** for small asynchronous messages through the rendezvous brokers (location updates, pulses, alerts, call invitations): a symmetric hash ratchet per direction, reseeded at every session handshake, with a new chain each UTC day and a bounded skip window. Each message uses a one-time key.
 6. **Media frame encryption (mandatory for every call, ADR-062):** every audio and video frame is encrypted end to end with AES-GCM, on top of DTLS-SRTP.
    - The keys are per direction, derived from the hybrid post-quantum session handshake, and fresh for every call.
    - A call that cannot encrypt its frames never connects.
@@ -164,7 +164,32 @@ The aim is the strongest practical protection of intimate content between two pe
 
 ## 12. Mailbox Ratchet Specification (prose)
 
-Each direction has a chain key. A message key and the next chain key are derived from the current chain key with distinct domain labels; the message key is used once and discarded; message index is included as authenticated data. The receiver may skip ahead at most a fixed number of indices, storing skipped keys in a bounded, expiring cache. Both chains are reseeded from the application session secret at every successful handshake and from a daily epoch label, so a stolen chain key exposes at most a limited window. Replays are rejected by index. Failure to decrypt never falls back to a weaker key.
+Each direction has a chain key. A message key and the next chain key are derived from the current chain key with distinct domain labels; the message key is used once and discarded; message index is included as authenticated data. The receiver may skip ahead at most a fixed number of indices, storing skipped keys in a bounded, expiring cache. Both chains are reseeded from the application session secret at every successful handshake, and each UTC day starts a new chain from a puncturable tree under that seed, so stolen state cannot open frames it already opened, nor days before yesterday by the phone's clock while the inbox runs; it can read messages sent to it until the next session reseeds (it is not reseeded daily). Replays are rejected by index. Failure to decrypt never falls back to a weaker key.
+
+**As implemented (M5B, ADR-067).**
+- **Seeding.** Every confirmed session derives a seed from its master secret and final transcript (hybrid X25519 plus ML-KEM-768), and with it a generation. Each direction's root gives a topic key, a tag key, an Ed25519 signing seed and a day tree.
+- **Directions.** Each direction's root is the root of a puncturable binary tree over the UTC day. A day's seed is a leaf of that tree.
+  - Moving the floor forward erases every node that could derive an earlier day; starting a day's chain punctures that day's seed. Forward secrecy holds per day and within a day per message.
+  - Each day's chain gives one-time message keys.
+- **On the wire.** The header carries a per-day tag from the tag key, not the generation, and topics come from the topic key per day. Neither the header nor the topic links days or sessions for a broker; the phone's network address still links its own subscriptions. Day and index are in the clear (a broker can count a day's messages).
+- **AEAD.** XChaCha20-Poly1305 with a random nonce under the one-time key, with the header as associated data.
+- **Signature.** The sender signs the header and the sealed message with Ed25519 under its direction's signing seed; the receiver holds only the public key and checks the signature before any message key is derived (only the tag lookup, at most two HKDFs, comes first). The signature is classical, unlike the post-quantum seeding.
+- **Windows.**
+  - The keys of the last 64 indices crossed are kept; a gap up to 1,024 is crossed without keeping keys, within a budget of 6 frames a minute.
+  - At most 256 skipped keys a generation, each kept 5 minutes.
+  - Days from the floor to tomorrow; the floor moves to yesterday by the phone's clock even without frames, while the inbox runs. A clock set back keeps older days readable for that long.
+  - Two generations per direction; the sender seals under both, so a partner that missed the newest session still receives. The first frame that opens under the newest generation closes the older one. Both copies of a message go out together and the receiver listens to both generations' topics at once, so a broker can link consecutive sessions while two generations are held.
+- **Commit rules.** Opening commits only after authentication, so a forged or replayed frame changes nothing. The sender stores its advanced state before a frame leaves.
+- **Storage.** Two tiers (section 4.5 exception in ADR-067).
+  - The sending tier's Keystore key needs an unlocked device (enforced from Android 9, API 28) and is loaded only per send.
+  - The receiving tier's key needs no user authentication. It exists only while the Companion Link is on and is shredded when it is turned off.
+  - Neither holds anything but ratchet state.
+  - Both are crypto-shredded when the partner is removed or unverified, or a different partner identity is paired. A wipe epoch refuses a seeding captured before the wipe.
+- **What an attacker with the receiving tier can do.** Read mailbox messages sent to this phone under the held generations until the next session. It cannot open frames already opened, nor days before yesterday (by the phone's clock, while the inbox runs). One exception: until the first frame arrives under the newest generation, each message also has a copy under the other generation, and a copy a broker withheld stays readable to stolen state until that chain moves on (ADR-067). It cannot produce frames either phone accepts, because the signing seed is only on the sender; forging one would also need breaking Ed25519. A forged invitation, even from the partner's own sending state, cannot start a call without both partners answering, and cannot join one.
+- **Testing.**
+  - Known-answer values come from an independent script (tools/vectors/mailbox_m5b.py), including the signing key and its public key.
+  - Property tests cover any delivery order, replays, skips and fast-forward, punctured days, day rollover and clock expiry, generations (including a missed one), expiry and the stored-state codec.
+  - Forgery tests check that a tampered sealed message, a moved header, a changed signature, or a frame signed with any other key is refused and changes nothing.
 
 ## 13. Honest Comparison with Mainstream Messengers
 

@@ -1,0 +1,209 @@
+package nook.core.protocol.mailbox
+
+import nook.core.common.error.ErrorCode
+import nook.core.common.result.Outcome
+import nook.core.common.result.failure
+import nook.core.protocol.wire.WireException
+import nook.core.protocol.wire.WireWriter
+import nook.core.protocol.wire.parseWire
+
+/**
+ * Which one-time key sealed a mailbox frame (ADR-067): a [tag] naming the generation for that day only (8 bytes
+ * derived from the generation's secret tag key and the day, so a broker cannot link two days, or two sessions, of the
+ * same couple through it), the sender's UTC [day] and the [index] within that day's chain. Sent in the clear and bound
+ * into the ciphertext as associated data.
+ */
+class MailboxHeader(tag: ByteArray, val day: Long, val index: Long) {
+    val tag: ByteArray = tag.copyOf()
+
+    init {
+        require(tag.size == MailboxCodec.TAG_SIZE) { "Invariant: tag size" }
+        require(day in 0..MailboxCodec.MAX_DAY && index in 0..MailboxCodec.MAX_INDEX) { "Invariant: header ranges" }
+    }
+
+    /** The header's wire bytes, which are also the associated data of its ciphertext. */
+    fun encode(): ByteArray = WireWriter(MailboxCodec.HEADER_SIZE)
+        .u8(MailboxCodec.VERSION).bytes(tag).u32(day).u32(index).toByteArray()
+
+    override fun equals(other: Any?): Boolean =
+        other is MailboxHeader && other.tag.contentEquals(tag) && other.day == day && other.index == index
+
+    override fun hashCode(): Int = (tag.contentHashCode() * 31 + day.hashCode()) * 31 + index.hashCode()
+
+    override fun toString(): String = "MailboxHeader(day=$day, index=$index)"
+}
+
+/**
+ * A mailbox frame as published to a broker: the header, the sealed, padded message, and the sender's Ed25519
+ * [signature] over both under its generation's signing key, whose public half alone the receiver keeps (ADR-067), so
+ * the receiving key tier cannot be used to forge frames.
+ */
+class MailboxFrame(val header: MailboxHeader, sealed: ByteArray, signature: ByteArray) {
+    val sealed: ByteArray = sealed.copyOf()
+    val signature: ByteArray = signature.copyOf()
+
+    init {
+        require(sealed.size == MailboxCodec.SEALED_SIZE) { "Invariant: sealed size" }
+        require(signature.size == MailboxCodec.SIGNATURE_SIZE) { "Invariant: signature size" }
+    }
+
+    override fun toString(): String = "MailboxFrame(redacted)"
+}
+
+/**
+ * A mailbox message, inside the ciphertext (PROTOCOL.md section 17). [sentAt] is the sender's clock, in
+ * milliseconds since the epoch: the receiver drops frames outside its freshness window.
+ */
+sealed interface MailboxMessage {
+    val sentAt: Long
+
+    /** A call invitation: the session nonce of the caller's attempt, so answering joins exactly that call. */
+    class Hello(override val sentAt: Long, nonce: ByteArray) : MailboxMessage {
+        val nonce: ByteArray = nonce.copyOf()
+
+        init {
+            require(nonce.size == MailboxCodec.NONCE_SIZE) { "Invariant: nonce size" }
+        }
+
+        override fun equals(other: Any?): Boolean =
+            other is Hello && other.sentAt == sentAt && other.nonce.contentEquals(nonce)
+
+        override fun hashCode(): Int = 31 * sentAt.hashCode() + nonce.contentHashCode()
+
+        override fun toString(): String = "Hello(redacted)"
+    }
+
+    /** "Thinking of you": no content at all. */
+    data class Nudge(override val sentAt: Long) : MailboxMessage
+
+    /** The caller gave up the call [nonce] invited to: the partner's closed Nook stops ringing for it. */
+    class Cancel(override val sentAt: Long, nonce: ByteArray) : MailboxMessage {
+        val nonce: ByteArray = nonce.copyOf()
+
+        init {
+            require(nonce.size == MailboxCodec.NONCE_SIZE) { "Invariant: nonce size" }
+        }
+
+        override fun equals(other: Any?): Boolean =
+            other is Cancel && other.sentAt == sentAt && other.nonce.contentEquals(nonce)
+
+        override fun hashCode(): Int = 31 * sentAt.hashCode() + nonce.contentHashCode()
+
+        override fun toString(): String = "Cancel(redacted)"
+    }
+
+    /**
+     * A kind reserved for a later milestone (pulses, check-ins, location, safety alerts) or added by a newer
+     * version: authenticated but not acted on. Its body is not kept.
+     */
+    data class Reserved(val kind: Int, override val sentAt: Long) : MailboxMessage {
+        init {
+            // A defined kind has its own body rules: a Reserved of that kind would encode to bytes that do not decode.
+            require(kind in 1..UByte.MAX_VALUE.toInt() && kind !in MailboxCodec.DEFINED) {
+                "Invariant: reserved kind"
+            }
+        }
+    }
+}
+
+/**
+ * Mailbox wire format (ADR-067, PROTOCOL.md section 17). Big-endian. Total: every input yields a value or a typed
+ * error, and nothing is allocated from an unchecked length.
+ *
+ * Frame: version (u8, 1), tag (8 bytes), day (u32), index (u32), sealed (exactly [SEALED_SIZE] bytes: the
+ * AEAD nonce, the ciphertext of the padded message and the tag), signature (64 bytes, Ed25519).
+ *
+ * Message (exactly [PLAINTEXT_SIZE] bytes, one size bucket): kind (u8, nonzero), sent at (i64), body length (u16),
+ * body, then zeros. Hello's and Cancel's body is the 16-byte nonce and Nudge's is empty; another kind's body is at most
+ * [MAX_BODY] bytes.
+ */
+object MailboxCodec {
+    const val VERSION = 1
+    const val TAG_SIZE = 8
+    const val HEADER_SIZE = 1 + TAG_SIZE + 4 + 4
+    const val PLAINTEXT_SIZE = 256
+    const val AEAD_OVERHEAD = 24 + 16
+    const val SEALED_SIZE = PLAINTEXT_SIZE + AEAD_OVERHEAD
+    const val SIGNATURE_SIZE = 64
+    const val FRAME_SIZE = HEADER_SIZE + SEALED_SIZE + SIGNATURE_SIZE
+    const val NONCE_SIZE = 16
+    const val MAX_DAY = 0xFFFF_FFFFL
+    const val MAX_INDEX = Int.MAX_VALUE.toLong()
+
+    /** Kind, sent at and body length. */
+    private const val MESSAGE_HEADER = 1 + 8 + 2
+
+    /** Room for a reserved kind's body inside the bucket. */
+    const val MAX_BODY = PLAINTEXT_SIZE - MESSAGE_HEADER
+
+    const val HELLO = 1
+    const val NUDGE = 2
+    const val CANCEL = 11
+
+    /** Kinds with a defined body. */
+    val DEFINED = setOf(HELLO, NUDGE, CANCEL)
+
+    /** Pulse, CheckIn, TalkRequest, Location, SosAlert, SafeWalkAlert, SmallChat, SealedReveal: later milestones. */
+    val RESERVED = 3..10
+
+    fun encodeFrame(frame: MailboxFrame): ByteArray = frame.header.encode() + frame.sealed + frame.signature
+
+    fun decodeFrame(bytes: ByteArray): Outcome<MailboxFrame> {
+        if (bytes.size > FRAME_SIZE) return failure(ErrorCode.PROTOCOL_OVERSIZE)
+        return parseWire(bytes) { reader ->
+            if (reader.u8() != VERSION) throw WireException(ErrorCode.PROTOCOL_UNSUPPORTED_VERSION)
+            val tag = reader.fixed(TAG_SIZE)
+            val day = reader.u32()
+            val index = reader.u32()
+            if (index > MAX_INDEX) throw fieldError()
+            MailboxFrame(MailboxHeader(tag, day, index), reader.fixed(SEALED_SIZE), reader.fixed(SIGNATURE_SIZE))
+        }
+    }
+
+    /** The message padded to [PLAINTEXT_SIZE] bytes. */
+    fun encodeMessage(message: MailboxMessage): ByteArray {
+        val (kind, body) = when (message) {
+            is MailboxMessage.Hello -> HELLO to message.nonce
+            is MailboxMessage.Nudge -> NUDGE to ByteArray(0)
+            is MailboxMessage.Cancel -> CANCEL to message.nonce
+            is MailboxMessage.Reserved -> message.kind to ByteArray(0)
+        }
+        val writer = WireWriter(PLAINTEXT_SIZE).u8(kind).i64(message.sentAt).u16(body.size).bytes(body)
+        writer.bytes(ByteArray(PLAINTEXT_SIZE - MESSAGE_HEADER - body.size))
+        return writer.toByteArray()
+    }
+
+    @Suppress("ThrowsCount") // A total parser: each bound is its own typed refusal.
+    fun decodeMessage(bytes: ByteArray): Outcome<MailboxMessage> {
+        if (bytes.size != PLAINTEXT_SIZE) return failure(ErrorCode.PROTOCOL_INVALID_FIELD)
+        return parseWire(bytes) { reader ->
+            val kind = reader.u8()
+            val sentAt = reader.i64()
+            val length = reader.u16()
+            if (length > MAX_BODY) throw fieldError()
+            val message = when (kind) {
+                HELLO -> {
+                    if (length != NONCE_SIZE) throw fieldError()
+                    MailboxMessage.Hello(sentAt, reader.fixed(NONCE_SIZE))
+                }
+                NUDGE -> {
+                    if (length != 0) throw fieldError()
+                    MailboxMessage.Nudge(sentAt)
+                }
+                CANCEL -> {
+                    if (length != NONCE_SIZE) throw fieldError()
+                    MailboxMessage.Cancel(sentAt, reader.fixed(NONCE_SIZE))
+                }
+                0 -> throw fieldError()
+                else -> {
+                    reader.skip(length)
+                    MailboxMessage.Reserved(kind, sentAt)
+                }
+            }
+            reader.skipZeros(PLAINTEXT_SIZE - MESSAGE_HEADER - length)
+            message
+        }
+    }
+
+    private fun fieldError() = WireException(ErrorCode.PROTOCOL_INVALID_FIELD)
+}

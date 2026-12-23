@@ -2,6 +2,39 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## M5B — Mailbox Ratchet and Companion Link (2026-12-23)
+
+### Added
+- **Calls can ring while Nook is closed.** The Companion Link is a foreground service, off by default, under Settings → Connection → "Ring when Nook is closed". It keeps a small encrypted connection to each public broker.
+  - When the partner calls, this phone shows a neutral "Incoming call" notification. It works while the phone is locked, and it disappears when the caller hangs up, the invitation ends or the ring ends in Nook. Opening Nook rings, and answering joins that call through the usual signed, verified, post-quantum handshake.
+  - A call whose invitation went out waits until the invitation ends (90 s from its send, the same moment on both phones) and repeats its signaling Hello, so a partner who has to unlock and open Nook first still reaches it. Calling back during that wait connects instead of crossing.
+  - A forged invitation cannot start a call without both partners answering, and cannot join one.
+- **Mailbox ratchet** (ADR-067). Small asynchronous messages are sealed with one-time keys.
+  - Every confirmed session seeds a new generation from its hybrid post-quantum handshake; the sender seals under the newest two, so a partner that missed the newest session still receives.
+  - Day seeds come from a puncturable tree: a day's seed is erased once its chain starts, and the floor moves to yesterday by the clock. Stolen state cannot open frames it already opened, or days before yesterday by the phone's clock while the link runs (one narrow exception for a withheld second copy is in ADR-067).
+  - The cipher is XChaCha20-Poly1305, with the header authenticated. The header names its generation only by a per-day tag, and topics change with every session and day.
+  - Replays are refused. Skipped keys live 5 minutes; a large gap is crossed within a budget instead of locking the mailbox for the day.
+  - Every frame is signed by the sender. The receiving side holds only the public key, so even its stolen keys cannot forge an invitation.
+  - Forged frames change nothing and cannot spend the receiver's budget. A sustained flood can still crowd genuine frames out.
+- **Two mailbox key tiers.** The sending tier's Keystore key needs an unlocked phone. The receiving tier works while the phone is locked, exists only while the link is on, and is erased when the link is turned off. Both hold only mailbox ratchet state and are crypto-shredded when the partner is removed, unverified or replaced; a session that confirmed just before unpairing cannot bring them back.
+- **Mailbox wire format** (PROTOCOL.md section 17.1): fixed 377-byte signed frames, 256-byte padded messages, Hello and Cancel kinds, and a freshness window of 2 minutes.
+- **Link status in Settings:** whether it runs, connected brokers, the time of the last mailbox message, whole-phone battery use per hour (measured on the phone itself), and a link to the battery settings.
+
+### Known limitations
+- The link starts when Nook is opened, not at boot. After a reboot, open Nook once.
+- A closed Nook can ring only after one connection with the partner since the link was turned on, which seeds the mailbox.
+- Battery cost is measured on the person's own phone. It was not measured on a real phone for this release, because emulators cannot measure it.
+- Dismissing the notification does not tell the caller, whose call ends when the invitation does.
+- A broker can count how many mailbox messages a day carries (the index is in the clear), and sees each phone's address.
+- Frame signatures are classical Ed25519; the mailbox keys themselves come from the post-quantum session.
+- On Android 8 (API 26 and 27) the sending tier's key also works while the phone is locked.
+- A phone clock far off (a day or more) makes the mailbox fail until the next session.
+- Pulses, check-ins, small chat and the other mailbox kinds arrive with their milestones. Chat and shared sync still need both apps open, or a call.
+
+### Changed
+- Android 14+ declares the remoteMessaging foreground service type and the full-screen intent permission, both allow-listed.
+- The broker fan-out allows 8 subscriptions instead of 4, so room signaling, the mailbox and a send all fit around UTC midnight.
+
 ## M5A — Shared Collections Sync (2026-12-23)
 
 ### Added

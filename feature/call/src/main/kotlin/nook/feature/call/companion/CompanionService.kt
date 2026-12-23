@@ -1,0 +1,256 @@
+package nook.feature.call.companion
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.os.BatteryManager
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
+import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import nook.core.protocol.mailbox.MailboxMessage
+import nook.core.rtc.PeerState
+import nook.core.signaling.BrokerFanout
+import nook.core.signaling.BrokerState
+import nook.core.signaling.mailbox.Mailbox
+import nook.feature.call.CallCoordinator
+import nook.feature.call.R
+import javax.inject.Inject
+
+/**
+ * The Companion Link (ADR-067; ARCHITECTURE.md section 2): a foreground service that keeps the mailbox subscription
+ * while Nook is closed, so a call can ring this phone. It owns no PeerConnection and no session key: an invitation
+ * only shows a neutral "Incoming call" notification, and opening it hands the invitation to the room connection,
+ * which still needs the full signed handshake after unlock.
+ *
+ * Its own notification is neutral, silent and hidden on the lock screen. Started only from the foreground; never
+ * restarted by the system (START_NOT_STICKY): when the process dies the link is back at the next app start.
+ */
+@AndroidEntryPoint
+class CompanionService : Service() {
+    @Inject
+    lateinit var mailbox: Mailbox
+
+    @Inject
+    lateinit var fanout: BrokerFanout
+
+    @Inject
+    lateinit var coordinator: CallCoordinator
+
+    private var scope: CoroutineScope? = null
+
+    /** The nonce of the invitation the ring notification shows; null when none is shown. */
+    @Volatile
+    private var ringing: ByteArray? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!promote()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (scope == null) {
+            // A failure in one of the link's loops never takes the process down (protocol review L-C); the inbox
+            // loop restarts itself, the others are status only.
+            val handler = CoroutineExceptionHandler { _, _ -> }
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + handler).also(::run)
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        scope?.cancel()
+        scope = null
+        CompanionState.update { it.copy(running = false) }
+        super.onDestroy()
+    }
+
+    private fun run(owner: CoroutineScope) {
+        CompanionState.update { it.copy(running = true) }
+        owner.launch { listen() }
+        // The ring notification goes as soon as the ring ends here (answered, declined, cancelled, timed out) or a
+        // call is running, so it never invites to a call that is already over (protocol review M-B).
+        owner.launch {
+            var wasRinging = false
+            coordinator.view.collect { view ->
+                val active = view.state != PeerState.Idle && view.state != PeerState.Failed
+                if (active || (wasRinging && !view.incomingCall)) cancelRing()
+                wasRinging = view.incomingCall
+            }
+        }
+        owner.launch {
+            combine(mailbox.health, fanout.health) { health, brokers ->
+                health to brokers.count { it.state == BrokerState.Connected }
+            }.collect { (health, connected) ->
+                CompanionState.update {
+                    it.copy(mailbox = health, brokersConnected = connected, brokersTotal = fanout.health.value.size)
+                }
+            }
+        }
+        owner.launch {
+            val meter = BatteryMeter(getSystemService(BatteryManager::class.java))
+            while (true) {
+                val drain = meter.sample(System.currentTimeMillis())
+                if (drain != null) CompanionState.update { it.copy(batteryPercentPerHour = drain) }
+                delay(BATTERY_SAMPLE_MILLIS)
+            }
+        }
+    }
+
+    /** The mailbox inbox, started again after an unexpected failure (never on cancellation). */
+    @Suppress("TooGenericExceptionCaught") // Any failure of one pass is survived; cancellation is rethrown.
+    private suspend fun listen() {
+        while (true) {
+            try {
+                mailbox.inbox().collect { message ->
+                    when (message) {
+                        is MailboxMessage.Hello -> ring(message)
+                        is MailboxMessage.Cancel -> {
+                            coordinator.cancelFromMailbox(message.nonce)
+                            if (ringing?.contentEquals(message.nonce) == true) cancelRing()
+                        }
+                        else -> Unit
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                delay(LISTEN_RETRY_MILLIS)
+            }
+        }
+    }
+
+    private fun cancelRing() {
+        ringing = null
+        getSystemService(NotificationManager::class.java)?.cancel(RING_NOTIFICATION_ID)
+    }
+
+    /**
+     * An authentic, fresh invitation goes straight to the room connection, which holds it until storage is unlocked
+     * and the partner verified (and ignores it if the same call already rings). With Nook closed, a neutral
+     * full-screen notification asks the person to open it, only for an invitation the room connection took (not over,
+     * calls allowed, no call running). The notification carries nothing: Nook's launcher activity is exported, so an
+     * intent that could ring would be forgeable by any app.
+     */
+    private fun ring(hello: MailboxMessage.Hello) {
+        val until = coordinator.ringFromMailbox(hello.nonce, hello.sentAt) ?: return
+        val foreground = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        if (foreground || !notificationsAllowed()) return
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        manager.createNotificationChannel(
+            NotificationChannel(
+                RING_CHANNEL,
+                getString(R.string.companion_ring_channel),
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                // Privacy: the lock screen shows only the neutral public version; no badge.
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                setShowBadge(false)
+            },
+        )
+        val open = packageManager.getLaunchIntentForPackage(packageName) ?: return
+        // Immutable and explicit: nothing else can change where it goes.
+        val pending = PendingIntent.getActivity(this, REQUEST_RING, open, PendingIntent.FLAG_IMMUTABLE)
+        val neutral = NotificationCompat.Builder(this, RING_CHANNEL)
+            .setSmallIcon(nook.core.assets.R.drawable.ic_launcher_monochrome)
+            .setContentTitle(getString(R.string.companion_ring_title))
+            .build()
+        val notification = NotificationCompat.Builder(this, RING_CHANNEL)
+            .setSmallIcon(nook.core.assets.R.drawable.ic_launcher_monochrome)
+            .setContentTitle(getString(R.string.companion_ring_title))
+            .setContentText(getString(R.string.companion_ring_text))
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(neutral)
+            .setAutoCancel(true)
+            // Gone when the caller stops waiting: never an invitation to a call that is already over.
+            .setTimeoutAfter((until - System.currentTimeMillis()).coerceIn(MIN_RING_MILLIS, MAX_RING_MILLIS))
+            .setContentIntent(pending)
+            .setFullScreenIntent(pending, true)
+            .build()
+        ringing = hello.nonce
+        manager.notify(RING_NOTIFICATION_ID, notification)
+    }
+
+    private fun notificationsAllowed(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+        ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+        PackageManager.PERMISSION_GRANTED
+
+    /** False when Android refuses the foreground service (for example started from the background). */
+    private fun promote(): Boolean = try {
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
+        } else {
+            0
+        }
+        ServiceCompat.startForeground(this, LINK_NOTIFICATION_ID, linkNotification(), type)
+        true
+    } catch (_: IllegalStateException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }
+
+    private fun linkNotification(): Notification {
+        getSystemService(NotificationManager::class.java)?.createNotificationChannel(
+            NotificationChannel(
+                LINK_CHANNEL,
+                getString(R.string.companion_link_channel),
+                NotificationManager.IMPORTANCE_MIN,
+            ).apply {
+                // Privacy: nothing on the lock screen, no badge, no sound.
+                lockscreenVisibility = Notification.VISIBILITY_SECRET
+                setShowBadge(false)
+                setSound(null, null)
+            },
+        )
+        val open = packageManager.getLaunchIntentForPackage(packageName)?.let { launch ->
+            PendingIntent.getActivity(this, REQUEST_OPEN, launch, PendingIntent.FLAG_IMMUTABLE)
+        }
+        return NotificationCompat.Builder(this, LINK_CHANNEL)
+            .setSmallIcon(nook.core.assets.R.drawable.ic_launcher_monochrome)
+            .setContentTitle(getString(R.string.companion_link_title))
+            .setOngoing(true)
+            .setSilent(true)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setContentIntent(open)
+            .build()
+    }
+
+    private companion object {
+        const val LINK_CHANNEL = "nook_companion"
+        const val RING_CHANNEL = "nook_ring"
+        const val LINK_NOTIFICATION_ID = 4_301
+        const val RING_NOTIFICATION_ID = 4_302
+        const val REQUEST_OPEN = 1
+        const val REQUEST_RING = 2
+
+        /** The notification lasts as long as the invitation (90 s from its send, CallCoordinator), within bounds. */
+        const val MIN_RING_MILLIS = 1_000L
+        const val MAX_RING_MILLIS = 90_000L
+        const val LISTEN_RETRY_MILLIS = 30_000L
+        const val BATTERY_SAMPLE_MILLIS = 15L * 60 * 1000
+    }
+}

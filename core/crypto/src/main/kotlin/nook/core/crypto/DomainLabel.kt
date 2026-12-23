@@ -57,6 +57,24 @@ enum class DomainLabel(val value: String) {
     SessionKeyResponder("nook/v1/session/key/responder"),
     SessionChannelKey("nook/v1/session/channel-key"),
     SessionFrame("nook/v1/session/frame"),
+
+    // Mailbox ratchet and topics (ADR-067, SECURITY_AND_THREAT_MODEL.md section 12).
+    MailboxSeed("nook/v1/mailbox/seed"),
+    MailboxGeneration("nook/v1/mailbox/generation"),
+    MailboxDirectionInitiator("nook/v1/mailbox/direction/initiator"),
+    MailboxDirectionResponder("nook/v1/mailbox/direction/responder"),
+    MailboxChain("nook/v1/mailbox/chain"),
+    MailboxNextDay("nook/v1/mailbox/next-day"),
+    MailboxMessageKey("nook/v1/mailbox/message-key"),
+    MailboxNextChain("nook/v1/mailbox/next-chain"),
+    MailboxFrame("nook/v1/mailbox/frame"),
+    MailboxTopicKey("nook/v1/mailbox/topic-key"),
+    MailboxTagKey("nook/v1/mailbox/tag-key"),
+    MailboxTag("nook/v1/mailbox/tag"),
+    MailboxSignKey("nook/v1/mailbox/sign-key"),
+    MailboxSignature("nook/v1/mailbox/signature"),
+    TopicMailbox("nook/v1/topic/mailbox"),
+    WrapMailbox("nook/v1/wrap/mailbox"),
     ;
 
     val bytes: ByteArray get() = value.toByteArray(Charsets.UTF_8)

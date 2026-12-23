@@ -41,3 +41,9 @@ android.permission.WAKE_LOCK
 # M5 chat (FR-CHAT-9): the neutral "New message" notification on API 33+ (runtime permission, asked when chat first
 # opens; refusing it only means no notification). No content, no name, private on the lock screen.
 android.permission.POST_NOTIFICATIONS
+
+# M5B Companion Link (ADR-067), off by default: a foreground service (type remoteMessaging on Android 14+) keeps the
+# mailbox subscription while Nook is closed, and an invitation shows a full-screen, neutral "Incoming call"
+# notification. Both normal protection; USE_FULL_SCREEN_INTENT is special app access the person can revoke.
+android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING
+android.permission.USE_FULL_SCREEN_INTENT

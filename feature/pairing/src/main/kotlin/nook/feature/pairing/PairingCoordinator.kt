@@ -797,7 +797,7 @@ class PairingCoordinator(
         }
         // Bound to this handshake's partner, and retried before any resume if it fails (re-review 3, M-1 and L-1).
         val hash = state.result.partnerFingerprint.toHex()
-        val removed = runDiscard { records.rollBackVerification(hash) }
+        val removed = runDiscard { records.rollBackVerification(hash, clock.nowEpochMillis()) }
         val interference = current.securityEvents > 0
         stopRun(current)
         trust.refresh()

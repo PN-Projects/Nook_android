@@ -37,3 +37,7 @@ android.permission.FOREGROUND_SERVICE_CAMERA
 # only while a call is active and released on every exit path, so the radio and audio threads do not doze mid-call.
 # Normal protection level; no data access.
 android.permission.WAKE_LOCK
+
+# M5 chat (FR-CHAT-9): the neutral "New message" notification on API 33+ (runtime permission, asked when chat first
+# opens; refusing it only means no notification). No content, no name, private on the lock screen.
+android.permission.POST_NOTIFICATIONS

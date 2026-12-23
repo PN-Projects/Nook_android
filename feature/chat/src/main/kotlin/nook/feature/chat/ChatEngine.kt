@@ -1,0 +1,991 @@
+package nook.feature.chat
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.launch
+import nook.core.common.error.ErrorCode
+import nook.core.common.log.LogEvent
+import nook.core.common.log.LogField
+import nook.core.common.log.LogTag
+import nook.core.common.log.NookLogger
+import nook.core.common.log.debug
+import nook.core.common.platform.NookClock
+import nook.core.common.platform.SecureRandomSource
+import nook.core.common.result.Outcome
+import nook.core.common.result.failure
+import nook.core.protocol.chat.ChatCodec
+import nook.core.protocol.chat.ChatEnvelope
+import nook.core.protocol.chat.ChatFrame
+import nook.core.protocol.chat.ChatFrames
+import nook.core.protocol.chat.ChatMessage
+import nook.core.protocol.chat.ChatReassembler
+import nook.core.protocol.chat.DecodedChat
+import nook.core.protocol.chat.DecodedChatFrame
+import nook.core.protocol.chat.MessageId
+import nook.core.protocol.chat.RatchetBundle
+import nook.core.protocol.chat.ReceiptKind
+import nook.core.protocol.text.StrictUtf8
+import nook.core.ratchet.ChatRatchet
+import nook.core.rtc.ChatInbound
+import nook.core.rtc.ChatLink
+import nook.core.rtc.ChatSend
+import nook.core.rtc.ChatTransport
+import nook.core.storage.db.Author
+import nook.core.storage.db.ChatSettingKeys
+import nook.core.storage.db.Direction
+import nook.core.storage.db.MessageEntity
+import nook.core.storage.db.MessageKind
+import nook.core.storage.db.MessageState
+import nook.core.storage.db.ReactionEntity
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * The pairing chat belongs to: [digest] binds the ratchet records to the verified partner's identity, and nothing
+ * created before [pairedAtMillis] (a previous partner's messages) is ever sent to, changed by or acknowledged to this
+ * partner (security review H1).
+ */
+class ChatPairing(digest: ByteArray, val pairedAtMillis: Long) {
+    val digest: ByteArray = digest.copyOf()
+}
+
+/**
+ * The chat engine (M5): one writer for everything chat does, so ratchet state, the outbox and the history never race.
+ *
+ * - **Sessions:** on every confirmed Nook session ([ChatTransport.link]) both phones send a fresh ratchet bundle. The
+ *   offerer starts a post-quantum ratchet session (PQXDH, ADR-064) when it has none or the partner asks for one; the
+ *   bundle exchange is itself sealed under the Nook session, so only the paired partner's phone can take part.
+ *   Nothing but the bundle is sent before the partner's bundle arrives: the partner sends it only once its own side
+ *   of the session is confirmed, so no burst can overtake its confirmation.
+ * - **Delivered means persisted** (rule 17): an incoming message is decrypted and stored in one transaction, and only
+ *   then acknowledged; an outgoing one is Delivered only when that acknowledgement arrives, and Read only after it
+ *   was Delivered. Anything not Delivered is sent again on the next session (the partner applies it once).
+ * - **Edits, deletions and reactions** are best effort (FR-CHAT-2): kept with their change time and sent on each
+ *   session after the last one handed over; the latest change wins on both phones.
+ * - **Fail closed:** a malformed or spliced frame, an envelope that does not parse and a message from the same minor
+ *   that does not decode can only come from a broken or hostile peer, so the session ends as a security failure
+ *   (ADR-060). A ratchet message that fails authentication is dropped; a few in a row ask for a new ratchet session,
+ *   and [MAX_AUTH_FAILURES] in one session end it. A different ratchet identity is a safety notice ([securityAlert]),
+ *   never accepted.
+ * - **Sharing:** typing and read receipts are sent only while the person shares them (rule 11).
+ *
+ * Every input goes through one bounded channel ([INPUT_CAPACITY]); a slow store back-pressures the transport, whose
+ * own bound then ends the session rather than losing a message silently. Failures are typed and counted, never
+ * logged with content.
+ */
+// One state machine on one single-writer channel; its handlers are small and private. Splitting it would share its
+// mutable session state across classes, which the single-writer design exists to avoid.
+@Suppress("TooManyFunctions", "LongParameterList", "LargeClass")
+class ChatEngine(
+    private val transport: ChatTransport,
+    private val store: ChatStore,
+    /** The verified partner's pairing; null while locked or unpaired (then chat waits). */
+    private val pairing: suspend () -> ChatPairing?,
+    private val random: SecureRandomSource,
+    private val clock: NookClock,
+    private val scope: CoroutineScope,
+    /** Whether this person shares typing and read receipts (COUPLE_FEATURES.md section 4). Read on every use. */
+    private val shareTypingAndRead: () -> Boolean,
+    /** Called with the number of new incoming messages stored (for the neutral notification). */
+    private val onIncoming: (Int) -> Unit = {},
+    private val logger: NookLogger? = null,
+) {
+    private sealed interface Input {
+        class Link(val link: ChatLink?) : Input
+
+        class Frame(val inbound: ChatInbound) : Input
+
+        class Command(val command: ChatCommand, val reply: CompletableDeferred<Outcome<String>>) : Input
+
+        data object Flush : Input
+    }
+
+    /** Per Nook session; discarded with it. */
+    private class LinkState(
+        val link: ChatLink,
+        val pairing: ChatPairing,
+        val hasSession: Boolean,
+        /** Chat opened part-way through the session (it was locked): frames before this point were not read. */
+        val late: Boolean,
+    ) {
+        val reassembler = ChatReassembler()
+
+        /** Late: the partner may be part-way through an envelope, so pieces are skipped until one starts. */
+        var resync = late
+
+        /** The partner's bundle arrived: the partner is ready, and (offerer) the ratchet session is settled. */
+        var ready = false
+        var halted = false
+        var bundlesSent = 0
+        var bundlesReceived = 0
+        var restarts = 0
+
+        /** A new ratchet session was asked for and has not formed yet: never asked again meanwhile (protocol M3). */
+        var wantRestart = false
+        var resent = false
+        var authFailuresInRow = 0
+        var authFailures = 0
+        var busyRounds = 0
+
+        /** Highest own identifier handed to this session (the outbox cursor). */
+        var sentUpTo = ""
+        var lastTypingSent: Long? = null
+        var flushRetry: Job? = null
+
+        val since: Long get() = pairing.pairedAtMillis
+    }
+
+    /** How one message fared. */
+    private enum class Tx { Sent, Unsendable, Busy, Closed }
+
+    private val inputs = Channel<Input>(INPUT_CAPACITY)
+    private val typingState = MutableStateFlow(false)
+    private val alertState = MutableStateFlow(false)
+    private var state: LinkState? = null
+
+    /** Frames of a session whose link is not known yet (it ended, or is being replaced): bounded. */
+    private val early = ArrayDeque<ChatInbound>()
+    private var earlyOverflow: Int? = null
+
+    /** The newest session whose link was seen: frames of older ones are never parked (security review L2). */
+    private var newestEpoch = Int.MIN_VALUE
+
+    /** A session whose frames arrived while chat could not open in it (locked, unpaired): it opens late. */
+    private var missedEpoch: Int? = null
+    private var linkRetry: Job? = null
+    private var typingExpiry: Job? = null
+    private var lastId: MessageId? = null
+    private var started = false
+
+    /** The partner is typing (cleared after [TYPING_TIMEOUT] without a refresh, or when the session ends). */
+    val partnerTyping: StateFlow<Boolean> = typingState.asStateFlow()
+
+    /** A ratchet identity that differs from the pinned one arrived: shown as a safety notice, never ignored. */
+    val securityAlert: StateFlow<Boolean> = alertState.asStateFlow()
+
+    /** Starts following the transport. Call once. */
+    fun start() {
+        check(!started) { "Invariant: started once" }
+        started = true
+        scope.launch {
+            transport.link.distinctUntilChangedBy { it?.epoch }.collect { inputs.send(Input.Link(it)) }
+        }
+        scope.launch { transport.inbound.collect { inputs.send(Input.Frame(it)) } }
+        scope.launch { for (input in inputs) safely(input) }
+    }
+
+    /** Deliberately broad: one bad input must never stop chat (ENGINEERING_STANDARDS 2.10). */
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun safely(input: Input) {
+        try {
+            handle(input)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            logger?.debug(TAG, FAULT)
+            (input as? Input.Command)?.reply?.complete(failure(ErrorCode.PLATFORM_INTERNAL))
+        }
+    }
+
+    /** Queues a text for the partner; the identifier, or a typed error (empty, too long, not UTF-8, locked). */
+    suspend fun send(body: String, replyTo: String? = null, captureProtected: Boolean = false): Outcome<String> =
+        command(ChatCommand.Send(body, replyTo, captureProtected))
+
+    suspend fun edit(id: String, body: String): Outcome<String> = command(ChatCommand.Edit(id, body))
+
+    /** Own message: deleted for both (best effort). Partner's message: deleted on this phone only. */
+    suspend fun delete(id: String): Outcome<String> = command(ChatCommand.Delete(id))
+
+    /** An empty [emoji] removes this phone's reaction. */
+    suspend fun react(id: String, emoji: String): Outcome<String> = command(ChatCommand.React(id, emoji))
+
+    suspend fun typing(active: Boolean): Outcome<String> = command(ChatCommand.Typing(active))
+
+    /** Sharing of typing was just turned off: a "typing" the partner may still show is withdrawn, once. */
+    suspend fun stopTyping(): Outcome<String> = command(ChatCommand.StopTyping)
+
+    /** Everything received so far has been seen (the chat is open at the newest message). */
+    suspend fun markRead(): Outcome<String> = command(ChatCommand.MarkRead)
+
+    private suspend fun command(command: ChatCommand): Outcome<String> {
+        val reply = CompletableDeferred<Outcome<String>>()
+        inputs.send(Input.Command(command, reply))
+        return reply.await()
+    }
+
+    private suspend fun handle(input: Input) {
+        when (input) {
+            is Input.Link -> onLink(input.link)
+            is Input.Frame -> onFrame(input.inbound)
+            is Input.Command -> input.reply.complete(onCommand(input.command))
+            Input.Flush -> flush()
+        }
+    }
+
+    // ---- Sessions --------------------------------------------------------------------------------------------------
+
+    private suspend fun onLink(link: ChatLink?) {
+        // The same session can arrive twice (a frame brought it in ahead of its link update): once is enough.
+        if (link != null && state?.link?.epoch == link.epoch) return
+        state?.flushRetry?.cancel()
+        state = null
+        setTyping(false)
+        if (link == null) return
+        newestEpoch = maxOf(newestEpoch, link.epoch)
+        // A partner without chat (an older minor) drops chat frames: nothing is sent at all (PROTOCOL.md section 10).
+        if (link.partnerMinor < CHAT_MINOR) return
+        if (earlyOverflow == link.epoch) {
+            // A bound of this phone's own, not the partner's doing: no safety notice (security review L2).
+            earlyOverflow = null
+            return abort(link.epoch, OVERFLOW, security = false)
+        }
+        openLink(link)
+    }
+
+    /** Binds the ratchet to the pairing and sends this phone's bundle; nothing at all while locked or unpaired. */
+    private suspend fun openLink(link: ChatLink) {
+        // Locked (the pairing cannot be read yet): tried again while this session lasts, so chat opens late, not never.
+        val bound = pairing() ?: return retryLinkWhenUnlocked(link)
+        val opened = store.transaction { tx ->
+            tx.requeueSending()
+            if (lastId == null) lastId = tx.newestOutgoing()?.let(MessageId::parse)
+            val ratchet = ratchet(tx)
+            ratchet.bind(bound.digest)
+            ratchet.hasSession() to ratchet.bundle()
+        }
+        val (hasSession, bundle) = when (opened) {
+            is Outcome.Failure -> return retryLinkWhenUnlocked(link)
+            is Outcome.Success -> opened.value
+        }
+        val late = missedEpoch == link.epoch
+        val current = LinkState(link, bound, hasSession, late)
+        state = current
+        linkRetry?.cancel()
+        val waiting = early.filter { it.epoch == link.epoch }
+        early.clear()
+        waiting.forEach { onFrame(it) }
+        if (state !== current) return
+        val own = (bundle as? Outcome.Success)?.value ?: return
+        // Without a session here, or opened late (the partner's bundle may have been missed), this phone asks for a
+        // new session: the partner answers with a fresh bundle, and the session that forms tells both phones that the
+        // other is ready. Nothing is sent under a session one side cannot read (protocol review N-M1, N-M4).
+        val ask = late || !hasSession
+        val sent = sendBundle(current, if (ask) own.copy(needSession = true) else own)
+        current.wantRestart = ask && sent
+    }
+
+    /** Storage was locked when the session came up (security review L7): tried again while it lasts, by one job. */
+    private fun retryLinkWhenUnlocked(link: ChatLink) {
+        if (linkRetry?.isActive == true) return
+        linkRetry = scope.launch {
+            delay(LINK_RETRY)
+            if (transport.link.value?.epoch == link.epoch && state == null) inputs.send(Input.Link(link))
+        }
+    }
+
+    /** A bundle waits for room like a fragment does, and counts only once it has left (protocol review N-M2). */
+    private suspend fun sendBundle(current: LinkState, bundle: RatchetBundle): Boolean {
+        val sent = send(current, ChatFrames.encode(ChatFrame.Bundle(bundle)), patient = true) == ChatSend.Sent
+        if (sent) current.bundlesSent++
+        return sent
+    }
+
+    /** A fresh bundle, built only when the per-session budget allows one more (protocol review M3). */
+    private suspend fun freshBundle(current: LinkState): RatchetBundle? {
+        if (current.bundlesSent >= MAX_BUNDLES) return null
+        val fresh = store.transaction { ratchet(it).bundle() }
+        return ((fresh as? Outcome.Success)?.value as? Outcome.Success)?.value
+    }
+
+    /** Asks the partner for a new ratchet session (theirs or ours is gone): once until one forms, bounded. */
+    private suspend fun requestSession(current: LinkState) {
+        if (current.wantRestart) return
+        val bundle = freshBundle(current) ?: return
+        current.wantRestart = sendBundle(current, bundle.copy(needSession = true))
+    }
+
+    private suspend fun onBundle(current: LinkState, bundle: RatchetBundle) {
+        current.bundlesReceived++
+        if (!current.link.offerer) return onBundleAsResponder(current, bundle)
+        if (current.restarts >= MAX_BUNDLES || current.bundlesReceived > MAX_BUNDLES * 2) return
+        val started = store.transaction { tx ->
+            val ratchet = ratchet(tx)
+            if (ratchet.hasSession() && !bundle.needSession && !current.wantRestart) {
+                Outcome.Success(false)
+            } else {
+                when (val start = ratchet.start(bundle)) {
+                    is Outcome.Failure -> start
+                    is Outcome.Success -> Outcome.Success(true)
+                }
+            }
+        }
+        when (val result = (started as? Outcome.Success)?.value) {
+            null -> logger?.debug(TAG, START_FAILED) // Storage locked: the next session tries again.
+            is Outcome.Failure -> onStartFailure(current, result.error.code)
+            is Outcome.Success -> if (result.value) {
+                current.restarts++
+                current.wantRestart = false
+                current.ready = true
+                current.sentUpTo = "" // Everything undelivered goes again under the new session.
+                // The first message establishes the session on the partner's phone even with an empty outbox.
+                transmit(current, ChatMessage.Typing(false))
+                flush()
+            } else if (!current.ready) {
+                current.ready = true
+                flush()
+            }
+        }
+    }
+
+    /**
+     * The offerer starts sessions. Its first bundle answers this phone's and says the partner is ready; with a session
+     * already here, chat flows at once. A later bundle asking for a session means the offerer needs fresh pre-keys
+     * from this phone (each bundle's one-time keys work once).
+     */
+    private suspend fun onBundleAsResponder(current: LinkState, bundle: RatchetBundle) {
+        if (current.bundlesReceived > MAX_BUNDLES) return
+        // The offerer has no usable session (it lost its state, or opened late): its next message forms a new one,
+        // and readiness waits for that, never for the old session it cannot read (protocol review N-M1).
+        if (bundle.needSession) {
+            freshBundle(current)?.let { sendBundle(current, it) }
+            return
+        }
+        if (current.bundlesReceived == 1 && current.hasSession && !current.ready) {
+            current.ready = true
+            flush()
+        }
+    }
+
+    /** A different ratchet identity is a safety notice and stops chat on this session; anything else is poison. */
+    private fun onStartFailure(current: LinkState, code: ErrorCode) {
+        logger?.debug(TAG, START_FAILED) { listOf(LogField.Code("code", code)) }
+        if (code == ErrorCode.CRYPTO_IDENTITY_CHANGED) {
+            alertState.value = true
+            current.halted = true
+            current.ready = false
+        } else {
+            abort(current.link.epoch, code)
+        }
+    }
+
+    /**
+     * Ends chat in session [epoch]: nothing more is read from or sent to it. [security]: the partner's input could only
+     * come from a broken or hostile phone, which ends the session as a security failure (ADR-060).
+     */
+    private fun abort(epoch: Int, code: ErrorCode, security: Boolean = true) {
+        logger?.debug(TAG, ABORTED) { listOf(LogField.Code("code", code)) }
+        state?.takeIf { it.link.epoch == epoch }?.let {
+            it.halted = true
+            it.ready = false
+            it.flushRetry?.cancel()
+        }
+        transport.abortChat(epoch, security)
+    }
+
+    // ---- Receiving -------------------------------------------------------------------------------------------------
+
+    private suspend fun onFrame(inbound: ChatInbound) {
+        var current = state?.takeIf { it.link.epoch == inbound.epoch }
+        if (current == null) {
+            // Link and frames come through two flows: a frame of the session that is up now brings its link in first
+            // (protocol review M1), so frames are never parked behind a link update that is already known.
+            val known = transport.link.value?.takeIf { it.epoch == inbound.epoch } ?: return park(inbound)
+            onLink(known)
+            // Chat is off on this session (locked, unpaired, an older partner): nothing is acknowledged, so the
+            // partner sends it again on a later session.
+            current = state?.takeIf { it.link.epoch == inbound.epoch }
+            if (current == null) {
+                missedEpoch = known.epoch
+                return
+            }
+        }
+        if (current.halted) return
+        val decoded = ChatFrames.decode(inbound.plaintext, current.link.partnerMinor)
+        val frame = when (decoded) {
+            is Outcome.Failure -> return abort(current.link.epoch, decoded.error.code)
+            is Outcome.Success -> (decoded.value as? DecodedChatFrame.Frame)?.frame ?: return
+        }
+        when (frame) {
+            is ChatFrame.Bundle -> onBundle(current, frame.bundle)
+            is ChatFrame.Fragment -> {
+                // The rest of an envelope that began before chat opened here: the partner sends it again.
+                if (current.resync && !frame.first) return
+                current.resync = false
+                when (val whole = current.reassembler.accept(frame)) {
+                    is Outcome.Failure -> abort(current.link.epoch, whole.error.code)
+                    is Outcome.Success -> whole.value?.let { onEnvelope(current, it) }
+                }
+            }
+        }
+    }
+
+    /** A frame of a newer session than the one known: kept until its link arrives, never beyond [MAX_EARLY]. */
+    private fun park(inbound: ChatInbound) {
+        if (inbound.epoch <= newestEpoch) return
+        if (early.size < MAX_EARLY) {
+            early.addLast(inbound)
+        } else {
+            // A lost frame would be a silent gap: that session is ended when it shows up instead.
+            earlyOverflow = inbound.epoch
+            early.clear()
+        }
+    }
+
+    private data class Received(
+        val delivered: String? = null,
+        val stored: Boolean = false,
+        val typing: Boolean? = null,
+        val firstContact: Boolean = false,
+    )
+
+    /** What one opened envelope turned out to be. */
+    private sealed interface Opened {
+        class Applied(val received: Received) : Opened
+
+        class Refused(val code: ErrorCode) : Opened
+
+        /** Authenticated, but not a message this minor can read: poison (PROTOCOL.md section 6.1). */
+        class Malformed(val code: ErrorCode) : Opened
+    }
+
+    private suspend fun onEnvelope(current: LinkState, bytes: ByteArray) {
+        val envelope = when (val parsed = ChatEnvelope.decode(bytes)) {
+            is Outcome.Failure -> return abort(current.link.epoch, parsed.error.code)
+            is Outcome.Success -> parsed.value
+        }
+        val now = clock.nowEpochMillis()
+        val minor = current.link.partnerMinor
+        val outcome = store.transaction { tx ->
+            when (val opened = ratchet(tx).decrypt(envelope)) {
+                is Outcome.Failure -> Opened.Refused(opened.error.code)
+                is Outcome.Success -> when (val decoded = ChatCodec.decode(opened.value.plaintext, minor)) {
+                    is Outcome.Failure -> Opened.Malformed(decoded.error.code)
+                    is Outcome.Success -> {
+                        val message = (decoded.value as? DecodedChat.Message)?.message
+                        val applied = message?.let { apply(tx, it, now, current.since) } ?: Received()
+                        Opened.Applied(applied.copy(firstContact = opened.value.firstContact))
+                    }
+                }
+            }
+        }
+        val received = when (val result = (outcome as? Outcome.Success)?.value) {
+            null -> return // Storage locked: the partner sends it again.
+            is Opened.Refused -> return onDecryptFailure(current, result.code)
+            is Opened.Malformed -> return abort(current.link.epoch, result.code)
+            is Opened.Applied -> result.received
+        }
+        current.authFailuresInRow = 0
+        if (!current.ready) {
+            current.ready = true
+            flush()
+        }
+        received.typing?.let(::setTyping)
+        received.delivered?.let { id ->
+            transmit(current, ChatMessage.Receipt(ReceiptKind.Delivered, listOf(id.toId())))
+        }
+        if (received.stored) {
+            setTyping(false)
+            onIncoming(1)
+        }
+        if (received.firstContact) {
+            current.wantRestart = false
+            if (!current.resent) {
+                // The partner started a new session: what this phone sent under the old one may be lost. Once.
+                current.resent = true
+                current.sentUpTo = ""
+                flush()
+            }
+        }
+    }
+
+    private suspend fun onDecryptFailure(current: LinkState, code: ErrorCode) {
+        logger?.debug(TAG, DROPPED) { listOf(LogField.Code("code", code)) }
+        when (code) {
+            ErrorCode.CRYPTO_RATCHET_DUPLICATE -> Unit
+            // The offerer that started a session in this Nook session waits: the partner's phone re-sends once it
+            // reads the new session's first message. Otherwise ask for a new session (bounded).
+            ErrorCode.CRYPTO_RATCHET_NO_SESSION -> if (!(current.link.offerer && current.restarts > 0)) {
+                requestSession(current)
+            }
+            ErrorCode.CRYPTO_IDENTITY_CHANGED -> {
+                alertState.value = true
+                current.halted = true
+                current.ready = false
+            }
+            else -> onAuthFailure(current)
+        }
+    }
+
+    /**
+     * Sessions that cross (both phones restarting at once) produce a few honest authentication failures, so one never
+     * ends anything. A run of them means the two ratchets are out of step: a new session is asked for (protocol M11).
+     * Many in one Nook session can only be a broken or hostile peer: the session ends (security review M1).
+     */
+    private suspend fun onAuthFailure(current: LinkState) {
+        current.authFailures++
+        current.authFailuresInRow++
+        if (current.authFailures >= MAX_AUTH_FAILURES) return abort(current.link.epoch, AUTH_FAILED)
+        if (current.authFailuresInRow >= AUTH_FAILURES_BEFORE_RESTART) requestSession(current)
+    }
+
+    /** Applies one authenticated message inside the transaction; returns what to do after it commits. */
+    private fun apply(tx: ChatTx, message: ChatMessage, now: Long, since: Long): Received = when (message) {
+        is ChatMessage.Text -> {
+            val id = message.id.text
+            val stored = tx.insert(incoming(message, now, since))
+            Received(delivered = id, stored = stored)
+        }
+        is ChatMessage.Edit -> Received().also {
+            if (ofThisPairing(tx, message.target, since)) {
+                tx.edit(message.target.text, Direction.Incoming, message.body, message.editedAtMillis)
+            }
+        }
+        is ChatMessage.Delete -> Received().also {
+            if (ofThisPairing(tx, message.target, since)) {
+                tx.delete(message.target.text, Direction.Incoming, message.atMillis)
+            }
+        }
+        is ChatMessage.Reaction -> Received().also { applyReaction(tx, message, since) }
+        is ChatMessage.Receipt -> Received().also {
+            when (message.kind) {
+                ReceiptKind.Delivered -> tx.markDelivered(message.ids.map { it.text }, now, since)
+                ReceiptKind.Read -> message.ids.firstOrNull()?.let { tx.markReadUpTo(it.text, now, since) }
+            }
+        }
+        is ChatMessage.Typing -> Received(typing = message.active)
+    }
+
+    /** The partner may change only messages of this pairing: never a previous partner's (security review H1). */
+    private fun ofThisPairing(tx: ChatTx, target: MessageId, since: Long): Boolean =
+        (tx.find(target.text)?.createdAt ?: Long.MIN_VALUE) >= since
+
+    /** One reaction per person per message, the latest wins; a reaction to a message not stored here is dropped. */
+    private fun applyReaction(tx: ChatTx, message: ChatMessage.Reaction, since: Long) {
+        val target = message.target.text
+        if (!ofThisPairing(tx, message.target, since)) return
+        val existing = tx.reaction(target, Author.Partner)
+        if (existing == null || existing.time < message.atMillis) {
+            tx.putReaction(ReactionEntity(target, Author.Partner, message.emoji, message.atMillis))
+        }
+    }
+
+    private fun incoming(message: ChatMessage.Text, now: Long, since: Long) = MessageEntity(
+        id = message.id.text,
+        direction = Direction.Incoming,
+        kind = MessageKind.Text,
+        body = message.body,
+        replyTo = message.replyTo?.text,
+        state = MessageState.Delivered,
+        failureCode = null,
+        // The sender's clock orders the conversation: a clock far ahead is held to now plus a little, and nothing
+        // sorts before this pairing began (it could otherwise pose as a previous partner's message).
+        createdAt = maxOf(since, minOf(message.id.timeMillis, now + MAX_CLOCK_AHEAD_MILLIS)),
+        sentAt = message.sentAtMillis,
+        deliveredAt = now,
+        readAt = null,
+        disappearAfterSeconds = message.disappearAfterSeconds.takeIf { it > 0 },
+        disappearDeadline = null,
+        viewOnce = false,
+        viewOnceConsumed = false,
+        edited = false,
+        deleted = false,
+        attachmentId = null,
+        retryCount = 0,
+        nextAttemptAt = null,
+        captureProtected = message.captureProtected,
+    )
+
+    private fun setTyping(active: Boolean) {
+        typingExpiry?.cancel()
+        typingState.value = active
+        if (active) {
+            typingExpiry = scope.launch {
+                delay(TYPING_TIMEOUT)
+                typingState.value = false
+            }
+        }
+    }
+
+    // ---- Commands --------------------------------------------------------------------------------------------------
+
+    private suspend fun onCommand(command: ChatCommand): Outcome<String> = when (command) {
+        is ChatCommand.Send -> queue(command)
+        is ChatCommand.Edit -> {
+            val body = command.body.trim()
+            if (!fits(body, ChatCodec.MAX_TEXT_BYTES)) {
+                failure(ErrorCode.PROTOCOL_INVALID_FIELD)
+            } else {
+                local(command.id) { tx, at -> tx.edit(command.id, Direction.Outgoing, body, at) }
+            }
+        }
+        is ChatCommand.Delete -> local(command.id) { tx, at ->
+            tx.delete(command.id, Direction.Outgoing, at) || tx.delete(command.id, Direction.Incoming, at)
+        }
+        is ChatCommand.React -> if (command.emoji.isNotEmpty() && !fits(command.emoji, ChatCodec.MAX_EMOJI_BYTES)) {
+            failure(ErrorCode.PROTOCOL_INVALID_FIELD)
+        } else {
+            local(command.id) { tx, at ->
+                (tx.find(command.id) != null).also { ok ->
+                    if (ok) tx.putReaction(ReactionEntity(command.id, Author.Me, command.emoji, at))
+                }
+            }
+        }
+        is ChatCommand.Typing -> sendTyping(command.active)
+        ChatCommand.StopTyping -> withdrawTyping()
+        ChatCommand.MarkRead -> applyRead()
+    }
+
+    /**
+     * Text the wire accepts: non-empty, valid UTF-8 (a lone surrogate from a keyboard has none, protocol review M4)
+     * and within [max] bytes. Checked before anything is stored, so a message never sits Sent that cannot be sent.
+     */
+    private fun fits(text: String, max: Int): Boolean {
+        val bytes = StrictUtf8.encode(text) ?: return false
+        return bytes.size in 1..max
+    }
+
+    private suspend fun queue(command: ChatCommand.Send): Outcome<String> {
+        val body = command.body.trim()
+        if (body.isEmpty()) return failure(ErrorCode.PROTOCOL_INVALID_FIELD)
+        val bytes = StrictUtf8.encode(body) ?: return failure(ErrorCode.PROTOCOL_INVALID_FIELD)
+        if (bytes.size > ChatCodec.MAX_TEXT_BYTES) return failure(ErrorCode.PROTOCOL_OVERSIZE)
+        val replyTo = command.replyTo?.takeIf { MessageId.parse(it) != null }
+        val paired = pairing() ?: return failure(ErrorCode.PEER_NO_PARTNER)
+        // Never before the pairing began, even after the clock stepped back: such a message would read as one of an
+        // earlier pairing and never be sent.
+        val now = maxOf(clock.nowEpochMillis(), paired.pairedAtMillis)
+        val stored = store.transaction { tx ->
+            // Own identifiers only ever increase, across restarts and clock steps too (protocol review M9).
+            if (lastId == null) lastId = tx.newestOutgoing()?.let(MessageId::parse)
+            val id = nextId(now)
+            tx.insert(outgoingRow(id, body, replyTo, command.captureProtected))
+            id
+        }
+        val id = when (stored) {
+            is Outcome.Failure -> return stored
+            is Outcome.Success -> stored.value
+        }
+        requestFlush()
+        return Outcome.Success(id.text)
+    }
+
+    private fun outgoingRow(id: MessageId, body: String, replyTo: String?, captureProtected: Boolean) = MessageEntity(
+        id = id.text,
+        direction = Direction.Outgoing,
+        kind = MessageKind.Text,
+        body = body,
+        replyTo = replyTo,
+        state = MessageState.Queued,
+        failureCode = null,
+        createdAt = id.timeMillis,
+        sentAt = null,
+        deliveredAt = null,
+        readAt = null,
+        disappearAfterSeconds = null,
+        disappearDeadline = null,
+        viewOnce = false,
+        viewOnceConsumed = false,
+        edited = false,
+        deleted = false,
+        attachmentId = null,
+        retryCount = 0,
+        nextAttemptAt = null,
+        captureProtected = captureProtected,
+    )
+
+    /**
+     * A local change (edit, delete, reaction) at a strictly increasing time, kept across restarts (security review
+     * L1), then sent if a session is up.
+     */
+    private suspend fun local(id: String, change: (ChatTx, Long) -> Boolean): Outcome<String> {
+        val now = clock.nowEpochMillis()
+        val done = store.transaction { tx ->
+            val last = tx.setting(ChatSettingKeys.LAST_CHANGE_AT)?.toLongOrNull() ?: Long.MIN_VALUE
+            val at = maxOf(now, last + 1)
+            change(tx, at).also { changed -> if (changed) tx.putSetting(ChatSettingKeys.LAST_CHANGE_AT, at.toString()) }
+        }
+        return when (done) {
+            is Outcome.Failure -> done
+            is Outcome.Success -> if (done.value) {
+                requestFlush()
+                Outcome.Success(id)
+            } else {
+                failure(ErrorCode.STORAGE_NOT_FOUND)
+            }
+        }
+    }
+
+    private suspend fun sendTyping(active: Boolean): Outcome<String> {
+        val current = state?.takeIf { it.ready && !it.halted } ?: return Outcome.Success("")
+        if (!shareTypingAndRead()) return Outcome.Success("")
+        val now = clock.bootElapsedMillis()
+        // At most one "typing" every TYPING_REFRESH; "stopped" always goes at once.
+        val last = current.lastTypingSent
+        if (active && last != null && now - last < TYPING_REFRESH.inWholeMilliseconds) return Outcome.Success("")
+        current.lastTypingSent = if (active) now else null
+        transmit(current, ChatMessage.Typing(active))
+        return Outcome.Success("")
+    }
+
+    /** Only a "typing" this session actually sent is withdrawn: nothing new is shared by turning sharing off. */
+    private suspend fun withdrawTyping(): Outcome<String> {
+        val current = state?.takeIf { it.ready && !it.halted && it.lastTypingSent != null }
+            ?: return Outcome.Success("")
+        current.lastTypingSent = null
+        transmit(current, ChatMessage.Typing(false))
+        return Outcome.Success("")
+    }
+
+    /** Remembers what was seen (for the unread count); the receipt goes only while read receipts are shared. */
+    private suspend fun applyRead(): Outcome<String> {
+        val since = pairing()?.pairedAtMillis ?: return Outcome.Success("")
+        val newest = store.transaction { tx ->
+            val id = tx.newestIncoming(since) ?: return@transaction null
+            val marker = tx.setting(ChatSettingKeys.READ_MARKER).orEmpty()
+            if (id > marker) tx.putSetting(ChatSettingKeys.READ_MARKER, id)
+            // Read while receipts are not shared stays unshared, even after sharing is turned on (security review L5).
+            if (!shareTypingAndRead() && id > tx.setting(ChatSettingKeys.READ_MARKER_SENT).orEmpty()) {
+                tx.putSetting(ChatSettingKeys.READ_MARKER_SENT, id)
+            }
+            id
+        }
+        if (newest is Outcome.Failure) return newest
+        requestFlush()
+        return Outcome.Success((newest as Outcome.Success).value.orEmpty())
+    }
+
+    private fun nextId(now: Long): MessageId {
+        val fresh = MessageId.of(now, random.nextBytes(ID_RANDOM_BYTES))
+        val previous = lastId
+        val id = if (previous != null && fresh <= previous) MessageId.successor(previous) ?: fresh else fresh
+        lastId = id
+        return id
+    }
+
+    /** Sending runs after the command has answered, so the screen never waits for a whole flush (protocol L5). */
+    private fun requestFlush() {
+        if (state?.ready == true) scope.launch { inputs.send(Input.Flush) }
+    }
+
+    // ---- Sending ---------------------------------------------------------------------------------------------------
+
+    /** Sends the outbox, then edits, deletions and reactions, then the read marker. Stops at the first refusal. */
+    private suspend fun flush() {
+        val current = state?.takeIf { it.ready && !it.halted } ?: return
+        current.flushRetry?.cancel()
+        val outcome = flushOutbox(current).andThen { flushChanges(current) }.andThen { flushRead(current) }
+        if (outcome != Tx.Busy) {
+            current.busyRounds = 0
+            return
+        }
+        if (state !== current) return
+        // A full channel backs off (100 ms doubling to 5 s) instead of re-sealing the head message every few seconds.
+        val wait = minOf(BUSY_RETRY * (1 shl current.busyRounds.coerceAtMost(MAX_BUSY_DOUBLINGS)), MAX_BUSY_WAIT)
+        current.busyRounds++
+        current.flushRetry = scope.launch {
+            delay(wait)
+            inputs.send(Input.Flush)
+        }
+    }
+
+    private suspend inline fun Tx.andThen(next: () -> Tx): Tx = if (this == Tx.Sent) next() else this
+
+    private suspend fun flushOutbox(current: LinkState): Tx {
+        while (true) {
+            val page = store.transaction { it.undelivered(current.sentUpTo, PAGE) }
+            val rows = (page as? Outcome.Success)?.value ?: return Tx.Closed
+            if (rows.isEmpty()) return Tx.Sent
+            for (row in rows) {
+                // Always past each row, sent or skipped, so no row can hold the outbox (protocol review H2).
+                val message = outgoing(row, current.since)
+                val result = message?.let { transmit(current, it) } ?: Tx.Unsendable
+                when (result) {
+                    Tx.Sent -> store.transaction { it.markSent(row.id, clock.nowEpochMillis()) }
+                    Tx.Unsendable -> store.transaction { it.markFailed(row.id, UNSENDABLE.stableId) }
+                    Tx.Busy, Tx.Closed -> return result
+                }
+                current.sentUpTo = row.id
+            }
+        }
+    }
+
+    /** Null for a row that must not or cannot go to this partner. */
+    private fun outgoing(row: MessageEntity, since: Long): ChatMessage.Text? {
+        if (row.createdAt < since) return null
+        val id = MessageId.parse(row.id) ?: return null
+        val body = row.body ?: return null
+        return ChatMessage.Text(
+            id = id,
+            sentAtMillis = row.sentAt ?: row.createdAt,
+            captureProtected = row.captureProtected,
+            replyTo = row.replyTo?.let(MessageId::parse),
+            disappearAfterSeconds = row.disappearAfterSeconds ?: 0,
+            body = body,
+        )
+    }
+
+    /**
+     * Own edits, deletions and reaction changes after the last one handed over, oldest first. Changes to messages of
+     * an earlier pairing are passed over; a change that cannot be encoded moves the marker past it (security L2).
+     */
+    private suspend fun flushChanges(current: LinkState): Tx {
+        while (true) {
+            val page = store.transaction { tx ->
+                val since = tx.setting(ChatSettingKeys.CHANGES_SENT_AT)?.toLongOrNull() ?: Long.MIN_VALUE
+                val changes = tx.changedSince(since, PAGE)
+                val reactions = tx.myReactionsSince(since, PAGE)
+                // A full page may stop before the other list's newest change: send only up to the earliest cut-off.
+                val cutoff = minOf(
+                    changes.takeIf { it.size == PAGE }?.last()?.editedAt ?: Long.MAX_VALUE,
+                    reactions.takeIf { it.size == PAGE }?.last()?.time ?: Long.MAX_VALUE,
+                )
+                val ops = (changes.mapNotNull(::change) + reactions.mapNotNull(::reaction))
+                    .filter { it.at <= cutoff }
+                    .sortedBy { it.at }
+                ops.map { op -> op.copy(current = ofThisPairing(tx, op.target, current.since)) }
+            }
+            val ops = (page as? Outcome.Success)?.value ?: return Tx.Closed
+            if (ops.isEmpty()) return Tx.Sent
+            for (op in ops) {
+                val result = if (op.current) transmit(current, op.message) else Tx.Unsendable
+                if (result == Tx.Busy || result == Tx.Closed) return result
+                store.transaction { it.putSetting(ChatSettingKeys.CHANGES_SENT_AT, op.at.toString()) }
+            }
+        }
+    }
+
+    private data class Change(
+        val at: Long,
+        val target: MessageId,
+        val message: ChatMessage,
+        val current: Boolean = true,
+    )
+
+    private fun change(row: MessageEntity): Change? {
+        val target = MessageId.parse(row.id) ?: return null
+        val at = row.editedAt ?: return null
+        if (row.deleted) return Change(at, target, ChatMessage.Delete(target, at))
+        return Change(at, target, ChatMessage.Edit(target, at, row.body ?: return null))
+    }
+
+    private fun reaction(row: ReactionEntity): Change? {
+        val target = MessageId.parse(row.messageId) ?: return null
+        return Change(row.time, target, ChatMessage.Reaction(target, row.time, row.emoji))
+    }
+
+    /** The read marker, only while read receipts are shared (rule 11) and only for this pairing's messages. */
+    private suspend fun flushRead(current: LinkState): Tx {
+        if (!shareTypingAndRead()) return Tx.Sent
+        val markers = store.transaction { tx ->
+            val marker = tx.setting(ChatSettingKeys.READ_MARKER)
+            val sent = tx.setting(ChatSettingKeys.READ_MARKER_SENT).orEmpty()
+            marker?.takeIf { it > sent && (tx.find(it)?.createdAt ?: Long.MIN_VALUE) >= current.since }
+        }
+        val id = ((markers as? Outcome.Success) ?: return Tx.Closed).value?.let(MessageId::parse) ?: return Tx.Sent
+        val result = transmit(current, ChatMessage.Receipt(ReceiptKind.Read, listOf(id)))
+        if (result == Tx.Sent) store.transaction { it.putSetting(ChatSettingKeys.READ_MARKER_SENT, id.text) }
+        return if (result == Tx.Unsendable) Tx.Sent else result
+    }
+
+    /**
+     * Pads, encrypts (the ratchet advances inside a transaction) and sends one message in as many fragments as it
+     * needs. Before the first fragment leaves, Busy is retried for up to [BUSY_PATIENCE] and then reported; once it
+     * has left, the rest is sent whatever the wait (until the session closes), because a partial envelope followed by
+     * another would be refused by the partner as a splice and end the session (PROTOCOL.md section 6.1).
+     */
+    private suspend fun transmit(current: LinkState, message: ChatMessage): Tx {
+        val padded = (ChatCodec.encode(message) as? Outcome.Success)?.value ?: return Tx.Unsendable
+        val sealed = store.transaction { ratchet(it).encrypt(padded) }
+        val envelope = ((sealed as? Outcome.Success)?.value as? Outcome.Success)?.value ?: return Tx.Closed
+        ChatFrames.fragments(envelope.encode()).forEachIndexed { index, fragment ->
+            val result = send(current, ChatFrames.encode(fragment), patient = index > 0)
+            if (result == ChatSend.Sent) return@forEachIndexed
+            // Part of an envelope left: anything more in this session would be read as a splice, so chat ends here
+            // (plainly: a quiet session is replaced, a call goes on) and the rest goes in the next session.
+            if (index > 0) abort(current.link.epoch, ErrorCode.PEER_CONNECTION_FAILED, security = false)
+            return if (result == ChatSend.Busy) Tx.Busy else Tx.Closed
+        }
+        return Tx.Sent
+    }
+
+    private suspend fun send(current: LinkState, frame: ByteArray, patient: Boolean): ChatSend {
+        var attempts = 0
+        while (true) {
+            val result = transport.sendChat(current.link.epoch, frame)
+            if (result != ChatSend.Busy) return result
+            if (!patient && ++attempts >= BUSY_ATTEMPTS) return ChatSend.Busy
+            delay(BUSY_RETRY)
+        }
+    }
+
+    private fun ratchet(tx: ChatTx) = ChatRatchet(tx.records, random, clock)
+
+    private fun String.toId(): MessageId = checkNotNull(MessageId.parse(this)) { "Invariant: stored ids parse" }
+
+    companion object {
+        const val INPUT_CAPACITY = 256
+        const val PAGE = 64
+        const val MAX_BUNDLES = 4
+        const val MAX_EARLY = 32
+
+        /** The first protocol minor that carries chat (ADR-065). */
+        const val CHAT_MINOR = 1
+
+        /** Authentication failures in a row before a new ratchet session is asked for. */
+        const val AUTH_FAILURES_BEFORE_RESTART = 3
+
+        /** Authentication failures in one Nook session that end it. */
+        const val MAX_AUTH_FAILURES = 8
+        val TYPING_TIMEOUT = 6.seconds
+        val TYPING_REFRESH = 3.seconds
+
+        /** How long the first fragment of a message waits for room in the channel. */
+        val BUSY_PATIENCE = 5.seconds
+        private val BUSY_RETRY = 100.milliseconds
+        private val BUSY_ATTEMPTS = (BUSY_PATIENCE / BUSY_RETRY).toInt()
+        private const val MAX_BUSY_DOUBLINGS = 6
+        private val MAX_BUSY_WAIT = 5.seconds
+        private val LINK_RETRY = 2.seconds
+        private const val ID_RANDOM_BYTES = 10
+        private const val MAX_CLOCK_AHEAD_MILLIS = 60_000L
+        private val UNSENDABLE = ErrorCode.PROTOCOL_INVALID_FIELD
+        private val OVERFLOW = ErrorCode.PLATFORM_RESOURCE_EXHAUSTED
+        private val AUTH_FAILED = ErrorCode.CRYPTO_AUTHENTICATION_FAILED
+        private val TAG = LogTag.of("Chat")
+        private val FAULT = LogEvent.of("chat.fault")
+        private val DROPPED = LogEvent.of("chat.dropped")
+        private val ABORTED = LogEvent.of("chat.aborted")
+        private val START_FAILED = LogEvent.of("chat.start_failed")
+    }
+}
+
+/** What the person asked chat to do. */
+sealed interface ChatCommand {
+    class Send(val body: String, val replyTo: String?, val captureProtected: Boolean) : ChatCommand {
+        override fun toString(): String = "Send(redacted)"
+    }
+
+    class Edit(val id: String, val body: String) : ChatCommand {
+        override fun toString(): String = "Edit(redacted)"
+    }
+
+    class Delete(val id: String) : ChatCommand
+
+    class React(val id: String, val emoji: String) : ChatCommand {
+        override fun toString(): String = "React(redacted)"
+    }
+
+    class Typing(val active: Boolean) : ChatCommand
+
+    data object StopTyping : ChatCommand
+
+    data object MarkRead : ChatCommand
+}

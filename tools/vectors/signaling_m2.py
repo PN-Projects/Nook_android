@@ -50,7 +50,7 @@ HS = 45  # header size: version 2, kind 1, tag 16, timestamp 8, salt 16, length 
 header, L = frame[:HS], struct.unpack('>H', frame[HS - 2:HS])[0]
 sealed, wire_sig = frame[HS:HS + L], frame[HS + L:]
 assert len(frame) == HS + L + 64 and len(wire_sig) == 64
-assert header[0] == 1 and header[1] == 0 and header[2] == 1, 'version and frame kind'
+assert header[0] == 1 and header[1] == int(inp['minor']) and header[2] == 1, 'version and frame kind'
 ts = struct.unpack('>Q', header[19:27])[0]
 salt = header[27:43]
 session_nonce = h(inp['session_nonce'])

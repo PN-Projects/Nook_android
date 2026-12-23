@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.isSensitiveData
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import nook.core.designsystem.secure.ProtectFromCapture
 import nook.core.designsystem.theme.Nook
@@ -142,6 +143,50 @@ fun NookTextField(
         )
     }
 }
+
+/**
+ * The chat composer (FR-CHAT-8): what the person writes to their partner. Visible and multi-line, and as private as
+ * the platform allows: the keyboard is asked not to learn from it (IME_FLAG_NO_PERSONALIZED_LEARNING), it is never
+ * offered to autofill, it is sensitive data for screen sharing and content capture (API 35+), Paste is the only menu
+ * item (no "process text" hand-off to other apps), and it is bounded at [maxLength] characters. Autocorrect stays on:
+ * corrections happen on the phone; learning from them is what the flag forbids.
+ */
+@Composable
+fun NookMessageField(
+    state: TextFieldState,
+    label: String,
+    maxLength: Int,
+    modifier: Modifier = Modifier,
+) {
+    InterceptPlatformTextInput(NoPersonalizedLearning) {
+        OutlinedTextField(
+            state = state,
+            inputTransformation = InputTransformation.maxLengthTrim(maxLength),
+            placeholder = { Text(label, style = Nook.type.body, color = Nook.colors.textSecondary) },
+            textStyle = Nook.type.body,
+            lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = COMPOSER_MAX_LINES),
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Sentences,
+                keyboardType = KeyboardType.Text,
+                imeAction = ImeAction.Default,
+            ),
+            shape = Nook.shapes.input,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = Nook.colors.textPrimary,
+                unfocusedTextColor = Nook.colors.textPrimary,
+                focusedBorderColor = Nook.colors.textPrimary,
+                unfocusedBorderColor = Nook.colors.hairline,
+                cursorColor = Nook.colors.textPrimary,
+            ),
+            modifier = modifier
+                .excludedFromAutofill()
+                .labelledBy(label)
+                .filterTextContextMenuComponents { it.key == TextContextMenuKeys.PasteKey },
+        )
+    }
+}
+
+private const val COMPOSER_MAX_LINES = 5
 
 /** Adds IME_FLAG_NO_PERSONALIZED_LEARNING to every input session the secret field starts (threat model section 5). */
 @OptIn(ExperimentalComposeUiApi::class)

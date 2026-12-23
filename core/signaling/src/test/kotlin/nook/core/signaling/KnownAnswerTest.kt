@@ -78,12 +78,12 @@ class KnownAnswerTest {
         const val DAY = 20_454L
         const val TAG = "0a40039f25af84531f928362a6b25095"
         const val SEAL_KEY = "efeb9858bbe3470319a5ff54f9abe6db5506e1dc2bf21aab1e3672adfcb05440"
-        const val MASK = "73c28ff081c0c93759c1adec641a66ffcf5d7b4561225c2be12cba6ed0eca7f8" +
-            "d9c6626f146dbf5ad7d119e01c8e1aa579288e9ee18a742499b266c6f5482cd0"
+        const val MASK = "cda1c13d9b07c49e84333562931c361d0fa8dfa58a873d70f342e46e0f5ed3da" +
+            "14f3dca91ee98e434acb1f6b8988db4b5df3edc8f35701e35c5088cee04913d9"
         const val ROOM_ALICE_TO_BOB = "4646vmx4gad6jbeaccs5gioq57zt77tu"
         const val ROOM_BOB_TO_ALICE = "dhv26fomco2qd33gczwwbspkpzi2iz62"
         const val PAIR_TOPIC = "equf4stwhhmc5xcxctz24ntp2viwkft6"
-        const val FRAME_SHA256 = "ccf6aaade861c173cd5ede812f60750197793c69af878bc2595daaf2fc20d89f"
+        const val FRAME_SHA256 = "0fbe97651cc7ab8aa4085999e5b0ca846e38f4e23f6427221ecd1544a680b002"
         const val PAIR_FRAME = "01001000066de5b75800000000019b796dd6000128" +
             "424242424242424242424242424242424242424242424242" +
             "ce9756f97382ac4311708d4d804ffc5ce6601e929cd83fcea54b80236ea8738a1a66750a92a3d2ac492f564f1b5fb269fff0" +

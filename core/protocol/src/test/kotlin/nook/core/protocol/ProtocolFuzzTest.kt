@@ -3,6 +3,10 @@ package nook.core.protocol
 import io.kotest.property.RandomSource
 import nook.core.common.error.ErrorFamily
 import nook.core.common.result.Outcome
+import nook.core.protocol.chat.ChatCodec
+import nook.core.protocol.chat.ChatEnvelope
+import nook.core.protocol.chat.ChatFrame
+import nook.core.protocol.chat.ChatFrames
 import nook.core.protocol.pairing.Invitation
 import nook.core.protocol.pairing.InvitationCodec
 import nook.core.protocol.pairing.PairingEnvelope
@@ -49,7 +53,7 @@ class ProtocolFuzzTest {
             val nonce = WireBytes.of(ByteArray(SignalingEnvelope.SESSION_NONCE_SIZE) { index.toByte() })
             (SignalingBodies.encodePlaintext(nonce, index + 1L, message) as Outcome.Success).value
         }
-        fuzz("plaintexts", corpus) { input -> SignalingBodies.decodePlaintext(input, input.size and 1) }
+        fuzz("plaintexts", corpus) { input -> SignalingBodies.decodePlaintext(input, minorFor(input)) }
     }
 
     @Test
@@ -127,7 +131,21 @@ class ProtocolFuzzTest {
             ControlMessage.Media(CallMediaState(microphoneOn = true, cameraOn = true)),
             ControlMessage.Ping(5),
         ).map(ControlCodec::encode)
-        fuzz("control", controls) { input -> ControlCodec.decode(input, input.size and 1) }
+        fuzz("control", controls) { input -> ControlCodec.decode(input, minorFor(input)) }
+    }
+
+    @Test
+    fun `chat parsers survive mutation`() {
+        val messages = (0 until 32).map { index ->
+            val message = ChatGenerators.message.sample(RandomSource.seeded(seed + index)).value
+            (ChatCodec.encode(message) as Outcome.Success).value
+        }
+        fuzz("chat-messages", messages) { input -> ChatCodec.decode(input, minorFor(input)) }
+        val frames = (0 until 8).map { index ->
+            ChatFrames.encode(ChatFrame.Bundle(ChatGenerators.bundle.sample(RandomSource.seeded(seed + index)).value))
+        } + ChatFrames.fragments(ByteArray(9000) { it.toByte() }).map(ChatFrames::encode)
+        fuzz("chat-frames", frames) { input -> ChatFrames.decode(input, minorFor(input)) }
+        fuzz("chat-envelopes", frames) { input -> ChatEnvelope.decode(input) }
     }
 
     @Test
@@ -143,6 +161,12 @@ class ProtocolFuzzTest {
         val header = SignalingHeader(WireBytes.of(ByteArray(16)), 1_000, WireBytes.of(ByteArray(16)), sealed)
         SignalingEnvelope.assemble(SignalingEnvelope.encodeHeader(header), ByteArray(sealed), ByteArray(64))
     }
+
+    /**
+     * Older, current and newer sender minors in turn (protocol review L1): the newer-minor paths, which ignore unknown
+     * types, are fuzzed as well as the strict ones. Derived from the input, so a failure replays from its seed.
+     */
+    private fun minorFor(input: ByteArray): Int = (input.size % 3 - 1 + ProtocolVersion.MINOR).coerceAtLeast(0)
 
     private fun fuzz(
         name: String,

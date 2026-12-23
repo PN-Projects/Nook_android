@@ -24,6 +24,14 @@ import nook.core.designsystem.theme.Nook
 data class PrivacySettings(
     val screenCaptureAllowed: Boolean,
     val onScreenCaptureAllowedChange: (Boolean) -> Unit,
+    /** FR-CHAT-9: the neutral "New message" notification, on unless the person hides it. */
+    val messageNotificationsShown: Boolean = true,
+    val onMessageNotificationsShownChange: (Boolean) -> Unit = {},
+    /** COUPLE_FEATURES.md section 4 (rule 11): each shared item has its own explained toggle. */
+    val typingAndReadShared: Boolean = false,
+    val onTypingAndReadSharedChange: (Boolean) -> Unit = {},
+    val presenceShared: Boolean = false,
+    val onPresenceSharedChange: (Boolean) -> Unit = {},
 )
 
 @Composable
@@ -41,31 +49,56 @@ internal fun PrivacySection(privacy: PrivacySettings) {
             modifier = Modifier.semantics { heading() },
         )
         Spacer(Modifier.height(Nook.spacing.sm))
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .toggleable(
-                    value = privacy.screenCaptureAllowed,
-                    role = Role.Switch,
-                    onValueChange = privacy.onScreenCaptureAllowedChange,
-                ),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Nook.spacing.sm),
-        ) {
-            Text(
-                text = stringResource(R.string.settings_privacy_capture),
-                style = Nook.type.body,
-                color = Nook.colors.textPrimary,
-                modifier = Modifier.weight(1f),
-            )
-            // The row is the toggle (one focus stop for TalkBack); the switch only shows the value.
-            Switch(checked = privacy.screenCaptureAllowed, onCheckedChange = null)
-        }
-        Spacer(Modifier.height(Nook.spacing.xs))
+        Toggle(
+            label = stringResource(R.string.settings_privacy_capture),
+            help = stringResource(R.string.settings_privacy_capture_help),
+            value = privacy.screenCaptureAllowed,
+            onChange = privacy.onScreenCaptureAllowedChange,
+        )
+        Spacer(Modifier.height(Nook.spacing.md))
+        Toggle(
+            label = stringResource(R.string.settings_privacy_notifications),
+            help = stringResource(R.string.settings_privacy_notifications_help),
+            value = privacy.messageNotificationsShown,
+            onChange = privacy.onMessageNotificationsShownChange,
+        )
+        Spacer(Modifier.height(Nook.spacing.lg))
         Text(
-            text = stringResource(R.string.settings_privacy_capture_help),
-            style = Nook.type.body,
-            color = Nook.colors.textSecondary,
+            text = stringResource(R.string.settings_sharing_section),
+            style = Nook.type.title,
+            color = Nook.colors.textPrimary,
+            modifier = Modifier.semantics { heading() },
+        )
+        Spacer(Modifier.height(Nook.spacing.sm))
+        Toggle(
+            label = stringResource(R.string.settings_sharing_typing),
+            help = stringResource(R.string.settings_sharing_typing_help),
+            value = privacy.typingAndReadShared,
+            onChange = privacy.onTypingAndReadSharedChange,
+        )
+        Spacer(Modifier.height(Nook.spacing.md))
+        Toggle(
+            label = stringResource(R.string.settings_sharing_presence),
+            help = stringResource(R.string.settings_sharing_presence_help),
+            value = privacy.presenceShared,
+            onChange = privacy.onPresenceSharedChange,
         )
     }
+}
+
+@Composable
+private fun Toggle(label: String, help: String, value: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .toggleable(value = value, role = Role.Switch, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Nook.spacing.sm),
+    ) {
+        Text(text = label, style = Nook.type.body, color = Nook.colors.textPrimary, modifier = Modifier.weight(1f))
+        // The row is the toggle (one focus stop for TalkBack); the switch only shows the value.
+        Switch(checked = value, onCheckedChange = null)
+    }
+    Spacer(Modifier.height(Nook.spacing.xs))
+    Text(text = help, style = Nook.type.body, color = Nook.colors.textSecondary)
 }

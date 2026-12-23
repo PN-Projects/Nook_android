@@ -4,17 +4,22 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import nook.core.common.error.ErrorCode
 import nook.core.common.log.LogEvent
 import nook.core.common.log.LogField
@@ -31,10 +36,15 @@ import nook.core.crypto.identity.LocalIdentityKeys
 import nook.core.protocol.signaling.SignalingMessage
 import nook.core.rtc.CallEnd
 import nook.core.rtc.CallView
+import nook.core.rtc.ChatInbound
+import nook.core.rtc.ChatLink
+import nook.core.rtc.ChatSend
+import nook.core.rtc.ChatTransport
 import nook.core.rtc.PathKind
 import nook.core.rtc.PeerIdentity
 import nook.core.rtc.PeerSessionManager
 import nook.core.rtc.PeerState
+import nook.core.rtc.RoomView
 import nook.core.rtc.RtcEngine
 import nook.core.rtc.SignalingPort
 import nook.core.rtc.quality.AudioProfile
@@ -61,6 +71,9 @@ import nook.core.storage.partner.PartnerCapability
 import nook.core.storage.partner.PartnerRecords
 import nook.core.storage.partner.PartnerStatus
 import nook.core.storage.partner.PartnerTrust
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 /** What the diagnostics screen shows (UX_SPEC.md section 3.8): counts and states only, never an address. */
 data class CallDiagnostics(
@@ -103,7 +116,9 @@ class CallCoordinator(
     private val scope: CoroutineScope,
     appVersionCode: Long,
     private val logger: NookLogger,
-) : QualityControls {
+    /** Whether this person shares that Nook is open (COUPLE_FEATURES.md section 4); off until known. */
+    private val presenceShared: Flow<Boolean>,
+) : QualityControls, ChatTransport {
     /** The signaling stack of one listening period; everything here is zeroed or closed by [close]. */
     private class Listening(
         val keys: LocalIdentityKeys,
@@ -132,6 +147,8 @@ class CallCoordinator(
     private val mutex = Mutex()
     private val port = RelayPort()
     private val foreground = MutableStateFlow(false)
+    private val listeningState = MutableStateFlow(false)
+    private val chatOpen = MutableStateFlow(false)
     private val diagnosticsState = MutableStateFlow(CallDiagnostics())
 
     @Volatile private var listening: Listening? = null
@@ -165,6 +182,18 @@ class CallCoordinator(
             }.distinctUntilChanged().collect { wanted -> apply(wanted) }
         }
         scope.launch { manager.view.collect(::record) }
+        // The quiet chat session (ADR-065): kept while Nook is open and listening and no call is active; left at
+        // once otherwise. A call carries chat itself. A quiet session shows the partner that Nook is open, so it is
+        // kept only while presence is shared or the chat itself is on screen (rule 11, COUPLE_FEATURES.md 4).
+        scope.launch {
+            val callActive = manager.view.map { it.state.isActive() }.distinctUntilChanged()
+            val visible = combine(presenceShared, chatOpen) { shared, open -> shared || open }
+            combine(listeningState, foreground, callActive, visible) { listen, front, call, show ->
+                listen && front && !call && show
+            }
+                .distinctUntilChanged()
+                .collectLatest { wanted -> if (wanted) keepQuietSession() else manager.leaveRoom() }
+        }
         device?.let { monitor ->
             // The phone's network, heat and battery are watched only while a call is active.
             scope.launch {
@@ -190,6 +219,55 @@ class CallCoordinator(
     }
 
     fun call() = manager.call()
+
+    override val link: StateFlow<ChatLink?> get() = manager.link
+
+    override val room: StateFlow<RoomView> get() = manager.room
+
+    override val inbound: Flow<ChatInbound> get() = manager.chatInbound
+
+    override suspend fun sendChat(epoch: Int, payload: ByteArray): ChatSend = manager.sendChat(epoch, payload)
+
+    override fun abortChat(epoch: Int, security: Boolean) = manager.abortChat(epoch, security)
+
+    override fun setChatOpen(open: Boolean) {
+        chatOpen.value = open
+    }
+
+    /**
+     * Opens quiet sessions until cancelled (the policy changed). The partner's phone joins when Nook is open there;
+     * when it is not, the announcement ends after its wait and is repeated after [QuietBackoff]. The partner opening
+     * Nook announces too, so the repeat only covers a lost announcement. A security failure stops it until the
+     * policy changes again (Nook goes to the background and is opened again): a hostile or broken peer is never
+     * retried in a loop.
+     */
+    private suspend fun keepQuietSession() {
+        var failures = 0
+        while (true) {
+            manager.connectRoom()
+            val began = withTimeoutOrNull(QUIET_START) { manager.room.first { it.state.isActive() } }
+            var connected = false
+            if (began != null) {
+                manager.room.takeWhile { it.state.isActive() }.collect { view ->
+                    connected = connected || view.state == PeerState.Connected
+                }
+            }
+            val ended = manager.room.value
+            // The session manager no longer joins either (security review M1); the safety notice stays up.
+            if (ended.securityAlert) return
+            val outcome = when {
+                // A session that failed after connecting (the partner's ended as a security failure) backs off like
+                // any failure rather than reconnecting within seconds (protocol review N-H2).
+                ended.state == PeerState.Failed -> QuietBackoff.Outcome.Failed
+                connected -> QuietBackoff.Outcome.Connected
+                began == null || ended.unanswered -> QuietBackoff.Outcome.Unanswered
+                else -> QuietBackoff.Outcome.Failed
+            }
+            failures = if (outcome == QuietBackoff.Outcome.Failed) failures + 1 else 0
+            val jitter = random.nextLong(QuietBackoff.JITTER_MILLIS.toLong()).toInt()
+            delay(QuietBackoff.next(outcome, failures, jitter))
+        }
+    }
 
     fun decline() = manager.decline()
 
@@ -255,10 +333,13 @@ class CallCoordinator(
             logger.debug(TAG, FAULT)
         }
         diagnosticsState.value = diagnosticsState.value.copy(listening = listening != null)
+        listeningState.value = listening != null
         logger.debug(TAG, LISTENING) { listOf(LogField.Flag("on", listening != null)) }
     }
 
     private fun closeListening() {
+        // A quiet session never outlives listening (security review L5); a call is left to its own rules.
+        manager.leaveRoom()
         val current = listening
         listening = null
         current?.let { runCatching { it.close() } }
@@ -370,6 +451,7 @@ class CallCoordinator(
     private companion object {
         const val RELAY_CAPACITY = 64
         const val RECENT_CALLS = 20
+        val QUIET_START = 5.seconds
         val TAG = LogTag.of("RoomConnection")
         val LISTENING = LogEvent.of("room.listening")
         val FAULT = LogEvent.of("room.fault")
@@ -389,6 +471,44 @@ internal object RoomPolicy {
         listen = unlocked && verified && (foreground || callActive),
         endCall = callActive && (!unlocked || !verified),
     )
+}
+
+/**
+ * When the next quiet session is announced (ADR-065). Pure, so it is tested directly.
+ * - After a session that connected and ended: soon (the partner may just have switched apps), [RECONNECT].
+ * - After failures: doubling from [RECONNECT] up to [MAX_BACKOFF], so an attacker breaking sessions cannot make
+ *   the phone announce in a tight loop.
+ * - After an announcement nobody answered: [REANNOUNCE] plus jitter (the partner's own opening announces too).
+ */
+internal object QuietBackoff {
+    val RECONNECT = 3.seconds
+    val MAX_BACKOFF = 60.seconds
+    val REANNOUNCE = 90.seconds
+    const val JITTER_MILLIS = 30_000
+
+    /** How the last quiet session ended. */
+    enum class Outcome {
+        /** It connected and later ended: reconnect soon. */
+        Connected,
+
+        /** Nobody joined (Nook is not open on the partner's phone), or it never started: announce again later. */
+        Unanswered,
+
+        /** It was answered but failed to connect: exponential back-off. */
+        Failed,
+    }
+
+    /** ADR-065: 3 s after a session; 90 to 120 s after an unanswered one; 6 s doubling to 60 s after failures. */
+    fun next(outcome: Outcome, failures: Int, jitterMillis: Int): Duration {
+        val jitter = jitterMillis.coerceIn(0, JITTER_MILLIS).milliseconds
+        return when (outcome) {
+            Outcome.Connected -> RECONNECT
+            Outcome.Unanswered -> REANNOUNCE + jitter
+            Outcome.Failed -> minOf(RECONNECT * (1 shl failures.coerceIn(0, MAX_DOUBLINGS)), MAX_BACKOFF)
+        }
+    }
+
+    private const val MAX_DOUBLINGS = 5
 }
 
 /** Runs every close step even if earlier ones throw, so secrets later in the list are still zeroed. O(steps). */

@@ -25,6 +25,8 @@ EXPECTED_PERMISSIONS = {
     "android.permission.FOREGROUND_SERVICE_CAMERA",
     # Call quality (M4A, ADR-063): Wi-Fi and CPU locks held only while a call is active.
     "android.permission.WAKE_LOCK",
+    # Chat (M5, FR-CHAT-9): the neutral "New message" notification, asked when chat first opens.
+    "android.permission.POST_NOTIFICATIONS",
 }
 IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 HEX_TOKEN = re.compile(r"(?<![\w:.])[0-9a-f:]{2,39}(?![\w:.])", re.IGNORECASE)

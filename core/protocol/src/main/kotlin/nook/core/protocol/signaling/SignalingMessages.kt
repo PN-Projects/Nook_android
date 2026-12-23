@@ -21,6 +21,9 @@ enum class SignalingType(val id: Int) {
     CandidateEnd(5),
     Bye(6),
     Nudge(7),
+
+    /** Minor 1 (ADR-065): a quiet Hello that opens a data-only session (chat) without ringing. */
+    RoomHello(8),
     ;
 
     companion object {
@@ -65,6 +68,14 @@ sealed interface SignalingMessage {
 
     data object Nudge : SignalingMessage {
         override val type get() = SignalingType.Nudge
+    }
+
+    /**
+     * Opens or joins a quiet, data-only session under its nonce (ADR-065): no ringing, no microphone or camera.
+     * A phone on minor 0 ignores it as an unknown type from a newer minor (PROTOCOL.md section 1 rule 3).
+     */
+    data object RoomHello : SignalingMessage {
+        override val type get() = SignalingType.RoomHello
     }
 }
 
@@ -163,6 +174,7 @@ object SignalingBodies {
                 SignalingMessage.Bye(enumFor(reader.u8(), ByeReason.entries) { it.id })
         },
         SignalingType.Nudge to emptyCodec(SignalingMessage.Nudge),
+        SignalingType.RoomHello to emptyCodec(SignalingMessage.RoomHello),
     )
 
     init {

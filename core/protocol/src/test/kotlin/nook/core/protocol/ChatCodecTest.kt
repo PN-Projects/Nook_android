@@ -1,0 +1,280 @@
+package nook.core.protocol
+
+import io.kotest.property.Arb
+import io.kotest.property.PropTestConfig
+import io.kotest.property.arbitrary.Codepoint
+import io.kotest.property.arbitrary.arbitrary
+import io.kotest.property.arbitrary.boolean
+import io.kotest.property.arbitrary.byte
+import io.kotest.property.arbitrary.byteArray
+import io.kotest.property.arbitrary.choice
+import io.kotest.property.arbitrary.constant
+import io.kotest.property.arbitrary.enum
+import io.kotest.property.arbitrary.int
+import io.kotest.property.arbitrary.list
+import io.kotest.property.arbitrary.long
+import io.kotest.property.arbitrary.map
+import io.kotest.property.arbitrary.orNull
+import io.kotest.property.arbitrary.printableAscii
+import io.kotest.property.arbitrary.string
+import io.kotest.property.checkAll
+import kotlinx.coroutines.test.runTest
+import nook.core.common.error.ErrorCode
+import nook.core.common.result.Outcome
+import nook.core.protocol.chat.ChatCodec
+import nook.core.protocol.chat.ChatEnvelope
+import nook.core.protocol.chat.ChatFrame
+import nook.core.protocol.chat.ChatFrames
+import nook.core.protocol.chat.ChatMessage
+import nook.core.protocol.chat.ChatReassembler
+import nook.core.protocol.chat.DecodedChat
+import nook.core.protocol.chat.DecodedChatFrame
+import nook.core.protocol.chat.EnvelopeKind
+import nook.core.protocol.chat.MessageId
+import nook.core.protocol.chat.RatchetBundle
+import nook.core.protocol.chat.ReceiptKind
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Chat wire (PROTOCOL.md section 6): round trips, strict bounds, identifiers, fragmentation and padding. */
+class ChatCodecTest {
+    @Test
+    fun `chat messages round trip and pad to a bucket`() = runTest {
+        checkAll(PropTestConfig(iterations = 400), ChatGenerators.message) { message ->
+            val padded = ChatCodec.encode(message).value()
+            assertTrue(ChatCodec.BUCKETS.isBucket(padded.size))
+            val decoded = ChatCodec.decode(padded, ProtocolVersion.MINOR).value()
+            assertEquals(DecodedChat.Message(message), decoded)
+        }
+    }
+
+    @Test
+    fun `bundles and fragments round trip`() = runTest {
+        checkAll(PropTestConfig(iterations = 100), ChatGenerators.bundle) { bundle ->
+            val bytes = ChatFrames.encode(ChatFrame.Bundle(bundle))
+            assertTrue(bytes.size <= ChatFrames.MAX_PLAINTEXT)
+            assertEquals(DecodedChatFrame.Frame(ChatFrame.Bundle(bundle)), ChatFrames.decode(bytes, 0).value())
+        }
+        checkAll(PropTestConfig(iterations = 100), Arb.int(1..ChatEnvelope.MAX_SIZE)) { size ->
+            val envelope = ByteArray(size) { (it * 31).toByte() }
+            val reassembler = ChatReassembler()
+            var joined: ByteArray? = null
+            ChatFrames.fragments(envelope).forEach { fragment ->
+                val encoded = ChatFrames.encode(fragment)
+                assertTrue(encoded.size <= ChatFrames.MAX_PLAINTEXT)
+                val decoded = (ChatFrames.decode(encoded, 0).value() as DecodedChatFrame.Frame).frame
+                joined = reassembler.accept(decoded as ChatFrame.Fragment).value()
+            }
+            assertArrayEquals(envelope, joined)
+        }
+    }
+
+    @Test
+    fun `an envelope over the bound is refused before it is kept`() {
+        val reassembler = ChatReassembler()
+        var result: Outcome<ByteArray?> = Outcome.Success(null)
+        repeat(ChatEnvelope.MAX_SIZE / ChatFrames.MAX_FRAGMENT + 1) { index ->
+            result = reassembler.accept(ChatFrame.Fragment(index == 0, false, ByteArray(ChatFrames.MAX_FRAGMENT)))
+        }
+        assertEquals(ErrorCode.PROTOCOL_OVERSIZE, result.code())
+        // The reassembler starts clean afterwards.
+        assertArrayEquals(byteArrayOf(7), reassembler.accept(ChatFrame.Fragment(true, true, byteArrayOf(7))).value())
+    }
+
+    @Test
+    fun `fragments of two envelopes are never spliced together`() {
+        val reassembler = ChatReassembler()
+        // A continuation with no envelope open is refused.
+        assertEquals(
+            ErrorCode.PROTOCOL_INVALID_FIELD,
+            reassembler.accept(ChatFrame.Fragment(false, true, byteArrayOf(1))).code(),
+        )
+        // A new start while one is open is refused, and the partial envelope is dropped.
+        assertEquals(null, reassembler.accept(ChatFrame.Fragment(true, false, byteArrayOf(1))).value())
+        assertEquals(
+            ErrorCode.PROTOCOL_INVALID_FIELD,
+            reassembler.accept(ChatFrame.Fragment(true, true, byteArrayOf(2))).code(),
+        )
+        assertArrayEquals(byteArrayOf(3), reassembler.accept(ChatFrame.Fragment(true, true, byteArrayOf(3))).value())
+        // Flags round-trip; an undefined bit from the same minor is refused.
+        val both = ChatFrames.encode(ChatFrame.Fragment(true, true, byteArrayOf(9)))
+        val decoded = (ChatFrames.decode(both, 0).value() as DecodedChatFrame.Frame).frame as ChatFrame.Fragment
+        assertTrue(decoded.first && decoded.last)
+        both[1] = 4
+        assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, ChatFrames.decode(both, ProtocolVersion.MINOR).code())
+    }
+
+    @Test
+    fun `identifiers sort by time then bytes and have one text form`() {
+        val zero = MessageId.of(0, ByteArray(10))
+        assertEquals("00000000000000000000000000", zero.text)
+        val max = MessageId.fromBytes(ByteArray(16) { -1 })!!
+        assertEquals("7ZZZZZZZZZZZZZZZZZZZZZZZZZ", max.text)
+        assertNull(MessageId.parse("80000000000000000000000000")) // 130 bits: the first character carries 3.
+        assertNull(MessageId.parse("0000000000000000000000000o")) // Lowercase is not the canonical form.
+        assertNull(MessageId.parse("0000000000000000000000000I")) // Not in the alphabet.
+        assertNull(MessageId.parse("000"))
+        val random = kotlin.random.Random(7)
+        val ids = List(500) { MessageId.of(random.nextLong(0, 1L shl 48), random.nextBytes(10)) }
+        ids.forEach { assertEquals(it, MessageId.parse(it.text)) }
+        assertEquals(ids.sorted().map { it.text }, ids.map { it.text }.sorted())
+        val early = MessageId.of(1_000, ByteArray(10) { -1 })
+        val late = MessageId.of(1_001, ByteArray(10))
+        assertTrue(early < late)
+        assertEquals(1_001L, late.timeMillis)
+    }
+
+    @Test
+    fun `successor is strictly greater and overflows to null`() {
+        val id = MessageId.of(5, ByteArray(10) { if (it == 9) -1 else 0 })
+        val next = MessageId.successor(id)!!
+        assertTrue(next > id)
+        assertEquals(5L, next.timeMillis)
+        assertNull(MessageId.successor(MessageId.of(5, ByteArray(10) { -1 })))
+    }
+
+    @Test
+    fun `bounds are enforced on encode and decode`() {
+        val id = MessageId.of(1, ByteArray(10))
+        val long = "a".repeat(ChatCodec.MAX_TEXT_BYTES + 1)
+        assertEquals(
+            ErrorCode.PROTOCOL_OVERSIZE,
+            ChatCodec.encode(ChatMessage.Text(id, 0, false, null, 0, long)).code(),
+        )
+        assertEquals(
+            ErrorCode.PROTOCOL_INVALID_FIELD,
+            ChatCodec.encode(ChatMessage.Text(id, 0, false, null, 0, "")).code(),
+        )
+        assertEquals(
+            ErrorCode.PROTOCOL_INVALID_FIELD,
+            ChatCodec.encode(ChatMessage.Text(id, 0, false, null, -1, "x")).code(),
+        )
+        assertEquals(
+            ErrorCode.PROTOCOL_INVALID_FIELD,
+            ChatCodec.encode(ChatMessage.Receipt(ReceiptKind.Read, listOf(id, id))).code(),
+        )
+        assertEquals(
+            ErrorCode.PROTOCOL_INVALID_FIELD,
+            ChatCodec.encode(ChatMessage.Receipt(ReceiptKind.Delivered, List(65) { id })).code(),
+        )
+        assertEquals(
+            ErrorCode.PROTOCOL_OVERSIZE,
+            ChatCodec.encode(ChatMessage.Reaction(id, 0, "x".repeat(ChatCodec.MAX_EMOJI_BYTES + 1))).code(),
+        )
+        // A body with the largest text still fits the largest bucket.
+        val largest = ChatMessage.Text(id, 0, true, id, ChatCodec.MAX_DISAPPEAR_SECONDS, "é".repeat(4096))
+        assertEquals(DecodedChat.Message(largest), ChatCodec.decode(ChatCodec.encode(largest).value(), 1).value())
+    }
+
+    @Test
+    fun `unknown types and bits are refused from the same minor and ignored from a newer one`() {
+        val unknown = ChatCodec.BUCKETS.pad(byteArrayOf(99, 1, 2)).value()
+        assertEquals(ErrorCode.PROTOCOL_UNKNOWN_TYPE, ChatCodec.decode(unknown, ProtocolVersion.MINOR).code())
+        assertEquals(DecodedChat.IgnoredUnknown(99), ChatCodec.decode(unknown, ProtocolVersion.MINOR + 1).value())
+        val typing = ChatCodec.BUCKETS.pad(byteArrayOf(6, 1, 0)).value() // A trailing byte.
+        assertEquals(ErrorCode.PROTOCOL_TRAILING_BYTES, ChatCodec.decode(typing, ProtocolVersion.MINOR).code())
+        assertEquals(
+            DecodedChat.Message(ChatMessage.Typing(true)),
+            ChatCodec.decode(typing, ProtocolVersion.MINOR + 1).value(),
+        )
+        val fragment = byteArrayOf(2, 7, 0, 1, 9) // Flag bit 2 is not defined.
+        assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, ChatFrames.decode(fragment, ProtocolVersion.MINOR).code())
+        assertEquals(ErrorCode.PROTOCOL_UNKNOWN_TYPE, ChatFrames.decode(byteArrayOf(9), ProtocolVersion.MINOR).code())
+        assertEquals(
+            ErrorCode.PROTOCOL_OVERSIZE,
+            ChatFrames.decode(ByteArray(ChatFrames.MAX_PLAINTEXT + 1), ProtocolVersion.MINOR).code(),
+        )
+    }
+
+    @Test
+    fun `padding must be zero and a bucket size`() {
+        val padded = ChatCodec.encode(ChatMessage.Typing(false)).value()
+        padded[padded.size - 1] = 1
+        assertTrue(ChatCodec.decode(padded, ProtocolVersion.MINOR) is Outcome.Failure)
+        assertTrue(ChatCodec.decode(ByteArray(300), ProtocolVersion.MINOR) is Outcome.Failure)
+    }
+
+    @Test
+    fun `envelopes keep their kind and refuse bad sizes`() {
+        val envelope = ChatEnvelope(EnvelopeKind.PreKey, byteArrayOf(1, 2, 3))
+        val decoded = ChatEnvelope.decode(envelope.encode()).value()
+        assertEquals(EnvelopeKind.PreKey, decoded.kind)
+        assertArrayEquals(byteArrayOf(1, 2, 3), decoded.ciphertext)
+        assertEquals(ErrorCode.PROTOCOL_TRUNCATED, ChatEnvelope.decode(byteArrayOf(1)).code())
+        assertEquals(ErrorCode.PROTOCOL_UNKNOWN_TYPE, ChatEnvelope.decode(byteArrayOf(3, 0)).code())
+        assertEquals(ErrorCode.PROTOCOL_OVERSIZE, ChatEnvelope.decode(ByteArray(ChatEnvelope.MAX_SIZE + 1)).code())
+    }
+
+    private fun <T> Outcome<T>.value(): T = (this as Outcome.Success).value
+
+    private fun Outcome<*>.code(): ErrorCode = (this as Outcome.Failure).error.code
+
+    @Test
+    fun `content never appears in toString`() {
+        val id = MessageId.of(1, ByteArray(10))
+        val secret = "meet me at nine"
+        listOf(
+            ChatMessage.Text(id, 0, false, null, 0, secret),
+            ChatMessage.Edit(id, 0, secret),
+            ChatMessage.Reaction(id, 0, secret),
+        ).forEach { assertTrue(secret !in it.toString()) }
+    }
+}
+
+/** Generators for chat values, including multi-byte text. */
+object ChatGenerators {
+    private val text = Arb.choice(
+        Arb.string(1..200, Codepoint.printableAscii()),
+        Arb.constant("ÄÖ 日本 🎬 ❤️"),
+        Arb.constant("x".repeat(ChatCodec.MAX_TEXT_BYTES)),
+    )
+    private val emoji = Arb.choice(Arb.constant(""), Arb.constant("❤️"), Arb.constant("😂"), Arb.constant("👍🏽"))
+
+    val id: Arb<MessageId> = arbitrary { rs ->
+        MessageId.of(rs.random.nextLong(0, 1L shl 48), rs.random.nextBytes(10))
+    }
+
+    val message: Arb<ChatMessage> = Arb.choice(
+        arbitrary {
+            ChatMessage.Text(
+                id.bind(),
+                Arb.long().bind(),
+                Arb.boolean().bind(),
+                id.orNull().bind(),
+                Arb.int(0..ChatCodec.MAX_DISAPPEAR_SECONDS).bind(),
+                text.bind(),
+            )
+        },
+        arbitrary { ChatMessage.Edit(id.bind(), Arb.long().bind(), text.bind()) },
+        arbitrary { ChatMessage.Delete(id.bind(), Arb.long().bind()) },
+        arbitrary { ChatMessage.Reaction(id.bind(), Arb.long().bind(), emoji.bind()) },
+        arbitrary { ChatMessage.Receipt(ReceiptKind.Delivered, Arb.list(id, 1..ChatCodec.MAX_RECEIPT_IDS).bind()) },
+        id.map { ChatMessage.Receipt(ReceiptKind.Read, listOf(it)) },
+        Arb.boolean().map { ChatMessage.Typing(it) },
+    )
+
+    private fun blob(size: Int) = Arb.byteArray(Arb.constant(size), Arb.byte()).map { WireBytes.of(it) }
+
+    val bundle: Arb<RatchetBundle> = arbitrary {
+        val oneTime = Arb.boolean().bind()
+        RatchetBundle(
+            needSession = Arb.boolean().bind(),
+            registrationId = Arb.int(1..RatchetBundle.MAX_REGISTRATION_ID).bind(),
+            identityKey = blob(RatchetBundle.EC_KEY_SIZE).bind(),
+            signedPreKeyId = Arb.int(0..RatchetBundle.MAX_PRE_KEY_ID).bind(),
+            signedPreKey = blob(RatchetBundle.EC_KEY_SIZE).bind(),
+            signedPreKeySignature = blob(RatchetBundle.SIGNATURE_SIZE).bind(),
+            kyberPreKeyId = Arb.int(0..RatchetBundle.MAX_PRE_KEY_ID).bind(),
+            kyberPreKey = blob(RatchetBundle.KYBER_KEY_SIZE).bind(),
+            kyberPreKeySignature = blob(RatchetBundle.SIGNATURE_SIZE).bind(),
+            oneTimePreKeyId = if (oneTime) Arb.int(0..RatchetBundle.MAX_PRE_KEY_ID).bind() else null,
+            oneTimePreKey = if (oneTime) blob(RatchetBundle.EC_KEY_SIZE).bind() else null,
+        )
+    }
+
+    @Suppress("unused")
+    private val kinds = Arb.enum<ReceiptKind>()
+}

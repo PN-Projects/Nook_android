@@ -8,11 +8,23 @@ pluginManagement {
 }
 
 dependencyResolutionManagement {
-    // Modules may not declare their own repositories: every artifact comes from these two and is checksum-verified.
+    // Modules may not declare their own repositories: every artifact comes from these and is checksum-verified.
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
         mavenCentral()
+        // Security (ADR-064): Signal's own repository, the only publisher of current libsignal builds. Exclusive in
+        // both directions: only org.signal artifacts are taken from it, and org.signal artifacts come from nowhere
+        // else, so neither repository can substitute the other's artifacts. HTTPS only; checksums still verified.
+        exclusiveContent {
+            forRepository {
+                maven {
+                    name = "signal"
+                    url = uri("https://build-artifacts.signal.org/libraries/maven/")
+                }
+            }
+            filter { includeGroup("org.signal") }
+        }
     }
 }
 

@@ -35,6 +35,7 @@ The Signaling Transport interface offers: connect, publish a sealed frame to a t
 | CandidateEnd | No more candidates |
 | Bye | Session ended cleanly |
 | Nudge | Optional, content-free wake-up (only via wake-up relay) |
+| RoomHello | Type 8, protocol minor 1 (ADR-065). Like Hello, but opens a quiet, data-only session for chat: the partner's phone joins without ringing while Nook is open there. An older build ignores it as an unknown type from a newer minor. No body. |
 
 All carry: version (in the clear), type and counter (both sealed inside the payload, section 2.6), sender identity hash (sent as a per-day sender tag derived from it), timestamp, a random per-frame salt, sealed payload, signature over everything preceding (masked so that only the partner can verify it). Sealed payload keys come from a static-static key agreement between the two pinned identity keys, salted per frame with the frame salt. The session nonce travels inside the sealed payload, never in the clear (ADR-040).
 
@@ -51,7 +52,7 @@ All integers are big-endian. One envelope is one MQTT payload.
 | Offset | Size | Field |
 |--------|------|-------|
 | 0 | 1 | Major version, 1 |
-| 1 | 1 | Minor version, 0 |
+| 1 | 1 | Minor version: the sender's minor (1 since M5; section 10) |
 | 2 | 1 | Frame kind: always 1 (signaling). The message type is sealed, see Plaintext |
 | 3 | 16 | Sender tag: the first 16 bytes of HKDF-SHA256(static secret, empty salt, label `nook/v1/signaling/sender-tag`, sender identity hash, UTC day as u32) |
 | 19 | 8 | Timestamp: milliseconds since the Unix epoch, 1 to 2^53 |
@@ -66,7 +67,7 @@ All integers are big-endian. One envelope is one MQTT payload.
 - **Signature input:** label `nook/v1/signaling/signature`, then bytes 0 to 44 + L.
 - **Signature mask:** the first 64 bytes of HKDF-SHA256(static secret, salt = frame salt, info = label `nook/v1/signaling/signature-mask`, sender identity hash, recipient identity hash, SHA-256 of bytes 0 to 44 + L). Only the two partners can unmask, so nobody else can verify a frame or link it to an identity.
 - **Labels:** each label enters as a 4-byte length followed by the label (`DomainLabel.associatedData`).
-- **Plaintext:** a u16 length B (25 to P - 2), then B bytes: the 16-byte session nonce, the 8-byte counter, the message type (1 Hello, 2 Offer, 3 Answer, 4 Candidate, 5 CandidateEnd, 6 Bye, 7 Nudge), then the body; then zero bytes up to P. Non-zero padding is malformed.
+- **Plaintext:** a u16 length B (25 to P - 2), then B bytes: the 16-byte session nonce, the 8-byte counter, the message type (1 Hello, 2 Offer, 3 Answer, 4 Candidate, 5 CandidateEnd, 6 Bye, 7 Nudge, 8 RoomHello from minor 1), then the body; then zero bytes up to P. Non-zero padding is malformed.
 - **Session nonce:** random per connection attempt (section 3). It travels only inside the sealed plaintext, so a broker cannot link one session's frames across UTC days, topics or networks; the header has nothing constant across frames except the per-day sender tag. The receiver returns it with every verified signal, and the session layer (M4) matches it against the current session.
 - **Size:** a frame is exactly 109 + L bytes; anything else is malformed. The smallest frame is 405 bytes and the largest 12,437.
 - **Counter:** unsigned, 1 to 2^63 - 1, strictly increasing per sender. The sender uses max(previous counter + 1, timestamp in milliseconds × 1024), so it keeps increasing across restarts unless the wall clock moves backwards. It travels sealed: after a backward clock step the counter runs ahead of the clock as a sequence that would link frames across days and networks, so it must never be visible (ADR-039 item 5).
@@ -105,7 +106,7 @@ Body layouts, after the u16 length, the session nonce, the counter and the type 
 | Offset | Size | Field |
 |--------|------|-------|
 | 0 | 1 | Major version, 1 |
-| 1 | 1 | Minor version, 0 |
+| 1 | 1 | Minor version: the sender's minor (1 since M5; section 10) |
 | 2 | 1 | Frame kind: always 16 (pairing). The message type is sealed |
 | 3 | 8 | Counter (computed as in section 2.6). In the clear here, unlike signaling: one pairing cipher, with its own counter state, exists per invitation and is never reused, and the pair topic already links all of one invitation's frames, so the counter links nothing more (ADR-042) |
 | 11 | 8 | Timestamp |
@@ -174,7 +175,7 @@ A phone that fails locally (storage, Keystore) sends PairAbort(Cancelled), not F
 | Offset | Size | Field |
 |--------|------|-------|
 | 0 | 1 | Major version, 1 |
-| 1 | 1 | Minor version, 0 |
+| 1 | 1 | Minor version: the sender's minor (1 since M5; section 10) |
 | 2 | 8 | Expiry, epoch milliseconds (1 to 2^53) |
 | 10 | 32 | Inviter Ed25519 signing public key |
 | 42 | 32 | Inviter X25519 agreement public key |
@@ -203,8 +204,8 @@ In v1.0 a phone listens for signaling only while Nook is in the foreground and u
 1. **Call.** Phone X's person presses Call. X publishes Hello (intent Connect) under a fresh 16-byte session nonce.
 2. **Consent.** Phone Y rings (incoming-call prompt). Its person either joins, which publishes Hello under the **same** nonce, or declines, which publishes Bye (Declined). A ring stops after 45 seconds, or when X's Bye under that nonce arrives. Without a join, the caller gives up after 45 seconds with Bye (Hangup). After glare the wait restarts when the offer is sent, so an offerer can wait up to about 90 seconds and then ends with SIGNALING_WAIT_TIMEOUT. An Offer under a nonce this phone did not call or join with is ignored.
    - **Implicit join.** An Offer signed under the nonce this phone called with also counts as the partner's join. Only the partner can sign it, and its Hello may still be on a slower broker.
-   - **Ordering.** The partner's Hellos are processed in signaling-counter order. A Hello older than the last one seen (delayed or replayed) changes nothing. Every signal of the current attempt moves this baseline forward, not only Hellos, so a Hello delayed behind an Offer cannot restart the call. After 5 minutes with no attempt and no ring, the baseline is forgotten, so a partner whose clock stepped back can still ring this phone. Signals that old are already refused by signaling freshness.
-   - **Ended nonces.** The last 16 ended or declined nonces are remembered. A late Hello under one of them does not ring, including a Hello that a faster broker's Bye overtook.
+   - **Ordering.** The partner's Hellos are processed in signaling-counter order. A Hello older than the last one seen (delayed or replayed) changes nothing. Every other signal of the current attempt moves this baseline forward too, so a Hello delayed behind an Offer cannot restart the call. A Hello or RoomHello under the attempt's own nonce passes the ordering check itself instead (moving the baseline first would make the partner's join look stale). Five minutes after the last accepted signal the baseline is forgotten, whatever is running, so a partner whose clock stepped back can still reach this phone; only accepted signals refresh that time. Signals that old are already refused by signaling freshness (at most 3 minutes of skew), so the reset reopens nothing.
+   - **Ended nonces.** The last 64 ended or declined nonces are remembered (quiet sessions end often, so their nonces pass through this set too). A late Hello under one of them does not ring, including a Hello that a faster broker's Bye overtook.
 3. **Roles and glare.** The phone whose identity fingerprint sorts lower (hex) is the offerer.
    - If both phones called at once, the offerer keeps its nonce and treats the answerer's as an alias. The answerer adopts the offerer's nonce and publishes Hello again under it.
    - **Glare window.** Both phones apply the same rule to a partner Hello under another nonce while their own call is unanswered. The rule compares the Hello's signed timestamp with the start of this phone's attempt:
@@ -249,7 +250,7 @@ Reconnect policy, once confirmed:
   - A hang-up tapped while the engine is creating or applying a description (at most 10 seconds) is handled when that call returns. A hang-up is lost only if 64 person commands are already pending.
   - A stale Hello that arrives while the path is Degraded or Reconnecting starts a probe that cannot be answered within 3 seconds, so the call ends and the new call rings.
   - With continual gathering, libwebrtc may never report gathering as complete. CandidateEnd is then not sent, and the partner relies on its ICE timeout. This needs checking on a device.
-  - Bulk-data priority against call audio is enforced from M5 on, when bulk channels first carry traffic.
+  - WebRTC on Android exposes no data-channel priority. During a call, chat is paced instead: at most 32 KiB/s on average with 16 KiB bursts, refused (Busy) before any channel counter is used (rule 16). The effect on call quality still has to be measured with the CALL_QUALITY.md harness on two phones. Transfers (M6) will need the same.
   - A DTLS failure after ICE connected is reported as CRYPTO_FINGERPRINT_MISMATCH. A DTLS failure caused by a network fault (for example a middlebox that drops the handshake) is therefore also shown as a security notice. This errs on the side of warning.
 
 Ending:
@@ -347,7 +348,7 @@ Receivers authenticate first, then check replay, so a forged counter never moves
 - on the others a 64-entry sliding window applies.
 
 A failure ends the session: CRYPTO_AUTHENTICATION_FAILED or SIGNALING_REPLAY_REJECTED.
-- In v1.0 only the control channel carries traffic, and any replay on it is fatal.
+- Since minor 1 the control and chat channels carry traffic; both are ordered and reliable, so any replay on them is fatal.
 - Whether a replay on a lossy channel (overlay, location) should be dropped instead of ending the session will be decided when those channels carry traffic.
 
 Sending:
@@ -395,7 +396,59 @@ Planned for later milestones (types assigned when implemented):
 
 ## 6. Chat Channel Messages
 
-Message, Edit, Delete-request, Reaction, Receipt (delivered, read), Typing, DisappearTimerUpdate, ViewOnceConsumed, AttachmentOffer. Message (with an attachment) and AttachmentOffer carry a capture-protected flag (FR-MEDIA-19, ADR-059): set by the sender, always set for view-once, and honoured by the receiver with the secure window flag while the item is shown. All carry a globally unique message identifier generated as a time-sortable random identifier by the sender, so receivers de-duplicate in constant time with a bounded recent-identifier cache plus a database uniqueness constraint. Message state machine for outgoing: Queued, Sending, Sent (reached partner), Delivered (stored), Read, Failed (with reason). Transitions are monotonic and idempotent.
+Chat travels on the Chat channel (section 4) of any confirmed Nook session: a quiet session (ADR-065) or a call. Each chat-channel payload is sealed under the session's chat key with strictly increasing counters, like every channel frame. Inside it sits the chat ratchet layer (section 6.1), and inside the ratchet the messages below (section 6.2).
+
+Message, Edit, Delete-request, Reaction, Receipt (delivered, read), Typing, DisappearTimerUpdate, ViewOnceConsumed, AttachmentOffer. Message (with an attachment) and AttachmentOffer carry a capture-protected flag (FR-MEDIA-19, ADR-059): set by the sender, always set for view-once, and honoured by the receiver with the secure window flag while the item is shown. All carry a globally unique message identifier generated as a time-sortable random identifier by the sender, so receivers de-duplicate with the database uniqueness constraint (O(log n); M5 keeps no separate in-memory cache, since every message is stored in the same transaction anyway). Message state machine for outgoing: Queued, Sending (not used in M5), Sent (handed to a session; not yet confirmed), Delivered (stored on the partner's phone), Read (only after Delivered), Failed (with reason: the message cannot be encoded, or the partner it was written for was removed). Transitions are monotonic and idempotent.
+
+**Quiet sessions (ADR-065).** While Nook is open on both phones, a data-only session carries chat without ringing: RoomHello (section 2.3) announces one, the partner's phone joins without a prompt, and roles, glare and the handshake are those of section 3. A phone joins only while it wants quiet sessions itself (open, listening, no call, and presence shared or the chat on screen). A call Hello replaces a quiet session and rings; a RoomHello under the attempt's own nonce is the partner's join; a RoomHello under another nonce while a session is confirmed starts the liveness probe, and one that arrives while this phone's own announcement is unanswered follows the glare window. An announcement nobody joins ends after 60 seconds. A quiet session never changes the audio route or the camera, and the call screen's commands never reach it.
+
+**Pairing scope.** Chat belongs to one pairing. Removing or replacing the partner erases the ratchet records, fails every message still queued for that partner and restarts the read and change markers, in the same transaction. Nothing created before the current pairing began is sent, changed, reacted to or acknowledged, and an incoming message never sorts before it.
+
+### 6.1 Chat Ratchet Layer (M5, ADR-064)
+
+Every chat-channel payload (at most 4,044 bytes, the 4 KiB frame less header, nonce and tag) starts with a type byte:
+
+| Type | Name | Layout |
+|------|------|--------|
+| 1 | Bundle | flags (u8: bit 0 needSession), registration id (u32, 1..16383), identity key (33 bytes), signed pre-key id (u32, at most 2^24 - 1), signed pre-key (33), its signature (64), Kyber pre-key id (u32, at most 2^24 - 1), Kyber pre-key (ML-KEM-1024, 1,569 bytes), its signature (64), one-time pre-key flag (u8 0 or 1), then when 1: one-time pre-key id (u32, at most 2^24 - 1) and key (33). Nothing may follow. |
+| 2 | Fragment | flags (u8: bit 0 last, bit 1 first; a single piece sets both), length (u16, 1..4,040), data. A start while an envelope is open, or a continuation with none open, ends the session (the channel is ordered and reliable, so this is a broken or hostile sender). |
+
+Unknown types from a newer minor are ignored; from the same or an older minor they are a protocol error. The envelope's kind byte (below) is not versioned: an unknown kind is refused from any minor, so a newer minor must not add one without a capability check.
+
+- **Poison input ends the session** (ADR-060). Everything on this channel is already authenticated by the session, so a frame that does not parse, a spliced or oversized envelope, an envelope that does not parse and a decrypted message that does not decode (from the same or an older minor) can only come from a broken or hostile peer. The session ends as a security failure, shown as a safety notice. Neither phone joins or keeps the quiet session going on its own after that: the phone that saw the failure joins again only once Nook is opened again, and the partner's phone backs off as after any failure.
+- **Local limits are not attacks.** A bound of this phone's own (more than 32 frames of a session whose link is not known yet) ends chat in that session without a safety notice: a quiet session ends plainly and is replaced, and a call goes on without chat. The same holds when the chat channel alone closes under a call; under a quiet session it is a failure that backs off, and before confirmation it fails the attempt like any channel.
+- **Authentication failures.** A ratchet message that fails authentication is dropped; crossing session restarts produce a few honestly. Three in a row ask the partner for a new ratchet session; eight in one Nook session end it as above. libsignal reports an envelope whose inner serialized message does not parse in the same way, so such an envelope counts as an authentication failure, not as poison at once.
+- **Sending.** Nothing but the Bundle is sent before the partner is ready: its Bundle arrived and (responder) this phone has a session the offerer did not ask to replace, or a message from the partner decrypted. Once a message's first fragment has left, its remaining fragments follow on the same session however long the channel stays full; only the first may be given up (after 5 seconds of Busy). A send the session loop could not take within 5 seconds is reported Busy while the session is up and is tried again, never Closed. If a later fragment still cannot leave (the session or its chat channel ended), chat ends in that session without a safety notice; the partner discards the half envelope with it. Bundles wait for room in the same way, and count towards the limit below only once they have left.
+- **Opening late.** Chat opens when the session's link is known, the pairing is readable and storage is unlocked. A phone that could not open chat at the start of a session (locked) and opens it part-way skips fragments until one starts an envelope, and asks for a new ratchet session (needSession), because it may have missed the partner's Bundle. A storage retry runs as one job, every 2 seconds while that session lasts.
+- **Envelope.** Fragments are joined (at most 16 KiB, then the session ends as above) into one envelope: a kind byte (1 PreKey message, 2 Signal message) followed by libsignal's serialized ratchet message.
+- **Sessions.** On every confirmed Nook session both phones send a fresh Bundle. needSession is set when the sender has no usable ratchet session. The offerer (section 3) starts a session from the partner's Bundle (PQXDH: X25519 plus ML-KEM-1024) when it has none, the partner asked for one, or its own last decryption found no session. It then sends one Typing(false) message, so the partner's phone builds its side even with nothing queued. That message says nothing about typing (it is the state the partner already shows) and is sent whatever the sharing setting.
+  - A phone without a usable ratchet session, or opening late, sets needSession on its Bundle. The responder answers any Bundle with needSession set by sending a fresh Bundle, because one-time pre-keys work once, and becomes ready only when the new session's first message decrypts.
+  - At most 4 Bundles sent each way per Nook session; the responder ignores Bundles beyond 4, the offerer beyond 8.
+- **Post-quantum only.** A ratchet session below version 4 (PQXDH) is refused and deleted. libsignal 0.110 also runs its sparse post-quantum ratchet (SPQR, the "triple ratchet") by default. Measured evidence: a ping-pong message is 105 bytes, against 72 without it. This is an observation of the library's behaviour, not a protocol guarantee of Nook's.
+- **Trust.** The partner's ratchet identity key is pinned the first time it arrives. It only ever arrives inside a session that the pairing keys authenticated. A different key later fails closed (CRYPTO_IDENTITY_CHANGED, shown as a safety notice).
+
+### 6.2 Chat Messages inside the Ratchet (M5)
+
+Plaintexts are padded to the buckets 256, 1,024, 4,096 or 10,240 bytes (u16 length, the message, then zeros that must be zero) before encryption. The first byte is the type:
+
+| Type | Name | Fields |
+|------|------|--------|
+| 1 | Text | id (16), sent time (i64 ms), flags (bit 0 capture-protected), reply flag (u8), [reply id (16)], disappear seconds (u32, at most 28 days), body (u16 length, UTF-8, at most 8,192 bytes) |
+| 2 | Edit | target id (16), edited time (i64), body (u16 length, at most 8,192 bytes) |
+| 3 | Delete | target id (16), time (i64) |
+| 4 | Reaction | target id (16), time (i64), emoji (u8 length, at most 32 bytes; empty removes) |
+| 5 | Receipt | kind (1 Delivered, 2 Read), count (u8), ids (16 each). Delivered: 1 to 64 ids. Read: exactly 1, cumulative. |
+| 6 | Typing | active (u8 0 or 1) |
+
+Identifiers are 48 bits of the sender's clock in milliseconds, then 80 random bits. Each phone keeps its own identifiers strictly increasing. They are stored as 26 characters of Crockford base32, which sort like the bytes.
+
+- **Delivered means stored** (HISTORY_AND_RESTORE.md). A Text is decrypted and stored in one database transaction, then acknowledged with Delivered. A duplicate is acknowledged again and never applied twice.
+- **Bodies.** Text and Edit bodies are 1 to 8,192 bytes of strict UTF-8; text with no UTF-8 form (a lone surrogate) is refused before it is stored, never sent as Sent.
+- **Read follows Delivered.** A Read receipt moves only messages already Delivered: a message the partner never stored stays in the outbox whatever the partner has read.
+- **Sharing.** Typing and Read are sent only while the person shares "Typing and read receipts" (COUPLE_FEATURES.md section 4); when off, neither leaves the phone. The read position is still kept locally, and what was read while sharing was off is never reported later. Two exceptions carry no information: turning sharing off withdraws a "typing" this phone already sent (one Typing(false)), and a new ratchet session's first message is Typing(false) (section 6.1).
+- **Re-sending.** The sender keeps a message Sent until that receipt arrives, and sends every message not yet Delivered again on the next Nook session. A message deleted before it was delivered is not sent; its deletion is. It sends them again in the same session when the partner's phone starts a new ratchet session.
+- **Changes.** Edits, deletions and reactions carry their change time; the latest wins on both phones. They are sent on each session after the last one handed over (best effort, FR-CHAT-2).
+- **Not yet used:** DisappearTimerUpdate, ViewOnceConsumed and AttachmentOffer (M6). The disappear field is carried but always 0 in M5.
 
 ## 7. Transfer Channel (attachments)
 
@@ -425,7 +478,8 @@ Reaction (type, optional position hint, timestamp), TextBubble (short text up to
 ## 10. Versioning and Compatibility
 
 - Major version change breaks compatibility; the app refuses to connect and tells both partners to update.
-- Minor version adds optional types; capabilities exchange gates their use.
+- Minor version adds optional types; capabilities exchange gates their use. Chat is used only with a partner whose authenticated handshake minor is at least 1.
+- Minor 1 (M5) adds RoomHello (section 2.3) and the chat channel content of section 6.1. A minor-0 build ignores RoomHello, so the newer phone's quiet session simply ends unanswered.
 - A compatibility test suite replays recorded frames from version 1 against every future build.
 
 ## 11. Fuzzing and Validation Requirements

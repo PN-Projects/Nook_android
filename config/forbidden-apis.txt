@@ -41,3 +41,4 @@
 \benableLogToDebugOutput\b|\bsetInjectableLogger\b	The WebRTC build logs frame keys at INFO; only the engine's no-op logger at LS_NONE is allowed (ADR-061, ADR-062).	core/rtc/src/main/kotlin/nook/core/rtc/webrtc/WebRtcEngine.kt
 \.(setTrack|replaceTrack)\s*\(	A track attached to an existing sender would bypass frame encryption: track-less senders get no cryptor (ADR-062).	-
 \.(addTrack|addTransceiver)\s*\(	A sender created mid-call would exist before it could be protected; tracks are added only at setup, before any cryptor or offer (ADR-062).	core/rtc/src/main/kotlin/nook/core/rtc/webrtc/WebRtcConnection.kt
+\borg\.signal\.libsignal\.net\b	libsignal's network client connects to Signal's servers; Nook uses only the protocol library, never the network (ADR-064).	-

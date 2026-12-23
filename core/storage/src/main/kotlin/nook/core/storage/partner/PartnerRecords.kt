@@ -61,9 +61,10 @@ interface PartnerRecords {
 
     /**
      * Undoes a verification during the linger (ADR-047 item 10): removes only the partner with [identityHash] and the
-     * linger row, without blocking. Idempotent, so a failed attempt can simply be repeated.
+     * linger row, without blocking, and erases chat state with that partner. Idempotent, so a failed attempt can
+     * simply be repeated.
      */
-    suspend fun rollBackVerification(identityHash: String): Outcome<Unit>
+    suspend fun rollBackVerification(identityHash: String, nowMillis: Long): Outcome<Unit>
 
     /**
      * Joining's commit step (ADR-047 item 1): removes (never blocks) the current partner when [replacedHash] is set,
@@ -197,8 +198,8 @@ class RoomPartnerRecords(private val session: StorageSession) : PartnerRecords {
         }
     }
 
-    override suspend fun rollBackVerification(identityHash: String): Outcome<Unit> =
-        session.withStorage { it.database.pairingDao().rollBackVerification(identityHash) }
+    override suspend fun rollBackVerification(identityHash: String, nowMillis: Long): Outcome<Unit> =
+        session.withStorage { it.database.pairingDao().rollBackVerification(identityHash, nowMillis) }
 
     override suspend fun isRevoked(identityHash: String): Outcome<Boolean> =
         session.withStorage { it.database.pairingDao().isRevoked(identityHash) }

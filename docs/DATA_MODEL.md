@@ -20,18 +20,25 @@ Identity hash of a revoked partner and the revocation time (ADR-045 item 4). Ind
 Pair topic of an invitation this phone has joined, and the invitation's expiry (ADR-044 item 4). Indexed on expiry; expired rows are pruned and the oldest dropped beyond 16, in the insert transaction. Rejoining a listed invitation is refused (SIGNALING_INVITATION_USED).
 
 ### Message
-Identifier (time-sortable, primary key), direction (Outgoing, Incoming), kind (Text, Photo, Video, VoiceNote, File, System), body (text or a caption), reply-to identifier, state (Queued, Sending, Sent, Delivered, Read, Failed), failure code, created time, sent time, delivered time, read time, disappear-after seconds, disappear deadline, view-once flag, view-once consumed flag, edited flag, deleted flag, attachment identifier.
+Identifier (time-sortable, primary key), direction (Outgoing, Incoming), kind (Text, Photo, Video, VoiceNote, File, System), body (text or a caption), reply-to identifier, state (Queued, Sending, Sent, Delivered, Read, Failed), failure code, created time, sent time, delivered time, read time, disappear-after seconds, disappear deadline, view-once flag, view-once consumed flag, edited flag, deleted flag, attachment identifier, capture-protected flag (the sender asked for the secure window, ADR-059; schema 3), edited time (the latest edit or deletion wins; a deletion stores its time here too; schema 3).
 
-Indexes: primary key; (created time, identifier) for keyset pagination; (state) for outbox scanning; (disappear deadline) for the expiry sweeper (ordinary B-tree indexes, not partial: ADR-035).
+Indexes: primary key; (created time, identifier) for keyset pagination; (state, direction, identifier) for the outbox, the waiting count and read receipts (schema 3 replaces the schema-2 (state) index with it; state-only queries use its prefix); (disappear deadline) for the expiry sweeper; (edited time) for own changes still to send, and (direction, created time, identifier) for the newest incoming message and the unread count (schema 3). All are ordinary B-tree indexes, not partial (ADR-035).
+
+Access patterns (M5): the chat window is the newest N rows with both reactions and the replied-to row joined by primary key, O(N + log n) whatever the history size; the screen grows N in steps of 200 up to 5,000. The outbox walks undelivered outgoing rows by identifier after a cursor: three range seeks on (state, direction, identifier) and a sort of at most the queue, O(q log q + log n) per page for a queue of q, never the history. Read receipts move only Delivered rows up to an identifier, O(r + log n). The newest incoming message is one seek on (direction, created time, identifier), O(log n); the newest own identifier (read once per process start) is one seek per message state on (state, direction, identifier), O(s log n). The chat queries name their index (INDEXED BY), so the planner cannot fall back to a scan as the history grows (it chose a 250,000-row scan at 500,000 messages before). Incoming rows stay Delivered; unread is "incoming after the read marker". Measured on the 500,000-message fixture: docs/perf/chat-paging.md.
+
+Settings the chat keeps: `chat.readMarker`, `chat.readMarkerSent`, `chat.changesSentAt` (reset when the partner changes; the change marker is then set to the removal time), `chat.lastChangeAt` (own change times stay increasing across restarts) and `chat.notificationsHidden`. Sharing toggles: `share.typingAndRead` and `share.presence` (absent means on). Removing or replacing the partner also erases RatchetRecord and marks every undelivered outgoing message Failed (PEER_REVOKED), in the same transaction.
 
 ### Attachment
 Identifier, message identifier, kind, file name stored in vault (random), display name, byte size, MIME type, content hash, wrapped per-file key, thumbnail blob (small), width, height, duration, transfer state (Pending, Transferring, Complete, Failed), bytes transferred (for resume), source (Sent, Received), saved-to-vault flag, exported flag.
 
 ### Reaction
-Message identifier, author (Me or Partner), emoji, time. Unique on (message identifier, author).
+Message identifier, author (Me or Partner), emoji, time. Unique on (message identifier, author). Index (author, time) finds this phone's reaction changes still to send (schema 3); an empty emoji is a removal, kept so that it can be sent.
+
+### RatchetRecord (M5, schema 3, ADR-064)
+Kind (local identity, registration, partner identity, session, pre-key, signed pre-key, Kyber pre-key, counter, binding), identifier, record bytes. Primary key (kind, identifier). libsignal's serialized state, inside the encrypted database only; written in the same transaction as the message a decryption produced. Bounded: at most 8 one-time pre-keys of each kind and 2 signed pre-keys; one session. Erased when the pairing changes.
 
 ### Outbox
-Not a separate table: the Message table with state Queued or Sending plus a retry count and next-attempt time is the outbox. An index on state makes scanning proportional to the queue length plus log n, not to history size (ADR-035).
+Not a separate table: the Message table with state Queued, Sending or Sent (outgoing, not deleted) plus a retry count and next-attempt time is the outbox. The (state, direction, identifier) index makes scanning proportional to the queue length plus log n, not to history size (ADR-035).
 
 ### WatchProgress
 File fingerprint (primary key), display name, last position, duration, last watched time, preferred audio language, preferred subtitle language.
@@ -109,7 +116,7 @@ A separate encrypted database file and attachment area under the intimacy key ti
 | Load the latest page of chat | Keyset pagination on (created time, identifier) descending | O(page size + log n) |
 | Load older page | Same index with a cursor | O(page size + log n) |
 | Insert message | Single indexed insert | O(log n) |
-| Duplicate detection on receive | In-memory bounded recent-identifier set, then unique constraint | O(1) expected, O(log n) worst |
+| Duplicate detection on receive | Unique constraint on the identifier, checked in the transaction that stores the message (ADR-065 item 4); signaling frames keep the bounded in-memory set | O(log n) |
 | Outbox scan | Index on state (ADR-035) | O(log n + q) where q is queue size |
 | Expiry sweep | Index on disappear deadline, ordered (ADR-035) | O(k + log n) where k is expired items |
 | Vault grid | Index on (kind, created time) with keyset paging and thumbnail blobs only | O(page size + log n) |
@@ -135,6 +142,8 @@ A separate encrypted database file and attachment area under the intimacy key ti
 - SessionLog and CrashRecord are pruned by count on insert.
 
 ## 4. Migration Policy
+
+Schema 3 (M5) adds RatchetRecord, the message capture-protected flag and edited time, the message (edited time), (direction, created time, identifier) and (state, direction, identifier) indexes (the last replacing (state)) and the reaction (author, time) index, in one migration from schema 2.
 
 Every schema change increments the version, ships an explicit migration, and is covered by a migration test that opens a database built at each previous version with representative data. Destructive fallback migration is forbidden.
 

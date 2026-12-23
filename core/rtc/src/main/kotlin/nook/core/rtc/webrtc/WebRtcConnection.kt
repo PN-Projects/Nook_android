@@ -144,6 +144,8 @@ internal class WebRtcConnection private constructor(
             onPartnerFrames = { authentic -> if (!closed) events.onPartnerFrames(authentic) },
         ) ?: return false
         SessionChannel.entries.forEach { channel -> openChannel(channel) }
+        // A quiet chat session (ADR-065) has no media sections at all: no track, no capture, no audio mode change.
+        if (media.dataOnly) return protectTransceivers()
         addAudio()
         if (media.video && startCamera()) {
             videoSender = peer.addTrack(videoTrack, listOf(STREAM_ID))

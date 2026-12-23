@@ -60,7 +60,7 @@ Status: Accepted. Decision: the app never records calls; only consented snapshot
 Status: Accepted. Decision: items are delivered early and sealed by app logic with clock-consistency checks; documented as a playful lock.
 
 ## ADR-020 — Chat encryption uses a Double Ratchet
-Status: Proposed (owner decision needed). Context: chat messages are produced offline and delivered later; the owner wants stronger than mainstream. Decision: use the audited Signal protocol library for the ratchet. Its license is strong copyleft; distributing the APK to the partner obliges offering the source to the partner (and publishing it if distributed more widely). If the owner rejects that, implement a double ratchet over the chosen crypto primitives and commission an external review before release. Consequences: forward secrecy and post-compromise recovery for async messages.
+Status: Decided (M5, 2026-12-23): the Signal protocol library, see ADR-064. The decision was taken under CLAUDE.md's rule for ambiguity (more private, then more robust, then simpler): an audited, post-quantum library over a new implementation. **The owner should confirm it**, because of the licence obligations below. Context: chat messages are produced offline and delivered later; the owner wants stronger than mainstream. Decision: use the audited Signal protocol library for the ratchet. Its license is strong copyleft; distributing the APK to the partner obliges offering the source to the partner (and publishing it if distributed more widely). If the owner rejects that, implement a double ratchet over the chosen crypto primitives and commission an external review before release. Consequences: forward secrecy and post-compromise recovery for async messages.
 
 ## ADR-021 — Mailbox symmetric ratchet
 Status: Accepted. Decision as in SECURITY_AND_THREAT_MODEL.md section 12.
@@ -1030,3 +1030,78 @@ All of this must happen without weakening ADR-062's media protections or sending
 - Review record (2026-12-23):
   - **Security review: conditional FAIL, then PASS.** M1 was answered by the VP9 and AV1 loopback tests and the quality-cycling tests (VP8 and VP9): AV1 is refused, VP9 passes. L1 to L6 and the re-review's R1 to R4 are fixed.
   - **Protocol review: FAIL, fixed.** H1, H2, M1, M4, M5 and L1 to L11 are fixed, and the re-review's findings (the fallback restart offer, the hardware fallback, racing offers, the stale ufrag, the resume back-off and lossy device events) too. H3 (estimate limited by the encoder cap) is mitigated as described in item 1, and still needs a two-phone measurement. M3 (the answerer's own handover) is open.
+
+## ADR-064 — Chat ratchet: libsignal with PQXDH and the sparse post-quantum ratchet
+
+Status: Accepted (M5, 2026-12-23). Decides ADR-020. Needs the owner's confirmation (licence, item 5).
+
+**Context.** Rule 19 requires a ratchet for chat. Chat must keep forward secrecy and post-compromise recovery for messages written while the partner is away. The owner asked for the strongest protection available ("quantum level"). Writing a new double ratchet would need an external review before release (ADR-020).
+
+**Decision.**
+1. **Library.** libsignal 0.110.0 (org.signal:libsignal-android, with libsignal-client as its Java API), used only in core:ratchet through `ChatRatchet`.
+   - It is fetched only from Signal's own Maven repository: an exclusiveContent filter in settings.gradle.kts, so no other repository can serve the org.signal group.
+   - Its checksums are pinned like every dependency (ADR-011).
+2. **Protocol.**
+   - Sessions start with PQXDH: X25519 plus ML-KEM-1024 ("Kyber"). Every bundle carries a fresh one-time X25519 key and a fresh one-time ML-KEM key, both signed by the ratchet identity key.
+   - Messages then use the Double Ratchet. Since 0.110 that includes libsignal's sparse post-quantum ratchet (SPQR, the "triple ratchet").
+   - A session below version 4 (PQXDH) is refused and deleted.
+   - Measured on the desktop build of the same release: the first message is 1,756 bytes, and ping-pong messages are 105 bytes against 72 without SPQR. This is evidence that SPQR is active. It is an observation of library behaviour, not something Nook enforces.
+3. **Trust.**
+   - The partner's ratchet identity key is pinned on first use. It only ever arrives inside a Nook session that the pairing keys authenticated (ADR-060), so the pin inherits pairing's verification.
+   - A different key later fails closed (CRYPTO_IDENTITY_CHANGED, shown as a safety notice).
+   - Records are bound to a digest of the verified partner identity. Removing or replacing the partner erases them in the same transaction that removes the partner (not at the next session), and a new pairing erases any that remain.
+   - Chat is scoped to the pairing: messages queued for a removed partner fail, the read and change markers restart, and nothing created before the current pairing began is sent, changed, reacted to or acknowledged (security review H1).
+   - A used one-time key is deleted at once, so a replayed first message cannot start a session twice.
+   - The signed pre-key rotates weekly. Every record kind is capped.
+4. **Storage.**
+   - Ratchet records are rows of the SQLCipher database (`ratchet_record`). They are written in the same transaction as the message a decryption produced, so "delivered" always means "stored" (rule 17).
+   - Records never appear in logs or toString.
+5. **Licence.** libsignal is AGPL-3.0-only, which is compatible with Nook being open source. Anyone who receives the APK must be able to get the corresponding source. The public repository covers that. Signal states that use of libsignal outside Signal is unsupported: Nook gets no API stability or support promise.
+6. **Network.**
+   - libsignal also contains a client for Signal's servers (`org.signal.libsignal.net`). Nook never calls it, and checkForbiddenApis rejects any reference to that package. The code is still present in the native library.
+   - The desktop natives in libsignal-client (Windows, macOS, Linux) are excluded from the APK.
+   - The testing native library is excluded as well.
+   - AGP strips the Android natives, so the app pins an NDK only for stripping: 135 MB becomes 10 MB per ABI.
+   - libsignal-android needs core library desugaring: Google's desugar_jdk_libs 2.1.5, Apache-2.0. It is not a runtime dependency, but D8 compiles its backported `java.*` classes into the APK, so it is allow-listed and checked by checkForbiddenDependencies like one. It contains no network code.
+   - libsignal ships no R8 rules, but its native library finds Java classes, members and Nook's store callbacks by name. core:ratchet's consumer rules keep the `org.signal.libsignal` package and the store's members, as Signal's own app does. Without them the release build's chat failed closed with a safety notice while debug passed; the release end-to-end run found it.
+
+**Consequences.**
+- Chat has forward secrecy, post-compromise recovery and a post-quantum key agreement. The call handshake stays hybrid ML-KEM-768 (ADR-062).
+- The APK grows by roughly 30 MB across three ABIs.
+- The ratchet is tested on the JVM with the desktop build of the same release, and the chat engine runs two real ratchets end to end. No independent audit of Nook's use of libsignal exists. A human security review is required before release.
+- Async messages while the partner's app is closed still need the mailbox ratchet and Companion Link (M5B). Until then chat flows only while both phones have Nook open, or during a call.
+
+## ADR-065 — Quiet sessions for chat (RoomHello, protocol minor 1)
+
+Status: Accepted (M5, 2026-12-23).
+
+**Context.** Chat needs a confirmed Nook session, but there is no server to hold messages, and a call should not ring just to deliver a message.
+
+**Decision.**
+1. **RoomHello.** A new signaling type (8, protocol minor 1) opens a data-only session through the same signed and sealed signaling, ICE, DTLS, application handshake and channel keys as a call.
+   - No tracks or transceivers are created, and the audio mode is untouched (MediaOptions.DATA_ONLY).
+   - A description with an audio or video section in a quiet session is a security failure.
+   - Its state is a separate RoomView, so the call screen never shows it.
+2. **When.**
+   - A phone keeps a quiet session while its room connection listens, Nook is in the foreground, no call is active, and either "Online presence" is shared or the chat is on screen (COUPLE_FEATURES.md section 4, rule 11). A quiet session shows the partner that Nook is open, so presence has its own explained toggle; with it off, Nook connects only while the person has the chat open.
+   - The partner's phone joins without ringing while Nook is open there, and only while it wants quiet sessions itself: the session manager joins only between connectRoom and leaveRoom.
+   - An announcement nobody answers ends after 60 seconds and is repeated after 90 to 120 seconds. Answered sessions that fail back off from 6 to 60 seconds; a session that connected is renewed after 3 seconds.
+   - A security failure (poison input, a changed identity) stops the repetition until the policy changes again (Nook goes to the background and is opened again), so a hostile or broken peer is never retried in a loop.
+   - Leaving the foreground, or listening stopping, ends it.
+   - The call screen's commands (hang-up, speaker, camera) never reach a quiet session, which keeps the audio route untouched.
+3. **Calls win.** Calling, or the partner's call Hello, ends the quiet session and rings as usual. Leaving a quiet session never ends a call. A call carries chat itself on its own chat channel.
+4. **Chat pipe.** `ChatTransport` (core:rtc) exposes the confirmed session to feature:chat: link, epoch, offerer, partner minor, inbound plaintexts and `sendChat`.
+   - Frames are sealed with strict counters. Up to 32 frames that overtake the partner's Ready (two streams) are kept. The chat engine sends nothing but its bundle before the partner's bundle arrives, so in practice only that one frame can overtake.
+   - A full inbound buffer (1,024) ends the session rather than dropping a message.
+   - `sendChat` gives up after 5 seconds only for a frame the session loop has not taken: exactly one of the two claims each frame, so a frame taken back never leaves later. It is then Busy while the session is up (the sender tries again, so an envelope is never left half-sent) and Closed only once the session is gone. The loop always answers a frame it took, even when sealing or sending throws.
+   - `abortChat(epoch, security)` with `security` ends the session as a security failure for input only a broken or hostile peer sends (PROTOCOL.md section 6.1); the phone then stops joining quiet sessions until it asks for them afresh, so the safety notice stays up. Without `security` (a local bound), a quiet session ends plainly and a call goes on without chat. The request is latched like a hang-up, never dropped. `setChatOpen` tells the room connection the chat is on screen.
+   - The chat channel closing alone ends a quiet session; under a call it ends only chat.
+   - Messages are de-duplicated by the unique message identifier in the database (O(log n) per insert, inside the transaction that stores the message), not by the bounded in-memory hash set of ENGINEERING_STANDARDS.md section 3: "delivered means stored" needs the check and the insert to commit together, and the index is already there. Signaling frames still use the bounded set.
+   - During a call, chat is paced at 32 KiB/s with 16 KiB bursts (Android WebRTC exposes no data-channel priority; rule 16). Its effect on call quality is not yet measured on two phones.
+5. **Compatibility.** A minor-0 build ignores RoomHello (an unknown type from a newer minor), so a mixed pair never rings by accident. A RoomHello is accepted whatever minor its signed header carries: only a minor-1 build sends one, and the partner's signature already authenticates it.
+6. **Limits of newer minors.** An unknown enum value inside a known chat message (a Receipt kind 3, say) or an unknown envelope kind is refused as poison even from a newer minor. A future minor that adds one must gate it on the partner's minor (PROTOCOL.md section 10) rather than rely on being ignored.
+
+**Consequences.**
+- Presence is derived from the session alone: here, in a call, connecting, or not in Nook. Nothing else about the partner is sent. Typing and read receipts have their own toggle and are never sent when it is off. Both toggles default to on with a one-line explanation of what the partner sees (rule 11 allows "off by default or clearly explained"; chat without them would not meet FR-CHAT-1); until storage unlocks and the choice is known, both read as off.
+- Each open app announces periodically. That is a few signed messages a minute through the brokers, which see only ciphertext and timing.
+- A quiet session costs a peer connection while Nook is open.

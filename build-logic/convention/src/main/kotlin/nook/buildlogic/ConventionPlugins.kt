@@ -165,10 +165,17 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
             group = "verification"
             description = "Fails on any release dependency not allow-listed, and on tracking or Play Services libraries."
             val runtime = configurations.named("releaseRuntimeClasspath")
+            // Security: desugaring libraries are compiled into the APK by D8 although they are not on the runtime
+            // classpath, so they are held to the same allowlist (security review L8). That bucket only declares.
+            val desugaring = configurations.matching { it.name == "coreLibraryDesugaring" }
             // Walk the resolved module graph (coordinates only), which avoids selecting Android artifact variants.
             resolvedComponents.set(
                 runtime.flatMap { configuration ->
                     configuration.incoming.resolutionResult.rootComponent.map { root -> collectModules(root) }
+                }.map { modules ->
+                    modules + desugaring.flatMap { bucket ->
+                        bucket.dependencies.map { "${it.group}:${it.name}:${it.version}" }
+                    }
                 },
             )
             allowList.set(rootProject.layout.projectDirectory.file("config/dependencies/allowlist.txt"))

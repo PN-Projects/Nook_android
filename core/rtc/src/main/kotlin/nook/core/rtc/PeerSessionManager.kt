@@ -1,6 +1,7 @@
 package nook.core.rtc
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -13,11 +14,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import nook.core.common.error.ErrorCode
 import nook.core.common.log.LogEvent
 import nook.core.common.log.LogField
@@ -73,6 +76,7 @@ import nook.core.signaling.SessionNonce
 import nook.core.signaling.VerifiedSignal
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.math.abs
 import kotlin.time.Duration
@@ -132,6 +136,64 @@ data class CallView(
     val mediaVerified: Boolean = false,
 )
 
+/**
+ * The quiet chat session's state (ADR-065), apart from the call view so a chat session never looks like a call.
+ * [securityAlert]: a check that protects the session failed (shown by the chat screen as a safety notice).
+ */
+data class RoomView(
+    val state: PeerState = PeerState.Idle,
+    val securityAlert: Boolean = false,
+    val error: ErrorCode? = null,
+    /** The last quiet session ended because the partner's phone never joined (Nook is not open there). */
+    val unanswered: Boolean = false,
+)
+
+/**
+ * A confirmed session's chat pipe (ADR-065): present while a quiet session or a call is confirmed. [epoch] names
+ * the session (a new one starts a new ratchet exchange); [offerer] decides who starts the ratchet session;
+ * [partnerMinor] is the partner's protocol minor from the authenticated handshake.
+ */
+data class ChatLink(val epoch: Int, val offerer: Boolean, val partnerMinor: Int, val call: Boolean)
+
+/** One opened chat-channel plaintext of session [epoch]. */
+class ChatInbound(val epoch: Int, plaintext: ByteArray) {
+    val plaintext: ByteArray = plaintext.copyOf()
+
+    override fun toString(): String = "ChatInbound($epoch, redacted)"
+}
+
+/** What happened to one chat send. Busy: the channel's buffer is full, try again shortly. Closed: no such session. */
+enum class ChatSend { Sent, Busy, Closed }
+
+/**
+ * The chat side of the peer session, for feature:chat (which may depend only on core modules). Payloads are sealed
+ * under the session's chat channel key and counted strictly in order; nothing is sent before mutual key confirmation.
+ */
+interface ChatTransport {
+    val link: StateFlow<ChatLink?>
+    val room: StateFlow<RoomView>
+    val inbound: Flow<ChatInbound>
+
+    /** At most [CHAT_PAYLOAD_MAX] bytes. Never throws; a payload for another epoch is Closed. */
+    suspend fun sendChat(epoch: Int, payload: ByteArray): ChatSend
+
+    /**
+     * [security]: the partner's phone sent chat input that can only come from a broken or hostile sender (a malformed
+     * frame, a spliced envelope, repeated authentication failures): session [epoch] ends as a security failure
+     * (ADR-060). Otherwise chat cannot go on in [epoch] for a local reason (a bound was reached): a quiet session ends
+     * plainly so that a fresh one replaces it, and a call goes on without chat. Latched: never dropped.
+     */
+    fun abortChat(epoch: Int, security: Boolean)
+
+    /** The chat is on screen: a wish to talk, which keeps a quiet session even when presence is not shared. */
+    fun setChatOpen(open: Boolean)
+
+    companion object {
+        /** A 4 KiB chat frame less the frame header, nonce and tag (PROTOCOL.md section 4). */
+        const val CHAT_PAYLOAD_MAX = 4096 - 12 - 24 - 16
+    }
+}
+
 /** Signed, sealed signaling with the pinned partner (core:signaling's SignalingChannel in the app). */
 interface SignalingPort {
     val incoming: Flow<VerifiedSignal>
@@ -189,6 +251,8 @@ data class SessionTimeouts(
      * about 13.3 hours for video; ending first means an IV can never repeat under a key (ADR-062).
      */
     val maxCall: Duration = 12.hours,
+    /** How long a quiet session's announcement waits for the partner (ADR-065) before it ends quietly. */
+    val roomWait: Duration = 60.seconds,
 )
 
 /**
@@ -253,6 +317,13 @@ class PeerSessionManager(
         class Quality(val attempt: Int, val atMillis: Long, val report: Map<String, StatEntry>) : Event
 
         data class Device(val state: DeviceState) : Event
+
+        /** Sent by exactly one of the loop or the waiting caller's timeout: whichever claims it first. */
+        class ChatOut(val epoch: Int, val payload: ByteArray, val reply: CompletableDeferred<ChatSend>) : Event {
+            private val claimed = AtomicBoolean(false)
+
+            fun claim(): Boolean = claimed.compareAndSet(false, true)
+        }
     }
 
     private sealed interface UserCommand {
@@ -268,6 +339,9 @@ class PeerSessionManager(
         data class Preset(val preset: VideoPreset) : UserCommand
         data class Audio(val profile: AudioProfile) : UserCommand
         data object NetworkChanged : UserCommand
+        data object Room : UserCommand
+        data object LeaveRoom : UserCommand
+        data class ChatAbort(val epoch: Int, val security: Boolean) : UserCommand
     }
 
     private sealed interface EngineEvent {
@@ -277,6 +351,7 @@ class PeerSessionManager(
         data class ChannelOpen(val channel: SessionChannel) : EngineEvent
         data class ChannelClosed(val channel: SessionChannel) : EngineEvent
         data class Message(val bytes: ByteArray) : EngineEvent
+        class ChatFrame(val bytes: ByteArray) : EngineEvent
         data object OversizeFrame : EngineEvent
         data object MediaProtectionFailed : EngineEvent
         data class PartnerFrames(val authentic: Boolean) : EngineEvent
@@ -310,8 +385,24 @@ class PeerSessionManager(
     )
 
     /** One attempt to establish (and keep) a session under one nonce. */
-    private inner class Attempt(val id: Int, var nonce: SessionNonce, val peer: PeerIdentity, val startedAt: Long) {
+    private inner class Attempt(
+        val id: Int,
+        var nonce: SessionNonce,
+        val peer: PeerIdentity,
+        val startedAt: Long,
+        /** A quiet, data-only chat session (ADR-065) rather than a call. */
+        val room: Boolean = false,
+    ) {
         val offerer = peer.isOfferer
+
+        /** Chat frames that arrived after the handshake but before the partner's Ready (other stream): bounded. */
+        val earlyChat = ArrayDeque<ByteArray>()
+
+        /** The chat channel closed under a call: chat is over for this session, the call goes on. */
+        var chatClosed = false
+
+        /** The probe was started by a quiet Hello: if it fails, this phone joins that session instead of ringing. */
+        var probeRoom = false
 
         /** Other nonces the partner used for this attempt (glare): Bye and Candidates are accepted under them. */
         val aliases = LinkedHashSet<SessionNonce>()
@@ -396,6 +487,7 @@ class PeerSessionManager(
             peer.close()
             lastOffer = null
             sentCandidates.clear()
+            earlyChat.clear()
             connection?.let { native -> runCatching { native.close() } }
         }
     }
@@ -416,7 +508,12 @@ class PeerSessionManager(
     private val outbound = Channel<Outbound>(OUTBOUND_CAPACITY)
     private val overflowed = AtomicBoolean(false)
     private val hangupRequested = AtomicBoolean(false)
+    private val abortRequested = AtomicReference<UserCommand.ChatAbort?>(null)
     private val viewState = MutableStateFlow(CallView())
+    private val roomState = MutableStateFlow(RoomView())
+    private val linkState = MutableStateFlow<ChatLink?>(null)
+    private val chatIn = Channel<ChatInbound>(CHAT_INBOUND_CAPACITY)
+    private val chatOut = Channel<Event.ChatOut>(CHAT_OUTBOUND_CAPACITY)
     private var attempt: Attempt? = null
     private var attemptIds = 0
     private var generations = 0L
@@ -425,10 +522,24 @@ class PeerSessionManager(
     private var ringGeneration = 0L
     private var lastHelloCounter = Long.MIN_VALUE
     private var lastHelloAt = 0L
+    private var roomsWanted = false
+    private val chatPacer = ChatPacer()
     private val endedNonces = LinkedHashSet<SessionNonce>()
     private var started = false
 
     val view: StateFlow<CallView> = viewState.asStateFlow()
+
+    /** The quiet chat session (ADR-065). */
+    val room: StateFlow<RoomView> = roomState.asStateFlow()
+
+    /** The confirmed session chat can use, quiet or call; null when there is none. */
+    val link: StateFlow<ChatLink?> = linkState.asStateFlow()
+
+    /**
+     * Opened chat plaintexts, in order. Bounded: a consumer that falls more than [CHAT_INBOUND_CAPACITY] behind fails
+     * the session (PLATFORM_RESOURCE_EXHAUSTED) rather than losing a message silently; the sender re-sends.
+     */
+    val chatInbound: Flow<ChatInbound> = chatIn.receiveAsFlow()
 
     /**
      * The Quality Lab's live view (CALL_QUALITY.md section 6): the current call's last minute of statistics and the
@@ -463,6 +574,41 @@ class PeerSessionManager(
     }
 
     fun call() = command(UserCommand.Call)
+
+    /**
+     * Opens a quiet, data-only session for chat (ADR-065) when nothing else is going on: no attempt, no ringing. The
+     * partner's phone joins without ringing while Nook is open there; otherwise this ends quietly after
+     * [SessionTimeouts.roomWait].
+     */
+    fun connectRoom() = command(UserCommand.Room)
+
+    /** Ends the quiet session (Nook went to the background); a call is never ended by this. */
+    fun leaveRoom() = command(UserCommand.LeaveRoom)
+
+    /**
+     * Seals and sends one chat payload in session [epoch]. Waits at most [CHAT_SEND_TIMEOUT] for the session loop;
+     * a full chat buffer is Busy (never queued here), a session that is gone or another epoch is Closed.
+     */
+    suspend fun sendChat(epoch: Int, payload: ByteArray): ChatSend {
+        if (payload.size > ChatTransport.CHAT_PAYLOAD_MAX) return ChatSend.Closed
+        val reply = CompletableDeferred<ChatSend>()
+        val event = Event.ChatOut(epoch, payload.copyOf(), reply)
+        if (!chatOut.trySend(event).isSuccess) return ChatSend.Busy
+        // Once the loop has claimed the frame, its answer stands (it always gives one). A frame taken back here never
+        // left, so a session that is still up says Busy and the sender tries again: Closed would make it start the
+        // next envelope while the partner holds this one half-read (protocol review N-H1).
+        return withTimeoutOrNull(CHAT_SEND_TIMEOUT) { reply.await() }
+            ?: if (event.claim()) timedOut(epoch) else reply.await()
+    }
+
+    private fun timedOut(epoch: Int): ChatSend = if (linkState.value?.epoch == epoch) ChatSend.Busy else ChatSend.Closed
+
+    /** See [ChatTransport.abortChat]. Latched like a hang-up: a poisoned session never stays up for a full queue. */
+    fun abortChat(epoch: Int, security: Boolean) {
+        val abort = UserCommand.ChatAbort(epoch, security)
+        abortRequested.getAndUpdate { pending -> if (pending?.security == true) pending else abort }
+        commands.trySend(abort)
+    }
 
     fun decline() = command(UserCommand.Decline)
 
@@ -521,6 +667,10 @@ class PeerSessionManager(
             withContext(NonCancellable) {
                 attempt?.let(::retire)
                 clearIncoming(remember = false)
+                while (true) {
+                    val left = chatOut.tryReceive().getOrNull() ?: break
+                    if (left.claim()) left.reply.complete(ChatSend.Closed)
+                }
             }
         }
     }
@@ -528,10 +678,12 @@ class PeerSessionManager(
     private suspend fun loop() {
         while (true) {
             if (hangupRequested.getAndSet(false)) handleSafely(Event.Command(UserCommand.Hangup))
+            abortRequested.getAndSet(null)?.let { handleSafely(Event.Command(it)) }
             val event = select {
                 commands.onReceive { Event.Command(it) }
                 timers.onReceive { it }
                 events.onReceive { it }
+                chatOut.onReceive { it }
             }
             // Checked after waking and before handling: events were lost, so this attempt's view of the session is
             // incomplete and nothing it does next can be trusted. Its remaining events are ignored by attempt id.
@@ -568,11 +720,22 @@ class PeerSessionManager(
             is Event.SendFailed -> attempt?.takeIf { it.id == event.attempt }?.let { fail(it, event.code) }
             is Event.RestartUnsent -> attempt?.takeIf { it.id == event.attempt && it.restarts == event.generation }
                 ?.let(::onRestartUnsent)
-            is Event.Path -> if (attempt?.id == event.attempt) viewState.update { it.copy(path = event.path) }
+            is Event.Path -> if (attempt?.id == event.attempt && attempt?.room == false) {
+                viewState.update { it.copy(path = event.path) }
+            }
             is Event.Quality -> onQuality(event)
             // Lossy, so the latest state is read rather than the event's: a dropped event loses nothing.
             is Event.Device -> attempt?.let { current ->
                 current.quality?.onDevice(device.value)?.let { target -> applyTarget(current, target) }
+            }
+            is Event.ChatOut -> if (event.claim()) {
+                // A throw below is caught by handleSafely; the waiting sender must still get an answer.
+                var answer = ChatSend.Closed
+                try {
+                    answer = onChatOut(event)
+                } finally {
+                    event.reply.complete(answer)
+                }
             }
         }
     }
@@ -633,13 +796,15 @@ class PeerSessionManager(
                 clearIncoming(remember = true)
                 send(SignalingMessage.Bye(ByeReason.Declined), nonce, null)
             }
-            UserCommand.Hangup -> attempt?.let { current -> hangUp(current, CallEnd.YouHungUp) }
+            // The call screen's commands never touch a quiet session: a stale latched hang-up must not end a room,
+            // and a data-only session never changes the audio route (ADR-065).
+            UserCommand.Hangup -> attempt?.takeIf { !it.room }?.let { current -> hangUp(current, CallEnd.YouHungUp) }
             is UserCommand.Microphone -> updateLocalMedia { it.copy(microphoneOn = command.on) }
             is UserCommand.Camera -> updateLocalMedia { it.copy(cameraOn = command.on) }
-            UserCommand.SwitchCamera -> attempt?.takeIf { it.confirmed }?.connection?.switchCamera()
+            UserCommand.SwitchCamera -> attempt?.takeIf { it.confirmed && !it.room }?.connection?.switchCamera()
             is UserCommand.Speaker -> {
                 viewState.update { it.copy(speakerphone = command.on) }
-                attempt?.connection?.setSpeakerphone(command.on)
+                attempt?.takeIf { !it.room }?.connection?.setSpeakerphone(command.on)
             }
             is UserCommand.Cover -> {
                 viewState.update { it.copy(covered = command.on) }
@@ -658,6 +823,21 @@ class PeerSessionManager(
                 applyChoices()
             }
             UserCommand.NetworkChanged -> attempt?.let { restartForNetwork(it) }
+            UserCommand.Room -> {
+                roomsWanted = true
+                startRoom()
+            }
+            UserCommand.LeaveRoom -> {
+                roomsWanted = false
+                attempt?.takeIf { it.room }?.let { hangUp(it, CallEnd.None) }
+            }
+            is UserCommand.ChatAbort -> attempt?.takeIf { it.id == command.epoch }?.let { current ->
+                when {
+                    command.security -> fail(current, ErrorCode.PROTOCOL_INVALID_FIELD, security = true)
+                    current.room -> fail(current, ErrorCode.PLATFORM_RESOURCE_EXHAUSTED)
+                    else -> current.chatClosed = true
+                }
+            }
         }
     }
 
@@ -691,7 +871,7 @@ class PeerSessionManager(
      */
     private suspend fun restartForNetwork(current: Attempt) {
         if (!current.confirmed || !current.offerer) return
-        if (viewState.value.state !in RESTARTABLE) return
+        if (stateOf(current) !in RESTARTABLE) return
         if (current.awaitingAnswer && current.timerKind == TimerKind.Ice) return
         val now = clock.monotonicNanos() / NANOS_PER_MILLI
         val last = current.lastHandoverAt
@@ -731,6 +911,8 @@ class PeerSessionManager(
     }
 
     private suspend fun startOrJoin() {
+        // A quiet chat session gives way to a call: it ends (the partner sees it end) and the call starts.
+        attempt?.takeIf { it.room }?.let { hangUp(it, CallEnd.None) }
         if (attempt != null) return
         val joining = incomingNonce
         val refused = (callsAllowed() as? Outcome.Failure)?.error?.code
@@ -742,9 +924,19 @@ class PeerSessionManager(
         viewState.update { it.copy(state = PeerState.Failed, error = refused, lastEnd = CallEnd.Failed) }
     }
 
-    private suspend fun beginAttempt(joining: SessionNonce?) {
+    /** A quiet session (ADR-065) only when idle: never while ringing, calling or already connected. */
+    private suspend fun startRoom() {
+        if (attempt != null || incomingNonce != null) return
+        if (callsAllowed() is Outcome.Failure) return
+        beginAttempt(joining = null, room = true)
+    }
+
+    private suspend fun beginAttempt(joining: SessionNonce?, room: Boolean = false) {
         val peer = when (val loaded = identity()) {
-            is Outcome.Failure -> {
+            is Outcome.Failure -> if (room) {
+                roomState.value = RoomView(error = loaded.error.code)
+                return
+            } else {
                 // The caller is told at once instead of waiting 45 s for a phone that cannot answer.
                 joining?.let { nonce ->
                     clearIncoming(remember = true)
@@ -757,8 +949,10 @@ class PeerSessionManager(
             }
             is Outcome.Success -> loaded.value
         }
-        val current = Attempt(++attemptIds, joining ?: SessionNonce.random(random), peer, clock.nowEpochMillis())
+        val nonce = joining ?: SessionNonce.random(random)
+        val current = Attempt(++attemptIds, nonce, peer, clock.nowEpochMillis(), room)
         attempt = current
+        if (room) return beginRoom(current, joining != null)
         qualityState.value = null // The last call's numbers are never shown as this call's (L3).
         clearIncoming(remember = false)
         viewState.update {
@@ -776,6 +970,17 @@ class PeerSessionManager(
         setState(PeerState.Signaling)
         if (joining != null) onPartnerJoined(current) else arm(current, TimerKind.Signaling, timeouts.signaling)
     }
+
+    private suspend fun beginRoom(current: Attempt, joining: Boolean) {
+        roomState.value = RoomView(state = PeerState.Signaling)
+        log(PeerState.Signaling)
+        send(SignalingMessage.RoomHello, current.nonce, current)
+        if (joining) onPartnerJoined(current) else arm(current, TimerKind.Signaling, timeouts.roomWait)
+    }
+
+    /** The Hello that names this attempt's kind: quiet sessions use RoomHello, calls Hello (Connect). */
+    private fun hello(current: Attempt): SignalingMessage =
+        if (current.room) SignalingMessage.RoomHello else SignalingMessage.Hello(HelloIntent.Connect)
 
     private suspend fun onPartnerJoined(current: Attempt) {
         current.partnerJoined = true
@@ -797,7 +1002,7 @@ class PeerSessionManager(
     }
 
     private fun applyMedia() {
-        val current = attempt ?: return
+        val current = attempt?.takeIf { !it.room } ?: return
         val media = effectiveMedia(current)
         current.connection?.setMicrophoneEnabled(media.microphoneOn)
         current.connection?.setCameraEnabled(media.cameraOn)
@@ -812,12 +1017,16 @@ class PeerSessionManager(
         val current = attempt
         // Every accepted signal of this attempt moves the ordering baseline, so an older Hello (withheld by a
         // broker) can never end this attempt or ring after it.
-        if (message !is SignalingMessage.Hello && current != null && current.owns(nonce)) {
+        // Hellos and RoomHellos pass their own ordering check (freshHello) instead: moving the baseline first would
+        // make the partner's join of this phone's own quiet session look stale (protocol review H1).
+        val hello = message is SignalingMessage.Hello || message == SignalingMessage.RoomHello
+        if (!hello && current != null && current.owns(nonce)) {
             lastHelloCounter = maxOf(lastHelloCounter, verified.counter)
             lastHelloAt = clock.bootElapsedMillis()
         }
         when (message) {
             is SignalingMessage.Hello -> onHello(current, verified)
+            SignalingMessage.RoomHello -> onRoomHello(current, verified)
             is SignalingMessage.Offer -> if (current != null && !current.offerer) onOffer(current, nonce, message)
             is SignalingMessage.Answer -> if (current != null && current.offerer && current.owns(nonce)) {
                 onAnswer(current, message.description)
@@ -828,6 +1037,72 @@ class PeerSessionManager(
             is SignalingMessage.Bye -> onBye(current, nonce, message.reason)
             SignalingMessage.CandidateEnd, SignalingMessage.Nudge -> Unit
         }
+    }
+
+    /**
+     * The ordering rules every Hello passes (PROTOCOL.md section 3 step 2): never a nonce that ended, never older than
+     * the last accepted signal. The baseline is forgotten five minutes after the last accepted one, whatever is
+     * running (quiet sessions keep an attempt open almost all the time): signaling's freshness check already refuses
+     * any frame more than three minutes old, so no withheld Hello can be accepted by the reset (protocol review M10).
+     * Only accepted signals refresh the time, so a stale baseline cannot keep refusing the partner forever.
+     */
+    private fun freshHello(verified: VerifiedSignal): Boolean {
+        if (verified.sessionNonce in endedNonces) return false
+        val now = clock.bootElapsedMillis()
+        if (now - lastHelloAt > BASELINE_RESET_MILLIS) lastHelloCounter = Long.MIN_VALUE
+        if (verified.counter <= lastHelloCounter) return false
+        lastHelloCounter = verified.counter
+        lastHelloAt = now
+        return true
+    }
+
+    /**
+     * The partner opened or joined a quiet session (ADR-065). Never rings: idle, this phone joins; its own quiet
+     * session merges by the glare rules; a newer one replaces a stale one. A confirmed session is ended by it only
+     * through the liveness probe (the partner lost it), and a call this phone is placing ignores it (the partner's
+     * phone will ring for that call instead).
+     */
+    private suspend fun onRoomHello(current: Attempt?, verified: VerifiedSignal) {
+        if (!freshHello(verified)) return
+        val nonce = verified.sessionNonce
+        when {
+            current == null -> if (incomingNonce == null) joinRoom(nonce)
+            current.owns(nonce) -> if (!current.partnerJoined) onPartnerJoined(current) else scheduleResend(current)
+            current.confirmed -> startProbe(current, nonce, room = true)
+            !current.room -> if (current.partnerJoined) {
+                // The partner gave up the call being set up and is back in a quiet session.
+                end(current, CallEnd.PartnerHungUp)
+                joinRoom(nonce)
+            }
+            !current.partnerJoined -> onUnjoinedRoomHello(current, verified)
+            else -> {
+                end(current, CallEnd.None)
+                joinRoom(nonce)
+            }
+        }
+    }
+
+    /** Both phones announced a quiet session: the same window rule as calls, and the later announcement wins. */
+    private suspend fun onUnjoinedRoomHello(current: Attempt, verified: VerifiedSignal) {
+        val nonce = verified.sessionNonce
+        val offset = verified.timestampMillis - current.startedAt
+        val window = timeouts.glareWindow.inWholeMilliseconds
+        when {
+            abs(offset) <= window -> glare(current, nonce)
+            offset > window -> {
+                val own = current.nonce
+                end(current, CallEnd.None)
+                send(SignalingMessage.Bye(ByeReason.Hangup), own, null)
+                joinRoom(nonce)
+            }
+            else -> Unit
+        }
+    }
+
+    /** Joins only while this phone wants quiet sessions ([connectRoom] since the last [leaveRoom], protocol M7). */
+    private suspend fun joinRoom(nonce: SessionNonce) {
+        if (!roomsWanted || nonce in endedNonces || callsAllowed() is Outcome.Failure) return
+        beginAttempt(joining = nonce, room = true)
     }
 
     private fun onBye(current: Attempt?, nonce: SessionNonce, reason: ByeReason) {
@@ -866,20 +1141,18 @@ class PeerSessionManager(
 
     private suspend fun onHello(current: Attempt?, verified: VerifiedSignal) {
         val nonce = verified.sessionNonce
-        if (nonce in endedNonces) return
         // Counters are time-based and increase per sender: an older Hello (delayed or replayed) changes nothing.
         // A quiet phone forgets the baseline (protocol review L5, security L-4): after the partner's clock stepped
         // back, or a new pairing, their Hellos would otherwise be ignored. Signals that old are refused by signaling
         // freshness (ADR-040) before they get here, so this reopens nothing.
-        val now = clock.bootElapsedMillis()
-        if (current == null && incomingNonce == null && now - lastHelloAt > BASELINE_RESET_MILLIS) {
-            lastHelloCounter = Long.MIN_VALUE
-        }
-        lastHelloAt = now
-        if (verified.counter <= lastHelloCounter) return
-        lastHelloCounter = verified.counter
+        if (!freshHello(verified)) return
         when {
             current == null -> ringFor(nonce)
+            // The partner is calling: a quiet chat session gives way (it is newer than everything in it) and rings.
+            current.room && !current.owns(nonce) -> {
+                hangUp(current, CallEnd.None)
+                ringFor(nonce)
+            }
             current.owns(nonce) -> if (!current.partnerJoined) onPartnerJoined(current) else scheduleResend(current)
             !current.partnerJoined -> onUnjoinedHello(current, verified)
             current.confirmed -> startProbe(current, nonce)
@@ -904,7 +1177,7 @@ class PeerSessionManager(
             current.adoptedFrom = current.nonce
             current.aliases += current.nonce
             current.nonce = nonce
-            send(SignalingMessage.Hello(HelloIntent.Connect), nonce, current)
+            send(hello(current), nonce, current)
         }
         onPartnerJoined(current)
     }
@@ -987,10 +1260,11 @@ class PeerSessionManager(
      * gone on their side) or a stale signal. A sealed Ping over the live control channel decides: a Pong within
      * [SessionTimeouts.probe] keeps the call and forgets the Hello; silence ends the call and rings.
      */
-    private fun startProbe(current: Attempt, nonce: SessionNonce) {
+    private fun startProbe(current: Attempt, nonce: SessionNonce, room: Boolean = false) {
         // A newer Hello while probing replaces the nonce that would ring (protocol review N2); one Ping is enough.
         val probing = current.probeNonce != null
         current.probeNonce = nonce
+        current.probeRoom = room
         if (probing) return
         current.probeToken = random.nextLong()
         sendControl(current, ControlMessage.Ping(current.probeToken))
@@ -1126,7 +1400,22 @@ class PeerSessionManager(
         }
     }
 
-    /** The fingerprint in the signed envelope must be the one inside the SDP itself (section 4.3). */
+    /**
+     * A quiet session never carries media (ADR-065): a description with any section other than the data section
+     * (m=application) is refused as a security event, so no track of any kind can ever be negotiated into it
+     * (security review L4: an allow-list, not a deny-list of audio and video). O(n) in the description.
+     */
+    private fun mediaAllowed(current: Attempt, sdp: String): Boolean {
+        if (!current.room) return true
+        val media = sdp.lineSequence().any { line -> line.startsWith("m=") && !line.startsWith("m=application ") }
+        if (media) fail(current, ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED, security = true)
+        return !media
+    }
+
+    /**
+     * The fingerprint in the signed envelope must be the one inside the SDP itself (section 4.3); a quiet session's
+     * description must carry no media.
+     */
     private fun verifiedFingerprint(current: Attempt, description: SessionDescription): ByteArray? {
         val signed = description.fingerprint.toByteArray()
         val inSdp = (SdpFingerprint.sha256(description.sdp) as? Outcome.Success)?.value
@@ -1136,7 +1425,7 @@ class PeerSessionManager(
             fail(current, ErrorCode.CRYPTO_FINGERPRINT_MISMATCH, security = true)
             return null
         }
-        return signed
+        return signed.takeIf { mediaAllowed(current, description.sdp) }
     }
 
     private fun ownFingerprint(current: Attempt, sdp: String): ByteArray? {
@@ -1190,17 +1479,22 @@ class PeerSessionManager(
             }
 
             override fun onChannelClosed(channel: SessionChannel) {
-                if (channel == SessionChannel.Control) emit(EngineEvent.ChannelClosed(channel))
+                if (channel != SessionChannel.Control && channel != SessionChannel.Chat) return
+                emit(EngineEvent.ChannelClosed(channel))
             }
 
-            /** Filtered before queueing: only the control channel is read in M4, and never above its maximum. */
+            /** Filtered before queueing: control and chat are read (M5), and never above their maximum. */
             override fun onChannelMessage(channel: SessionChannel, bytes: ByteArray) {
-                if (channel != SessionChannel.Control) return
-                emit(if (bytes.size > channel.maxFrame) EngineEvent.OversizeFrame else EngineEvent.Message(bytes))
+                when {
+                    channel != SessionChannel.Control && channel != SessionChannel.Chat -> Unit
+                    bytes.size > channel.maxFrame -> emit(EngineEvent.OversizeFrame)
+                    channel == SessionChannel.Control -> emit(EngineEvent.Message(bytes))
+                    else -> emit(EngineEvent.ChatFrame(bytes))
+                }
             }
 
             override fun onOversizeFrame(channel: SessionChannel) {
-                if (channel == SessionChannel.Control) emit(EngineEvent.OversizeFrame)
+                if (channel == SessionChannel.Control || channel == SessionChannel.Chat) emit(EngineEvent.OversizeFrame)
             }
 
             override fun onMediaProtectionFailed() = emit(EngineEvent.MediaProtectionFailed)
@@ -1209,16 +1503,20 @@ class PeerSessionManager(
         }
         // The camera track always exists (capture stays off until confirmed and while the camera is off), so the
         // camera can be turned on mid-call. An engine without camera access downgrades to receive-only video.
-        val media = MediaOptions(
-            audio = true,
-            video = true,
-            audioProfile = viewState.value.audioProfile,
-            videoCodecs = CodecRanking.rank(
-                VideoCodec.entries.toSet(),
-                engine.videoCodecSupport(),
-                partnerVideo(current),
-            ),
-        )
+        val media = if (current.room) {
+            MediaOptions.DATA_ONLY
+        } else {
+            MediaOptions(
+                audio = true,
+                video = true,
+                audioProfile = viewState.value.audioProfile,
+                videoCodecs = CodecRanking.rank(
+                    VideoCodec.entries.toSet(),
+                    engine.videoCodecSupport(),
+                    partnerVideo(current),
+                ),
+            )
+        }
         // Unreadable settings or relay-only without a usable relay fail the attempt: never a quiet direct path.
         val opened = when (val config = iceConfig()) {
             is Outcome.Failure -> config
@@ -1239,10 +1537,12 @@ class PeerSessionManager(
                 connection.setMicrophoneEnabled(false)
                 connection.setCameraEnabled(false)
                 connection.setReceiving(false)
-                connection.setSpeakerphone(viewState.value.speakerphone)
-                val quality = CallQuality(choices(), device.value)
-                current.quality = quality
-                applyTarget(current, quality.initial())
+                if (!current.room) {
+                    connection.setSpeakerphone(viewState.value.speakerphone)
+                    val quality = CallQuality(choices(), device.value)
+                    current.quality = quality
+                    applyTarget(current, quality.initial())
+                }
             }
         }
     }
@@ -1274,12 +1574,16 @@ class PeerSessionManager(
             }
             is EngineEvent.Transport -> onTransport(current, event.state)
             is EngineEvent.ChannelOpen -> startHandshake(current)
-            is EngineEvent.ChannelClosed -> if (current.confirmed) {
-                end(current, CallEnd.PartnerHungUp)
-            } else {
-                fail(current, ErrorCode.PEER_CONNECTION_FAILED)
+            is EngineEvent.ChannelClosed -> when {
+                // Chat alone closing (protocol review L1): a call goes on without it; a quiet session, which exists
+                // only for chat, has failed and backs off rather than being renewed at once.
+                event.channel == SessionChannel.Chat && current.confirmed ->
+                    if (current.room) fail(current, ErrorCode.PEER_CONNECTION_FAILED) else current.chatClosed = true
+                current.confirmed -> end(current, CallEnd.PartnerHungUp)
+                else -> fail(current, ErrorCode.PEER_CONNECTION_FAILED)
             }
             is EngineEvent.Message -> onControlFrame(current, event.bytes)
+            is EngineEvent.ChatFrame -> onChatFrame(current, event.bytes)
             EngineEvent.OversizeFrame -> fail(current, ErrorCode.PROTOCOL_OVERSIZE, security = true)
             EngineEvent.MediaProtectionFailed ->
                 fail(current, ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED, security = true)
@@ -1317,7 +1621,7 @@ class PeerSessionManager(
                 }
             }
             TransportState.Disconnected -> when {
-                !current.confirmed || viewState.value.state != PeerState.Connected -> Unit
+                !current.confirmed || stateOf(current) != PeerState.Connected -> Unit
                 // A restart is already under way (a handover over a path that has now gone): its own timer stays, so
                 // no second offer races the first one's answer.
                 current.awaitingAnswer && current.timerKind == TimerKind.Ice -> setState(PeerState.Reconnecting)
@@ -1460,7 +1764,7 @@ class PeerSessionManager(
                 val decoded = video.filterValues { it.hardwareDecode }.keys
                 current.quality?.onPartnerVideo(decoded)?.let { target -> applyTarget(current, target) }
             }
-            is ControlMessage.Media -> viewState.update { it.copy(partner = message.state) }
+            is ControlMessage.Media -> if (!current.room) viewState.update { it.copy(partner = message.state) }
             is ControlMessage.Ping -> sendControl(current, ControlMessage.Pong(message.token))
             is ControlMessage.Pong -> if (current.probeNonce != null && message.token == current.probeToken) {
                 // The partner is alive in this session: the new Hello was stale.
@@ -1577,6 +1881,7 @@ class PeerSessionManager(
         current.sentCandidates.clear()
         current.resend?.cancel()
         disarm(current)
+        if (current.room) return onRoomConfirmed(current)
         viewState.update { it.copy(connectedAtMillis = clock.nowEpochMillis(), error = null, securityAlert = false) }
         setState(PeerState.Connected)
         current.connection?.setReceiving(true)
@@ -1591,6 +1896,63 @@ class PeerSessionManager(
         startSampler(current)
         applyMedia()
         if (alive(current)) refreshPath(current)
+        if (alive(current)) openChat(current)
+    }
+
+    /** A quiet session is confirmed: no media, no call timer; Caps, then the chat pipe. */
+    private fun onRoomConfirmed(current: Attempt) {
+        roomState.value = RoomView(state = PeerState.Connected)
+        log(PeerState.Connected)
+        val features = CodecFeatures.encode(engine.videoCodecSupport())
+        sendControl(current, ControlMessage.Caps(Capabilities(appVersionCode, ProtocolVersion.MINOR, features)))
+        if (alive(current)) openChat(current)
+    }
+
+    /** Chat may flow from now on: frames that arrived before the partner's Ready are opened first, in order. */
+    private fun openChat(current: Attempt) {
+        while (alive(current) && current.earlyChat.isNotEmpty()) deliverChat(current, current.earlyChat.removeFirst())
+        if (alive(current)) linkState.value = ChatLink(current.id, current.offerer, current.partnerMinor, !current.room)
+    }
+
+    /**
+     * A chat frame. Before the handshake: an attack (no key could have sealed it). After the handshake but before the
+     * partner's Ready: kept (at most [MAX_EARLY_CHAT]), because chat and control are separate streams and the
+     * partner may send chat right after its Ready. After confirmation: opened strictly in order.
+     */
+    private fun onChatFrame(current: Attempt, bytes: ByteArray) {
+        when {
+            current.session == null -> fail(current, ErrorCode.CRYPTO_HANDSHAKE_FAILED, security = true)
+            current.confirmed -> deliverChat(current, bytes)
+            current.earlyChat.size >= MAX_EARLY_CHAT -> fail(current, ErrorCode.PLATFORM_RESOURCE_EXHAUSTED)
+            else -> current.earlyChat.addLast(bytes)
+        }
+    }
+
+    private fun deliverChat(current: Attempt, bytes: ByteArray) {
+        val session = current.session ?: return
+        when (val opened = session.cipher.open(SessionChannel.Chat, bytes)) {
+            // Ordered and reliable: a forged, replayed or missing frame is an attack, never loss (section 4).
+            is Outcome.Failure -> fail(current, opened.error.code, security = true)
+            is Outcome.Success -> if (!chatIn.trySend(ChatInbound(current.id, opened.value)).isSuccess) {
+                fail(current, ErrorCode.PLATFORM_RESOURCE_EXHAUSTED)
+            }
+        }
+    }
+
+    /** Back-pressure is checked before sealing, so a full buffer never uses up a counter (section 4). */
+    private fun onChatOut(event: Event.ChatOut): ChatSend {
+        val current = attempt?.takeIf { it.id == event.epoch && it.confirmed && !it.chatClosed }
+            ?: return ChatSend.Closed
+        val session = current.session ?: return ChatSend.Closed
+        val connection = current.connection ?: return ChatSend.Closed
+        if (!connection.canSend(SessionChannel.Chat)) return ChatSend.Busy
+        // Audio first (rule 16): during a call chat is paced below the media, before any counter is used.
+        if (!current.room && !chatPacer.take(event.payload.size, clock.bootElapsedMillis())) return ChatSend.Busy
+        val frame = (session.cipher.seal(SessionChannel.Chat, event.payload) as? Outcome.Success)?.value
+        if (frame != null && connection.send(SessionChannel.Chat, frame)) return ChatSend.Sent
+        // A sealed frame that did not leave is a counter gap the partner would treat as an attack: stop here.
+        fail(current, ErrorCode.PEER_CONNECTION_FAILED)
+        return ChatSend.Closed
     }
 
     /**
@@ -1637,8 +1999,9 @@ class PeerSessionManager(
             TimerKind.Ring -> if (event.generation == ringGeneration && attempt == null) clearIncoming(remember = true)
             TimerKind.Probe -> attempt?.takeIf { it.probeGeneration == event.generation }?.let { current ->
                 val nonce = current.probeNonce ?: return
+                val room = current.probeRoom
                 end(current, CallEnd.Failed)
-                ringFor(nonce)
+                if (room) joinRoom(nonce) else ringFor(nonce)
             }
             TimerKind.Flush -> attempt?.takeIf { it.flushScheduled }?.let(::flushCandidates)
             TimerKind.Resend -> attempt?.takeIf { it.resendGeneration == event.generation }?.let(::resendOffer)
@@ -1681,6 +2044,10 @@ class PeerSessionManager(
     }
 
     private fun alive(current: Attempt) = attempt === current
+
+    /** The state shown for [current]: a quiet session's own, never the call screen's (protocol review M6). */
+    private fun stateOf(current: Attempt): PeerState =
+        if (current.room) roomState.value.state else viewState.value.state
 
     /** Ends the call from this side: a sealed Hangup if confirmed, then a Bye under every nonce of the attempt. */
     private fun hangUp(current: Attempt, reason: CallEnd) {
@@ -1779,6 +2146,7 @@ class PeerSessionManager(
 
     private fun retire(current: Attempt) {
         attempt = null
+        if (linkState.value?.epoch == current.id) linkState.value = null
         remember(current.nonce)
         current.aliases.forEach(::remember)
         current.close()
@@ -1787,6 +2155,11 @@ class PeerSessionManager(
     private fun end(current: Attempt, reason: CallEnd) {
         if (!alive(current)) return
         retire(current)
+        if (current.room) {
+            // One write, so a watcher never sees a plain Idle before "unanswered" (protocol review L3).
+            roomState.value = RoomView(unanswered = reason == CallEnd.NoAnswer)
+            return log(PeerState.Idle)
+        }
         viewState.update {
             CallView(
                 state = PeerState.Idle,
@@ -1816,6 +2189,16 @@ class PeerSessionManager(
         val incompatible = code == ErrorCode.PEER_INCOMPATIBLE_VERSION
         // Media that cannot be protected is always a security event, whichever step found it (ADR-062).
         val alert = security || code == ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED
+        val reason = if (incompatible) ByeReason.Incompatible else ByeReason.Failure
+        if (current.room) {
+            roomState.value = RoomView(state = PeerState.Failed, securityAlert = alert, error = code)
+            // A hostile or broken peer is never joined again on its own announcement: only this phone asking for
+            // quiet sessions afresh (Nook reopened) re-arms joining, which also keeps the safety notice on screen.
+            if (alert) roomsWanted = false
+            log(PeerState.Failed)
+            if (notify) send(SignalingMessage.Bye(reason), nonce, null)
+            return
+        }
         viewState.update {
             CallView(
                 state = PeerState.Failed,
@@ -1832,11 +2215,15 @@ class PeerSessionManager(
             )
         }
         log(PeerState.Failed)
-        val reason = if (incompatible) ByeReason.Incompatible else ByeReason.Failure
         if (notify) send(SignalingMessage.Bye(reason), nonce, null)
     }
 
     private fun setState(state: PeerState) {
+        if (attempt?.room == true) {
+            if (roomState.value.state == state) return
+            roomState.value = roomState.value.copy(state = state)
+            return log(state)
+        }
         if (viewState.value.state == state) return
         viewState.update { it.copy(state = state) }
         log(state)
@@ -1864,8 +2251,18 @@ class PeerSessionManager(
         const val EVENT_CAPACITY = 1_024
         const val OUTBOUND_CAPACITY = 64
         const val MAX_PENDING_CANDIDATES = 64
-        const val ENDED_NONCES = 16
+
+        // Quiet sessions end often, so room nonces churn through this set too (protocol review L6).
+        const val ENDED_NONCES = 64
         const val MAX_OFFER_RESENDS = 3
+
+        /** Opened chat plaintexts waiting for the chat engine; a slower consumer fails the session (no silent loss). */
+        const val CHAT_INBOUND_CAPACITY = 1_024
+        const val CHAT_OUTBOUND_CAPACITY = 64
+
+        /** Chat frames kept between the handshake and the partner's Ready (two streams, no cross-stream order). */
+        const val MAX_EARLY_CHAT = 32
+        val CHAT_SEND_TIMEOUT = 5.seconds
 
         /** Failing transitions of the partner's media per call before it ends (at most one per stream is honest). */
         const val MAX_MEDIA_REJECTIONS = 8

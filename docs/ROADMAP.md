@@ -53,6 +53,16 @@ Still open:
 
 Deliverables: chat channel protocol sealed with the Double Ratchet per ADR-020 and the history mirror write path (delivered only after the partner persisted the item); message state machine; outbox persistence; receipts, reactions, replies, typing; presence; neutral notifications; composer privacy flags; chat UI with paging.
 Acceptance: 100 messages exchanged with correct states across process death and reconnect; offline queue delivers after reconnect; 500,000-message fixture paginates smoothly.
+Status (2026-12-23, ADR-064, ADR-065):
+- Chat runs over libsignal PQXDH with the Double Ratchet. It is carried by calls and by quiet sessions while both apps are open.
+- 100 messages across process death and reconnect, and the offline queue, pass in the engine tests with two real ratchets.
+- The 500,000-message fixture pages within bound on the emulator (docs/perf/chat-paging.md).
+- A two-emulator chat run over the real brokers is in tools/e2e.
+
+Still open:
+- two physical phones;
+- delivery while the partner's app is closed (the mailbox, M5B);
+- chat pacing measured against CALL_QUALITY.md during a call.
 
 ## M5A — Shared Collections Sync Engine
 

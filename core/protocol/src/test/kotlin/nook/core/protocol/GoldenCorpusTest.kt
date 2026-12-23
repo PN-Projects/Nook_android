@@ -77,12 +77,16 @@ class GoldenCorpusTest {
             timestampMillis = 1_767_225_600_000,
             frameSalt = WireBytes.of(ByteArray(16) { 0x22 }),
             sealedLength = 296,
+            minor = 0,
         )
         val expected = "01000111111111111111111111111111111111" +
             "0000019b76daa800222222222222222222222222222222220128"
         assertEquals(expected, SignalingEnvelope.encodeHeader(header).toHex())
-        val pairing = PairingEnvelope.encodeHeader(PairingHeader(3, 1_767_225_600_000))
+        val pairing = PairingEnvelope.encodeHeader(PairingHeader(3, 1_767_225_600_000, minor = 0))
         assertEquals("01001000000000000000030000019b76daa8000128", pairing.toHex())
+        // This build speaks minor 1 (ADR-065, RoomHello): only the minor byte differs from the 1.0 corpus.
+        val current = SignalingHeader(header.senderTag, header.timestampMillis, header.frameSalt, 296)
+        assertEquals("0101" + expected.substring(4), SignalingEnvelope.encodeHeader(current).toHex())
     }
 
     @Test

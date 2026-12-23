@@ -98,6 +98,12 @@ class FakeRtcEngine(private val network: FakeNetwork) : RtcEngine {
     var lastMedia: MediaOptions? = null
         private set
 
+    /** Extra lines this phone's descriptions carry (for example a media section a quiet session must refuse). */
+    var sdpExtra = ""
+
+    /** Restart offers take this long (a slow native createOffer, which blocks the session loop). */
+    var restartOfferDelayMillis = 0L
+
     override fun videoCodecSupport(): Map<VideoCodec, CodecSupport> = codecSupport
 
     override fun open(config: IceConfig, media: MediaOptions, events: RtcEvents): Outcome<RtcConnection> {
@@ -175,7 +181,7 @@ class FakeConnection(
     fun sdp(kind: String): String {
         val hex = fingerprint.joinToString(":") { "%02X".format(it) }
         return "v=0\r\no=- $generation 2 IN IP4 0.0.0.0\r\ns=$kind\r\na=ice-ufrag:g$generation\r\n" +
-            "a=fingerprint:sha-256 $hex\r\na=setup:actpass\r\n"
+            "a=fingerprint:sha-256 $hex\r\na=setup:actpass\r\n" + engine.sdpExtra
     }
 
     override suspend fun createOffer(iceRestart: Boolean): Outcome<String> {
@@ -183,6 +189,7 @@ class FakeConnection(
         if (iceRestart) {
             generation++
             restartOffers++
+            if (engine.restartOfferDelayMillis > 0) kotlinx.coroutines.delay(engine.restartOfferDelayMillis)
         }
         gather()
         return Outcome.Success(sdp("offer"))

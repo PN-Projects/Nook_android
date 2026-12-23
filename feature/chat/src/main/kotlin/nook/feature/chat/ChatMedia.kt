@@ -50,6 +50,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import nook.core.common.error.ErrorCode
 import nook.core.designsystem.component.CoverAndLockInWindow
+import nook.core.designsystem.component.NookCompactButton
 import nook.core.designsystem.component.NookConfirmDialog
 import nook.core.designsystem.component.NookMessageField
 import nook.core.designsystem.component.NookPrimaryButton
@@ -100,6 +101,8 @@ class AttachmentView(
     val ref: VaultRef?,
     val viewOnce: Boolean,
     val consumed: Boolean,
+    /** The offer's media type, for "Make sticker" (a GIF becomes an animated sticker). */
+    val mediaType: String? = null,
 ) {
     val thumbnail: ByteArray? = thumbnail?.copyOf()
 
@@ -126,6 +129,7 @@ class AttachmentView(
                 ref = if (openable) VaultRef(checkNotNull(id), checkNotNull(file), checkNotNull(key)) else null,
                 viewOnce = message.viewOnce,
                 consumed = message.viewOnceConsumed,
+                mediaType = row.attachmentType,
             )
         }
     }
@@ -317,7 +321,7 @@ internal fun AttachButton(viewModel: ChatMediaViewModel, onCamera: () -> Unit, o
         uri?.let { viewModel.import(it, asFile = true) }
     }
     Box {
-        NookQuietButton(text = stringResource(R.string.media_attach), onClick = { open = true })
+        NookCompactButton(text = stringResource(R.string.media_attach), onClick = { open = true })
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             MenuItem(R.string.media_pick) {
                 open = false
@@ -559,7 +563,13 @@ internal fun VoiceBar(viewModel: ChatMediaViewModel, onDone: () -> Unit) {
  * screenshot protection switch (locked on for view-once), view-once for photos and videos, a caption.
  */
 @Composable
-internal fun SendPreview(item: ImportedMedia, partnerName: String, replyTo: String?, viewModel: ChatMediaViewModel) {
+internal fun SendPreview(
+    item: ImportedMedia,
+    partnerName: String,
+    replyTo: String?,
+    viewModel: ChatMediaViewModel,
+    onMakeSticker: ((MakeStickerSource) -> Unit)? = null,
+) {
     val settings by viewModel.mediaSettings.collectAsStateWithLifecycle()
     var protect by rememberSaveable { mutableStateOf(false) }
     var viewOnce by rememberSaveable { mutableStateOf(false) }
@@ -615,6 +625,15 @@ internal fun SendPreview(item: ImportedMedia, partnerName: String, replyTo: Stri
                         enabled = settings.introSeen,
                     )
                     NookQuietButton(text = stringResource(R.string.chat_cancel), onClick = viewModel::discardDraft)
+                }
+                // Photo or Sticker (FR-STK-2): the same stripped vault file becomes the editor's source.
+                if (onMakeSticker != null && item.kind == AttachmentKind.Photo) {
+                    NookQuietButton(text = stringResource(R.string.chat_make_sticker), onClick = {
+                        val ref = VaultRef(item.attachmentId, item.file.fileName, item.file.wrappedFileKey)
+                        onMakeSticker(
+                            MakeStickerSource(ref, gif = item.mediaType == "image/gif", sensitive = protect || viewOnce)
+                        )
+                    })
                 }
             }
         }

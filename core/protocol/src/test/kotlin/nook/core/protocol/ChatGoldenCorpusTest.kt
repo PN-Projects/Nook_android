@@ -51,6 +51,14 @@ class ChatGoldenCorpusTest {
             "333333333333333333333333333333028001e0000000000002aabb0002686900",
         ChatMessage.ViewOnceOpened(id, T + 4) to "090102030405060708090a0b0c0d0e0f100000019b796dd604",
         ChatMessage.DisappearTimer(3600, T + 5) to "0a00000e100000019b796dd605",
+        // Added with ADR-070 (stickers, gated by Caps feature bit 18).
+        ChatMessage.Sticker(
+            id, T, captureProtected = true, sensitive = false, replyTo = null, disappearAfterSeconds = 0,
+            animated = true, size = 2000, contentHash = ByteArray(32) { 0x44 }, transferKey = ByteArray(32) { 0x55 },
+            width = 512, height = 400, frames = 24, durationMillis = 2400, tags = listOf("\u2764\uFE0F", "kiss"),
+        ) to "0b0102030405060708090a0b0c0d0e0f100000019b796dd60001000000000002000007d04444444444444444444444444444" +
+            "4444444444444444444444444444444444445555555555555555555555555555555555555555555555555555555555555555" +
+            "020001900018000009600206e29da4efb88f046b697373",
     )
 
     @Test

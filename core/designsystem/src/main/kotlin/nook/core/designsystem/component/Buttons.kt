@@ -1,6 +1,7 @@
 package nook.core.designsystem.component
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -63,6 +64,27 @@ fun NookDangerButton(text: String, onClick: () -> Unit, modifier: Modifier = Mod
             disabledContentColor = Nook.colors.textSecondary,
         ),
         modifier = modifier.sizeIn(minHeight = Nook.spacing.minTouchTarget, minWidth = MIN_WIDTH),
+    ) { Label(text) }
+}
+
+/**
+ * A quiet button sized to its label, for rows that also hold a text field (the composer, the sticker tray): the
+ * 160 dp minimum of the other styles would squeeze the field. Still at least the 48 dp touch target both ways.
+ */
+@Composable
+fun NookCompactButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        shape = Nook.shapes.pill,
+        contentPadding = PaddingValues(horizontal = Nook.spacing.sm),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = Nook.colors.surfaceRaised,
+            contentColor = Nook.colors.textPrimary,
+            disabledContainerColor = Nook.colors.surface,
+            disabledContentColor = Nook.colors.textSecondary,
+        ),
+        modifier = modifier.sizeIn(minHeight = Nook.spacing.minTouchTarget, minWidth = Nook.spacing.minTouchTarget),
     ) { Label(text) }
 }
 

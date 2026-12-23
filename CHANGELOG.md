@@ -2,6 +2,28 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## M6A — Stickers and Sticker Packs (2026-12-23)
+
+### Added
+- **Stickers in chat** (STICKERS.md, ADR-070). A sticker is a WebP image or animation, at most 512 by 512, 300 KB static or 1.5 MB animated, identified by the SHA-256 of its bytes. It shows without a bubble and arrives without a tap. "Pause incoming media" still holds it.
+- **Hash first.** A phone that already holds a sticker answers at once and not one byte of it is sent again. The bytes that do arrive must be a WebP whose own description matches the offer, or they are shredded and refused.
+- **Making stickers** (FR-STK-1 to 3, 12). The editor offers shapes (free, square, circle, rounded, heart, star), move and scale, eraser, restore, lasso cut-out, a white or coloured outline, text in three bundled fonts, doodles, and bounded undo and redo. GIFs become animated stickers with trim, speed, frame rate, loop, reverse and boomerang, plus a live size estimate. It starts from a chat photo or GIF ("Make sticker" on long press or on the send screen), from the vault viewer, or from the tray's Create (photo or GIF, words, or a drawing). Conversion is one frame at a time in memory and never writes a plaintext file.
+- **The tray** (FR-STK-5). Recent, Favorites, every pack, and a local tag search. Animated stickers play within a budget (12 in the tray, 6 in chat), and not at all with reduce motion on.
+- **Packs** (FR-STK-4, 6). Save to a pack, or create one when saving, with the last pack chosen for you and duplicates reported. Rename, set a cover, lock, duplicate, merge, move up and down, move or copy several stickers at once, and delete a pack with ten seconds to undo.
+- **Six starter packs** (FR-STK-10): Hearts and Kisses, Cuddles, Good Morning and Good Night, Miss You, Typographic Love Notes and Together Apart. That is 92 original drawings, 30 of them animated, drawn on the phone the first time the tray opens. They are read-only; their stickers can be copied into your own packs.
+- **Sensitive stickers and locked packs** (FR-STK-9). You can mark a sticker sensitive when you make it, and a sticker your partner sent with screenshot protection arrives sensitive. A sensitive sticker is blurred until tapped, never in Recent, sent with screenshot protection, and confirmed before it goes into an unlocked pack. Protected, view-once and disappearing photos cannot become stickers at all, since a sticker would keep a copy. Locked packs stay out of the tray, search and Recent until a biometric check, and lock again when you leave the app.
+- **Compact composer buttons.** Attach and Sticker are sized to their labels, so the message field keeps its width.
+
+### Fixed
+- The chat now follows a new message when you are at the newest one, and always after you send; before, a new message could arrive just below the screen.
+- **Nothing outside the vault.** Each sticker file is encrypted under its own key in the vault, with no disk cache. Sticker files are crypto-shredded once no pack, favourite or message uses them.
+
+### Known limitations
+- Video clips cannot become stickers yet (FR-STK-11), and pack sharing, collaborative packs, background removal, sticker reactions and the storage manager are not built (P1).
+- Android 8 shows the first frame of an animated sticker only.
+- Packs and stickers are reordered with Move up and Move down, not by dragging.
+- The 10 MB, 300-frame GIF acceptance run and animation smoothness have not been measured on a physical phone.
+
 ## M6 — Attachments and Vault (2026-12-23)
 
 ### Added

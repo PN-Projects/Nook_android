@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -31,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +58,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import nook.core.common.error.ErrorCode
+import nook.core.designsystem.component.NookCompactButton
 import nook.core.designsystem.component.NookMessageField
 import nook.core.designsystem.component.NookPrimaryButton
 import nook.core.designsystem.component.NookQuietButton
@@ -65,6 +68,10 @@ import nook.core.designsystem.theme.Nook
 import nook.core.media.LockFreshness
 import nook.core.media.freshEnough
 import nook.core.protocol.chat.ChatCodec
+import nook.core.stickers.StickerHash
+import nook.core.stickers.ui.StickerCache
+import nook.core.stickers.ui.StickerImage
+import nook.core.storage.db.MessageKind
 import nook.core.storage.db.MessageState
 import java.text.DateFormat
 import java.util.Date
@@ -85,6 +92,7 @@ fun ChatScreen(
     freshness: LockFreshness,
     onBack: () -> Unit,
     media: ChatMediaViewModel = hiltViewModel(),
+    stickers: ChatStickers? = null,
 ) {
     val items by viewModel.items.collectAsStateWithLifecycle()
     val waiting by viewModel.waiting.collectAsStateWithLifecycle()
@@ -112,6 +120,17 @@ fun ChatScreen(
     if (items.any { it.protectsWindow }) ProtectFromCapture()
     var replyTo by remember { mutableStateOf<ChatItem?>(null) }
     var editing by remember { mutableStateOf<ChatItem?>(null) }
+    val flow = remember { StickerFlow() }
+    val sticker = StickerActions(
+        cache = viewModel.stickerCache,
+        onSave = { hash: StickerHash -> flow.saving = hash }.takeIf { stickers != null },
+        onMake = { source: MakeStickerSource -> flow.making = source }.takeIf { stickers != null },
+    )
+    val sendSticker = { hash: StickerHash ->
+        viewModel.sendSticker(hash, replyTo?.id)
+        replyTo = null
+        flow.tray = false
+    }
     Column(
         Modifier
             .fillMaxSize()
@@ -122,12 +141,7 @@ fun ChatScreen(
         Header(presence, typing, onBack, media)
         if (alert) Notice(stringResource(R.string.chat_security_alert))
         if (busy) Notice(stringResource(R.string.media_preparing))
-        problem?.let { code ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { Notice(stringResource(problemText(code))) }
-                NookQuietButton(text = stringResource(R.string.media_close), onClick = media::dismissProblem)
-            }
-        }
+        problem?.let { ProblemNotice(it, media) }
         Messages(
             items = items,
             viewModel = viewModel,
@@ -141,10 +155,13 @@ fun ChatScreen(
                 replyTo = null
                 editing = it
             },
+            sticker = sticker,
             modifier = Modifier.weight(1f),
         )
         if (waiting > 0) Notice(pluralStringResource(R.plurals.chat_waiting, waiting, waiting))
         if (voice) VoiceBar(media, onDone = { voice = false })
+        // The tray sits above the composer, inside this window, so the chat's capture protection covers it.
+        if (editing == null) stickers?.let { Tray(it, flow, sendSticker) }
         Composer(
             viewModel = viewModel,
             replyTo = replyTo,
@@ -156,6 +173,7 @@ fun ChatScreen(
             media = media,
             onCamera = { camera = true },
             onVoice = { voice = true },
+            onStickers = { flow.tray = !flow.tray }.takeIf { stickers != null },
         )
     }
     viewing?.let { opened ->
@@ -165,8 +183,64 @@ fun ChatScreen(
         shown?.let { MediaViewer(it, media, onClose = { viewing = null }) }
     }
     if (camera) CameraOverlay(media, onClose = { camera = false })
-    draft?.let { SendPreview(it, partnerName, replyTo?.id, media) }
+    draft?.let { pending ->
+        if (flow.making == null) {
+            SendPreview(
+                pending,
+                partnerName,
+                replyTo?.id,
+                media,
+                onMakeSticker = { source: MakeStickerSource ->
+                    flow.fromDraft = true
+                    flow.making = source
+                }.takeIf { stickers != null }
+            )
+        }
+    }
+    stickers?.let { StickerOverlays(it, flow, media, sendSticker) }
     deleteOffer?.let { DeleteOriginalOffer(it, media) }
+}
+
+@Composable
+private fun ProblemNotice(code: ErrorCode, media: ChatMediaViewModel) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) { Notice(stringResource(problemText(code))) }
+        NookQuietButton(text = stringResource(R.string.media_close), onClick = media::dismissProblem)
+    }
+}
+
+/** Which sticker surface is open over the chat. */
+@Stable
+private class StickerFlow {
+    var tray by mutableStateOf(false)
+    var saving by mutableStateOf<StickerHash?>(null)
+    var making by mutableStateOf<MakeStickerSource?>(null)
+
+    /** The source was a draft imported only for this sticker. */
+    var fromDraft by mutableStateOf(false)
+}
+
+@Composable
+private fun Tray(stickers: ChatStickers, flow: StickerFlow, onSend: (StickerHash) -> Unit) {
+    if (flow.tray) stickers.tray(onSend) { flow.tray = false }
+}
+
+@Composable
+private fun StickerOverlays(
+    stickers: ChatStickers,
+    flow: StickerFlow,
+    media: ChatMediaViewModel,
+    onSend: (StickerHash) -> Unit,
+) {
+    flow.saving?.let { hash -> stickers.saveToPack(hash) { flow.saving = null } }
+    flow.making?.let { source ->
+        stickers.make(source, onSend) {
+            flow.making = null
+            // A file imported only to make this sticker leaves the vault again.
+            if (flow.fromDraft) media.discardDraft()
+            flow.fromDraft = false
+        }
+    }
 }
 
 private fun problemText(code: ErrorCode): Int = when (code) {
@@ -268,12 +342,19 @@ private fun Messages(
     onView: (ChatItem) -> Unit,
     onReply: (ChatItem) -> Unit,
     onEdit: (ChatItem) -> Unit,
+    sticker: StickerActions,
     modifier: Modifier,
 ) {
     val list = rememberLazyListState()
     // Newest first with a reversed layout: the newest message sits at the bottom, next to the composer.
     LaunchedEffect(list, items.size) {
         snapshotFlow { list.firstVisibleItemIndex == 0 }.collect { atNewest -> if (atNewest) viewModel.markRead() }
+    }
+    // A keyed list keeps the item that was newest in place when a newer one arrives, which leaves the new one just
+    // below the screen. Follow it when the person was at the newest message, and always after their own send.
+    val newest = items.firstOrNull()
+    LaunchedEffect(newest?.id) {
+        if (newest != null && (newest.mine || list.firstVisibleItemIndex <= 1)) list.animateScrollToItem(0)
     }
     LaunchedEffect(list, items.size) {
         snapshotFlow { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }.collect { last ->
@@ -302,10 +383,18 @@ private fun Messages(
                 onView = { onView(item) },
                 onReply = { onReply(item) },
                 onEdit = { onEdit(item) },
+                sticker = sticker,
             )
         }
     }
 }
+
+/** What a bubble can do with stickers: show them, file a received one, or make one from a photo. */
+internal class StickerActions(
+    val cache: StickerCache,
+    val onSave: ((StickerHash) -> Unit)?,
+    val onMake: ((MakeStickerSource) -> Unit)?,
+)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -316,25 +405,38 @@ private fun Bubble(
     onView: () -> Unit,
     onReply: () -> Unit,
     onEdit: () -> Unit,
+    sticker: StickerActions,
 ) {
     var menu by remember { mutableStateOf(false) }
+    var revealed by remember(item.id) { mutableStateOf(false) }
     val alignment = if (item.mine) Alignment.CenterEnd else Alignment.CenterStart
+    val shownSticker = item.sticker?.takeIf { !item.deleted }
+    // A sticker sits on the background without a bubble (STICKERS.md section 1.5).
+    val surface = when {
+        shownSticker != null -> Modifier
+        item.mine -> Modifier.background(Nook.colors.surfaceRaised, Nook.shapes.card)
+        else -> Modifier.background(Nook.colors.surface, Nook.shapes.card)
+    }
     Box(Modifier.fillMaxWidth().padding(horizontal = Nook.spacing.sm), contentAlignment = alignment) {
         Column(
             Modifier
                 .widthIn(max = BUBBLE_MAX_WIDTH)
-                .background(if (item.mine) Nook.colors.surfaceRaised else Nook.colors.surface, Nook.shapes.card)
+                .then(surface)
                 .combinedClickable(
                     onClickLabel = stringResource(R.string.chat_actions),
                     onLongClick = { menu = true },
-                    onClick = { menu = true },
+                    onClick = {
+                        if (shownSticker?.sensitive == true && !revealed) revealed = true else menu = true
+                    },
                 )
                 .padding(Nook.spacing.sm),
         ) {
             item.reply?.let { ReplyStrip(it) }
             val attachment = item.attachment
             if (attachment != null && !item.deleted) AttachmentContent(item, attachment, media, onOpen = onView)
-            if (attachment == null || item.deleted || !item.body.isNullOrEmpty()) {
+            if (shownSticker != null) StickerContent(shownSticker, sticker.cache, revealed)
+            val bare = attachment == null && shownSticker == null
+            if (bare || item.deleted || !item.body.isNullOrEmpty()) {
                 Text(
                     if (item.deleted) stringResource(R.string.chat_deleted) else item.body.orEmpty(),
                     style = Nook.type.body,
@@ -342,9 +444,38 @@ private fun Bubble(
                 )
             }
             Meta(item)
-            Menu(item, menu, viewModel, onDismiss = { menu = false }, onReply = onReply, onEdit = onEdit)
+            Menu(
+                item,
+                menu,
+                viewModel,
+                onDismiss = { menu = false },
+                onReply = onReply,
+                onEdit = onEdit,
+                sticker = sticker
+            )
         }
     }
+}
+
+@Composable
+private fun StickerContent(view: StickerView, cache: StickerCache, revealed: Boolean) {
+    if (!view.ready) {
+        val text = if (view.failed) R.string.chat_sticker_failed else R.string.chat_sticker_arriving
+        Box(Modifier.size(STICKER_SIZE), contentAlignment = Alignment.Center) {
+            Text(stringResource(text), style = Nook.type.caption, color = Nook.colors.textSecondary)
+        }
+        return
+    }
+    StickerImage(
+        hash = view.hash,
+        cache = cache,
+        budget = cache.chatBudget,
+        animated = view.animated,
+        size = STICKER_SIZE,
+        sensitive = view.sensitive,
+        revealed = revealed,
+        description = stringResource(if (view.sensitive) R.string.chat_sticker_sensitive else R.string.chat_sticker),
+    )
 }
 
 @Composable
@@ -386,6 +517,7 @@ private fun Menu(
     onDismiss: () -> Unit,
     onReply: () -> Unit,
     onEdit: () -> Unit,
+    sticker: StickerActions,
 ) {
     val context = LocalContext.current
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
@@ -411,14 +543,33 @@ private fun Menu(
         }
         Action(R.string.chat_reply) { onReply().also { onDismiss() } }
         // A protected message is never copied out of Nook (security review L6, ADR-059).
-        if (!item.captureProtected) {
+        if (!item.captureProtected && item.sticker == null) {
             Action(R.string.chat_copy) { SensitiveClipboard.copy(context, item.body.orEmpty()).also { onDismiss() } }
         }
-        if (item.mine && item.attachment == null) Action(R.string.chat_edit) { onEdit().also { onDismiss() } }
+        StickerMenuActions(item, sticker, onDismiss)
+        if (item.mine && item.attachment == null && item.sticker == null) {
+            Action(R.string.chat_edit) { onEdit().also { onDismiss() } }
+        }
         Action(if (item.mine) R.string.chat_delete_both else R.string.chat_delete) {
             viewModel.delete(item.id)
             onDismiss()
         }
+    }
+}
+
+/** Save to pack for a sticker that arrived; Make sticker for a photo or GIF (FR-STK-2, FR-STK-7). */
+@Composable
+private fun StickerMenuActions(item: ChatItem, sticker: StickerActions, onDismiss: () -> Unit) {
+    if (!item.keepable) return
+    val ready = item.sticker?.takeIf { it.ready }
+    val save = sticker.onSave
+    if (ready != null && save != null) {
+        Action(R.string.chat_save_to_pack) { save(ready.hash).also { onDismiss() } }
+    }
+    val source = makeSource(item)
+    val make = sticker.onMake
+    if (source != null && make != null) {
+        Action(R.string.chat_make_sticker) { make(source).also { onDismiss() } }
     }
 }
 
@@ -436,6 +587,7 @@ private fun Composer(
     media: ChatMediaViewModel,
     onCamera: () -> Unit,
     onVoice: () -> Unit,
+    onStickers: (() -> Unit)?,
 ) {
     val state = rememberTextFieldState()
     var protect by rememberSaveable { mutableStateOf(false) }
@@ -467,6 +619,9 @@ private fun Composer(
         }
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
             if (editing == null) AttachButton(media, onCamera = onCamera, onVoice = onVoice)
+            if (editing == null && onStickers != null) {
+                NookCompactButton(text = stringResource(R.string.chat_sticker), onClick = onStickers)
+            }
             NookMessageField(
                 state = state,
                 label = stringResource(R.string.chat_composer),
@@ -496,6 +651,16 @@ private fun Composer(
     }
 }
 
+/** A photo or GIF that can become a sticker: openable now and not view-once (that would keep a copy). */
+private fun makeSource(item: ChatItem): MakeStickerSource? {
+    val attachment = item.attachment ?: return null
+    if (!item.keepable || attachment.kind != MessageKind.Photo || attachment.viewOnce) return null
+    val ref = attachment.ref ?: return null
+    return MakeStickerSource(ref, gif = attachment.mediaType == GIF_TYPE, sensitive = false)
+}
+
+private const val GIF_TYPE = "image/gif"
+private val STICKER_SIZE = 160.dp
 private val BUBBLE_MAX_WIDTH = 320.dp
 private const val LOAD_MORE_MARGIN = 20
 

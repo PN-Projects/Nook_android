@@ -18,7 +18,7 @@ import androidx.room.PrimaryKey
 
 enum class Direction { Outgoing, Incoming }
 
-enum class MessageKind { Text, Photo, Video, VoiceNote, File, System }
+enum class MessageKind { Text, Photo, Video, VoiceNote, File, System, Sticker }
 
 enum class MessageState { Queued, Sending, Sent, Delivered, Read, Failed }
 
@@ -342,6 +342,12 @@ data class ChatRow(
     @ColumnInfo(name = "att_file") val attachmentFile: String? = null,
     @ColumnInfo(name = "att_key") val attachmentKey: ByteArray? = null,
     @ColumnInfo(name = "att_duration") val attachmentDuration: Long? = null,
+    /** The content hash: for a sticker (M6A), its identity in the sticker library. */
+    @ColumnInfo(name = "att_hash") val attachmentHash: ByteArray? = null,
+    /** A sticker message's library row (ADR-070): null for anything else or before its bytes are known. */
+    @ColumnInfo(name = "sticker_animated") val stickerAnimated: Boolean? = null,
+    @ColumnInfo(name = "sticker_sensitive") val stickerSensitive: Boolean? = null,
+    @ColumnInfo(name = "sticker_ready") val stickerReady: Boolean? = null,
 ) {
     override fun toString(): String = "ChatRow(redacted)"
 }
@@ -356,6 +362,8 @@ data class ChatCursor(
 data class VaultRow(
     @Embedded val attachment: AttachmentEntity,
     @ColumnInfo(name = "vault_capture_protected") val captureProtected: Boolean,
+    /** Its message has a disappearing timer: it must not outlive it as a sticker (security review M6A M3). */
+    @ColumnInfo(name = "vault_disappears") val disappears: Boolean = false,
 ) {
     override fun toString(): String = "VaultRow(${attachment.kind})"
 }

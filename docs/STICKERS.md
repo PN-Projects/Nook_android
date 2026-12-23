@@ -96,8 +96,8 @@ Progress is reported and the operation is cancellable at any frame. Work runs of
 
 ## 4. Network Behavior
 
-- A sticker travels as a chat message of kind Sticker. The message carries the content hash, format flag, dimensions, duration, tags and optional pack reference. Because stickers are tiny, they use the transfer channel with the same sealing as all attachments.
-- **Hash first (deduplication):** the sender sends the offer with the hash; if the receiver already has that sticker bytes it replies "have it" and no bytes are transferred. Lookup is O(1) by hash index.
+- A sticker travels as a chat message of kind Sticker. The message carries the content hash, format flag, dimensions, frames, duration and tags; the pack reference is never sent (ADR-070). Because stickers are tiny, they use the transfer channel with the same sealing as all attachments.
+- **Hash first (deduplication):** the sender sends the offer with the hash; if the receiver already has those sticker bytes it answers Done without a Request (PROTOCOL.md section 13) and no bytes are transferred. Lookup is O(1) by hash index. The partner's tags are not indexed on arrival: a received sticker enters search only once saved.
 - Pack share: PackOffer lists metadata and sticker hashes; the receiver answers with the set of hashes it lacks; only those are transferred.
 - Collaborative packs use the shared collections sync engine (PROTOCOL.md section 12): sticker membership, names and ordering synchronize as small operations; sticker bytes are fetched by hash on demand.
 - Sending is blocked under the same rules as other intimate media (verified partner, sealed session) when the sticker is flagged sensitive; ordinary stickers follow the standard rules.
@@ -156,3 +156,13 @@ Progress is reported and the operation is cancellable at any frame. Work runs of
 8. A pack of 120 animated stickers opens with only visible items decoded and stays within the animation budget.
 9. Collaborative pack edits made offline on both phones merge deterministically on reconnect.
 10. Metadata sample files (location, camera model) produce stickers with none of it.
+
+## 9. Implementation Notes (M6A, ADR-070)
+
+- **Encoder:** frames are encoded by the platform WebP encoder and wrapped in an animated container by a small pure-Kotlin muxer (resolves ADR-014). GIF and WebP input are parsed by our own bounded decoders.
+- **Hash first** uses the transfer channel's Done and Request (PROTOCOL.md section 13), not separate StickerHave and StickerNeed messages. The pack reference is never sent.
+- **Built-in packs** are original vector drawings in code, rendered on the phone through the same converter on first open of the tray. They are not bitmaps from the asset pipeline. Read-only.
+- **Reordering** uses Move up and Move down buttons (accessible to TalkBack and switch access) instead of dragging.
+- **Below Android 9** animated stickers show their first frame.
+- **"Make sticker"** comes from the chat long-press menu, the send screen and the vault viewer. Photo and GIF are supported; video (FR-STK-11) and the other P1 items are not built yet. Text stickers use the editor's blank Words canvas.
+- **"Keep original GIF"** is not offered: a GIF stays in the vault only when it was sent as a GIF.

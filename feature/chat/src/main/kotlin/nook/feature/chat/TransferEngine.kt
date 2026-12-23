@@ -21,6 +21,7 @@ import nook.core.common.result.Outcome
 import nook.core.common.result.failure
 import nook.core.crypto.SecretBytes
 import nook.core.crypto.primitive.TransferChunks
+import nook.core.protocol.chat.ChatCodec
 import nook.core.protocol.chat.MessageId
 import nook.core.protocol.shared.ProtocolFeatures
 import nook.core.protocol.transfer.AbortReason
@@ -32,10 +33,15 @@ import nook.core.rtc.ChatSend
 import nook.core.rtc.PartnerFeatures
 import nook.core.rtc.TransferInbound
 import nook.core.rtc.TransferTransport
+import nook.core.stickers.webp.WebPContainer
+import nook.core.stickers.webp.WebPInfo
 import nook.core.storage.db.AttachmentEntity
 import nook.core.storage.db.AttachmentSource
 import nook.core.storage.db.ChatSettingKeys
 import nook.core.storage.db.Direction
+import nook.core.storage.db.MessageKind
+import nook.core.storage.db.StickerEntity
+import nook.core.storage.db.StickerSource
 import nook.core.storage.db.TransferState
 import java.security.MessageDigest
 import kotlin.time.Duration.Companion.milliseconds
@@ -72,6 +78,8 @@ class TransferEngine(
     private val pairing: suspend () -> ChatPairing?,
     private val scope: CoroutineScope,
     private val logger: NookLogger? = null,
+    /** Wall-clock milliseconds, for the delivered time a Done implies. */
+    private val now: () -> Long = System::currentTimeMillis,
 ) {
     private sealed interface Input {
         class Link(val link: ChatLink?) : Input
@@ -104,6 +112,8 @@ class TransferEngine(
         val key: SecretBytes,
         contentHash: ByteArray,
         var next: Long,
+        /** A sticker: checked as canonical WebP and kept by the sticker library, not the attachment row (ADR-070). */
+        val sticker: Boolean,
     ) {
         val contentHash: ByteArray = contentHash.copyOf()
         val total = TransferCodec.chunkCount(size)
@@ -354,14 +364,21 @@ class TransferEngine(
     private suspend fun startNext(current: Session) {
         if (!current.allowed || current.receiving != null) return
         if (storedPause()) return
-        repeat(MAX_STARTS) {
+        // Items finished at once (a sticker already held) do not use up the starts: a burst of them must not hold
+        // back the item behind it (protocol review M6A M5). Each finish removes its row, so the loop is bounded by
+        // the waiting items plus MAX_STARTS.
+        var starts = 0
+        while (starts < MAX_STARTS) {
             if (current.skipped.size >= MAX_SKIPPED) return
             val page = store.transaction { it.transfers.waitingIncoming(CANDIDATES) }
             val candidate = (page as? Outcome.Success)?.value?.firstOrNull { it.id !in current.skipped } ?: return
             when (begin(current, candidate)) {
                 Begin.Started -> return
-                Begin.Finished -> Unit
-                Begin.Skip -> current.skipped += candidate.id
+                Begin.Finished -> if (candidate.kind != MessageKind.Sticker) starts++
+                Begin.Skip -> {
+                    current.skipped += candidate.id
+                    starts++
+                }
             }
         }
     }
@@ -371,6 +388,7 @@ class TransferEngine(
         if (id == null || row.byteSize !in 1..MAX_SIZE) {
             return failItem(current, row, id, ErrorCode.PROTOCOL_INVALID_FIELD)
         }
+        if (alreadyHeld(current, row, id)) return Begin.Finished
         val key = when (val opened = transferKey(row)) {
             is Outcome.Success -> opened.value
             // Locked: tried again later. Anything else: the stored key is unusable, so the item cannot finish.
@@ -385,7 +403,20 @@ class TransferEngine(
             key.close()
             return Begin.Skip
         }
-        val receiving = Receiving(id, row.id, row.byteSize, partial.first, key, row.contentHash, partial.second)
+        return start(current, row, id, key, partial)
+    }
+
+    /** The partial file is ready: resume from its first missing chunk, or finish if a restart cut completion short. */
+    private suspend fun start(
+        current: Session,
+        row: AttachmentEntity,
+        id: MessageId,
+        key: SecretBytes,
+        partial: Pair<String, Long>,
+    ): Begin {
+        val sticker = row.kind == MessageKind.Sticker
+        val receiving =
+            Receiving(id, row.id, row.byteSize, partial.first, key, row.contentHash, partial.second, sticker)
         current.receiving = receiving
         publishActive()
         incomingState.value = TransferProgress(row.messageId, receiving.next, receiving.total)
@@ -400,6 +431,23 @@ class TransferEngine(
             return Begin.Skip
         }
         return Begin.Started
+    }
+
+    /**
+     * Hash first (ADR-070, STICKERS.md section 8): a sticker this phone already holds completes at once and the
+     * partner is told Done, so not one byte of it crosses the network again.
+     */
+    private suspend fun alreadyHeld(current: Session, row: AttachmentEntity, id: MessageId): Boolean {
+        if (row.kind != MessageKind.Sticker) return false
+        val done = store.transaction { tx ->
+            tx.stickers.find(row.contentHash)?.vaultFileName != null &&
+                tx.transfers.completeSticker(row.id).also { if (it) oweDone(tx, id) }
+        }
+        if ((done as? Outcome.Success)?.value != true) return false
+        row.partialFileName?.let { files.shredPartial(it) }
+        // One attempt, never holding the loop (ADR-069 point 13): the Done is owed and goes again next session.
+        control(current, TransferMessage.Done(id), patient = false)
+        return true
     }
 
     /**
@@ -524,6 +572,7 @@ class TransferEngine(
             files.shredVaultFile(file.fileName)
             return abortIncoming(current, receiving, AbortReason.Corrupt)
         }
+        if (receiving.sticker) return finishSticker(current, receiving, file)
         val completed = store.transaction { tx ->
             tx.transfers.completeIncoming(receiving.attachmentId, file.fileName, file.wrappedFileKey)
                 .also { done -> if (done) oweDone(tx, receiving.id) }
@@ -541,6 +590,94 @@ class TransferEngine(
         incomingState.value = null
         if (kept) control(current, TransferMessage.Done(receiving.id))
     }
+
+    /**
+     * A sticker's bytes, now in the vault under its hash, are read back (at most 1.5 MiB) and must be a canonical
+     * WebP that matches what the offer described; then the sticker library takes the file, with the description read
+     * from the bytes (ADR-070). A sticker held already keeps its file and the new copy is shredded.
+     */
+    private suspend fun finishSticker(current: Session, receiving: Receiving, file: StoredAttachment) {
+        val info = when (val read = stickerInfo(receiving, file)) {
+            is Outcome.Failure -> {
+                // Local storage trouble pauses the item, never counts as corrupt (ADR-068 point 7; protocol review
+                // M6A L1). Locked: the vault file is an orphan the sweeper takes. The partial file resumes either way.
+                if (read.error.code != ErrorCode.STORAGE_LOCKED) files.shredVaultFile(file.fileName)
+                return stopReceiving(current, receiving)
+            }
+            is Outcome.Success -> read.value ?: run {
+                files.shredVaultFile(file.fileName)
+                return abortIncoming(current, receiving, AbortReason.Corrupt)
+            }
+        }
+        val completed = store.transaction { tx -> adopt(tx, receiving, file, info) }
+        val adopted = when (completed) {
+            is Outcome.Success -> completed.value
+            is Outcome.Failure -> return stopReceiving(current, receiving)
+        }
+        if (adopted != Adopted.Kept) files.shredVaultFile(file.fileName)
+        if (adopted == Adopted.Mismatch) return abortIncoming(current, receiving, AbortReason.Corrupt)
+        files.shredPartial(receiving.partial)
+        receiving.key.close()
+        current.receiving = null
+        incomingState.value = null
+        if (adopted != Adopted.Gone) control(current, TransferMessage.Done(receiving.id))
+    }
+
+    /**
+     * One transaction: the attachment completes, Done is owed, and the library takes the file. A message deleted
+     * meanwhile is Gone, not corrupt (protocol review M6A M1). A library row deleted since the offer comes back from
+     * the bytes, so the Done this phone owes is true (M6A M2); it is sensitive if the message was protected.
+     */
+    private fun adopt(tx: ChatTx, receiving: Receiving, file: StoredAttachment, info: WebPInfo): Adopted {
+        val offered = tx.transfers.find(receiving.attachmentId) ?: return Adopted.Gone
+        if (!matches(offered, info)) return Adopted.Mismatch
+        if (!tx.transfers.completeSticker(receiving.attachmentId)) return Adopted.Gone
+        oweDone(tx, receiving.id)
+        val described = StickerEntity(
+            hash = receiving.contentHash, fileId = null, vaultFileName = null, wrappedFileKey = null,
+            animated = info.animated, width = info.width, height = info.height, frames = info.frames,
+            durationMs = info.durationMs, byteSize = file.byteSize.toInt(),
+            sensitive = tx.find(receiving.id.text)?.captureProtected == true,
+            source = StickerSource.Received, createdAt = now(),
+        )
+        if (tx.stickers.find(receiving.contentHash) == null) tx.stickers.offered(described)
+        val kept = tx.stickers.attachFile(
+            described.copy(
+                fileId = receiving.attachmentId,
+                vaultFileName = file.fileName,
+                wrappedFileKey = file.wrappedFileKey,
+            ),
+        )
+        return if (kept) Adopted.Kept else Adopted.Held
+    }
+
+    private enum class Adopted { Kept, Held, Gone, Mismatch }
+
+    /**
+     * The plaintext is read whole (bounded by the sticker cap), inspected, then wiped. Success(null) when the bytes
+     * are not a valid sticker (corrupt); Failure only for local storage trouble.
+     */
+    private suspend fun stickerInfo(receiving: Receiving, file: StoredAttachment): Outcome<WebPInfo?> {
+        if (file.byteSize > ChatCodec.MAX_STICKER_BYTES) return Outcome.Success(null)
+        val source = when (val opened = files.openSource(receiving.attachmentId, file.fileName, file.wrappedFileKey)) {
+            is Outcome.Success -> opened.value
+            is Outcome.Failure -> return opened
+        }
+        val bytes = source.use { it.read(0, file.byteSize.toInt()) }
+        return when (bytes) {
+            is Outcome.Failure -> bytes
+            is Outcome.Success -> try {
+                Outcome.Success((WebPContainer.inspect(bytes.value) as? Outcome.Success)?.value)
+            } finally {
+                bytes.value.fill(0)
+            }
+        }
+    }
+
+    /** The bytes are what the offer said: size, dimensions, and duration (zero for a still). */
+    private fun matches(offered: AttachmentEntity, info: WebPInfo): Boolean =
+        offered.width == info.width && offered.height == info.height &&
+            (offered.durationMs ?: 0L) == info.durationMs.toLong() && info.animated == (offered.durationMs != null)
 
     /**
      * Done is owed until it has gone out in [DONE_SESSIONS] sessions (protocol review H2): a Done lost with a session
@@ -687,7 +824,7 @@ class TransferEngine(
         val total = ready.total
         current.sending?.let(::closeSending)
         current.sending = null
-        val source = when (val opened = files.openSource(row.id, ready.fileName, ready.wrapped)) {
+        val source = when (val opened = files.openSource(ready.fileId, ready.fileName, ready.wrapped)) {
             is Outcome.Success -> opened.value
             is Outcome.Failure -> {
                 // Locked: the partner asks again next session. Anything else: the file is gone.
@@ -711,13 +848,33 @@ class TransferEngine(
         val total = row.byteSize.takeIf { it in 1..MAX_SIZE }?.let(TransferCodec::chunkCount)
             ?.takeIf { request.firstChunk < it } ?: return null
         val key = row.transferKey?.takeIf { it.size == TransferChunks.KEY_SIZE } ?: return null
+        if (row.kind == MessageKind.Sticker) return stickerSendable(row, key, total)
         val fileName = row.vaultFileName ?: return null
         val wrapped = row.wrappedFileKey ?: return null
-        return Sendable(row, fileName, wrapped, key, total)
+        return Sendable(row, row.id, fileName, wrapped, key, total)
+    }
+
+    /** The sticker library holds a sticker's file (ADR-070); the message's row names it by hash. */
+    private suspend fun stickerSendable(row: AttachmentEntity, key: ByteArray, total: Long): Sendable? {
+        val found = store.transaction { it.stickers.find(row.contentHash) }
+        if (found !is Outcome.Success) return null
+        val sticker = found.value?.takeIf { it.byteSize.toLong() == row.byteSize }
+        val fileId = sticker?.fileId
+        val fileName = sticker?.vaultFileName
+        val wrapped = sticker?.wrappedFileKey
+        if (fileId == null || fileName == null || wrapped == null) {
+            // Deleted from the library: this item can never be served, so it fails and drops its transfer key
+            // (ADR-069: the key lives until Done or Abort; protocol review M6A M3). The caller sends Abort.
+            store.transaction { it.transfers.fail(row.id, ErrorCode.STORAGE_NOT_FOUND.stableId, false) }
+            return null
+        }
+        return Sendable(row, fileId, fileName, wrapped, key, total)
     }
 
     private class Sendable(
         val row: AttachmentEntity,
+        /** What the vault file's key is bound to: the attachment id, or a sticker's own file id. */
+        val fileId: String,
         val fileName: String,
         val wrapped: ByteArray,
         val key: ByteArray,
@@ -832,7 +989,12 @@ class TransferEngine(
             current.sending = null
         }
         val row = ownAttachment(done.id) ?: return
-        store.transaction { it.transfers.completeOutgoing(row.id) }
+        val since = pairing()?.pairedAtMillis ?: return
+        store.transaction { tx ->
+            // Done means the partner stored the offer too: a lost Delivered never leaves the message to fail when
+            // the outbox finds its key gone (protocol review M6A H1). Delivered moves only Queued, Sending, Sent.
+            if (tx.transfers.completeOutgoing(row.id)) tx.markDelivered(listOf(row.messageId), now(), since)
+        }
         val viewOnce = store.transaction { it.find(done.id.text)?.viewOnce == true }
         if ((viewOnce as? Outcome.Success)?.value == true) files.shredAttachment(row.id)
     }

@@ -15,6 +15,8 @@ import nook.core.storage.db.RatchetDao
 import nook.core.storage.db.RatchetRecordEntity
 import nook.core.storage.db.ReactionEntity
 import nook.core.storage.db.SettingEntity
+import nook.core.storage.db.StickerDao
+import nook.core.storage.db.StickerEntity
 import nook.core.storage.db.TransferDao
 
 /**
@@ -29,6 +31,9 @@ interface ChatTx {
 
     /** Attachment rows (M6), in the same transaction. */
     val transfers: TransferTx
+
+    /** The sticker library's rows (M6A), in the same transaction. */
+    val stickers: StickerTx
 
     /** False when the identifier exists already (a duplicate): acknowledged, never applied twice. O(log n). */
     fun insert(message: MessageEntity): Boolean
@@ -113,7 +118,37 @@ interface TransferTx {
 
     fun completeOutgoing(id: String): Boolean
 
+    /** A received sticker is complete without a file on its row: the sticker row holds the file (ADR-070). */
+    fun completeSticker(id: String): Boolean
+
     fun fail(id: String, code: Int, dropThumbnail: Boolean): Boolean
+}
+
+/**
+ * The sticker library as the chat and transfer engines use it (ADR-070): one row per distinct sticker content, named
+ * by its SHA-256, holding the only copy of its file.
+ */
+interface StickerTx {
+    fun find(hash: ByteArray): StickerEntity?
+
+    fun tags(hash: ByteArray): List<String>
+
+    /**
+     * A sticker the partner offered, before its bytes: inserted once; an existing row keeps its own description but
+     * becomes sensitive if this offer says so (sticky, STICKERS.md section 5 rule 2). The partner's tags are not
+     * indexed: a received sticker enters this phone's search only when the person saves it (STICKERS.md section 1.5;
+     * security review M6A M3).
+     */
+    fun offered(sticker: StickerEntity)
+
+    /**
+     * The bytes arrived and were checked: the row takes the file named by [sticker] and the description read from the
+     * bytes. False when it already has one (the caller shreds the new file).
+     */
+    fun attachFile(sticker: StickerEntity): Boolean
+
+    /** Counts a use for the tray's recents. */
+    fun markUsed(hash: ByteArray, at: Long)
 }
 
 /** Where chat lives. STORAGE_LOCKED while storage is locked; a throwing block rolls the transaction back. */
@@ -138,6 +173,7 @@ private class RoomChatTx(database: NookDatabase) : ChatTx {
     private val reactions = database.reactionDao()
     override val records: RatchetRecords = RoomRatchetRecords(database.ratchetDao())
     override val transfers: TransferTx = RoomTransferTx(database.transferDao())
+    override val stickers: StickerTx = RoomStickerTx(database.stickerDao())
 
     override fun insert(message: MessageEntity): Boolean = chat.insertIgnoring(message) != -1L
 
@@ -224,7 +260,32 @@ private class RoomTransferTx(private val dao: TransferDao) : TransferTx {
 
     override fun completeOutgoing(id: String) = dao.completeOutgoing(id) > 0
 
+    override fun completeSticker(id: String) = dao.completeSticker(id) > 0
+
     override fun fail(id: String, code: Int, dropThumbnail: Boolean) = dao.fail(id, code, dropThumbnail) > 0
+}
+
+private class RoomStickerTx(private val dao: StickerDao) : StickerTx {
+    override fun find(hash: ByteArray): StickerEntity? = dao.byHash(hash)
+
+    override fun tags(hash: ByteArray): List<String> = dao.tags(hash)
+
+    override fun offered(sticker: StickerEntity) {
+        if (dao.insert(sticker) == -1L && sticker.sensitive) dao.markSensitive(sticker.hash)
+    }
+
+    override fun attachFile(sticker: StickerEntity): Boolean {
+        val fileId = sticker.fileId ?: return false
+        val fileName = sticker.vaultFileName ?: return false
+        val wrapped = sticker.wrappedFileKey ?: return false
+        if (dao.attachFile(sticker.hash, fileId, fileName, wrapped, sticker.byteSize) == 0) return false
+        with(sticker) { dao.describe(hash, animated, width, height, frames, durationMs) }
+        return true
+    }
+
+    override fun markUsed(hash: ByteArray, at: Long) {
+        dao.markUsed(hash, at)
+    }
 }
 
 /** The ratchet's records as rows of the encrypted database (ADR-064): never outside SQLCipher, never logged. */

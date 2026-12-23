@@ -10,6 +10,7 @@ dependencies {
     implementation(project(":core:ratchet"))
     implementation(project(":core:rtc"))
     implementation(project(":core:shared"))
+    implementation(project(":core:stickers"))
     implementation(project(":core:storage"))
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.activity.compose)

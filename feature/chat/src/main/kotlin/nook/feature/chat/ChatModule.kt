@@ -23,6 +23,7 @@ import nook.core.crypto.identity.IdentityFingerprint
 import nook.core.rtc.ChatTransport
 import nook.core.rtc.TransferTransport
 import nook.core.shared.SharedSyncPort
+import nook.core.stickers.StickerLibrary
 import nook.core.storage.StorageSession
 import nook.core.storage.db.VerificationState
 import nook.core.storage.partner.PartnerRecords
@@ -58,6 +59,7 @@ object ChatModule {
         records: PartnerRecords,
         dispatchers: DispatcherProvider,
         logger: NookLogger,
+        clock: NookClock,
     ): TransferEngine = TransferEngine(
         transport = transport,
         store = store,
@@ -65,6 +67,7 @@ object ChatModule {
         pairing = { verifiedPairing(records) },
         scope = engineScope(dispatchers, logger),
         logger = logger,
+        now = clock::nowEpochMillis,
     ).also { it.start() }
 
     @Provides
@@ -91,6 +94,7 @@ object ChatModule {
         shared: SharedSyncPort,
         files: AttachmentFiles,
         transfers: TransferEngine,
+        stickers: StickerLibrary,
     ): ChatEngine {
         val scope = engineScope(dispatchers, logger)
         scope.launch { session.isUnlocked.filter { it }.collect { notifier.load() } }
@@ -110,6 +114,7 @@ object ChatModule {
             files = files,
             onAttachments = transfers::wake,
             beforeShred = transfers::release,
+            releaseStickers = { hashes -> stickers.collect(hashes) },
         ).also { it.start() }
     }
 

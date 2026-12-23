@@ -64,6 +64,8 @@ Content hash (unique per stored file), vault file reference, wrapped file key, f
 ### StickerMembership
 Pack identifier, sticker hash, position key (fractional ordering), added time. Unique on (pack, sticker hash). A sticker file is shared by reference across packs; the file and key are destroyed when the last membership is removed and the sticker is not a favorite.
 
+Implementation (M6A, schema 6, ADR-070): the pack kind and sticker count are derived from memberships, not stored. Tags live in a StickerTag table (tag, hash; primary key (tag, hash), index (hash)) so the tray's prefix search is a range on the primary key. The Sticker row also holds the vault file identifier its file is bound to (associated data): `sticker-<hex hash>` for a sticker made on this phone, the attachment identifier for one received in chat. Its file name and wrapped key are null while a received sticker has not arrived. A sticker is kept while a pack, a favourite or a chat message (an attachment row of kind Sticker with the same content hash) refers to it, and crypto-shredded once none does. Indexes: primary key (hash); unique vault file name; (last used time) for recents; (favorite, last used time) for favourites; StickerPack (position); StickerMembership (pack, position) and (hash). An attachment row of kind Sticker has no vault file of its own: the bytes are in the Sticker row's file.
+
 ### SharedCollection (M5A, ADR-066)
 Collection identifier (text, primary key), type, own counter (highest operation this phone wrote), held (the partner's operations held, contiguous from 1), partner seen (the highest `seen` the partner sent), acked (own operations the partner acknowledged), Lamport clock, the partner's highest clock (a partner clock must rise), origin (which phone created the collection: the partner may create at most 512), stored bytes (towards the 32 MiB shared budget), operation count and item count (for the limits).
 
@@ -163,7 +165,7 @@ Both are crypto-shredded when the partner is removed or unverified and on wipe; 
 
 Schema 3 (M5) adds RatchetRecord, the message capture-protected flag and edited time, the message (edited time), (direction, created time, identifier) and (state, direction, identifier) indexes (the last replacing (state)) and the reaction (author, time) index, in one migration from schema 2.
 
-Schema 4 (M5A) adds the shared collection tables (ADR-066). Schema 5 (M6) rebuilds the attachment table with the transfer columns above (vault file name and wrapped key become nullable) and adds the transfer index (ADR-068).
+Schema 4 (M5A) adds the shared collection tables (ADR-066). Schema 5 (M6) rebuilds the attachment table with the transfer columns above (vault file name and wrapped key become nullable) and adds the transfer index (ADR-068). Schema 6 (M6A) adds StickerPack, Sticker, StickerMembership and StickerTag (ADR-070); the message and attachment kinds gain Sticker.
 
 Every schema change increments the version, ships an explicit migration, and is covered by a migration test that opens a database built at each previous version with representative data. Destructive fallback migration is forbidden.
 

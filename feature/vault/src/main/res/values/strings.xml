@@ -17,6 +17,7 @@
     <string name="vault_close">Close</string>
     <string name="vault_cancel">Cancel</string>
     <string name="vault_delete">Delete</string>
+    <string name="vault_make_sticker">Make sticker</string>
     <plurals name="vault_selected">
         <item quantity="one">%1$d selected</item>
         <item quantity="other">%1$d selected</item>

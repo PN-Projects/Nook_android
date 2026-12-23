@@ -54,6 +54,8 @@ import nook.core.storage.db.MessageEntity
 import nook.core.storage.db.MessageKind
 import nook.core.storage.db.MessageState
 import nook.core.storage.db.ReactionEntity
+import nook.core.storage.db.StickerEntity
+import nook.core.storage.db.StickerSource
 import nook.core.storage.db.TransferState
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.hours
@@ -117,6 +119,11 @@ class ChatEngine(
     private val onAttachments: () -> Unit = {},
     /** Called with a message id before its attachment is shredded, so a transfer of it stops first (FR-MEDIA-8). */
     private val beforeShred: suspend (String) -> Unit = {},
+    /**
+     * Called after a message is removed: a sticker no pack, favourite or message names any more is crypto-shredded
+     * then (ADR-070), so a disappearing sticker really disappears.
+     */
+    private val releaseStickers: suspend (List<ByteArray>) -> Unit = {},
 ) {
     private sealed interface Input {
         class Link(val link: ChatLink?) : Input
@@ -275,6 +282,17 @@ class ChatEngine(
      * identity is unchanged (FR-MEDIA-5); the offer itself waits in the outbox for a confirmed session.
      */
     suspend fun sendAttachment(draft: AttachmentDraft): Outcome<String> = command(ChatCommand.SendAttachment(draft))
+
+    /**
+     * Sends a sticker from the library by its content hash (ADR-070): hash first, so a partner who already holds it
+     * fetches nothing. A sensitive sticker is always capture-protected.
+     */
+    suspend fun sendSticker(
+        hash: ByteArray,
+        replyTo: String? = null,
+        captureProtected: Boolean = false
+    ): Outcome<String> =
+        command(ChatCommand.SendSticker(hash, replyTo, captureProtected))
 
     /**
      * A partner's view-once item is being opened (FR-MEDIA-7): it is consumed now, before anything is shown, and the
@@ -751,7 +769,87 @@ class ChatEngine(
         }
         is ChatMessage.ViewOnceOpened -> viewOnceOpened(tx, message.target, now, since)
         is ChatMessage.DisappearTimer -> Received().also { applyTimer(tx, message, now) }
+        is ChatMessage.Sticker -> receiveSticker(tx, message, now, since)
     }
+
+    /**
+     * A sticker is stored and acknowledged like an attachment offer, and fetched without a tap: it is small, and a
+     * sticker this phone already holds costs nothing (the transfer engine answers Done at once, hash first). Tags are
+     * normalized here, never trusted.
+     */
+    private fun receiveSticker(tx: ChatTx, message: ChatMessage.Sticker, now: Long, since: Long): Received {
+        val protected = message.captureProtected || message.sensitive
+        val row = MessageEntity(
+            id = message.id.text,
+            direction = Direction.Incoming,
+            kind = MessageKind.Sticker,
+            body = null,
+            replyTo = message.replyTo?.text,
+            state = MessageState.Delivered,
+            failureCode = null,
+            createdAt = createdAt(message.id, now, since),
+            sentAt = message.sentAtMillis,
+            deliveredAt = now,
+            readAt = null,
+            disappearAfterSeconds = message.disappearAfterSeconds.takeIf { it > 0 },
+            disappearDeadline = deadline(message.disappearAfterSeconds, now),
+            viewOnce = false,
+            viewOnceConsumed = false,
+            edited = false,
+            deleted = false,
+            attachmentId = message.id.text,
+            retryCount = 0,
+            nextAttemptAt = null,
+            captureProtected = protected,
+        )
+        val stored = tx.insert(row)
+        if (stored) {
+            tx.stickers.offered(offeredSticker(message, now))
+            tx.transfers.insert(stickerOfferRow(message, row.createdAt))
+        }
+        val deadline = row.disappearDeadline.takeIf { stored }
+        return Received(delivered = message.id.text, stored = stored, offer = stored, deadline = deadline)
+    }
+
+    private fun offeredSticker(message: ChatMessage.Sticker, now: Long) = StickerEntity(
+        hash = message.contentHash,
+        fileId = null,
+        vaultFileName = null,
+        wrappedFileKey = null,
+        animated = message.animated,
+        width = message.width,
+        height = message.height,
+        frames = message.frames,
+        durationMs = message.durationMillis,
+        byteSize = message.size,
+        sensitive = message.sensitive,
+        source = StickerSource.Received,
+        createdAt = now,
+    )
+
+    private fun stickerOfferRow(message: ChatMessage.Sticker, createdAt: Long) = AttachmentEntity(
+        id = message.id.text,
+        messageId = message.id.text,
+        kind = MessageKind.Sticker,
+        vaultFileName = null,
+        displayName = null,
+        byteSize = message.size.toLong(),
+        mimeType = STICKER_TYPE,
+        contentHash = message.contentHash,
+        wrappedFileKey = null,
+        thumbnail = null,
+        width = message.width,
+        height = message.height,
+        durationMs = message.durationMillis.toLong().takeIf { it > 0 },
+        transferState = TransferState.Pending,
+        bytesTransferred = 0,
+        source = AttachmentSource.Received,
+        savedToVault = false,
+        exported = false,
+        createdAt = createdAt,
+        transferKey = message.transferKey,
+        accepted = true,
+    )
 
     /**
      * The partner opened this phone's view-once item. Opened there means it arrived whole: this phone's copy goes even
@@ -920,6 +1018,7 @@ class ChatEngine(
         ChatCommand.StopTyping -> withdrawTyping()
         ChatCommand.MarkRead -> applyRead()
         is ChatCommand.SendAttachment -> queueAttachment(command.draft)
+        is ChatCommand.SendSticker -> queueSticker(command)
         is ChatCommand.ConsumeViewOnce -> consume(command.id)
         is ChatCommand.ShredViewOnce -> shredConsumed(command.id)
         is ChatCommand.SetDisappearTimer -> setTimer(command.seconds)
@@ -1028,6 +1127,62 @@ class ChatEngine(
     }
 
     /**
+     * Queues a sticker from the library: the message and an attachment row without a file (the sticker row holds it)
+     * with a fresh transfer key, in one transaction, and the sticker's use counted for recents (ADR-070).
+     */
+    private suspend fun queueSticker(command: ChatCommand.SendSticker): Outcome<String> {
+        if (alertState.value) return failure(ErrorCode.CRYPTO_IDENTITY_CHANGED)
+        val paired = pairing() ?: return failure(ErrorCode.PEER_NO_PARTNER)
+        val replyTo = command.replyTo?.let { MessageId.parse(it) ?: return failure(ErrorCode.PROTOCOL_INVALID_FIELD) }
+        val now = maxOf(clock.nowEpochMillis(), paired.pairedAtMillis)
+        val attachmentId = random.nextBytes(ATTACHMENT_ID_BYTES).joinToString("") { "%02x".format(it) }
+        val stored = store.transaction { tx ->
+            val sticker = tx.stickers.find(command.hash)?.takeIf { it.vaultFileName != null }
+                ?: return@transaction null
+            if (lastId == null) lastId = tx.newestOutgoing()?.let(MessageId::parse)
+            val id = nextId(now)
+            val protected = command.captureProtected || sticker.sensitive
+            val row = outgoingRow(id, null, replyTo?.text, protected, timer(tx))
+                .copy(kind = MessageKind.Sticker, attachmentId = attachmentId)
+            tx.insert(row)
+            tx.transfers.insert(ownStickerRow(attachmentId, id, sticker, random.nextBytes(TRANSFER_KEY_BYTES), now))
+            tx.stickers.markUsed(command.hash, now)
+            row
+        }
+        val row = when (stored) {
+            is Outcome.Failure -> return stored
+            is Outcome.Success -> stored.value ?: return failure(ErrorCode.STORAGE_NOT_FOUND)
+        }
+        row.disappearDeadline?.let(::armSweep)
+        requestFlush()
+        return Outcome.Success(row.id)
+    }
+
+    private fun ownStickerRow(attachmentId: String, id: MessageId, sticker: StickerEntity, key: ByteArray, now: Long) =
+        AttachmentEntity(
+            id = attachmentId,
+            messageId = id.text,
+            kind = MessageKind.Sticker,
+            vaultFileName = null,
+            displayName = null,
+            byteSize = sticker.byteSize.toLong(),
+            mimeType = STICKER_TYPE,
+            contentHash = sticker.hash,
+            wrappedFileKey = null,
+            thumbnail = null,
+            width = sticker.width,
+            height = sticker.height,
+            durationMs = sticker.durationMs.toLong().takeIf { it > 0 },
+            transferState = TransferState.Pending,
+            bytesTransferred = 0,
+            source = AttachmentSource.Sent,
+            savedToVault = false,
+            exported = false,
+            createdAt = now,
+            transferKey = key,
+        )
+
+    /**
      * The person is opening a view-once item (FR-MEDIA-7): marked consumed with its caption gone and the notice queued
      * for the partner like an edit (best effort). The file goes with [shredConsumed].
      */
@@ -1080,10 +1235,21 @@ class ChatEngine(
         return deleted
     }
 
-    /** Stops any transfer of [messageId]'s file, then crypto-shreds [attachmentId] (row, key, file, partial). */
-    private suspend fun shredFor(messageId: String, attachmentId: String) {
+    /**
+     * Stops any transfer of [messageId]'s file, then crypto-shreds [attachmentId] (row, key, file, partial). A
+     * sticker's hash goes to [collected] when given, else straight to the library, which shreds the sticker if
+     * nothing else names it: O(log n) per hash, never a library scan (protocol review M6A M4).
+     */
+    private suspend fun shredFor(messageId: String, attachmentId: String, collected: MutableList<ByteArray>? = null) {
+        val hash = (
+            store.transaction { tx ->
+                tx.transfers.find(attachmentId)?.takeIf { it.kind == MessageKind.Sticker }?.contentHash
+            } as? Outcome.Success
+            )?.value
         beforeShred(messageId)
         files?.shredAttachment(attachmentId)
+        if (hash == null) return
+        if (collected != null) collected += hash else releaseStickers(listOf(hash))
     }
 
     /** A new timer for messages written from now on; the partner adopts it if it is the latest. */
@@ -1112,17 +1278,22 @@ class ChatEngine(
         var removed = 0
         var rounds = 0
         var more = true
+        val stickers = ArrayList<ByteArray>()
         while (more && rounds++ < MAX_SWEEP_PAGES) {
             val page = (store.transaction { it.expired(clock.nowEpochMillis(), PAGE) } as? Outcome.Success)?.value
                 .orEmpty()
             for (row in page) {
-                row.attachmentId?.let { shredFor(row.id, it) }
+                row.attachmentId?.let { shredFor(row.id, it, stickers) }
                 if ((store.transaction { it.remove(row.id) } as? Outcome.Success)?.value == true) removed++
             }
             // A short page (or a locked store) means nothing more is due now.
             more = page.size == PAGE
         }
-        if (removed > 0) files?.checkpoint()
+        if (removed > 0) {
+            // Once per sweep, for the stickers of the removed messages only (ADR-070): bounded by the sweep's pages.
+            if (stickers.isNotEmpty()) releaseStickers(stickers)
+            files?.checkpoint()
+        }
         // Locked: nothing is armed; the next session or unlock sweeps again.
         (store.transaction { it.nextDeadline() } as? Outcome.Success)?.value?.let(::armSweep)
     }
@@ -1159,6 +1330,14 @@ class ChatEngine(
     }
 
     private fun attachmentsAllowed(current: LinkState): Boolean = attachmentsAnnounced(current) == true
+
+    /** Text always; a sticker only to a partner that announced stickers too (chat type 11, ADR-070). */
+    private fun allowed(current: LinkState, kind: MessageKind): Boolean = when (kind) {
+        MessageKind.Text -> true
+        MessageKind.Sticker -> attachmentsAllowed(current) && partnerFeatures?.takeIf { it.epoch == current.link.epoch }
+            ?.features?.let { ProtocolFeatures.has(it, ProtocolFeatures.STICKERS) } == true
+        else -> attachmentsAllowed(current)
+    }
 
     /**
      * Whether the partner announced attachments in this session; null until its features arrive. Chat types 8 to 10
@@ -1271,35 +1450,61 @@ class ChatEngine(
     private suspend fun flushOutbox(current: LinkState): Tx {
         while (true) {
             val page = store.transaction { tx ->
-                tx.undelivered(current.sentUpTo, PAGE).map { row -> row to row.attachmentId?.let(tx.transfers::find) }
+                tx.undelivered(current.sentUpTo, PAGE).map { row ->
+                    val attachment = row.attachmentId?.let(tx.transfers::find)
+                    row to attachment?.let { outgoingAttachment(tx, it) }
+                }
             }
             val rows = (page as? Outcome.Success)?.value ?: return Tx.Closed
             if (rows.isEmpty()) return Tx.Sent
             for ((row, attachment) in rows) {
+                flushRow(current, row, attachment)?.let { return it }
                 // Always past each row, sent or skipped, so no row can hold the outbox (protocol review H2).
-                if (row.kind != MessageKind.Text && !attachmentsAllowed(current)) {
-                    // A partner that has not announced attachments: the offer waits, it does not fail.
-                    if (current.heldOffersFrom == null) current.heldOffersFrom = current.sentUpTo
-                    current.sentUpTo = row.id
-                    continue
-                }
-                val message = outgoing(row, attachment, current.since)
-                val result = message?.let { transmit(current, it) } ?: Tx.Unsendable
-                when (result) {
-                    Tx.Sent -> store.transaction { it.markSent(row.id, clock.nowEpochMillis()) }
-                    Tx.Unsendable -> store.transaction { it.markFailed(row.id, UNSENDABLE.stableId) }
-                    Tx.Busy, Tx.Closed -> return result
-                }
                 current.sentUpTo = row.id
             }
         }
     }
 
+    /** One outbox row: sent, skipped or failed (null, go on), or the channel's Busy or Closed (stop here). */
+    private suspend fun flushRow(current: LinkState, row: MessageEntity, attachment: Outgoing?): Tx? {
+        if (!allowed(current, row.kind)) {
+            // A partner that has not announced attachments: the offer waits, it does not fail.
+            if (current.heldOffersFrom == null) current.heldOffersFrom = current.sentUpTo
+            return null
+        }
+        if (attachment?.row?.transferState == TransferState.Complete) {
+            // The partner's Done proves it stored the offer, even when its Delivered was lost (protocol review M6A
+            // H1): delivered, never sent again and never failed.
+            store.transaction { it.markDelivered(listOf(row.id), clock.nowEpochMillis(), current.since) }
+            return null
+        }
+        val message = outgoing(row, attachment, current.since)
+        when (val result = message?.let { transmit(current, it) } ?: Tx.Unsendable) {
+            Tx.Sent -> store.transaction { it.markSent(row.id, clock.nowEpochMillis()) }
+            Tx.Unsendable -> store.transaction { tx ->
+                tx.markFailed(row.id, UNSENDABLE.stableId)
+                // The offer never goes, so its transfer key must not stay behind (protocol review M6A M3).
+                row.attachmentId?.let { tx.transfers.fail(it, UNSENDABLE.stableId, dropThumbnail = false) }
+            }
+            Tx.Busy, Tx.Closed -> return result
+        }
+        return null
+    }
+
+    /** An own attachment row with what its offer needs from the sticker library (stickers only). */
+    private class Outgoing(val row: AttachmentEntity, val sticker: StickerEntity?, val tags: List<String>)
+
+    private fun outgoingAttachment(tx: ChatTx, row: AttachmentEntity): Outgoing {
+        if (row.kind != MessageKind.Sticker) return Outgoing(row, null, emptyList())
+        return Outgoing(row, tx.stickers.find(row.contentHash), tx.stickers.tags(row.contentHash))
+    }
+
     /** Null for a row that must not or cannot go to this partner. */
-    private fun outgoing(row: MessageEntity, attachment: AttachmentEntity?, since: Long): ChatMessage? {
+    private fun outgoing(row: MessageEntity, attachment: Outgoing?, since: Long): ChatMessage? {
         if (row.createdAt < since) return null
         val id = MessageId.parse(row.id) ?: return null
-        if (row.kind != MessageKind.Text) return attachment?.let { offer(row, id, it) }
+        if (row.kind == MessageKind.Sticker) return attachment?.let { stickerOffer(row, id, it) }
+        if (row.kind != MessageKind.Text) return attachment?.let { offer(row, id, it.row) }
         val body = row.body ?: return null
         return ChatMessage.Text(
             id = id,
@@ -1308,6 +1513,29 @@ class ChatEngine(
             replyTo = row.replyTo?.let(MessageId::parse),
             disappearAfterSeconds = row.disappearAfterSeconds ?: 0,
             body = body,
+        )
+    }
+
+    /** The sticker message for an own sticker still to send; null once its key or its sticker is gone. */
+    private fun stickerOffer(row: MessageEntity, id: MessageId, outgoing: Outgoing): ChatMessage.Sticker? {
+        val key = outgoing.row.transferKey ?: return null
+        val sticker = outgoing.sticker ?: return null
+        return ChatMessage.Sticker(
+            id = id,
+            sentAtMillis = row.sentAt ?: row.createdAt,
+            captureProtected = row.captureProtected || sticker.sensitive,
+            sensitive = sticker.sensitive,
+            replyTo = row.replyTo?.let(MessageId::parse),
+            disappearAfterSeconds = row.disappearAfterSeconds ?: 0,
+            animated = sticker.animated,
+            size = sticker.byteSize,
+            contentHash = sticker.hash,
+            transferKey = key,
+            width = sticker.width,
+            height = sticker.height,
+            frames = sticker.frames,
+            durationMillis = sticker.durationMs,
+            tags = outgoing.tags,
         )
     }
 
@@ -1502,6 +1730,8 @@ class ChatEngine(
         private const val MAX_CLOCK_AHEAD_MILLIS = 60_000L
         private const val MILLIS_PER_SECOND = 1_000L
         private const val TRANSFER_KEY_BYTES = 32
+        private const val ATTACHMENT_ID_BYTES = 16
+        private const val STICKER_TYPE = "image/webp"
         private const val MAX_SWEEP_PAGES = 16
         private const val ON = "1"
         private val MAX_SWEEP_WAIT = 1.hours
@@ -1543,6 +1773,12 @@ sealed interface ChatCommand {
 
     class SendAttachment(val draft: AttachmentDraft) : ChatCommand {
         override fun toString(): String = "SendAttachment(redacted)"
+    }
+
+    class SendSticker(hash: ByteArray, val replyTo: String?, val captureProtected: Boolean) : ChatCommand {
+        val hash: ByteArray = hash.copyOf()
+
+        override fun toString(): String = "SendSticker(redacted)"
     }
 
     class ConsumeViewOnce(val id: String) : ChatCommand
@@ -1636,7 +1872,7 @@ internal fun MessageKind.toAttachmentKind(): AttachmentKind? = when (this) {
     MessageKind.Video -> AttachmentKind.Video
     MessageKind.VoiceNote -> AttachmentKind.VoiceNote
     MessageKind.File -> AttachmentKind.File
-    MessageKind.Text, MessageKind.System -> null
+    MessageKind.Text, MessageKind.System, MessageKind.Sticker -> null
 }
 
 /** Character types never kept in a received file name: they can hide or reorder what the name shows (L7). */

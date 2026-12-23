@@ -53,6 +53,7 @@ import nook.feature.call.RoomCallPanel
 import nook.feature.call.presence
 import nook.feature.chat.ChatEntry
 import nook.feature.chat.ChatScreen
+import nook.feature.chat.ChatStickers
 import nook.feature.chat.ChatViewModel
 import nook.feature.lock.AppLockController
 import nook.feature.onboarding.OnboardingRoute
@@ -66,6 +67,10 @@ import nook.feature.settings.PrivacySettings
 import nook.feature.settings.SettingsScreen
 import nook.feature.settings.UpdateSettings
 import nook.feature.settings.UpdateStatus
+import nook.feature.stickers.SaveToPackHost
+import nook.feature.stickers.StickerMakeHost
+import nook.feature.stickers.StickerTrayHost
+import nook.feature.vault.MakeSticker
 import nook.feature.vault.VaultButton
 import nook.feature.vault.VaultScreen
 import javax.inject.Inject
@@ -209,10 +214,15 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
                 )
             } else if (chat && verified) {
                 BackHandler { chat = false }
-                ChatScreen(hiltViewModel(), viewModel.lockFreshness, onBack = { chat = false })
+                ChatScreen(hiltViewModel(), viewModel.lockFreshness, onBack = { chat = false }, stickers = chatStickers)
             } else if (vault) {
                 BackHandler { vault = false }
-                VaultScreen(hiltViewModel(), viewModel.lockFreshness, onBack = { vault = false })
+                VaultScreen(
+                    hiltViewModel(),
+                    viewModel.lockFreshness,
+                    onBack = { vault = false },
+                    makeSticker = vaultSticker,
+                )
             } else {
                 RoomScreen(
                     verified = verified,
@@ -278,4 +288,19 @@ private fun updateSettings(updates: UpdateViewModel): UpdateSettings {
 @Composable
 private fun Blank() {
     Box(Modifier.fillMaxSize().background(Nook.colors.background))
+}
+
+/**
+ * The sticker slots chat shows. feature:chat never imports feature:stickers (ARCHITECTURE.md section 3), so the
+ * app module joins them here.
+ */
+private val chatStickers = ChatStickers(
+    tray = { onSend, onClose -> StickerTrayHost(onSend, onClose) },
+    saveToPack = { hash, onDone -> SaveToPackHost(hash, onDone) },
+    make = { source, onSend, onClose -> StickerMakeHost(source.ref, source.gif, source.sensitive, onSend, onClose) },
+)
+
+/** Make sticker from the vault viewer: no conversation there, so Save to pack only. */
+private val vaultSticker: MakeSticker = { ref, gif, sensitive, onClose ->
+    StickerMakeHost(ref, gif, sensitive, onSend = null, onClose = onClose)
 }

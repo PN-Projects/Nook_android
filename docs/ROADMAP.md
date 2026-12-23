@@ -141,6 +141,28 @@ Still open:
 
 Deliverables: core:stickers conversion pipeline (static and animated, bounded memory, size fitting, cancellation); sticker editor (crop shapes, cut-out, outline, text, emoji, doodle; animated timeline with trim, speed, loop, boomerang); send-as-sticker and send-as-animated-sticker flows on the attachment preview; sticker tray; pack manager; received sticker save flow with duplicate detection; hash-first transfer; sensitive flag and locked packs; built-in starter packs; P1 items once P0 passes: video to sticker, text stickers, pack sharing, collaborative packs, background removal, sticker reactions.
 Acceptance: all acceptance tests in STICKERS.md section 8; conversion memory does not grow with frame count; storage scan shows no stickers outside the vault.
+Status (2026-12-23, ADR-070):
+- `core:stickers` converts images and GIFs to static or animated WebP stickers. It works frame by frame, holds a bounded number of frames, fits the 512 by 512 size and byte limits, and can be cancelled. The animated WebP writer is Nook's own; decoding uses the platform decoders, with Nook's own bounded GIF decoder.
+- The editor offers crop shapes, outline, words and emoji, and drawing. The tray has Recent, Favorites, search by tag and the packs. The pack manager creates, renames, reorders, locks and deletes packs, with undo.
+- Sticker files live in the vault, keyed by content hash. A sticker message carries the hash; the file is pulled only when the receiver does not hold it, and it is checked against the hash.
+- Received stickers can be saved to a pack, and duplicates are detected. Sensitive stickers and locked packs never show in Recent, search, notifications or caches; locked packs need authentication. Stickers cannot be made from protected or disappearing media.
+- Six built-in starter packs (92 stickers, 30 animated) are drawn by code, so they need no third-party art.
+- Tests pass:
+  - JVM: the converter, WebP writer and GIF decoder (including bounds and fuzz), tags, and the sticker transfer engine (12 cases including lost Delivered, deletion mid-transfer and missing files);
+  - instrumented: the sticker storage tests and the schema 6 migration on an emulator.
+- The security and protocol reviews' findings are fixed or listed in ADR-070.
+- Emulator E2E, debug 61/61 and release 61/61:
+  - the starter packs install, and a starter sticker reaches the partner without a tap;
+  - sending it again from Recent arrives too;
+  - the partner saves it into a new pack;
+  - a sticker made from words in the editor converts and arrives;
+  - neither phone keeps a plaintext sticker, photo or GIF in its private files (debug) or adds anything to the media index.
+
+Still open:
+- conversion speed and memory are bounded by design but not measured on a low-end phone;
+- video to sticker, background removal, pack sharing, collaborative packs and sticker reactions (P1);
+- a failed sticker send is not shown in the chat;
+- two physical phones.
 
 ## M6B — History Mirror, Partner-Assisted Restore, Backups
 

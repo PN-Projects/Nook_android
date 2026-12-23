@@ -34,6 +34,8 @@ class VaultEntry(
     val captureProtected: Boolean,
     val exported: Boolean,
     thumbnail: ByteArray?,
+    /** Its message disappears: it may not become a sticker that outlives it (ADR-070). */
+    val disappears: Boolean = false,
 ) {
     val thumbnail: ByteArray? = thumbnail?.copyOf()
 
@@ -121,6 +123,7 @@ class VaultLibrary @Inject constructor(private val session: StorageSession) {
             captureProtected = row.captureProtected,
             exported = attachment.exported,
             thumbnail = attachment.thumbnail,
+            disappears = row.disappears,
         )
     }
 

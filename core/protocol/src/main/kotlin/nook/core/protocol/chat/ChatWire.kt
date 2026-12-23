@@ -513,6 +513,47 @@ sealed interface ChatMessage {
 
     /** The chat's default disappearing timer for new messages (0: off); the latest [atMillis] wins. */
     data class DisappearTimer(val seconds: Int, val atMillis: Long) : ChatMessage
+
+    /**
+     * A sticker (PROTOCOL.md sections 6.2 and 13, ADR-070). Hash first: a receiver that already holds [contentHash]
+     * answers Done on the transfer channel and no byte moves; otherwise it pulls the file like an attachment, sealed
+     * under [transferKey]. A [sensitive] sticker is always [captureProtected]. Sent only to a partner whose
+     * capabilities include stickers. Nothing about the content appears in toString.
+     */
+    @Suppress("LongParameterList") // One parameter per wire field (PROTOCOL.md section 6.2).
+    class Sticker(
+        val id: MessageId,
+        val sentAtMillis: Long,
+        val captureProtected: Boolean,
+        val sensitive: Boolean,
+        val replyTo: MessageId?,
+        val disappearAfterSeconds: Int,
+        val animated: Boolean,
+        val size: Int,
+        contentHash: ByteArray,
+        transferKey: ByteArray,
+        val width: Int,
+        val height: Int,
+        val frames: Int,
+        val durationMillis: Int,
+        val tags: List<String>,
+    ) : ChatMessage {
+        val contentHash: ByteArray = contentHash.copyOf()
+        val transferKey: ByteArray = transferKey.copyOf()
+
+        @Suppress("CyclomaticComplexMethod", "ComplexCondition") // Field-by-field equality, nothing more.
+        override fun equals(other: Any?): Boolean = other is Sticker && other.id == id &&
+            other.sentAtMillis == sentAtMillis && other.captureProtected == captureProtected &&
+            other.sensitive == sensitive && other.replyTo == replyTo &&
+            other.disappearAfterSeconds == disappearAfterSeconds && other.animated == animated &&
+            other.size == size && other.contentHash.contentEquals(contentHash) &&
+            other.transferKey.contentEquals(transferKey) && other.width == width && other.height == height &&
+            other.frames == frames && other.durationMillis == durationMillis && other.tags == tags
+
+        override fun hashCode(): Int = id.hashCode()
+
+        override fun toString(): String = "Sticker(animated=$animated, redacted)"
+    }
 }
 
 /** What an attachment holds (PROTOCOL.md section 6.2). */
@@ -556,6 +597,15 @@ object ChatCodec {
     const val MAX_CAPTION_BYTES = 1024
     const val MAX_NAME_BYTES = 128
 
+    /** Sticker bounds (STICKERS.md section 2): the canvas side, the hard caps, frames, length and tags. */
+    const val MAX_STICKER_SIDE = 512
+    const val MAX_STATIC_STICKER_BYTES = 300 * 1024
+    const val MAX_STICKER_BYTES = 1536 * 1024
+    const val MAX_STICKER_FRAMES = 120
+    const val MAX_STICKER_MILLIS = 6_000
+    const val MAX_STICKER_TAGS = 3
+    const val MAX_STICKER_TAG_BYTES = 32
+
     /** A day: the longest voice note or video an attachment may describe. */
     const val MAX_DURATION_MILLIS = 24L * 3600 * 1000
     const val HASH_SIZE = 32
@@ -575,8 +625,12 @@ object ChatCodec {
     private const val ATTACHMENT = 8
     private const val VIEW_ONCE_OPENED = 9
     private const val DISAPPEAR_TIMER = 10
+    private const val STICKER = 11
     private const val CAPTURE_PROTECTED = 1
     private const val VIEW_ONCE = 2
+    private const val SENSITIVE = 2
+    private const val STATIC_FORMAT = 1
+    private const val ANIMATED_FORMAT = 2
     private const val HAS_REPLY = 1
 
     /** Type, id, sent time, flags, reply flag, timer (u32) and body length (u16). */
@@ -641,6 +695,7 @@ object ChatCodec {
                 .toByteArray()
         }
         is ChatMessage.Attachment -> encodeAttachment(message)
+        is ChatMessage.Sticker -> encodeSticker(message)
         is ChatMessage.ViewOnceOpened -> WireWriter(1 + MessageId.SIZE + Long.SIZE_BYTES)
             .u8(VIEW_ONCE_OPENED).bytes(message.target.bytes).i64(message.atMillis).toByteArray()
         is ChatMessage.DisappearTimer -> {
@@ -680,6 +735,56 @@ object ChatCodec {
             .u8(name.size).bytes(name)
             .toByteArray()
     }
+
+    private fun encodeSticker(message: ChatMessage.Sticker): ByteArray {
+        field(!message.sensitive || message.captureProtected)
+        field(message.disappearAfterSeconds in 0..MAX_DISAPPEAR_SECONDS)
+        field(message.contentHash.size == HASH_SIZE && message.transferKey.size == TRANSFER_KEY_SIZE)
+        with(message) { stickerShape(animated, size, width, height, frames, durationMillis) }
+        field(message.tags.size <= MAX_STICKER_TAGS)
+        val tags = message.tags.map { tag(it) }
+        val reply = message.replyTo
+        val size = STICKER_FIXED + (if (reply != null) MessageId.SIZE else 0) + tags.sumOf { 1 + it.size }
+        val protection = if (message.captureProtected) CAPTURE_PROTECTED else 0
+        val flags = protection or (if (message.sensitive) SENSITIVE else 0)
+        return WireWriter(size)
+            .u8(STICKER).bytes(message.id.bytes).i64(message.sentAtMillis).u8(flags)
+            .u8(if (reply != null) HAS_REPLY else 0)
+            .apply { reply?.let { bytes(it.bytes) } }
+            .u32(message.disappearAfterSeconds.toLong())
+            .u8(if (message.animated) ANIMATED_FORMAT else STATIC_FORMAT).u32(message.size.toLong())
+            .bytes(message.contentHash).bytes(message.transferKey)
+            .u16(message.width).u16(message.height).u16(message.frames).u32(message.durationMillis.toLong())
+            .u8(tags.size)
+            .apply { tags.forEach { u8(it.size).bytes(it) } }
+            .toByteArray()
+    }
+
+    /**
+     * The bounds every sticker meets on both ends: a canvas within 512 by 512; a static sticker is one frame, no
+     * length, at most 300 KiB; an animated one 1 to 120 frames lasting 1 ms to 6 s, at most 1.5 MiB.
+     */
+    @Suppress("LongParameterList") // One parameter per wire field.
+    private fun stickerShape(animated: Boolean, size: Int, width: Int, height: Int, frames: Int, duration: Int) {
+        field(width in 1..MAX_STICKER_SIDE && height in 1..MAX_STICKER_SIDE)
+        if (animated) {
+            field(frames in 1..MAX_STICKER_FRAMES && duration in 1..MAX_STICKER_MILLIS)
+            fits(size in 1..MAX_STICKER_BYTES)
+        } else {
+            field(frames == 1 && duration == 0)
+            fits(size in 1..MAX_STATIC_STICKER_BYTES)
+        }
+    }
+
+    /** A search tag: 1 to 32 bytes of UTF-8 without control characters (receivers normalize it again). */
+    private fun tag(text: String): ByteArray {
+        field(text.none { it.isISOControl() })
+        return utf8(text, 1, MAX_STICKER_TAG_BYTES)
+    }
+
+    /** Type, id, time, flags, reply, timer, format, size, hash, key, width, height, frames, duration, tag count. */
+    private const val STICKER_FIXED = 1 + MessageId.SIZE + Long.SIZE_BYTES + 1 + 1 + Int.SIZE_BYTES + 1 +
+        Int.SIZE_BYTES + HASH_SIZE + TRANSFER_KEY_SIZE + 2 + 2 + 2 + Int.SIZE_BYTES + 1
 
     /** Type, id, time, flags, reply flag, timer, kind, size, the four length fields, hash, key, sizes, duration. */
     private const val ATTACHMENT_FIXED = 1 + MessageId.SIZE + Long.SIZE_BYTES + 1 + 1 + Int.SIZE_BYTES + 1 +
@@ -740,6 +845,7 @@ object ChatCodec {
                 ATTACHMENT -> DecodedChat.Message(readAttachment(reader, newer))
                 VIEW_ONCE_OPENED -> DecodedChat.Message(ChatMessage.ViewOnceOpened(reader.id(), reader.i64()))
                 DISAPPEAR_TIMER -> DecodedChat.Message(readTimer(reader))
+                STICKER -> DecodedChat.Message(readSticker(reader, newer))
                 TYPING -> DecodedChat.Message(
                     ChatMessage.Typing(
                         when (reader.u8()) {
@@ -804,6 +910,41 @@ object ChatCodec {
         return ChatMessage.Attachment(
             id, sentAt, protected, viewOnce, reply, disappear.toInt(), kind, size, type, hash, key, width, height,
             duration, thumbnail, caption, name,
+        )
+    }
+
+    private fun readSticker(reader: WireReader, newer: Boolean): ChatMessage.Sticker {
+        val id = reader.id()
+        val sentAt = reader.i64()
+        val flags = reader.u8()
+        field(newer || flags and (CAPTURE_PROTECTED or SENSITIVE).inv() == 0)
+        val replyFlag = reader.u8()
+        field(replyFlag == 0 || replyFlag == HAS_REPLY)
+        val reply = if (replyFlag == HAS_REPLY) reader.id() else null
+        val disappear = reader.u32()
+        field(disappear <= MAX_DISAPPEAR_SECONDS)
+        val format = reader.u8()
+        field(format == STATIC_FORMAT || format == ANIMATED_FORMAT)
+        val size = reader.u32()
+        fits(size <= MAX_STICKER_BYTES)
+        val hash = reader.fixed(HASH_SIZE)
+        val key = reader.fixed(TRANSFER_KEY_SIZE)
+        val width = reader.u16()
+        val height = reader.u16()
+        val frames = reader.u16()
+        val duration = reader.u32()
+        field(duration <= MAX_STICKER_MILLIS)
+        val animated = format == ANIMATED_FORMAT
+        stickerShape(animated, size.toInt(), width, height, frames, duration.toInt())
+        val count = reader.u8()
+        field(count <= MAX_STICKER_TAGS)
+        val tags = List(count) { reader.utf8(reader.u8(), 1, MAX_STICKER_TAG_BYTES).also { tag(it) } }
+        val protected = flags and CAPTURE_PROTECTED != 0
+        val sensitive = flags and SENSITIVE != 0
+        field(!sensitive || protected)
+        return ChatMessage.Sticker(
+            id, sentAt, protected, sensitive, reply, disappear.toInt(), animated, size.toInt(), hash, key, width,
+            height, frames, duration.toInt(), tags,
         )
     }
 

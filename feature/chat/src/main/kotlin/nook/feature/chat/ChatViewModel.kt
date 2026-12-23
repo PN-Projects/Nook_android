@@ -17,9 +17,13 @@ import nook.core.rtc.ChatLink
 import nook.core.rtc.ChatTransport
 import nook.core.rtc.PeerState
 import nook.core.rtc.RoomView
+import nook.core.stickers.StickerHash
+import nook.core.stickers.ui.StickerCache
 import nook.core.storage.db.ChatRow
 import nook.core.storage.db.Direction
+import nook.core.storage.db.MessageKind
 import nook.core.storage.db.MessageState
+import nook.core.storage.db.TransferState
 import nook.core.storage.sharing.SharedItem
 import nook.core.storage.sharing.SharingSettings
 import javax.inject.Inject
@@ -47,9 +51,19 @@ class ChatItem(
     val myReaction: String?,
     val partnerReaction: String?,
     val captureProtected: Boolean,
-    /** The photo, video, voice note or file this message offers (M6); null for text. */
+    /** The photo, video, voice note or file this message offers (M6); null for text and stickers. */
     val attachment: AttachmentView? = null,
+    /** The sticker this message carries (M6A); null for anything else. */
+    val sticker: StickerView? = null,
+    /** The message has a disappearing timer. */
+    val disappears: Boolean = false,
 ) {
+    /**
+     * Whether what this message shows may be kept as a sticker (Make sticker, Save to pack): never when its sender
+     * protected it or it disappears, since a sticker would outlive both (security review M6A H1, M3; ADR-070).
+     */
+    val keepable: Boolean get() = !captureProtected && !disappears && !deleted
+
     override fun toString(): String = "ChatItem($state)"
 
     /**
@@ -81,7 +95,38 @@ class ChatItem(
                 myReaction = row.myReaction?.takeIf { it.isNotEmpty() },
                 partnerReaction = row.partnerReaction?.takeIf { it.isNotEmpty() },
                 captureProtected = message.captureProtected,
-                attachment = AttachmentView.of(row),
+                attachment = if (message.kind == MessageKind.Sticker) null else AttachmentView.of(row),
+                sticker = StickerView.of(row),
+                disappears = message.disappearAfterSeconds != null,
+            )
+        }
+    }
+}
+
+/**
+ * A sticker in the conversation (ADR-070): shown from the sticker library by hash, once its bytes are there. A
+ * protected message's sticker counts as sensitive: it stays a plain card until tapped.
+ */
+class StickerView(
+    val hash: StickerHash,
+    val animated: Boolean,
+    val sensitive: Boolean,
+    val ready: Boolean,
+    val failed: Boolean
+) {
+    override fun toString(): String = "StickerView(ready=$ready)"
+
+    companion object {
+        fun of(row: ChatRow): StickerView? {
+            val message = row.message
+            if (message.kind != MessageKind.Sticker) return null
+            val hash = row.attachmentHash?.takeIf { it.size == StickerHash.SIZE } ?: return null
+            return StickerView(
+                hash = StickerHash(hash),
+                animated = row.stickerAnimated == true,
+                sensitive = row.stickerSensitive == true || message.captureProtected,
+                ready = row.stickerReady == true,
+                failed = row.attachmentState == TransferState.Failed && row.stickerReady != true,
             )
         }
     }
@@ -96,6 +141,8 @@ class ChatViewModel @Inject constructor(
     history: ChatHistory,
     private val transport: ChatTransport,
     private val sharing: SharingSettings,
+    /** Decrypted stickers in bounded memory, for the conversation's sticker messages. */
+    val stickerCache: StickerCache,
 ) : ViewModel() {
     private val cap = MutableStateFlow(FIRST_WINDOW)
 
@@ -144,6 +191,11 @@ class ChatViewModel @Inject constructor(
 
     fun delete(id: String) {
         viewModelScope.launch { engine.delete(id) }
+    }
+
+    /** Sends a sticker from the library (hash first: nothing moves if the partner holds it already). */
+    fun sendSticker(hash: StickerHash, replyTo: String?) {
+        viewModelScope.launch { engine.sendSticker(hash.bytes, replyTo) }
     }
 
     fun react(id: String, emoji: String) {

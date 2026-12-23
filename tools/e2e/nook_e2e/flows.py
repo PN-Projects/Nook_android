@@ -114,8 +114,17 @@ def enter_invitation(d: Device, code: str) -> None:
     d.tap_text("I have an invitation")
     d.tap_node(d.wait(text="Invitation", timeout=20))
     time.sleep(0.4)
-    d.type_text(code)
-    time.sleep(0.6)
+    # A busy emulator drops keys from one long `input text`: type in chunks and check the field holds all of it.
+    for _ in range(3):
+        for i in range(0, len(code), 24):
+            d.type_text(code[i:i + 24])
+            time.sleep(0.3)
+        time.sleep(0.6)
+        typed = next((n.get("text") for n in d.nodes() if (n.get("text") or "").startswith(code[:6])), "")
+        if typed == code:
+            break
+        d.sh("input keyevent KEYCODE_MOVE_END " + " ".join(["KEYCODE_DEL"] * (len(typed) + 8)), check=False)
+        time.sleep(0.6)
     d.key(4)  # close the keyboard
     time.sleep(0.4)
 

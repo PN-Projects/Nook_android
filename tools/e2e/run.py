@@ -22,7 +22,7 @@ from contextlib import ExitStack
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from nook_e2e import checks, flows  # noqa: E402
-from nook_e2e.adb import SECRETS, Device, redact, sdk_root  # noqa: E402
+from nook_e2e.adb import BOUNDS, SECRETS, Device, redact, sdk_root  # noqa: E402
 from nook_e2e.egress import EgressMonitor, broker_endpoints, stun_endpoints, wait_for_samples  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -31,8 +31,9 @@ BROKERS_KT = os.path.join(ROOT, "core", "signaling", "src", "main", "kotlin", "n
 ICE_KT = os.path.join(ROOT, "core", "rtc", "src", "main", "kotlin", "nook", "core", "rtc", "IceServers.kt")
 STALE_DNS = "unresolvable.invalid"
 # Scenarios that connect to the brokers: after any of them the gate must have seen a broker (positive control).
-CONNECTING = {"pair", "call", "chat", "attach", "ring", "negatives", "offline", "unreachable", "block"}
-SCENARIOS = ["install", "pair", "call", "chat", "attach", "ring", "logs", "negatives", "offline", "unreachable", "block"]
+CONNECTING = {"pair", "call", "chat", "attach", "sticker", "ring", "negatives", "offline", "unreachable", "block"}
+SCENARIOS = ["install", "pair", "call", "chat", "attach", "sticker", "ring", "logs", "negatives", "offline",
+             "unreachable", "block"]
 # Runtime permission dialogs differ by Android version; the first of these that is on screen is tapped.
 ALLOW_LABELS = ("While using the app", "Only this time", "Allow")
 
@@ -252,15 +253,17 @@ class Run:
         tag = f"{int(time.time()) % 1_000_000:06d}"
         to_b, to_a = f"hello from A {tag}", f"hello from B {tag}"
         # Message text is content: the log scan looks for it like any secret (rule 2).
-        self.secrets.extend([to_b, to_a])
+        # Without the first letter too, so a capitalised copy in a log is still found.
+        self.secrets.extend([to_b, to_a, to_b[1:], to_a[1:]])
         self._send_message(a, to_b)
+        # Matched without the first letter: the keyboard may capitalise the start of a sentence.
         self.r.check("B stores and shows A's message (ratchet over the quiet session)",
-                     self.wait_text(b, to_b, 45) is not None)
+                     self.wait_text(b, to_b[1:], 45) is not None)
         # The state is the last part of the message's caption ("10:31 · Read").
         self.r.check("A sees it Read (B has the chat open, receipts shared)",
                      self.wait_text(a, "\u00b7 Read", 30) is not None)
         self._send_message(b, to_a)
-        self.r.check("A shows B's reply", self.wait_text(a, to_a, 45) is not None)
+        self.r.check("A shows B's reply", self.wait_text(a, to_a[1:], 45) is not None)
         for d in (a, b):
             self.r.check(f"{d.serial} shows no safety notice",
                          d.find(text="did not come from the phone you verified", contains=True) is None)
@@ -319,6 +322,149 @@ class Run:
                          media_index_count(d) == indexed[d.serial])
             d.key("KEYCODE_BACK")
             time.sleep(1)
+
+    def sticker(self) -> None:
+        """M6A (STICKERS.md section 8): the starter packs install on first open; a starter sticker reaches the
+        partner without a tap and shows without a bubble; sending it again arrives too (the partner already holds it,
+        so no byte moves: hash first, checked byte-for-byte in StickerTransferTest); the partner can save it to a
+        pack; a sticker made from words in the editor converts and arrives; no sticker is left in plaintext."""
+        a, b = self.a, self.b
+        indexed = {d.serial: media_index_count(d) for d in (a, b)}
+        for d in (a, b):
+            if d.find(text="Our room") is None:
+                self.app.home(d)
+            d.tap_text("Messages")
+            self.wait_text(d, "Here now", 120)
+        shown = self._sticker_layout(b)
+        a.tap_text("Sticker")
+        chip = self.wait_text(a, "Hearts and Kisses", 300)
+        if not self.r.check("the starter packs install on first open (FR-STK-10)", chip is not None,
+                            "" if chip is not None else f"screen={redact(a.texts())[:10]}"):
+            return
+        a.tap_node(chip)
+        # The cells draw once the pack's files are decoded: wait for them rather than a fixed pause.
+        cells = self._wait_cells(a, 60)  # Tray cells say "Send sticker"; bubbles say "Sticker".
+        if not self.r.check("the starter pack shows its stickers", bool(cells)):
+            return
+        a.tap_node(cells[0])
+        arrived = self._wait_new_sticker(b, shown, 90)
+        self.r.check("B receives the sticker without a tap, without a bubble (FR-STK-7)", arrived,
+                     "" if arrived else f"screen={redact(b.texts())[-8:]}")
+        # The same sticker again, from Recent: B holds it already, so it completes at once.
+        a.tap_text("Sticker")
+        a.tap_text("Recent")
+        recent = self._wait_cells(a, 30)
+        if self.r.check("the sent sticker is in Recent", bool(recent)):
+            shown = self._sticker_layout(b)
+            a.tap_node(recent[0])
+            again = self._wait_new_sticker(b, shown, 30)
+            self.r.check("sending it again arrives too (hash first, FR-STK-8)", again)
+        # Save to pack on B: long-press the newest sticker.
+        offered = self._open_save_to_pack(b)
+        if self.r.check("B can save a received sticker to a pack (FR-STK-7)", offered is not None):
+            b.tap_node(offered)
+            self.r.check("the pack picker opens", self.wait_text(b, "Create new pack", 15) is not None)
+            b.tap_text("Create new pack")
+            b.tap_text("Pack name")
+            b.type_text("From A")
+            b.tap_text("Save")
+            # "Saved" shows for about a second, then the picker closes: the new pack in the picker is the proof.
+            time.sleep(3)
+            again = self._open_save_to_pack(b)
+            if again is not None:
+                b.tap_node(again)
+            saved = self.wait_text(b, "From A", 15)
+            self.r.check("B saves it into a new pack", saved is not None,
+                         "" if saved is not None else f"screen={redact(b.texts())[:10]}")
+            if b.find(text="Cancel") is not None:
+                b.tap_text("Cancel")
+            time.sleep(1)
+        # A sticker made from words in the editor.
+        a.tap_text("Sticker")
+        a.tap_text("Create")
+        a.tap_text("Words")
+        title = self.wait_text(a, "Make a sticker", 20)
+        move = self.wait_text(a, "Move", 20)
+        if self.r.check("the editor opens on a blank canvas", title is not None and move is not None):
+            a.tap_text("Text")
+            t = BOUNDS.match(title.get("bounds")).groups()
+            m = BOUNDS.match(move.get("bounds")).groups()
+            width = int(a.sh("wm size", check=False).strip().split()[-1].split("x")[0])
+            a.sh(f"input tap {width // 2} {(int(t[3]) + int(m[1])) // 2}")
+            if self.wait_text(a, "Words or emoji", 10) is not None:
+                a.tap_text("Words or emoji")
+                a.type_text("miss you")
+                a.key("KEYCODE_BACK")  # The keyboard.
+                time.sleep(0.5)
+                a.tap_text("Add")
+            a.tap_text("Next")
+            sent = self.wait_text(a, "Send", 120)
+            self.r.check("the editor converts the sticker (FR-STK-1, FR-STK-12)", sent is not None,
+                         "" if sent else f"screen={redact(a.texts())[:10]}")
+            if sent is not None:
+                # The editor takes a while; B's Nook may have locked meanwhile (its app lock), so open its chat again.
+                self._back_to_chat(b)
+                shown = self._sticker_layout(b)
+                a.tap_text("Send")
+                self.r.check("B receives the sticker made from words", self._wait_new_sticker(b, shown, 90))
+        for d in (a, b):
+            plain = plaintext_media_files(d, self.app.package)
+            if plain is None:
+                self.r.check(f"{d.serial} private files scanned for plaintext stickers", True,
+                             "not scanned: the release build cannot be inspected with run-as")
+            else:
+                self.r.check(f"{d.serial} keeps no plaintext sticker, photo or GIF (STICKERS.md section 8 test 7)",
+                             not plain, f"{len(plain)} plaintext files")
+            self.r.check(f"{d.serial} added nothing to the shared media index",
+                         media_index_count(d) == indexed[d.serial])
+            d.key("KEYCODE_BACK")
+            time.sleep(1)
+
+    @staticmethod
+    def _stickers(d: Device) -> list:
+        """The sticker bubbles on screen (their description is exactly "Sticker")."""
+        return [n for n in d.nodes() if n.get("content-desc") == "Sticker"]
+
+    def _back_to_chat(self, d: Device) -> None:
+        if d.find(text="Here now") is not None:
+            return
+        self.app.launch(d)
+        if d.find(text="Our room") is not None:
+            d.tap_text("Messages")
+        self.wait_text(d, "Here now", 120)
+
+    def _open_save_to_pack(self, d: Device):
+        """Long-presses the newest sticker bubble; the "Save to pack" menu entry, or None."""
+        mine = self._stickers(d)
+        if not mine:
+            return None
+        x1, y1, x2, y2 = map(int, BOUNDS.match(mine[-1].get("bounds")).groups())
+        d.sh(f"input swipe {(x1 + x2) // 2} {(y1 + y2) // 2} {(x1 + x2) // 2} {(y1 + y2) // 2} 900")
+        time.sleep(1)
+        return self.wait_text(d, "Save to pack", 10)
+
+    def _sticker_layout(self, d: Device) -> list:
+        return [n.get("bounds") for n in self._stickers(d)]
+
+    def _wait_new_sticker(self, d: Device, before: list, timeout: float) -> bool:
+        """A new sticker bubble arrived: more of them on screen, or (the list scrolled to it) they moved."""
+        end = time.time() + timeout
+        while time.time() < end:
+            now = self._sticker_layout(d)
+            if len(now) > len(before) or (now and now != before):
+                return True
+            time.sleep(1.5)
+        return False
+
+    def _wait_cells(self, d: Device, timeout: float) -> list:
+        """The sticker tray's cells (their description is exactly "Send sticker"), waiting until they draw."""
+        end = time.time() + timeout
+        while time.time() < end:
+            cells = [n for n in d.nodes() if n.get("content-desc") == "Send sticker"]
+            if cells:
+                return cells
+            time.sleep(1.5)
+        return []
 
     def ring(self) -> None:
         """M5B (ADR-067): with the Companion Link on, a call rings B while Nook is closed there, through the mailbox.
@@ -701,12 +847,12 @@ def media_index_count(d: Device) -> int:
 
 
 def plaintext_media_files(d: Device, package: str) -> list[str] | None:
-    """Files in the app's private directory that start like a JPEG, PNG or MP4: every vault and partial file is
-    ciphertext, so any hit is a leak. None when run-as is unavailable (release builds)."""
+    """Files in the app's private directory that start like a JPEG, PNG, MP4, GIF or WebP: every vault and partial
+    file is ciphertext, so any hit is a leak. None when run-as is unavailable (release builds)."""
     script = (
         "for f in $(find . -type f -size +0); do "
         "h=$(head -c 12 \"$f\" | od -An -tx1 | tr -d \" \\n\"); "
-        "case $h in ffd8ff*|89504e47*|????????66747970*) echo \"$f\";; esac; done"
+        "case $h in ffd8ff*|89504e47*|????????66747970*|47494638*|52494646????????57454250) echo \"$f\";; esac; done"
     )
     # run-as reports refusals on stderr: probe first, so an uninspectable app is never reported as clean.
     if d.sh(f"run-as {package} echo inspectable", check=False).strip() != "inspectable":

@@ -31,6 +31,7 @@ import nook.core.storage.keys.StorageKey
 import nook.core.storage.keys.WrappedKeyFile
 import nook.core.storage.vault.AttachmentVault
 import nook.core.storage.vault.HandleRegistry
+import nook.core.storage.vault.PartialTransfers
 import nook.core.storage.vault.Revocable
 import nook.core.storage.vault.RevocableChannel
 import nook.core.storage.vault.RevocableInputStream
@@ -49,6 +50,9 @@ class StorageLayout(
 ) {
     val databaseKeyFile: File get() = File(keyDirectory, "database.key")
     val vaultKeyFile: File get() = File(keyDirectory, "vault.key")
+
+    /** Partial incoming transfers, inside the vault directory (its sweep skips directories). */
+    val partialDirectory: File get() = File(vaultDirectory, "partial")
 
     companion object {
         fun of(context: Context): StorageLayout {
@@ -130,6 +134,8 @@ class UnlockedStorage internal constructor(
     val database: NookDatabase,
     val vault: UnlockedVault,
     private val dispatchers: DispatcherProvider,
+    /** Incoming attachments while they arrive, chunks still sealed (ADR-068). */
+    val partials: PartialTransfers,
 ) {
     /**
      * Deletes an attachment by crypto-shredding (INTIMATE_MEDIA_PROTECTION.md leak path 16, checklist item 14): the
@@ -143,7 +149,11 @@ class UnlockedStorage internal constructor(
     suspend fun shredAttachment(attachmentId: String): Outcome<Unit> {
         val row = database.attachmentDao().byId(attachmentId) ?: return failure(ErrorCode.STORAGE_NOT_FOUND)
         database.attachmentDao().delete(attachmentId)
-        val shredded = withContext(dispatchers.io) { vault.shred(row.vaultFileName) }
+        val shredded = withContext(dispatchers.io) {
+            val file = row.vaultFileName?.let { vault.shred(it) } ?: Outcome.Unit
+            val partial = row.partialFileName?.let { partials.shred(it) } ?: Outcome.Unit
+            if (file is Outcome.Failure) file else partial
+        }
         val checkpointed = checkpointTruncate()
         return if (shredded is Outcome.Failure) shredded else checkpointed
     }
@@ -267,8 +277,11 @@ class StorageSession(
      */
     suspend fun sweepOnStart(): Outcome<AttachmentVault.SweepReport> = withStorage { storage ->
         val referenced = storage.database.attachmentDao().allVaultFileNames().toHashSet()
+        val partial = storage.database.attachmentDao().allPartialFileNames().toHashSet()
         val report = withContext(dispatchers.io) {
             Shredder(random).shredTree(layout.temporaryDirectory, keepRoot = true)
+            // Unfinished transfers keep their partial file (it resumes); one no row names is shredded (ADR-068).
+            storage.partials.sweep(partial)
             storage.vault.sweep(referenced)
         }
         // Bounded IN lists: SQLite caps bound variables (999 on older engines).
@@ -336,7 +349,9 @@ class StorageSession(
             }
             is Outcome.Success -> {
                 val vault = UnlockedVault(AttachmentVault(layout.vaultDirectory, random), vaultKey)
-                Outcome.Success(Open(UnlockedStorage(database.value, vault, dispatchers), databaseKey, vaultKey))
+                val partials = PartialTransfers(layout.partialDirectory, random, TRANSFER_CHUNK_SIZE)
+                val storage = UnlockedStorage(database.value, vault, dispatchers, partials)
+                Outcome.Success(Open(storage, databaseKey, vaultKey))
             }
         }
     }
@@ -366,5 +381,8 @@ class StorageSession(
     companion object {
         val DEFAULT_LOCK_GRACE: Duration = 2.seconds
         private const val SQL_VARIABLE_CHUNK = 500
+
+        /** Plaintext bytes per transfer chunk; must equal TransferCodec.CHUNK_SIZE (checked by feature:chat tests). */
+        const val TRANSFER_CHUNK_SIZE = 16_000
     }
 }

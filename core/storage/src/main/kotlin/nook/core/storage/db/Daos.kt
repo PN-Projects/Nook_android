@@ -103,8 +103,12 @@ interface AttachmentDao {
     suspend fun vaultPage(kind: MessageKind, beforeCreatedAt: Long, pageSize: Int): List<AttachmentEntity>
 
     /** Every vault file name, for the startup reconciliation (bounded by the number of attachments). */
-    @Query("SELECT vault_file_name FROM attachment")
+    @Query("SELECT vault_file_name FROM attachment WHERE vault_file_name IS NOT NULL")
     suspend fun allVaultFileNames(): List<String>
+
+    /** Every partial file name, for the startup sweep of unfinished transfers (ADR-068). */
+    @Query("SELECT partial_file_name FROM attachment WHERE partial_file_name IS NOT NULL")
+    suspend fun allPartialFileNames(): List<String>
 
     @Query("UPDATE attachment SET transfer_state = 'Failed' WHERE vault_file_name IN (:names)")
     suspend fun markFailed(names: List<String>)

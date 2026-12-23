@@ -75,6 +75,9 @@ enum class DomainLabel(val value: String) {
     MailboxSignature("nook/v1/mailbox/signature"),
     TopicMailbox("nook/v1/topic/mailbox"),
     WrapMailbox("nook/v1/wrap/mailbox"),
+
+    // Attachment transfer chunks (ADR-068, PROTOCOL.md section 7).
+    TransferChunk("nook/v1/transfer/chunk"),
     ;
 
     val bytes: ByteArray get() = value.toByteArray(Charsets.UTF_8)

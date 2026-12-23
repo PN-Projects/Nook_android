@@ -25,6 +25,7 @@ import nook.core.protocol.shared.SharedCodec
 import nook.core.protocol.signaling.SignalingBodies
 import nook.core.protocol.signaling.SignalingEnvelope
 import nook.core.protocol.signaling.SignalingHeader
+import nook.core.protocol.transfer.TransferCodec
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.random.Random
@@ -148,6 +149,11 @@ class ProtocolFuzzTest {
         } + ChatFrames.fragments(ByteArray(9000) { it.toByte() }).map(ChatFrames::encode)
         fuzz("chat-frames", frames) { input -> ChatFrames.decode(input, minorFor(input)) }
         fuzz("chat-envelopes", frames) { input -> ChatEnvelope.decode(input) }
+    }
+
+    @Test
+    fun `transfer parser survives mutation`() {
+        fuzz("transfer", TransferGenerators.seeds(seed, 32)) { input -> TransferCodec.decode(input, minorFor(input)) }
     }
 
     @Test

@@ -18,6 +18,9 @@ object ProtocolFeatures {
     /** Shared collections sync (PROTOCOL.md section 12) inside the chat ratchet (ADR-066). */
     const val SHARED_SYNC = 1L shl 16
 
+    /** Attachments: chat types 8 to 10 and the transfer channel (PROTOCOL.md sections 6.2 and 7, ADR-068). */
+    const val ATTACHMENTS = 1L shl 17
+
     fun has(features: Long, feature: Long): Boolean = features and feature == feature
 }
 

@@ -130,20 +130,25 @@ data class MessageEntity(
         Index(value = ["kind", "created_at"], name = "index_attachment_kind_created"),
         Index(value = ["vault_file_name"], name = "index_attachment_vault_file", unique = true),
         Index(value = ["content_hash"], name = "index_attachment_content_hash"),
+        // M6: the transfers to run are found by state, never by scanning the vault (ADR-068).
+        Index(value = ["transfer_state", "source", "created_at"], name = "index_attachment_transfer"),
     ],
 )
 data class AttachmentEntity(
     @PrimaryKey val id: String,
     @ColumnInfo(name = "message_id") val messageId: String,
     val kind: MessageKind,
-    /** Random name inside the vault directory; never derived from content or the display name. */
-    @ColumnInfo(name = "vault_file_name") val vaultFileName: String,
+    /**
+     * Random name inside the vault directory; never derived from content or the display name. Null until a received
+     * file is complete (schema 5).
+     */
+    @ColumnInfo(name = "vault_file_name") val vaultFileName: String?,
     @ColumnInfo(name = "display_name") val displayName: String?,
     @ColumnInfo(name = "byte_size") val byteSize: Long,
     @ColumnInfo(name = "mime_type") val mimeType: String,
     @ColumnInfo(name = "content_hash") val contentHash: ByteArray,
-    /** Per-file key sealed under the vault key; deleting this row crypto-shreds the file. */
-    @ColumnInfo(name = "wrapped_file_key") val wrappedFileKey: ByteArray,
+    /** Per-file key sealed under the vault key; deleting this row crypto-shreds the file. Null with no file yet. */
+    @ColumnInfo(name = "wrapped_file_key") val wrappedFileKey: ByteArray?,
     /** Small thumbnail; it lives only inside the encrypted database (leak path 7). */
     val thumbnail: ByteArray?,
     val width: Int?,
@@ -155,6 +160,17 @@ data class AttachmentEntity(
     @ColumnInfo(name = "saved_to_vault") val savedToVault: Boolean,
     val exported: Boolean,
     @ColumnInfo(name = "created_at") val createdAt: Long,
+    /**
+     * The key the file's chunks are sealed under on the transfer channel (ADR-068). Kept only while a transfer may
+     * still need it, then cleared; inside the encrypted database like the wrapped file key (schema 5).
+     */
+    @ColumnInfo(name = "transfer_key") val transferKey: ByteArray? = null,
+    /** The partial file of an incoming transfer, chunks still sealed; null otherwise (schema 5). */
+    @ColumnInfo(name = "partial_file_name") val partialFileName: String? = null,
+    /** The person accepted this incoming item, or it was accepted automatically (schema 5). */
+    @ColumnInfo(name = "accepted", defaultValue = "0") val accepted: Boolean = false,
+    /** Why the transfer failed (an ErrorCode number, or an abort reason); null otherwise (schema 5). */
+    @ColumnInfo(name = "failure_code") val failureCode: Int? = null,
 ) {
     override fun equals(other: Any?): Boolean = other is AttachmentEntity && other.id == id
     override fun hashCode(): Int = id.hashCode()

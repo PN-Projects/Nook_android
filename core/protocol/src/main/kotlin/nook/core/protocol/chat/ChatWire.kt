@@ -463,6 +463,69 @@ sealed interface ChatMessage {
 
         override fun toString(): String = "Shared(size=${payload.size})"
     }
+
+    /**
+     * A photo, video, voice note or file (PROTOCOL.md section 6.2, ADR-068). The file itself follows on the transfer
+     * channel, sealed under [transferKey]; [contentHash] is checked before it enters the vault. Sent only to a partner
+     * whose capabilities include attachments. Nothing about the content appears in toString.
+     */
+    @Suppress("LongParameterList") // One parameter per wire field (PROTOCOL.md section 6.2).
+    class Attachment(
+        val id: MessageId,
+        val sentAtMillis: Long,
+        val captureProtected: Boolean,
+        val viewOnce: Boolean,
+        val replyTo: MessageId?,
+        val disappearAfterSeconds: Int,
+        val kind: AttachmentKind,
+        val size: Long,
+        val mediaType: String,
+        contentHash: ByteArray,
+        transferKey: ByteArray,
+        val width: Int,
+        val height: Int,
+        val durationMillis: Long,
+        thumbnail: ByteArray,
+        val caption: String,
+        val name: String,
+    ) : ChatMessage {
+        val contentHash: ByteArray = contentHash.copyOf()
+        val transferKey: ByteArray = transferKey.copyOf()
+        val thumbnail: ByteArray = thumbnail.copyOf()
+
+        @Suppress("CyclomaticComplexMethod", "ComplexCondition") // Field-by-field equality, nothing more.
+        override fun equals(other: Any?): Boolean = other is Attachment && other.id == id &&
+            other.sentAtMillis == sentAtMillis && other.captureProtected == captureProtected &&
+            other.viewOnce == viewOnce && other.replyTo == replyTo &&
+            other.disappearAfterSeconds == disappearAfterSeconds && other.kind == kind && other.size == size &&
+            other.mediaType == mediaType && other.contentHash.contentEquals(contentHash) &&
+            other.transferKey.contentEquals(transferKey) && other.width == width && other.height == height &&
+            other.durationMillis == durationMillis && other.thumbnail.contentEquals(thumbnail) &&
+            other.caption == caption && other.name == name
+
+        override fun hashCode(): Int = id.hashCode()
+
+        override fun toString(): String = "Attachment($kind, redacted)"
+    }
+
+    /** The recipient opened the sender's view-once item [target]; both phones shred it (FR-MEDIA-7). */
+    data class ViewOnceOpened(val target: MessageId, val atMillis: Long) : ChatMessage
+
+    /** The chat's default disappearing timer for new messages (0: off); the latest [atMillis] wins. */
+    data class DisappearTimer(val seconds: Int, val atMillis: Long) : ChatMessage
+}
+
+/** What an attachment holds (PROTOCOL.md section 6.2). */
+enum class AttachmentKind(val id: Int) {
+    Photo(1),
+    Video(2),
+    VoiceNote(3),
+    File(4),
+    ;
+
+    companion object {
+        fun fromId(id: Int): AttachmentKind? = entries.firstOrNull { it.id == id }
+    }
 }
 
 sealed interface DecodedChat {
@@ -486,6 +549,20 @@ object ChatCodec {
     /** Four weeks: the longest disappearing timer. */
     const val MAX_DISAPPEAR_SECONDS = 28 * 24 * 3600
 
+    /** The largest attachment: 2 GiB. */
+    const val MAX_ATTACHMENT_BYTES = 1L shl 31
+    const val MAX_MEDIA_TYPE_BYTES = 64
+    const val MAX_THUMBNAIL_BYTES = 4096
+    const val MAX_CAPTION_BYTES = 1024
+    const val MAX_NAME_BYTES = 128
+
+    /** A day: the longest voice note or video an attachment may describe. */
+    const val MAX_DURATION_MILLIS = 24L * 3600 * 1000
+    const val HASH_SIZE = 32
+    const val TRANSFER_KEY_SIZE = 32
+    private const val MIN_MEDIA_TYPE_BYTES = 3
+    private const val U16_MAX = 0xFFFF
+
     val BUCKETS = PaddingBuckets(256, 1024, 4096, 10240)
 
     private const val TEXT = 1
@@ -495,7 +572,11 @@ object ChatCodec {
     private const val RECEIPT = 5
     private const val TYPING = 6
     private const val SHARED = 7
+    private const val ATTACHMENT = 8
+    private const val VIEW_ONCE_OPENED = 9
+    private const val DISAPPEAR_TIMER = 10
     private const val CAPTURE_PROTECTED = 1
+    private const val VIEW_ONCE = 2
     private const val HAS_REPLY = 1
 
     /** Type, id, sent time, flags, reply flag, timer (u32) and body length (u16). */
@@ -559,7 +640,76 @@ object ChatCodec {
             WireWriter(1 + 2 + message.payload.size).u8(SHARED).u16(message.payload.size).bytes(message.payload)
                 .toByteArray()
         }
+        is ChatMessage.Attachment -> encodeAttachment(message)
+        is ChatMessage.ViewOnceOpened -> WireWriter(1 + MessageId.SIZE + Long.SIZE_BYTES)
+            .u8(VIEW_ONCE_OPENED).bytes(message.target.bytes).i64(message.atMillis).toByteArray()
+        is ChatMessage.DisappearTimer -> {
+            if (message.seconds !in 0..MAX_DISAPPEAR_SECONDS) throw fieldError()
+            WireWriter(1 + Int.SIZE_BYTES + Long.SIZE_BYTES)
+                .u8(DISAPPEAR_TIMER).u32(message.seconds.toLong()).i64(message.atMillis).toByteArray()
+        }
     }
+
+    @Suppress("CyclomaticComplexMethod") // One bound per field, checked before anything is written.
+    private fun encodeAttachment(message: ChatMessage.Attachment): ByteArray {
+        field(!message.viewOnce || message.captureProtected)
+        field(message.disappearAfterSeconds in 0..MAX_DISAPPEAR_SECONDS)
+        fits(message.size in 1..MAX_ATTACHMENT_BYTES)
+        field(message.contentHash.size == HASH_SIZE && message.transferKey.size == TRANSFER_KEY_SIZE)
+        field(message.width in 0..U16_MAX && message.height in 0..U16_MAX)
+        field(message.durationMillis in 0..MAX_DURATION_MILLIS)
+        fits(message.thumbnail.size <= MAX_THUMBNAIL_BYTES)
+        val type = mediaType(message.mediaType)
+        val caption = utf8(message.caption, 0, MAX_CAPTION_BYTES)
+        val name = fileName(message.name, message.kind)
+        val reply = message.replyTo
+        val size = ATTACHMENT_FIXED + (if (reply != null) MessageId.SIZE else 0) + type.size +
+            message.thumbnail.size + caption.size + name.size
+        val flags = (if (message.captureProtected) CAPTURE_PROTECTED else 0) or (if (message.viewOnce) VIEW_ONCE else 0)
+        return WireWriter(size)
+            .u8(ATTACHMENT).bytes(message.id.bytes).i64(message.sentAtMillis).u8(flags)
+            .u8(if (reply != null) HAS_REPLY else 0)
+            .apply { reply?.let { bytes(it.bytes) } }
+            .u32(message.disappearAfterSeconds.toLong())
+            .u8(message.kind.id).i64(message.size)
+            .u8(type.size).bytes(type)
+            .bytes(message.contentHash).bytes(message.transferKey)
+            .u16(message.width).u16(message.height).u32(message.durationMillis)
+            .u16(message.thumbnail.size).bytes(message.thumbnail)
+            .u16(caption.size).bytes(caption)
+            .u8(name.size).bytes(name)
+            .toByteArray()
+    }
+
+    /** Type, id, time, flags, reply flag, timer, kind, size, the four length fields, hash, key, sizes, duration. */
+    private const val ATTACHMENT_FIXED = 1 + MessageId.SIZE + Long.SIZE_BYTES + 1 + 1 + Int.SIZE_BYTES + 1 +
+        Long.SIZE_BYTES + 1 + HASH_SIZE + TRANSFER_KEY_SIZE + 2 + 2 + Int.SIZE_BYTES + 2 + 2 + 1
+
+    private fun field(valid: Boolean) {
+        if (!valid) throw fieldError()
+    }
+
+    private fun fits(valid: Boolean) {
+        if (!valid) throw WireException(ErrorCode.PROTOCOL_OVERSIZE)
+    }
+
+    /** A lower-case media type with exactly one slash, from a closed alphabet (it is shown and used for playback). */
+    private fun mediaType(text: String): ByteArray {
+        field(
+            text.length in MIN_MEDIA_TYPE_BYTES..MAX_MEDIA_TYPE_BYTES && text.count { it == '/' } == 1 &&
+                !text.startsWith('/') && !text.endsWith('/') && text.all { it in MEDIA_TYPE_ALPHABET },
+        )
+        return text.toByteArray(Charsets.US_ASCII)
+    }
+
+    /** Files carry a display name without path separators or control characters; other kinds carry none. */
+    private fun fileName(text: String, kind: AttachmentKind): ByteArray {
+        field(kind == AttachmentKind.File || text.isEmpty())
+        field(text.none { it == '/' || it == '\\' || it.isISOControl() })
+        return utf8(text, 0, MAX_NAME_BYTES)
+    }
+
+    private const val MEDIA_TYPE_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789.+-/"
 
     private fun utf8(text: String, min: Int, max: Int): ByteArray {
         val bytes = StrictUtf8.encode(text) ?: throw fieldError()
@@ -587,6 +737,9 @@ object ChatCodec {
                 )
                 RECEIPT -> DecodedChat.Message(readReceipt(reader))
                 SHARED -> DecodedChat.Message(ChatMessage.Shared(reader.bytes(reader.u16(), 1, MAX_SHARED_BYTES)))
+                ATTACHMENT -> DecodedChat.Message(readAttachment(reader, newer))
+                VIEW_ONCE_OPENED -> DecodedChat.Message(ChatMessage.ViewOnceOpened(reader.id(), reader.i64()))
+                DISAPPEAR_TIMER -> DecodedChat.Message(readTimer(reader))
                 TYPING -> DecodedChat.Message(
                     ChatMessage.Typing(
                         when (reader.u8()) {
@@ -617,6 +770,47 @@ object ChatCodec {
         if (disappear > MAX_DISAPPEAR_SECONDS) throw fieldError()
         val body = reader.utf8(reader.u16(), 1, MAX_TEXT_BYTES)
         return ChatMessage.Text(id, sentAt, flags and CAPTURE_PROTECTED != 0, reply, disappear.toInt(), body)
+    }
+
+    private fun readAttachment(reader: WireReader, newer: Boolean): ChatMessage.Attachment {
+        val id = reader.id()
+        val sentAt = reader.i64()
+        val flags = reader.u8()
+        field(newer || flags and (CAPTURE_PROTECTED or VIEW_ONCE).inv() == 0)
+        val replyFlag = reader.u8()
+        field(replyFlag == 0 || replyFlag == HAS_REPLY)
+        val reply = if (replyFlag == HAS_REPLY) reader.id() else null
+        val disappear = reader.u32()
+        field(disappear <= MAX_DISAPPEAR_SECONDS)
+        val kind = AttachmentKind.fromId(reader.u8())
+        field(kind != null)
+        val size = reader.i64()
+        field(size in 1..MAX_ATTACHMENT_BYTES)
+        val type = String(reader.bytes(reader.u8(), MIN_MEDIA_TYPE_BYTES, MAX_MEDIA_TYPE_BYTES), Charsets.US_ASCII)
+        mediaType(type)
+        val hash = reader.fixed(HASH_SIZE)
+        val key = reader.fixed(TRANSFER_KEY_SIZE)
+        val width = reader.u16()
+        val height = reader.u16()
+        val duration = reader.u32()
+        field(duration <= MAX_DURATION_MILLIS)
+        val thumbnail = reader.bytes(reader.u16(), 0, MAX_THUMBNAIL_BYTES)
+        val caption = reader.utf8(reader.u16(), 0, MAX_CAPTION_BYTES)
+        val name = reader.utf8(reader.u8(), 0, MAX_NAME_BYTES)
+        fileName(name, kind!!)
+        val protected = flags and CAPTURE_PROTECTED != 0
+        val viewOnce = flags and VIEW_ONCE != 0
+        field(!viewOnce || protected)
+        return ChatMessage.Attachment(
+            id, sentAt, protected, viewOnce, reply, disappear.toInt(), kind, size, type, hash, key, width, height,
+            duration, thumbnail, caption, name,
+        )
+    }
+
+    private fun readTimer(reader: WireReader): ChatMessage.DisappearTimer {
+        val seconds = reader.u32()
+        if (seconds > MAX_DISAPPEAR_SECONDS) throw fieldError()
+        return ChatMessage.DisappearTimer(seconds.toInt(), reader.i64())
     }
 
     private fun readReceipt(reader: WireReader): ChatMessage.Receipt {

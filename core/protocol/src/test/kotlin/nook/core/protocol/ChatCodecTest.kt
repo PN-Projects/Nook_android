@@ -21,6 +21,7 @@ import io.kotest.property.checkAll
 import kotlinx.coroutines.test.runTest
 import nook.core.common.error.ErrorCode
 import nook.core.common.result.Outcome
+import nook.core.protocol.chat.AttachmentKind
 import nook.core.protocol.chat.ChatCodec
 import nook.core.protocol.chat.ChatEnvelope
 import nook.core.protocol.chat.ChatFrame
@@ -170,6 +171,71 @@ class ChatCodecTest {
     }
 
     @Test
+    fun `attachment bounds are enforced on encode and decode`() {
+        val id = MessageId.of(1, ByteArray(10))
+        val good = photo(id)
+        assertEquals(DecodedChat.Message(good), ChatCodec.decode(ChatCodec.encode(good).value(), 1).value())
+        val invalid = listOf(
+            photo(id, viewOnce = true, captureProtected = false),
+            photo(id, mediaType = "image"),
+            photo(id, mediaType = "Image/JPEG"),
+            photo(id, mediaType = "image/jpeg/x"),
+            photo(id, mediaType = "image/jp eg"),
+            photo(id, name = "a.jpg"), // Only files carry a name.
+            photo(id, kind = AttachmentKind.File, name = "../etc/passwd"),
+            photo(id, kind = AttachmentKind.File, name = "a\u0000b"),
+            photo(id, hash = ByteArray(31)),
+            photo(id, key = ByteArray(33)),
+            photo(id, width = 0x10000),
+            photo(id, duration = ChatCodec.MAX_DURATION_MILLIS + 1),
+        )
+        invalid.forEach { assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, ChatCodec.encode(it).code()) }
+        val oversize = listOf(
+            photo(id, size = 0),
+            photo(id, size = ChatCodec.MAX_ATTACHMENT_BYTES + 1),
+            photo(id, thumbnail = ByteArray(ChatCodec.MAX_THUMBNAIL_BYTES + 1)),
+            photo(id, caption = "c".repeat(ChatCodec.MAX_CAPTION_BYTES + 1)),
+            photo(id, kind = AttachmentKind.File, name = "n".repeat(ChatCodec.MAX_NAME_BYTES + 1)),
+        )
+        oversize.forEach { assertEquals(ErrorCode.PROTOCOL_OVERSIZE, ChatCodec.encode(it).code()) }
+        // The largest attachment message still fits the largest bucket.
+        val largest = photo(
+            id,
+            kind = AttachmentKind.File,
+            thumbnail = ByteArray(ChatCodec.MAX_THUMBNAIL_BYTES),
+            caption = "é".repeat(ChatCodec.MAX_CAPTION_BYTES / 2),
+            name = "é".repeat(ChatCodec.MAX_NAME_BYTES / 2),
+        )
+        assertEquals(DecodedChat.Message(largest), ChatCodec.decode(ChatCodec.encode(largest).value(), 1).value())
+        // Decoding re-checks what encoding checks: a view-once flag without capture protection is refused.
+        val bytes = ChatCodec.encode(good).value()
+        bytes[2 + 1 + MessageId.SIZE + Long.SIZE_BYTES] = 2 // After the u16 padding length and the type.
+        assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, ChatCodec.decode(bytes, ProtocolVersion.MINOR).code())
+        val timer = ChatMessage.DisappearTimer(ChatCodec.MAX_DISAPPEAR_SECONDS + 1, 0)
+        assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, ChatCodec.encode(timer).code())
+    }
+
+    @Suppress("LongParameterList")
+    private fun photo(
+        id: MessageId,
+        kind: AttachmentKind = AttachmentKind.Photo,
+        viewOnce: Boolean = false,
+        captureProtected: Boolean = true,
+        size: Long = 10,
+        mediaType: String = "image/jpeg",
+        hash: ByteArray = ByteArray(ChatCodec.HASH_SIZE),
+        key: ByteArray = ByteArray(ChatCodec.TRANSFER_KEY_SIZE),
+        width: Int = 1,
+        duration: Long = 0,
+        thumbnail: ByteArray = ByteArray(0),
+        caption: String = "",
+        name: String = "",
+    ) = ChatMessage.Attachment(
+        id, 0, captureProtected, viewOnce, null, 0, kind, size, mediaType, hash, key, width, 1, duration, thumbnail,
+        caption, name,
+    )
+
+    @Test
     fun `unknown types and bits are refused from the same minor and ignored from a newer one`() {
         val unknown = ChatCodec.BUCKETS.pad(byteArrayOf(99, 1, 2)).value()
         assertEquals(ErrorCode.PROTOCOL_UNKNOWN_TYPE, ChatCodec.decode(unknown, ProtocolVersion.MINOR).code())
@@ -220,6 +286,7 @@ class ChatCodecTest {
             ChatMessage.Text(id, 0, false, null, 0, secret),
             ChatMessage.Edit(id, 0, secret),
             ChatMessage.Reaction(id, 0, secret),
+            photo(id, kind = AttachmentKind.File, caption = secret, name = secret),
         ).forEach { assertTrue(secret !in it.toString()) }
     }
 }
@@ -255,7 +322,43 @@ object ChatGenerators {
         id.map { ChatMessage.Receipt(ReceiptKind.Read, listOf(it)) },
         Arb.boolean().map { ChatMessage.Typing(it) },
         Arb.byteArray(Arb.int(1..ChatCodec.MAX_SHARED_BYTES), Arb.byte()).map { ChatMessage.Shared(it) },
+        arbitrary { attachment.bind() },
+        arbitrary { ChatMessage.ViewOnceOpened(id.bind(), Arb.long().bind()) },
+        arbitrary { ChatMessage.DisappearTimer(Arb.int(0..ChatCodec.MAX_DISAPPEAR_SECONDS).bind(), Arb.long().bind()) },
     )
+
+    private val fileNames = Arb.choice(Arb.constant(""), Arb.constant("notes é.pdf"))
+
+    private val mediaType = Arb.choice(
+        Arb.constant("image/jpeg"),
+        Arb.constant("video/mp4"),
+        Arb.constant("audio/mp4"),
+        Arb.constant("application/vnd.oasis.opendocument.text"),
+    )
+
+    val attachment: Arb<ChatMessage.Attachment> = arbitrary {
+        val kind = Arb.enum<AttachmentKind>().bind()
+        val viewOnce = Arb.boolean().bind()
+        ChatMessage.Attachment(
+            id = id.bind(),
+            sentAtMillis = Arb.long().bind(),
+            captureProtected = viewOnce || Arb.boolean().bind(),
+            viewOnce = viewOnce,
+            replyTo = id.orNull().bind(),
+            disappearAfterSeconds = Arb.int(0..ChatCodec.MAX_DISAPPEAR_SECONDS).bind(),
+            kind = kind,
+            size = Arb.long(1..ChatCodec.MAX_ATTACHMENT_BYTES).bind(),
+            mediaType = mediaType.bind(),
+            contentHash = Arb.byteArray(Arb.constant(ChatCodec.HASH_SIZE), Arb.byte()).bind(),
+            transferKey = Arb.byteArray(Arb.constant(ChatCodec.TRANSFER_KEY_SIZE), Arb.byte()).bind(),
+            width = Arb.int(0..0xFFFF).bind(),
+            height = Arb.int(0..0xFFFF).bind(),
+            durationMillis = Arb.long(0..ChatCodec.MAX_DURATION_MILLIS).bind(),
+            thumbnail = Arb.byteArray(Arb.int(0..ChatCodec.MAX_THUMBNAIL_BYTES), Arb.byte()).bind(),
+            caption = Arb.choice(Arb.constant(""), text.map { it.take(200) }).bind(),
+            name = if (kind == AttachmentKind.File) fileNames.bind() else "",
+        )
+    }
 
     private fun blob(size: Int) = Arb.byteArray(Arb.constant(size), Arb.byte()).map { WireBytes.of(it) }
 

@@ -2158,6 +2158,81 @@ class PeerSessionManagerTest {
         assertTrue(world.b.manager.room.value.securityAlert)
     }
 
+    // ---- The transfer channel (M6, ADR-068) ---------------------------------------------------------------------
+
+    private fun TestScope.transfers(phone: Phone): MutableList<TransferInbound> {
+        val received = ArrayList<TransferInbound>()
+        backgroundScope.launch { phone.manager.transferInbound.collect { received += it } }
+        runCurrent()
+        return received
+    }
+
+    @Test
+    fun transferPayloadsFlowBothWaysInOrderOnAQuietSession() = runTest {
+        val world = world()
+        val toA = transfers(world.a)
+        val toB = transfers(world.b)
+        assertEquals(ChatSend.Closed, world.a.manager.sendTransfer(1, byteArrayOf(1)))
+        openRoom(world)
+        val epoch = world.a.epoch()
+        val largest = ByteArray(TransferTransport.TRANSFER_PAYLOAD_MAX) { it.toByte() }
+        assertEquals(ChatSend.Sent, world.a.manager.sendTransfer(epoch, largest))
+        repeat(CHAT_ROUNDS) { round ->
+            assertEquals(ChatSend.Sent, world.a.manager.sendTransfer(epoch, byteArrayOf(round.toByte())))
+            assertEquals(ChatSend.Sent, world.b.manager.sendTransfer(world.b.epoch(), byteArrayOf(round.toByte(), 1)))
+        }
+        runCurrent()
+        assertArrayEquals(largest, toB.first().plaintext)
+        assertEquals(List(CHAT_ROUNDS) { listOf(it.toByte()) }, toB.drop(1).map { it.plaintext.toList() })
+        assertEquals(List(CHAT_ROUNDS) { listOf(it.toByte(), 1) }, toA.map { it.plaintext.toList() })
+        assertEquals(
+            ChatSend.Closed,
+            world.a.manager.sendTransfer(epoch, ByteArray(TransferTransport.TRANSFER_PAYLOAD_MAX + 1)),
+        )
+        assertEquals(ChatSend.Closed, world.a.manager.sendTransfer(epoch + 1, byteArrayOf(1)))
+        world.a.connection.canSendControl = false
+        assertEquals(ChatSend.Busy, world.a.manager.sendTransfer(epoch, byteArrayOf(1)))
+        world.a.connection.canSendControl = true
+        assertFalse("payloads are redacted", toB.last().toString().contains("plaintext"))
+    }
+
+    @Test
+    fun aClosedTransferChannelStopsFilesButNeitherChatNorTheSession() = runTest {
+        val world = world()
+        openRoom(world)
+        val epoch = world.a.epoch()
+        world.a.connection.closeChannel(SessionChannel.Transfer)
+        runCurrent()
+        assertEquals(ChatSend.Closed, world.a.manager.sendTransfer(epoch, byteArrayOf(1)))
+        assertEquals(ChatSend.Sent, world.a.manager.sendChat(epoch, byteArrayOf(1)))
+        assertEquals(PeerState.Connected, world.a.manager.room.value.state)
+        assertNotNull(world.a.manager.link.value)
+    }
+
+    @Test
+    fun aForgedTransferFrameEndsTheSessionAsASecurityFailure() = runTest {
+        val world = world()
+        openRoom(world)
+        world.network.inject(world.b.engine, SessionChannel.Transfer, ByteArray(64) { 1 })
+        settle()
+        assertNull(world.b.manager.link.value)
+    }
+
+    @Test
+    fun duringACallFilesArePacedBelowTheMedia() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        val epoch = world.a.epoch()
+        val chunk = ByteArray(TransferTransport.TRANSFER_PAYLOAD_MAX)
+        var sent = 0
+        while (sent < 10 && world.a.manager.sendTransfer(epoch, chunk) == ChatSend.Sent) sent++
+        assertEquals("the burst allows two full frames", 2, sent)
+        advanceTimeBy(1.seconds)
+        runCurrent()
+        assertEquals(ChatSend.Sent, world.a.manager.sendTransfer(epoch, chunk))
+        assertEquals("chat is paced on its own bucket", ChatSend.Sent, world.a.manager.sendChat(epoch, byteArrayOf(1)))
+    }
+
     @Test
     fun chatThatOvertakesThePartnersReadyIsKeptAndOpenedInOrder() = runTest {
         val world = world()

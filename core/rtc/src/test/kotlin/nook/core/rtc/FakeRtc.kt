@@ -268,6 +268,11 @@ class FakeConnection(
         events.onTransportState(TransportState.DtlsFailed)
     }
 
+    /** One data channel closes under the session (the others stay open). */
+    fun closeChannel(channel: SessionChannel) {
+        events.onChannelClosed(channel)
+    }
+
     /** A duplicate or late open callback for the control channel. */
     fun reopenControl() {
         events.onChannelOpen(SessionChannel.Control)

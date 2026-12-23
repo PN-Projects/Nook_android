@@ -168,6 +168,25 @@ Still open:
 
 Deliverables: daily digests and repair; restore source and requester flows with biometric-gated invitation, mandatory SAS, scope choice, identity replacement and audit lines; newest-first paged restore with resumable attachments and shared collections; exclusions; buddy backup with recovery code; encrypted export and import and scheduled export to a chosen folder; disclosure screens.
 Acceptance: all acceptance tests in HISTORY_AND_RESTORE.md section 8; restore time to first usable screen under 15 seconds on a healthy link.
+Status, part 1 (2026-12-24, ADR-071): history mirror checks are built and tested on emulators.
+- `core:history` compares both phones' message history over the chat ratchet (chat type 12, capability bit 19):
+  - per-day digests are a count plus an XOR of item hashes;
+  - differing ranges are split, then single days are listed page by page.
+- Repair:
+  - an own message missing on the partner in two checks running is sent again;
+  - a message the partner holds becomes Delivered;
+  - deletions are never undone.
+- Coverage is bounded to the current pairing (a pairing epoch). Messages kept from before the schema 7 upgrade are compared but never repaired.
+- Everything is bounded: inbox, pages, repairs, bytes sent, dirty marks.
+- Tests pass:
+  - JVM: the codec (property, refusal and fuzz cases) and the engine (24 cases including lost pages, floods, deletions, epochs and random loss);
+  - instrumented: the history DAO and the schema 7 migration.
+- Emulator E2E, debug 61/61 and release 61/61.
+
+Still open:
+- partner-assisted restore, buddy backup, encrypted export and import, and the disclosure screens;
+- a "delete for both" whose notice was lost is not repaired by the checks (ADR-071, needs owner sign-off);
+- two physical phones.
 
 ## M7 — Watch Together: Sync Mode
 

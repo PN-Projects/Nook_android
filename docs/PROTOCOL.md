@@ -373,7 +373,7 @@ Larger logical messages are split by the layer above. A frame larger than its ch
 
 Implemented in v1.0 (M4), as type byte then body:
 - **Ready (1):** key confirmation (section 3, step 8).
-- **Caps (2):** app version code (u32), protocol minor (u8), feature bits (u32). Feature bits (ADR-063): bit 0 means this phone encodes and decodes AV1 in hardware (stated but unused: AV1 is refused under frame encryption), and bit 1 means the same for VP9. Bits 2 to 15 are reserved for video codecs. Bit 16 (ADR-066) means this phone speaks shared sync format 1 (section 12.4): the partner sends Shared chat messages only on a session where it was announced, and the bit belongs to that session. Bit 17 (ADR-068) means this phone speaks attachments (chat types 8 to 10 and the transfer channel); bit 18 (ADR-070) means it speaks stickers (chat type 11). All other bits are reserved: they are sent as 0 and ignored on receipt. The partner's bits order the next call's video codecs (CALL_QUALITY.md section 4.2); an older build sends 0, which counts as software.
+- **Caps (2):** app version code (u32), protocol minor (u8), feature bits (u32). Feature bits (ADR-063): bit 0 means this phone encodes and decodes AV1 in hardware (stated but unused: AV1 is refused under frame encryption), and bit 1 means the same for VP9. Bits 2 to 15 are reserved for video codecs. Bit 16 (ADR-066) means this phone speaks shared sync format 1 (section 12.4): the partner sends Shared chat messages only on a session where it was announced, and the bit belongs to that session. Bit 17 (ADR-068) means this phone speaks attachments (chat types 8 to 10 and the transfer channel); bit 18 (ADR-070) means it speaks stickers (chat type 11); bit 19 (ADR-071) means it speaks history checks (chat type 12, section 16.1). All other bits are reserved: they are sent as 0 and ignored on receipt. The partner's bits order the next call's video codecs (CALL_QUALITY.md section 4.2); an older build sends 0, which counts as software.
 - **Media (3):** flags byte; bit 0 is microphone on, bit 1 is camera on.
 - **Ping (4) / Pong (5):** 64-bit token.
 - **Hangup (6).**
@@ -445,6 +445,7 @@ Plaintexts are padded to the buckets 256, 1,024, 4,096 or 10,240 bytes (u16 leng
 | 9 | ViewOnceOpened | target id (16), time (i64): the recipient opened the sender's view-once item |
 | 10 | DisappearTimer | seconds (u32, 0 off, at most 28 days), time (i64): the chat's default timer for new messages; the latest time wins |
 | 11 | Sticker | id (16), sent time (i64), flags (bit 0 capture-protected, bit 1 sensitive; sensitive requires capture-protected), reply flag (u8), [reply id (16)], disappear seconds (u32, at most 28 days), format (u8: 1 static, 2 animated), size (u32: static 1 to 300 KiB, animated 1 to 1.5 MiB), content hash (32: SHA-256 of the canonical WebP bytes, the sticker's identity), transfer key (32), width (u16, 1 to 512), height (u16, 1 to 512), frames (u16: static exactly 1, animated 1 to 120), duration (u32 ms: static 0, animated 1 to 6,000), tag count (u8, at most 3), tags (u8 length, 1 to 32 bytes of UTF-8 without control characters, each). No pack reference is sent (ADR-070). |
+| 12 | History | payload (u16 length, 1 to 8,000 bytes): one history check message (section 16.1). Sent and accepted only on a session where the partner announced Caps feature bit 19 (ADR-071); received on any other session it is dropped. |
 
 Type 11 is sent only on a session where the partner announced both Caps feature bit 17 and bit 18 (STICKERS, ADR-070), and waits like an offer until the bits arrive. It needs no protocol minor change: a partner without bit 18 is never sent one. Types 8 to 10 are sent only on a session where the partner announced Caps feature bit 17 (ATTACHMENTS, ADR-068). Until the partner's feature bits for the session arrive, offers are passed over and sent again once the bits arrive; a ViewOnceOpened notice holds the changes queued behind it until then; the timer waits. To a partner known to lack the bit, offers and the timer wait for a later session and a ViewOnceOpened notice is passed over (that partner cannot have sent a view-once item), so the changes behind it go on.
 
@@ -509,7 +510,7 @@ Reaction (type, optional position hint, timestamp), TextBubble (short text up to
 - Major version change breaks compatibility; the app refuses to connect and tells both partners to update.
 - Minor version adds optional types; capabilities exchange gates their use. Chat is used only with a partner whose authenticated handshake minor is at least 1.
 - Minor 1 (M5) adds RoomHello (section 2.3) and the chat channel content of section 6.1. A minor-0 build ignores RoomHello, so the newer phone's quiet session simply ends unanswered.
-- Within a minor, new chat types arrive behind Caps feature bits instead of a minor bump: type 7 behind bit 16, types 8 to 10 behind bit 17, type 11 behind bit 18. A phone never sends a type the partner's bits for that session do not announce. Closed enumerations inside a type (the attachment kind, the sticker format) are not versioned: a new value needs a new bit.
+- Within a minor, new chat types arrive behind Caps feature bits instead of a minor bump: type 7 behind bit 16, types 8 to 10 behind bit 17, type 11 behind bit 18, type 12 behind bit 19. A phone never sends a type the partner's bits for that session do not announce. Closed enumerations inside a type (the attachment kind, the sticker format) are not versioned: a new value needs a new bit.
 - A compatibility test suite replays recorded frames from version 1 against every future build.
 
 ## 11. Fuzzing and Validation Requirements
@@ -629,7 +630,7 @@ Presence adds optional, individually gated fields: time zone identifier, local s
 
 ## 16. History Sync and Restore Messages
 
-- **Digest exchange (every connection):** per-day digest entries (day, message count, rolling hash of identifiers, attachment hash count and hash). Mismatch leads to **DayRepairRequest** and **DayRepairData** for only the differing items.
+- **Digest exchange (every connection):** per-day digest entries (day, message count, rolling hash of identifiers, attachment hash count and hash). Mismatch leads to **DayRepairRequest** and **DayRepairData** for only the differing items. As built (M6B, ADR-071), section 16.1 replaces this: no attachment hashes, ranges of days instead of single days, and identifier lists instead of repair data.
 - **RestoreInvite (carried in the invitation):** restore token, source identity, expiry, requested scope hint.
 - **RestoreRequest / RestoreApprove / RestoreDeny / RestoreCancel** with a mandatory prior SAS confirmation flag.
 - **RestorePlan:** counts per category and total bytes, so the requester can show progress.
@@ -637,6 +638,48 @@ Presence adds optional, individually gated fields: time zone identifier, local s
 - **RestoreAttachment:** uses the transfer channel frames with a restore context so attachments resume and verify by hash.
 - **RestoreComplete:** both sides record the audit line and destroy the token.
 - **BuddyBackupPut / BuddyBackupGet / BuddyBackupInfo / BuddyBackupDelete:** opaque blobs with version, size, and authenticated header; the holder cannot read content.
+
+### 16.1 History Checks: Implementation and Wire Format (M6B, ADR-071)
+
+History check messages ride in the chat ratchet as chat message type 12 (section 6.2). They are never sent outside it, so they inherit its authentication and post-quantum protection. The code is core:protocol `HistoryCodec` and core:history `HistoryEngine`.
+
+**Coverage.** A message is covered when all of these hold:
+- it arrived or was written under the current pairing (its pairing epoch, kept by the phone itself and advanced by every unpairing; never an identifier's time);
+- its identifier's time is at or after the later of the two phones' pairing times;
+- it is not a System item, not view-once and not disappearing;
+- it is incoming, or outgoing and acknowledged by the partner (Delivered or Read).
+
+Deleted messages stay covered: a tombstone is held. A message's day is the UTC day (days since 1970-01-01) of the time inside its identifier. Coverage runs from the day of the later pairing time to tomorrow by the receiving phone's clock.
+
+**Digest.** The digest of a set of messages is its count and the XOR of every item hash, where an item hash is the first 16 bytes of `SHA-256("nook/v1/history/item" ‖ identifier bytes)`.
+
+**Flow** (one check per session; anything out of turn stops it):
+1. The phone of rank 0 sends Start 10 seconds after the session's chat is ready, and again every minute (at most 10 times) until the partner's first Digest arrives: a type 12 that reaches the partner before this phone's feature bits do is dropped there. Only rank 1 accepts a Start, once, and ignores repeats; nothing else is accepted before it.
+2. The partner answers with a Digest of the whole coverage.
+3. A phone that receives a Digest compares every range with its own, newest first. Equal ranges end there; a range wholly outside its coverage is ignored. A differing range longer than a day is split into at most 16 parts, whose digests are sent back in Digest messages of at most 32 ranges. A differing single day is queued.
+4. Queued days are listed with the answer flag, at most 2 waiting for the partner's pages at once.
+5. A phone that receives the last page of a day it did not ask about sends its own pages of that day without the answer flag. Pages without the answer flag are accepted only for days this phone asked about. A day is listed at most once per session. A day the answering phone does not compare (outside its coverage, more than 6,400 messages, or dropped because a page came out of order) is answered with one empty page with the "not compared" flag (bit 2), and nothing is repaired from it. A page out of order drops only its day for the session; its later pages are ignored.
+6. Each phone repairs only its own side:
+   - its own covered messages the partner does not list go back to its outbox. They must have been found missing in two checks (remembered in memory only, so a restarted app starts counting again), and be older than 2 minutes both since written and since acknowledged. Messages kept from before this version are never put back. An attachment is offered again under a new transfer key, and only while its encrypted file is still on the phone. Chat reads its outbox again from the oldest message put back, once the check settles.
+   - its own messages the partner lists but this phone holds as Queued, Sending or Sent become Delivered (a deleted one too; it stays deleted).
+
+   A phone never sends the partner's messages back and never undoes a deletion.
+
+All integers are big-endian. Pairing times (`since`) are i64 milliseconds, 0 to 2^48 - 1, and must not change within a check. Days are u32, at most 100,000. A message is at most 8,000 bytes, and nothing may follow it.
+
+| Type | Name | Fields |
+|------|------|--------|
+| 1 | Start | since |
+| 2 | Digest | since, range count (u8, 1 to 32), ranges in increasing order and disjoint: from day (u32), to day (u32, at least from), count (u32, at most 2^31 - 1), hash (16) |
+| 3 | DayItems | since, day (u32), page (u8, 0 to 15; page 15 must be the last), flags (u8: bit 0 last page, bit 1 answer, bit 2 not compared, which requires page 0, the last flag and no items; other bits zero), item count (u16, at most 400), items: identifier (16, distinct within the page), mark (u8: bit 0 written by the sender of the page; other bits zero) |
+
+**Bounds per session** (`HistoryLimits`):
+- Received: 256 Digest messages, 1,024 pages, 2,000 repairs, at most 4 days being collected. Waiting to be handled: 256 Digest messages and 64 others, counted apart, so an honest narrowing burst never overflows.
+- Sent: 2,048 messages and 16 MiB.
+- A day of more than 6,400 covered messages is not compared item by item.
+- A check is best effort. Out of turn, past a bound, past its waiting bounds, or when chat reports that frames of the session may have been lost, it stops, and its remaining messages are dropped until the next session; the chat session goes on.
+- A malformed payload ends the chat session as a security failure: it was authenticated by the ratchet, so only a broken or hostile partner sends one.
+- New types or flags need a new Caps bit, because an older partner refuses them as malformed.
 
 ## 17. Companion Link and Mailbox Kinds
 

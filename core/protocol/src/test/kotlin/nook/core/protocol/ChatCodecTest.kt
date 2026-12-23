@@ -373,6 +373,7 @@ object ChatGenerators {
         id.map { ChatMessage.Receipt(ReceiptKind.Read, listOf(it)) },
         Arb.boolean().map { ChatMessage.Typing(it) },
         Arb.byteArray(Arb.int(1..ChatCodec.MAX_SHARED_BYTES), Arb.byte()).map { ChatMessage.Shared(it) },
+        Arb.byteArray(Arb.int(1..ChatCodec.MAX_SHARED_BYTES), Arb.byte()).map { ChatMessage.History(it) },
         arbitrary { attachment.bind() },
         arbitrary { sticker.bind() },
         arbitrary { ChatMessage.ViewOnceOpened(id.bind(), Arb.long().bind()) },

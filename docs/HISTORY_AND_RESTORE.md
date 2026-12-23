@@ -31,9 +31,9 @@ Not preserved, by design:
 
 1. Every message and attachment is stored on both phones before it is shown as Delivered. A message is Delivered only after the partner's phone has persisted it.
 2. Attachments are complete on both phones. When a partner declines or pauses an incoming media offer, the attachment is recorded as "not downloaded" and restore skips it until accepted; the sender's copy stays authoritative.
-3. History completeness check on every connection: both phones exchange a compact per-day digest (counts and rolling hashes of message identifiers and attachment hashes). Mismatched days trigger a bounded repair exchange. This is O(days) in steady state and O(differences) on repair.
+3. History completeness check on every connection: both phones exchange a compact per-day digest (counts and rolling hashes of message identifiers and attachment hashes). Mismatched days trigger a bounded repair exchange. This is O(days) in steady state and O(differences) on repair. As built (M6B, ADR-071): digests cover ranges of days, not attachment hashes (a paused or declined download is not an error); a differing day is compared identifier by identifier, and each phone repairs only its own side by sending its own messages again or confirming them, never the partner's. Only messages of the current pairing are compared, and a message deleted on one phone still counts as held there, so "Delete" never makes the partner send it again. PROTOCOL.md section 16.1 has the wire format.
 4. Message identifiers are time-sortable and globally unique; merging is idempotent.
-5. Retention of tombstones and receipts follows the shared collections rules.
+5. Retention of tombstones and receipts follows the shared collections rules, except that a chat tombstone is kept while its pairing is current: history checks count it as held (ADR-071 item 4), and dropping it would make the partner send the deleted content again.
 
 ## 3. Partner-Assisted Restore Flow
 

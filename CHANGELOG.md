@@ -2,6 +2,22 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## M6B part 1 — History Mirror Checks (2026-12-24)
+
+### Added
+- **History checks on every connection** (HISTORY_AND_RESTORE.md section 2, ADR-071). Both phones compare compact digests of the chat since they paired. When nothing differs, that is one small message. When something differs, the phones narrow it down to the day and repair it:
+  - a message of yours that your partner's phone lost is sent again (a photo or video only while its encrypted file is still on your phone);
+  - a message your partner holds, but whose receipt never reached you, is marked Delivered.
+  A phone never sends its partner's messages back and never brings a deleted message back. A message you deleted on your phone counts as held, so it is never sent to you again. View-once and disappearing messages, and messages from an earlier pairing, are never compared.
+- History checks ride inside the chat's post-quantum ratchet, and only with a partner whose app speaks them (capability bit 19). They carry message identifiers and digests, never content.
+
+### Known limitations
+- A lost message is sent again only after it is found missing in two sessions running.
+- A deletion that never reached your partner is not repaired by a check.
+- A message that only one phone ever held and then lost cannot be repaired by a check. Partner-assisted restore, buddy backup and encrypted export are the next parts of M6B.
+- A day with more than 6,400 messages is not compared message by message.
+- Checks on a large history are measured in JVM tests only, not on a physical phone.
+
 ## M6A — Stickers and Sticker Packs (2026-12-23)
 
 ### Added

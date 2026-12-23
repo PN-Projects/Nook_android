@@ -4,6 +4,7 @@ plugins {
 
 dependencies {
     implementation(project(":core:common"))
+    implementation(project(":core:crypto"))
     implementation(project(":core:protocol"))
     implementation(project(":core:storage"))
     implementation(project(":core:shared"))

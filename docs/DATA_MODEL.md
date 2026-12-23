@@ -101,6 +101,8 @@ Share reference, destination place or pin, deadline, state, last check-in time, 
 ### HistoryDigest
 Day, message count, identifier rolling hash, attachment count and hash, last verified time.
 
+Implementation (M6B, schema 7, ADR-071): `history_day` (day primary key, count, hash of 16 bytes) caches whole days' digests of covered messages; there are no attachment fields, and no verified time (a check runs on every session). `history_dirty` (prefix primary key: the first 7 characters of a message identifier) is filled by SQLite triggers on `message` and emptied when a check forgets the days it names. Both tables are bounded: at most one row per day since the pairing, and at most 4,096 dirty marks (past that, a write drops the whole day cache instead). `message.pairing_epoch` (integer, default 0) is stamped by an insert trigger from the setting `history.pairing_epoch`, which every unpairing advances; checks cover only the current epoch. A day's messages are read as a primary-key range, O(m + log n), checked by a query-plan test.
+
 ### RestoreSession
 Role (Source, Requester), token hash, expiry, scope, state, last committed cursor per category, counts, audit identifiers.
 

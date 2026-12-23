@@ -24,6 +24,9 @@ object ProtocolFeatures {
     /** Stickers: chat type 11 and hash-first transfer (PROTOCOL.md sections 6.2 and 13, ADR-070). Needs ATTACHMENTS. */
     const val STICKERS = 1L shl 18
 
+    /** History mirror checks: chat type 12, digests and repair (PROTOCOL.md section 16, ADR-071). */
+    const val HISTORY = 1L shl 19
+
     fun has(features: Long, feature: Long): Boolean = features and feature == feature
 }
 

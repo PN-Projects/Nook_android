@@ -51,6 +51,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2 (last MIT-licensed major; v6+ bundles a proprietary caching component)
         with:
           cache-disabled: true # clean-room release build: never restore or save the shared Gradle cache
+      # The pinned NDK (gradle/libs.versions.toml) strips the prebuilt native libraries; nothing is compiled with it.
+      # sdkmanager verifies the package against Google's repository checksums; without it the release build fails.
+      - name: Install the pinned NDK
+        run: |
+          ndk=$(sed -n 's/^ndk = "\([0-9.]*\)"$/\1/p' gradle/libs.versions.toml)
+          [ -n "$ndk" ] || { echo "::error::No NDK version in gradle/libs.versions.toml"; exit 1; }
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
       - name: Decode signing key
         env:
           KEYSTORE_B64: ${{ secrets.NOOK_KEYSTORE_BASE64 }}

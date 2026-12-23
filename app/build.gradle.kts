@@ -179,7 +179,7 @@ dependencies {
 // A release build without the pinned NDK cannot strip the prebuilt native libraries (WebRTC, libsignal, SQLCipher):
 // AGP only warns and packages them with full symbol tables, which made the v0.4.0 APK about 430 MB. Symbols also
 // make reverse engineering easier, so a release build without the NDK fails here instead of shipping that APK.
-val requireNdkForRelease by tasks.registering {
+val requireNdkForRelease = tasks.register("requireNdkForRelease") {
     val wanted = libs.versions.ndk.get()
     // A plain File (not AGP's NDK provider, which throws when the NDK is absent and cannot be configuration-cached).
     val marker = androidComponents.sdkComponents.sdkDirectory.get().asFile.resolve("ndk/$wanted/source.properties")

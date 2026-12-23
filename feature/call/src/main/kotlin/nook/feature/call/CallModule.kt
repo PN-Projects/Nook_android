@@ -24,6 +24,7 @@ import nook.core.common.platform.SecureRandomSource
 import nook.core.crypto.keystore.AndroidKeystoreKeyWrapper
 import nook.core.crypto.keystore.WrappingPolicy
 import nook.core.rtc.ChatTransport
+import nook.core.rtc.TransferTransport
 import nook.core.rtc.quality.QualityControls
 import nook.core.rtc.webrtc.CallVideo
 import nook.core.rtc.webrtc.WebRtcEngine
@@ -59,6 +60,10 @@ object CallModule {
     /** The chat pipe (feature:chat depends on core modules only, ADR-065). */
     @Provides
     fun chatTransport(coordinator: CallCoordinator): ChatTransport = coordinator
+
+    /** The attachment pipe, the same session's transfer channel (ADR-068). */
+    @Provides
+    fun transferTransport(coordinator: CallCoordinator): TransferTransport = coordinator
 
     @Provides
     @Singleton

@@ -119,7 +119,8 @@ interface ChatDao {
     @Query(
         """
         UPDATE message SET body = :body, edited = 1, edited_at = :at
-        WHERE id = :id AND direction = :direction AND deleted = 0 AND (edited_at IS NULL OR edited_at < :at)
+        WHERE id = :id AND direction = :direction AND deleted = 0 AND view_once = 0
+            AND (edited_at IS NULL OR edited_at < :at)
         """,
     )
     fun edit(id: String, direction: Direction, body: String, at: Long): Int
@@ -195,6 +196,45 @@ interface ChatDao {
     )
     fun newestOutgoingId(): String?
 
+    /**
+     * A view-once item was opened (FR-MEDIA-7): the caption goes with it. On the phone that opened it the change time
+     * is kept in edited_at, so the notice is sent to the partner like an edit (M6). O(log n).
+     */
+    @Query(
+        """
+        UPDATE message SET view_once_consumed = 1, body = NULL,
+            edited_at = CASE WHEN direction = 'Incoming' THEN :at ELSE edited_at END
+        WHERE id = :id AND direction = :direction AND view_once = 1 AND view_once_consumed = 0
+        """,
+    )
+    fun consumeViewOnce(id: String, direction: Direction, at: Long): Int
+
+    /** View-once items this phone opened after [at], oldest first (the notices to send): O(k) on the edit index. */
+    @Query(
+        """
+        SELECT * FROM message INDEXED BY index_message_edited_at
+        WHERE direction = 'Incoming' AND view_once_consumed = 1 AND edited_at > :at ORDER BY edited_at LIMIT :limit
+        """,
+    )
+    fun consumedSince(at: Long, limit: Int): List<MessageEntity>
+
+    /** Disappearing messages past their deadline, in bounded batches: O(k + log n) on the deadline index. */
+    @Query(
+        """
+        SELECT * FROM message INDEXED BY index_message_disappear_deadline
+        WHERE disappear_deadline IS NOT NULL AND disappear_deadline <= :now ORDER BY disappear_deadline LIMIT :limit
+        """,
+    )
+    fun expired(now: Long, limit: Int): List<MessageEntity>
+
+    /** The earliest disappearing deadline, for the sweeper's one timer: O(log n) on the deadline index. */
+    @Query("SELECT MIN(disappear_deadline) FROM message WHERE disappear_deadline IS NOT NULL")
+    fun nextDeadline(): Long?
+
+    /** Removes a message and, by cascade, its reactions; its attachment is shredded by the caller first. */
+    @Query("DELETE FROM message WHERE id = :id")
+    fun remove(id: String): Int
+
     @Query("SELECT value FROM setting WHERE `key` = :key")
     fun setting(key: String): String?
 
@@ -242,4 +282,103 @@ interface RatchetDao {
 
     @Query("DELETE FROM ratchet_record")
     fun clear()
+}
+
+/**
+ * Attachment offers and transfers (M6, ADR-068): blocking, for the chat and transfer engines' single writers, inside
+ * their transactions. Transfer state only moves forward: each update names the states it may leave.
+ */
+// One DAO for the attachment table's transfer queries: the engines' transactions need them together.
+@Suppress("TooManyFunctions")
+@Dao
+interface TransferDao {
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insert(attachment: AttachmentEntity)
+
+    @Query("SELECT * FROM attachment WHERE id = :id")
+    fun find(id: String): AttachmentEntity?
+
+    /**
+     * Accepted incoming items still to fetch, in the order PROTOCOL.md section 7 gives: voice notes, photos, videos,
+     * files, oldest first. A range on the transfer index, then a sort of the p waiting items: O(p log p + log n).
+     */
+    @Query(
+        """
+        SELECT * FROM attachment INDEXED BY index_attachment_transfer
+        WHERE transfer_state IN ('Pending', 'Transferring') AND source = 'Received' AND accepted = 1
+        ORDER BY CASE kind WHEN 'VoiceNote' THEN 0 WHEN 'Photo' THEN 1 WHEN 'Video' THEN 2 ELSE 3 END, created_at, id
+        LIMIT :limit
+        """,
+    )
+    fun waitingIncoming(limit: Int): List<AttachmentEntity>
+
+    /** The person accepted an offer (or it was accepted automatically). */
+    @Query(
+        """
+        UPDATE attachment SET accepted = 1, failure_code = NULL
+        WHERE id = :id AND source = 'Received' AND transfer_state IN ('Pending', 'Transferring')
+        """,
+    )
+    fun accept(id: String): Int
+
+    /** The partial file this incoming transfer appends to. */
+    @Query(
+        """
+        UPDATE attachment SET partial_file_name = :name, transfer_state = 'Transferring', failure_code = NULL
+        WHERE id = :id AND source = 'Received' AND transfer_state IN ('Pending', 'Transferring')
+        """,
+    )
+    fun startIncoming(id: String, name: String): Int
+
+    /** Progress, for the screen; the partial file itself is the record a resume reads. */
+    @Query(
+        """
+        UPDATE attachment SET bytes_transferred = :bytes, transfer_state = 'Transferring'
+        WHERE id = :id AND transfer_state IN ('Pending', 'Transferring')
+        """,
+    )
+    fun progress(id: String, bytes: Long): Int
+
+    /** Why an item waits (for example no space); it stays waiting and is tried again on the next session. */
+    @Query("UPDATE attachment SET failure_code = :code WHERE id = :id AND transfer_state IN ('Pending', 'Transferring')")
+    fun waiting(id: String, code: Int): Int
+
+    /**
+     * A received file is in the vault: the transfer key and the partial file's name are dropped in the same statement
+     * (the caller shreds the partial file after this commits; a crash in between leaves an orphan the sweeper takes).
+     */
+    @Query(
+        """
+        UPDATE attachment SET vault_file_name = :fileName, wrapped_file_key = :wrappedFileKey, transfer_key = NULL,
+            partial_file_name = NULL, transfer_state = 'Complete', bytes_transferred = byte_size, failure_code = NULL,
+            saved_to_vault = 1
+        WHERE id = :id AND source = 'Received' AND transfer_state IN ('Pending', 'Transferring')
+        """,
+    )
+    fun completeIncoming(id: String, fileName: String, wrappedFileKey: ByteArray): Int
+
+    /** The partner stored the file: this phone's copy of the transfer key is dropped. */
+    @Query(
+        """
+        UPDATE attachment SET transfer_key = NULL, transfer_state = 'Complete', bytes_transferred = byte_size,
+            failure_code = NULL
+        WHERE id = :id AND source = 'Sent' AND transfer_state IN ('Pending', 'Transferring')
+        """,
+    )
+    fun completeOutgoing(id: String): Int
+
+    /**
+     * A transfer that ended without the file: the transfer key and the partial file's name go in the same statement
+     * (the caller shreds the partial file afterwards). A declined offer loses its thumbnail too (PROTOCOL.md section
+     * 7).
+     */
+    @Query(
+        """
+        UPDATE attachment SET transfer_state = 'Failed', failure_code = :code, transfer_key = NULL,
+            partial_file_name = NULL, accepted = 0,
+            thumbnail = CASE WHEN :dropThumbnail THEN NULL ELSE thumbnail END
+        WHERE id = :id AND transfer_state IN ('Pending', 'Transferring')
+        """,
+    )
+    fun fail(id: String, code: Int, dropThumbnail: Boolean): Int
 }

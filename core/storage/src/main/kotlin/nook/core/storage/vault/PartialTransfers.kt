@@ -94,6 +94,9 @@ class PartialTransfers(
         return io { shredder.shred(file) }
     }
 
+    /** Bytes free where partial files live (the vault shares the volume). O(1). */
+    fun usableSpace(): Long = directory.apply { mkdirs() }.usableSpace
+
     /** Startup sweep (FR-MEDIA-18): shreds every partial file no attachment row names. Returns how many. */
     fun sweep(referenced: Set<String>): Int = directory.listFiles().orEmpty().count { file ->
         val orphan = file.isFile && (file.name !in referenced || !FILE_NAME.matches(file.name))

@@ -48,6 +48,7 @@ abstract class NookDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
     abstract fun ratchetDao(): RatchetDao
     abstract fun reactionDao(): ReactionDao
+    abstract fun transferDao(): TransferDao
     abstract fun sharedDao(): SharedDao
 
     companion object {

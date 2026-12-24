@@ -821,7 +821,9 @@ class Run:
         # The attach and sticker scenarios' restored files are newer: the chat scenario's texts sit above them.
         self.r.check("B gets back A's message", self.find_in_chat(b, to_b[1:], 300) is not None)
         self.r.check("B gets back its own message", self.find_in_chat(b, to_a[1:], 60) is not None)
-        self.r.check("B records 'History restored'", self.wait_text(b, "History restored", 60) is not None)
+        # The line is the newest row: back down to it from the older messages found above.
+        line = b.scroll_to_text("History restored", contains=True, swipes=12, down=True)
+        self.r.check("B records 'History restored'", line is not None)
         self.a11y(b, "restored chat")
         self.app.launch(a)
         if a.find(text="Our room") is None:

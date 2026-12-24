@@ -649,6 +649,47 @@ class PeerSessionManagerTest {
     }
 
     @Test
+    fun theQuietBudgetFollowsTheConsentCounter() = runTest {
+        // Protocol re-review: the wiring from the statistics to the film's budget (ADR-080). A fresh answer each
+        // second grows it; a counter that stops backs it off; a missing counter holds the floor.
+        val both = ProtocolFeatures.WATCH or ProtocolFeatures.WATCH_STREAM
+        val world = world(aFeatures = both, bFeatures = both)
+        world.network.pairResponses = 0
+        openRoom(world)
+        world.a.manager.setStreaming(true)
+        runCurrent()
+        val epoch = world.a.epoch()
+        advanceTimeBy(20.seconds)
+        runCurrent()
+        val grown = framesPerSecond(world.a, epoch)
+        assertTrue("fresh answers grow the budget: $grown frames/s", grown > 20)
+        world.network.responsesAdvance = false
+        advanceTimeBy(20.seconds)
+        runCurrent()
+        val stuck = framesPerSecond(world.a, epoch)
+        assertTrue("no fresh answer backs it off below the floor: $stuck frames/s", stuck <= 2)
+        world.network.responsesAdvance = true
+        world.network.pairResponses = null
+        advanceTimeBy(5.seconds)
+        runCurrent()
+        val missing = framesPerSecond(world.a, epoch)
+        assertTrue("a missing counter never grows it: $missing frames/s", missing <= 2)
+        world.both.forEach { assertNotNull("the session stays up", it.manager.link.value) }
+    }
+
+    /** Film frames this phone may send over the next second, at full size. */
+    private suspend fun TestScope.framesPerSecond(phone: Phone, epoch: Int): Int {
+        val frame = ByteArray(WatchTransport.STREAM_PAYLOAD_MAX)
+        var sent = 0
+        repeat(10) {
+            while (sent < MAX_FRAMES_MEASURED && phone.manager.sendStream(epoch, frame) == ChatSend.Sent) sent++
+            advanceTimeBy(100.milliseconds)
+            runCurrent()
+        }
+        return sent
+    }
+
+    @Test
     fun streamThatOvertakesThePartnersCapsWaitsForThem() = runTest {
         // Protocol review H2: Caps rides the control stream, film bytes their own, so they may arrive first.
         val both = ProtocolFeatures.WATCH or ProtocolFeatures.WATCH_STREAM
@@ -2534,5 +2575,6 @@ class PeerSessionManagerTest {
         const val HANDSHAKE = 0
         const val SEALED = 1
         const val FLOOD = 1_100
+        const val MAX_FRAMES_MEASURED = 10_000
     }
 }

@@ -438,6 +438,8 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
         val countdown = phase as? WatchPhase.Countdown
         if (countdown != null && nowNanos >= countdown.atNanos) phase = WatchPhase.Playing
         val session = id
+        // Before any early return: no loop of reconnects, or of preparing again after them, outlives it (re-review P1).
+        if (abandoned(nowNanos)) return end(EndReason.Left, WatchEnd.ConnectionLost)
         val connected = phase != WatchPhase.Waiting(WatchWait.Connection)
         if (!running() || session == null || !connected) return emptyList()
         // The partner speaks at least every heartbeat while connected: silence means it is gone. Preparing has its
@@ -458,10 +460,13 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
         return if (degraded) beat else beat + pingIfDue(nowNanos)
     }
 
+    /** Silent past [ABSOLUTE_SILENCE_NANOS], in any phase of a running session. */
+    private fun abandoned(nowNanos: Long): Boolean =
+        running() && id != null && nowNanos - lastHeard > ABSOLUTE_SILENCE_NANOS
+
     /** The partner is gone: the silence rules of [linkDegraded]. */
     private fun silent(nowNanos: Long): Boolean {
         val silence = nowNanos - lastHeard
-        if (silence > ABSOLUTE_SILENCE_NANOS) return true
         if (nowNanos - maxOf(lastHeard, connectedAt) > MAX_SILENCE_NANOS) return true
         return !degraded && silence > SILENCE_NANOS && nowNanos > graceUntil
     }

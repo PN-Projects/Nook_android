@@ -98,11 +98,12 @@ class BulkBudget(private val profile: Profile = Profile.Call) {
 
     /**
      * The path is back after an outage: the backing off during it measured the outage, not the path, so the budget
-     * restarts from the profile's start (protocol re-review 4); LEDBAT backs off again if the new path queues.
+     * leaves the starved rate for the floor and grows from there (protocol re-review 4). Not the start rate: a path
+     * flapped on purpose must not undo the starved rate each time (security re-review P2).
      */
     fun recovered() {
         newPath()
-        bps = maxOf(bps, profile.startBps)
+        bps = maxOf(bps, profile.floorBps)
         floorRuns = 0
         freshAtMillis = null
     }

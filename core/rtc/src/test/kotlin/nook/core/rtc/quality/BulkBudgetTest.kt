@@ -166,11 +166,11 @@ class BulkBudgetTest {
         budget.onSample(now, loss = null, roundTripMs = null)
         assertEquals("a missing round trip", BulkBudget.QUIET_STARVED_BPS, budget.bps(now))
         assertEquals("stopped statistics", BulkBudget.QUIET_STARVED_BPS, budget.bps(now + 10_000))
-        // The path back after an outage: the backing off measured the outage, so the budget restarts.
+        // The path back after an outage: the backing off measured the outage, so the budget grows from the floor.
         budget.recovered()
         now += 1_000
         budget.onSample(now, loss = null, roundTripMs = 40)
-        assertEquals(BulkBudget.QUIET_START_BPS * BulkBudget.QUIET_RAMP_PERCENT / 100, budget.bps(now))
+        assertEquals(BulkBudget.QUIET_FLOOR_BPS * BulkBudget.QUIET_RAMP_PERCENT / 100, budget.bps(now))
     }
 
     @Test

@@ -717,7 +717,7 @@ class PeerSessionManagerTest {
         wantRooms(world.b)
         world.a.manager.connectRoom()
         settle()
-        repeat(PeerSessionManager.MAX_EARLY_STREAM + 1) {
+        repeat(WatchTransport.MAX_EARLY_STREAM + 1) {
             assertEquals(ChatSend.Sent, world.b.manager.sendStream(world.b.epoch(), byteArrayOf(it.toByte())))
         }
         runCurrent()

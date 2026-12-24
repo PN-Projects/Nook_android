@@ -536,7 +536,7 @@ class WatchCoordinator @Inject constructor(
             val current = streamHost
             if (current == null && early) {
                 if (earlyRequests.size >= StreamHost.MAX_QUEUED) earlyRequests.removeFirst()
-                earlyRequests.addLast((decoded as Outcome.Success).value to inbound.epoch)
+                earlyRequests.addLast(decoded.value to inbound.epoch)
                 return
             }
             current

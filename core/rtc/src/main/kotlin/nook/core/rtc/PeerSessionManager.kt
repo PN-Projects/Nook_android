@@ -308,6 +308,12 @@ interface WatchTransport {
 
         /** Twice the guest's window of 8 blocks of 17 chunks, with its requests: at most about 4 MiB of memory. */
         const val STREAM_INBOUND_CAPACITY = 320
+
+        /**
+         * Stream frames kept until the partner's Ready and Caps: a guest's first wave after a reconnect is up to nine
+         * requests, so 32 leaves room, and at most 32 sealed frames (about 512 KiB) are ever held.
+         */
+        const val MAX_EARLY_STREAM = 32
     }
 }
 
@@ -2427,7 +2433,7 @@ class PeerSessionManager(
             current.session == null -> fail(current, ErrorCode.CRYPTO_HANDSHAKE_FAILED, security = true)
             known && current.earlyStream.isEmpty() -> deliverStream(current, bytes)
             current.streamClosed -> Unit
-            current.earlyStream.size >= MAX_EARLY_STREAM -> {
+            current.earlyStream.size >= WatchTransport.MAX_EARLY_STREAM -> {
                 current.earlyStream.clear()
                 closeStream(current)
             }
@@ -2875,12 +2881,6 @@ class PeerSessionManager(
         /** The channels this manager reads; the others are not used yet and their frames are ignored. */
         val READ_CHANNELS =
             setOf(SessionChannel.Control, SessionChannel.Chat, SessionChannel.Transfer, SessionChannel.Stream)
-
-        /**
-         * Stream frames kept until the partner's Ready and Caps: a guest's first wave after a reconnect is up to nine
-         * requests, so 32 leaves room, and at most 32 sealed frames (about 512 KiB) are ever held.
-         */
-        const val MAX_EARLY_STREAM = 32
 
         /** One full stream frame always fits the bucket, whatever the budget. */
         const val STREAM_MIN_BURST_BYTES = WatchTransport.STREAM_PAYLOAD_MAX.toLong()

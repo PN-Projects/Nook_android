@@ -116,6 +116,9 @@ internal class WebRtcConnection private constructor(
 
     @Volatile private var everConnected = false
 
+    /** The start estimate was seeded, or given up on, for this connection (ADR-078); on the session's thread. */
+    private var estimateSeeded = false
+
     /** Extra remote tracks beyond one audio and one video: never played (security review L1). */
     private val ignoredRemote = ArrayList<MediaStreamTrack>()
 
@@ -485,7 +488,26 @@ internal class WebRtcConnection private constructor(
                 sender.setParameters(parameters)
             }.getOrDefault(false)
         }
+        seedEstimate(target)
         return video != false && audio != false
+    }
+
+    /**
+     * CALL_QUALITY.md section 5, ADR-078: once per connection and only before the transport first connects, the send
+     * estimate starts at the target's [QualityTarget.startEstimateBps]; the library's congestion control then lowers
+     * it within a few round trips if the path carries less. Never afterwards: then it would reset the settled
+     * estimate (protocol review 5). A refusal keeps the library's default start, which weakens nothing.
+     */
+    private fun seedEstimate(target: QualityTarget) {
+        if (estimateSeeded) return
+        if (everConnected) {
+            estimateSeeded = true
+            return
+        }
+        val start = target.startEstimateBps ?: return
+        if (videoSender == null) return
+        estimateSeeded = true
+        runCatching { peer.setBitrate(null, start, null) }
     }
 
     private fun applyVideo(sender: RtpSender, target: QualityTarget): Boolean {

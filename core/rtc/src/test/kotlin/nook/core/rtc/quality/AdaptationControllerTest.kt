@@ -27,6 +27,23 @@ class AdaptationControllerTest {
 
     private val wifi = QualityConditions(network = NetworkKind.Wifi)
 
+    @Test
+    fun theStartEstimateFitsItsRungOnWifiOnly() {
+        // Protocol review 2: an estimate at the seed must hold the rung, or the call steps down right after warm-up.
+        for (audio in AudioProfile.entries) {
+            val conditions = wifi.copy(audio = audio)
+            for (step in VideoStep.entries.filter { it != VideoStep.Paused }) {
+                val seed = AdaptationController.startEstimateBps(step, conditions)
+                val budget = ((seed - audio.maxBps) * AdaptationController.VIDEO_SHARE).toInt()
+                assertTrue("$step $audio: $budget", budget >= step.minBps)
+            }
+        }
+        val start = AdaptationController(wifi).target()
+        assertEquals(AdaptationController.startEstimateBps(start.videoStep, wifi), start.startEstimateBps)
+        assertEquals(null, AdaptationController(wifi.copy(network = NetworkKind.Cellular)).target().startEstimateBps)
+        assertEquals(null, AdaptationController(wifi.copy(network = NetworkKind.Other)).target().startEstimateBps)
+    }
+
     /** Past the start-up warm-up: one unknown second, then the warm-up's length of silence. */
     private fun AdaptationController.warm(): AdaptationController = apply {
         onSample(second(null, null, null))
@@ -102,7 +119,11 @@ class AdaptationControllerTest {
         controller.run(AdaptationController.UP_HOLD_SECONDS)
         assertEquals(VideoStep.Fhd.maxBps, controller.target().videoMaxBps) // At the ceiling: nothing to prove.
         val capped = AdaptationController(wifi.copy(lowData = true))
-        assertEquals(QualityTarget(VideoStep.Tiny, AudioProfile.SpeechStandard.minBps), capped.target())
+        val tiny = QualityTarget(VideoStep.Tiny, AudioProfile.SpeechStandard.minBps)
+        // Low data on Wi-Fi: the start estimate is the smallest rung's, below the library's default.
+        assertEquals(tiny, capped.target().copy(startEstimateBps = null))
+        val tinyStart = AdaptationController.startEstimateBps(VideoStep.Tiny, capped.conditions)
+        assertEquals(tinyStart, capped.target().startEstimateBps)
     }
 
     @Test

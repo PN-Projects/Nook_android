@@ -54,7 +54,17 @@ class AdaptationController(conditions: QualityConditions = QualityConditions(), 
         } else {
             step.maxBps
         }
-        return QualityTarget(step, audioBps, headroom)
+        return QualityTarget(step, audioBps, headroom, startEstimate())
+    }
+
+    /**
+     * ADR-078: on Wi-Fi only, the estimate starts where the current rung fits [videoBudget] at once, so the call
+     * opens at its rung instead of ramping from the library's default (about 300 kbit/s). Not on cellular or an
+     * unknown network, where an uplink at the edge of a cell may carry less than the rung; not while paused.
+     */
+    private fun startEstimate(): Int? {
+        if (conditions.network != NetworkKind.Wifi || step == VideoStep.Paused) return null
+        return startEstimateBps(step, conditions)
     }
 
     /** The highest rung allowed now, whatever the network does. */
@@ -222,6 +232,10 @@ class AdaptationController(conditions: QualityConditions = QualityConditions(), 
         const val UP_RTT_MS = 300
         const val UP_MARGIN = 1.25
         const val VIDEO_SHARE = 0.9
+
+        /** The smallest estimate whose video budget holds [step]'s minimum (one bit of margin for rounding). */
+        fun startEstimateBps(step: VideoStep, conditions: QualityConditions): Int =
+            kotlin.math.ceil(step.minBps / VIDEO_SHARE).toInt() + 1 + conditions.audio.maxBps
 
         /** The highest rung allowed by [conditions] (CALL_QUALITY.md sections 4.2 to 4.4 and 5). */
         fun ceilingOf(conditions: QualityConditions): VideoStep {

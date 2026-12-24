@@ -234,6 +234,15 @@ class Run:
                          self.wait_text(d, "Post-quantum encrypted", 30) is not None)
         self.a11y(a, "call")
         self._quality(a, b)
+        # ADR-078: a camera switch re-applies the encoder's degradation policy from the camera thread, under the lock
+        # that also guards disposal. The call, the app and the partner's view must survive both switches.
+        pid = a.sh(f"pidof {self.app.package}", check=False).strip()
+        for _ in range(2):
+            a.tap_desc("Flip")
+            time.sleep(4)
+        alive = a.sh(f"pidof {self.app.package}", check=False).strip() == pid and all(
+            any(d.find(text=p, contains=True) is not None for p in ("Direct", "Relayed")) for d in (a, b))
+        self.r.check("A's camera flips keep the call connected and the app running", bool(pid) and alive)
         # Sealed Media messages on the control channel: B sees A's camera and microphone state. The call bar's buttons
         # by their labels only: the partner's tile shows "Camera off" as text while its video is paused (step 7).
         a.tap_desc("Camera off")

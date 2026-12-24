@@ -2,6 +2,15 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Call quality — Video Calls Start at Their Quality on Wi-Fi (2026-12-24)
+
+### Changed
+- **Video calls on Wi-Fi open at the quality they will settle at** (ADR-078, CALL_QUALITY.md section 5), instead of starting blurred and sharpening over several seconds. On mobile data the call starts cautiously as before, and the connection's own congestion control still lowers the rate within moments if the network carries less.
+
+### Not yet measured
+- How much sooner calls look sharp has not been measured on real phones; the emulators cannot show it. Two-emulator calls were checked only for harm (they connect, stay encrypted, survive a very slow link and camera flips).
+- Choosing the encoder's behaviour by camera (keep detail for faces, keep motion for the back camera) was built, reviewed and withdrawn: the library's settings did not do what was intended, and it needs measurement on real phones first.
+
 ## M8 — Watch Together, Stream Mode (2026-12-24)
 
 ### Added

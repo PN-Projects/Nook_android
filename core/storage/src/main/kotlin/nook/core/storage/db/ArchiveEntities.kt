@@ -87,9 +87,22 @@ interface ArchiveDao {
     /** Gives a sticker row without a file the file an import wrote, with its size; 0 when it already had one. */
     @Query(
         "UPDATE sticker SET file_id = :fileId, vault_file_name = :fileName, wrapped_file_key = :wrappedKey, " +
-            "byte_size = :byteSize WHERE hash = :hash AND vault_file_name IS NULL",
+            "byte_size = :byteSize, animated = :animated, width = :width, height = :height, frames = :frames, " +
+            "duration_ms = :durationMs WHERE hash = :hash AND vault_file_name IS NULL",
     )
-    fun attachStickerFile(hash: ByteArray, fileId: String, fileName: String, wrappedKey: ByteArray, byteSize: Int): Int
+    @Suppress("LongParameterList")
+    fun attachStickerFile(
+        hash: ByteArray,
+        fileId: String,
+        fileName: String,
+        wrappedKey: ByteArray,
+        byteSize: Int,
+        animated: Boolean,
+        width: Int,
+        height: Int,
+        frames: Int,
+        durationMs: Int,
+    ): Int
 
     /** Takes back messages of this import whose attachment identifier turned out to be taken. */
     @Query("DELETE FROM message WHERE id IN (:ids) AND pairing_epoch != $ARCHIVE_EPOCH")
@@ -116,12 +129,12 @@ interface ArchiveDao {
      */
     @Query(
         "SELECT * FROM message INDEXED BY index_message_archived_created_id WHERE archived = 1 AND deleted = 0 " +
-            "AND (created_at < :beforeCreated OR (created_at = :beforeCreated AND id < :beforeId)) " +
+            "AND (created_at, id) < (:beforeCreated, :beforeId) " +
             "ORDER BY created_at DESC, id DESC LIMIT :limit",
     )
     suspend fun earlierPage(beforeCreated: Long, beforeId: String, limit: Int): List<MessageEntity>
 
-    /** O(a) for the a imported rows, on the index alone. */
+    /** O(a) for the a imported rows: the index finds them, and each row is read once for its deleted flag. */
     @Query(
         "SELECT COUNT(*) FROM message INDEXED BY index_message_archived_created_id WHERE archived = 1 AND deleted = 0"
     )

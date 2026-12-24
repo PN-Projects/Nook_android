@@ -104,6 +104,19 @@ class ChatPagingFixtureTest {
             archive.earlierPage(Long.MAX_VALUE, "~", PAGE)
         }
         assertEquals(PAGE, earlier.size)
+        // A cursor in the middle of the imported rows: a row-value range seeks it (protocol re-review), so a deep page
+        // costs what the first does.
+        val middle = db.openHelper.readableDatabase.query(
+            "SELECT created_at, id FROM message WHERE archived = 1 ORDER BY created_at, id " +
+                "LIMIT 1 OFFSET ${IMPORTED / 2}",
+        ).use {
+            it.moveToFirst()
+            it.getLong(0) to it.getString(1)
+        }
+        val deep = timed(results, "earlier_deep_page_ms", QUERY_BOUND_MS) {
+            archive.earlierPage(middle.first, middle.second, PAGE)
+        }
+        assertEquals(PAGE, deep.size)
         timed(results, "newest_outgoing_imported_ms", QUERY_BOUND_MS) { chat.newestOutgoingId() }
         instrumentation.sendStatus(0, results)
     }

@@ -296,6 +296,29 @@ class ArchiveImporter(private val store: ArchiveStore, private val clock: NookCl
         identity: ArchiveIdentity,
         progress: (ArchiveProgress) -> Unit,
     ): Outcome<CheckedArchive> {
+        var made: CheckedArchive? = null
+        var result: Outcome<CheckedArchive>? = null
+        try {
+            result = made(open, passphrase, length, staging, budget, identity, progress) { made = it }
+            return result
+        } finally {
+            // A close that fails after the archive was made (or a cancel) returns no archive: its key is zeroed here
+            // (protocol re-review).
+            if (result !is Outcome.Success) made?.close()
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private suspend fun made(
+        open: () -> InputStream,
+        passphrase: SecretBytes,
+        length: Long?,
+        staging: ArchiveStaging,
+        budget: Long,
+        identity: ArchiveIdentity,
+        progress: (ArchiveProgress) -> Unit,
+        made: (CheckedArchive) -> Unit,
+    ): Outcome<CheckedArchive> {
         return opened(open) { raw ->
             staging.create().use { copy ->
                 val counting = Counting(Tee(raw, copy, budget), length, progress)
@@ -311,7 +334,10 @@ class ArchiveImporter(private val store: ArchiveStore, private val clock: NookCl
                         throw ArchiveStop(ErrorCode.STORAGE_ARCHIVE_FOREIGN)
                     }
                     val summary = ArchiveSummary(walker.manifest.exportedAt, end, exporter.isNotEmpty())
-                    CheckedArchive(summary, header, key, staging).also { kept = true }
+                    CheckedArchive(summary, header, key, staging).also {
+                        kept = true
+                        made(it)
+                    }
                 } finally {
                     // Only a returned archive keeps the key; it zeroes it on close.
                     if (!kept) key.close()

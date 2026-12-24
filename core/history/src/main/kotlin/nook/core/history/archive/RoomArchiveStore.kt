@@ -100,20 +100,24 @@ class RoomArchiveStore(
                     val sticker = if (isSticker) stickerBytes(attachment, source) else null
                     if (isSticker && sticker == null) return@withContext Outcome.Success(null)
                     val input = sticker?.let(::ByteArrayInputStream) ?: source
-                    val outcome = when (val written = storage.vault.write(fileId, input, attachment.byteSize)) {
-                        is Outcome.Failure -> written
-                        is Outcome.Success -> with(written.value) {
-                            // The walker checked the hash already; the vault's own count is checked once more.
-                            if (byteSize != attachment.byteSize || !contentHash.contentEquals(attachment.contentHash)) {
-                                storage.vault.shred(fileName)
-                                failure(ErrorCode.STORAGE_ARCHIVE_INVALID)
-                            } else {
-                                Outcome.Success(ArchiveWrittenFile(fileId, fileName, byteSize, wrappedFileKey))
+                    // The sticker's plaintext is zeroed however the write ends (security re-review L-b).
+                    try {
+                        when (val written = storage.vault.write(fileId, input, attachment.byteSize)) {
+                            is Outcome.Failure -> written
+                            is Outcome.Success -> with(written.value) {
+                                // The walker checked the hash already; the vault's own count is checked once more.
+                                val same = contentHash.contentEquals(attachment.contentHash)
+                                if (byteSize != attachment.byteSize || !same) {
+                                    storage.vault.shred(fileName)
+                                    failure(ErrorCode.STORAGE_ARCHIVE_INVALID)
+                                } else {
+                                    Outcome.Success(ArchiveWrittenFile(fileId, fileName, byteSize, wrappedFileKey))
+                                }
                             }
                         }
+                    } finally {
+                        sticker?.fill(0)
                     }
-                    sticker?.fill(0)
-                    outcome
                 }
             }
         }
@@ -193,15 +197,33 @@ class RoomArchiveStore(
         when {
             existing == null && file == null -> return false
             existing == null -> dao.insertSticker(ArchiveRows.stickerEntity(attachment, file, now))
-            file != null && !attach(dao, hash, file) -> unused += file
+            file != null && !attach(dao, hash, file, attachment) -> unused += file
         }
         if (attachment.sensitive) dao.markStickerSensitive(hash)
         return true
     }
 
-    /** Gives a fileless library row the written file; false when the row already held one. */
-    private fun attach(dao: ArchiveDao, hash: ByteArray, file: ArchiveWrittenFile): Boolean =
-        dao.attachStickerFile(hash, file.fileId, file.fileName, file.wrappedKey, file.byteSize.toInt()) == 1
+    /**
+     * Gives a fileless library row the written file and the shape its bytes were checked against, as the live path does
+     * (protocol re-review: a later export then writes the true shape); false when the row already held one.
+     */
+    private fun attach(
+        dao: ArchiveDao,
+        hash: ByteArray,
+        file: ArchiveWrittenFile,
+        attachment: ArchiveRecord.Attachment,
+    ): Boolean = dao.attachStickerFile(
+        hash,
+        file.fileId,
+        file.fileName,
+        file.wrappedKey,
+        file.byteSize.toInt(),
+        attachment.animated,
+        attachment.width ?: 0,
+        attachment.height ?: 0,
+        attachment.frames ?: 1,
+        (attachment.durationMs ?: 0L).toInt(),
+    ) == 1
 
     override suspend fun discard(file: ArchiveWrittenFile) {
         session.withStorage { storage -> withContext(dispatchers.io) { storage.vault.shred(file.fileName) } }

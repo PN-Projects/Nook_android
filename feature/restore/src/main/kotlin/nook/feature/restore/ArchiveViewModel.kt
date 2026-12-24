@@ -109,8 +109,14 @@ class ArchiveViewModel @Inject constructor(
     /** Writes the archive into [uri] (a document the person just created); a failure deletes the document. */
     fun export(resolver: ContentResolver, uri: Uri) {
         val secret = passphrase ?: return
-        if (busy) return
         passphrase = null
+        if (busy) {
+            // Nothing is kept for a request that cannot run: the passphrase is zeroed, the empty document deleted
+            // (security re-review L-a).
+            secret.close()
+            viewModelScope.launch { withContext(dispatchers.io) { deleteQuietly(resolver, uri) } }
+            return
+        }
         stateFlow.value = ArchiveState.Exporting(null)
         job = viewModelScope.launch {
             val outcome = try {
@@ -146,8 +152,11 @@ class ArchiveViewModel @Inject constructor(
     /** Pass one over the document at [uri]: reads and checks it all, writes nothing. */
     fun check(resolver: ContentResolver, uri: Uri) {
         val secret = passphrase ?: return
-        if (busy) return
         passphrase = null
+        if (busy) {
+            secret.close()
+            return
+        }
         closeChecked()
         stateFlow.value = ArchiveState.Checking(null)
         job = viewModelScope.launch {

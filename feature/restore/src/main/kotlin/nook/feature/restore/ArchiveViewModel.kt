@@ -17,6 +17,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import nook.core.common.error.ErrorCode
 import nook.core.common.error.NookError
+import nook.core.common.log.LogEvent
+import nook.core.common.log.LogTag
+import nook.core.common.log.NookLogger
+import nook.core.common.log.warn
 import nook.core.common.platform.DispatcherProvider
 import nook.core.common.platform.PickerTrips
 import nook.core.common.result.Outcome
@@ -74,6 +78,8 @@ class ArchiveViewModel @Inject constructor(
     private val dispatchers: DispatcherProvider,
     /** The system save and open screens are one trip within Nook (ADR-077): the lock waits for the person's return. */
     private val trips: PickerTrips,
+    /** Failure codes only (no file, name or count): enough to tell a failure's kind apart (rule 2). */
+    private val logger: NookLogger,
 ) : ViewModel() {
     private val stateFlow = MutableStateFlow<ArchiveState>(ArchiveState.Idle)
     val state: StateFlow<ArchiveState> = stateFlow.asStateFlow()
@@ -151,6 +157,7 @@ class ArchiveViewModel @Inject constructor(
                     ArchiveState.Exported(counts.messages, counts.fileBytes, omitted)
                 }
                 is Outcome.Failure -> {
+                    logger.warn(TAG, EXPORT_FAILED, outcome.error)
                     withContext(dispatchers.io) { deleteQuietly(resolver, uri) }
                     ArchiveState.Failed(outcome.error.code, export = true)
                 }
@@ -188,7 +195,10 @@ class ArchiveViewModel @Inject constructor(
                         }
                         ArchiveState.Ready(outcome.value.summary)
                     }
-                    is Outcome.Failure -> ArchiveState.Failed(outcome.error.code, export = false)
+                    is Outcome.Failure -> {
+                        logger.warn(TAG, CHECK_FAILED, outcome.error)
+                        ArchiveState.Failed(outcome.error.code, export = false)
+                    }
                 }
             } finally {
                 secret.close()
@@ -212,7 +222,10 @@ class ArchiveViewModel @Inject constructor(
                 }
                 stateFlow.value = when (outcome) {
                     is Outcome.Success -> ArchiveState.Imported(outcome.value)
-                    is Outcome.Failure -> ArchiveState.Failed(outcome.error.code, export = false)
+                    is Outcome.Failure -> {
+                        logger.warn(TAG, IMPORT_FAILED, outcome.error)
+                        ArchiveState.Failed(outcome.error.code, export = false)
+                    }
                 }
                 refreshEarlier()
             } finally {
@@ -271,5 +284,9 @@ class ArchiveViewModel @Inject constructor(
     private companion object {
         /** A checked archive waits this long for confirmation, then its key and staged copy are dropped. */
         const val READY_TIMEOUT_MILLIS = 10L * 60 * 1000
+        val TAG = LogTag.of("Archive")
+        val EXPORT_FAILED = LogEvent.of("archive.exportFailed")
+        val CHECK_FAILED = LogEvent.of("archive.checkFailed")
+        val IMPORT_FAILED = LogEvent.of("archive.importFailed")
     }
 }

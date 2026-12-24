@@ -377,7 +377,7 @@ Larger logical messages are split by the layer above. A frame larger than its ch
 
 Implemented in v1.0 (M4), as type byte then body:
 - **Ready (1):** key confirmation (section 3, step 8).
-- **Caps (2):** app version code (u32), protocol minor (u8), feature bits (u32). Feature bits (ADR-063): bit 0 means this phone encodes and decodes AV1 in hardware (stated but unused: AV1 is refused under frame encryption), and bit 1 means the same for VP9. Bits 2 to 15 are reserved for video codecs. Bit 16 (ADR-066) means this phone speaks shared sync format 1 (section 12.4): the partner sends Shared chat messages only on a session where it was announced, and the bit belongs to that session. Bit 17 (ADR-068) means this phone speaks attachments (chat types 8 to 10 and the transfer channel); bit 18 (ADR-070) means it speaks stickers (chat type 11); bit 19 (ADR-071) means it speaks history checks (chat type 12, section 16.1); bit 20 (ADR-072) means it speaks partner-assisted restore (chat type 13, section 16.2); bit 21 (ADR-073) means it speaks restored attachments and stickers (section 16.3); bit 22 (ADR-075) means it speaks Watch Together in Sync mode (control type 7, section 5.1). All other bits are reserved: they are sent as 0 and ignored on receipt. The partner's bits order the next call's video codecs (CALL_QUALITY.md section 4.2); an older build sends 0, which counts as software.
+- **Caps (2):** app version code (u32), protocol minor (u8), feature bits (u32). Feature bits (ADR-063): bit 0 means this phone encodes and decodes AV1 in hardware (stated but unused: AV1 is refused under frame encryption), and bit 1 means the same for VP9. Bits 2 to 15 are reserved for video codecs. Bit 16 (ADR-066) means this phone speaks shared sync format 1 (section 12.4): the partner sends Shared chat messages only on a session where it was announced, and the bit belongs to that session. Bit 17 (ADR-068) means this phone speaks attachments (chat types 8 to 10 and the transfer channel); bit 18 (ADR-070) means it speaks stickers (chat type 11); bit 19 (ADR-071) means it speaks history checks (chat type 12, section 16.1); bit 20 (ADR-072) means it speaks partner-assisted restore (chat type 13, section 16.2); bit 21 (ADR-073) means it speaks restored attachments and stickers (section 16.3); bit 22 (ADR-075) means it speaks Watch Together in Sync mode (control type 7, section 5.1); bit 23 (ADR-076) means it speaks Stream mode (the stream channel, section 8). Bit 24 (ADR-083) is a choice rather than code: when the session starts, this phone's Companion Link is on and running, notifications are allowed for Nook and message notifications are not hidden, so a mailbox Waiting would reach a notification. The partner sends Waiting only while the last session it saw announced it, and this bit never widens what either phone accepts. It is announced once per session: a change during the session reaches the partner at the next one, and until then Waiting frames may arrive that show nothing. All other bits are reserved: they are sent as 0 and ignored on receipt. The partner's bits order the next call's video codecs (CALL_QUALITY.md section 4.2); an older build sends 0, which counts as software.
 - **Media (3):** flags byte; bit 0 is microphone on, bit 1 is camera on.
 - **Ping (4) / Pong (5):** 64-bit token.
 - **Hangup (6).**
@@ -853,7 +853,7 @@ A key on a text item, a sensitive flag anywhere but a protected sticker, a capti
 
 ## 17. Companion Link and Mailbox Kinds
 
-Mailbox frame kinds: Hello (call invitation), Cancel (the caller gave up that call), Nudge, Pulse, CheckIn, TalkRequest, LocationShareMessages, SosAlert, SafeWalkAlert, SmallChat (optional P1, small text only), SealedReveal reminders. All are sealed with the mailbox ratchet, signed by the sender, and fixed in size. Inbound frames are rate limited per broker by the fan-out, and the costly fast-forward has its own budget (17.1). The Companion Link service keeps a single long-lived subscription per healthy broker with keep-alive tuned for low power, backs off with jitter on failure, and reports broker health and battery cost.
+Mailbox frame kinds: Hello (call invitation), Cancel (the caller gave up that call), Waiting (something new waits in Nook, ADR-083; only while the sender shares "Tell your partner when you write"; sent at once for the first own message stored while the chat has no ready link, then at most once per 10 minutes in that spell apart and never twice within 60 s, only to a partner whose last session announced Caps bit 24; shown only by a Nook that is not in the foreground, for a partner that passes the ring's trust rule), Nudge, Pulse, CheckIn, TalkRequest, LocationShareMessages, SosAlert, SafeWalkAlert, SmallChat (optional P1, small text only), SealedReveal reminders. All are sealed with the mailbox ratchet, signed by the sender, and fixed in size. Inbound frames are rate limited per broker by the fan-out, and the costly fast-forward has its own budget (17.1). The Companion Link service keeps a single long-lived subscription per healthy broker with keep-alive tuned for low power, backs off with jitter on failure, and reports broker health and battery cost.
 
 ### 17.1 Implementation and Wire Format (M5B, ADR-067)
 
@@ -876,13 +876,13 @@ The associated data is `label("nook/v1/mailbox/frame") ‖ the 17 header bytes`,
 
 | Field | Size | Rule |
 |-------|------|------|
-| kind | u8 | nonzero; 1 Hello, 2 Nudge, 11 Cancel, 3 to 10 reserved, others from newer versions |
+| kind | u8 | nonzero; 1 Hello, 2 Nudge, 11 Cancel, 12 Waiting (ADR-083), 3 to 10 reserved, others from newer versions |
 | sent at | i64 | sender's clock, epoch ms; refused when more than 2 minutes away from the receiver's clock |
 | body length | u16 | at most 245 |
-| body | length | Hello and Cancel: the 16-byte session nonce; Nudge: empty; reserved and unknown kinds: skipped |
+| body | length | Hello and Cancel: the 16-byte session nonce; Nudge and Waiting: empty; reserved and unknown kinds: skipped |
 | padding | rest | zeros; any nonzero byte is PROTOCOL_MALFORMED |
 
-A reserved or unknown kind is authenticated and then ignored; `Reserved` cannot be built with a defined kind (1, 2 or 11). Golden bytes and the mutation fuzzer cover both parsers (MailboxCodecTest, ProtocolFuzzTest).
+A reserved or unknown kind is authenticated and then ignored; `Reserved` cannot be built with a defined kind (1, 2, 11 or 12). Golden bytes and the mutation fuzzer cover both parsers (MailboxCodecTest, ProtocolFuzzTest).
 
 **Sending.** One frame per held sending generation (at most two), newest first, each on its own generation's topic for the sender's day, all published at once. The send succeeds when a broker took the newest frame. The receiver delivers the message once.
 

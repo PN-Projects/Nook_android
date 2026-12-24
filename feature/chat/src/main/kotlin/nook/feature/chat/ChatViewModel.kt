@@ -181,6 +181,7 @@ class ChatViewModel @Inject constructor(
     val notificationsHidden: StateFlow<Boolean> = notifier.hidden
     val typingAndReadShared: StateFlow<Boolean> = sharing.shared(SharedItem.TypingAndRead)
     val presenceShared: StateFlow<Boolean> = sharing.shared(SharedItem.Presence)
+    val writeAlertsShared: StateFlow<Boolean> = sharing.shared(SharedItem.WriteAlerts)
 
     /** Applied at once: the next typing, receipt or quiet session follows the new choice. */
     fun setShared(item: SharedItem, on: Boolean) {

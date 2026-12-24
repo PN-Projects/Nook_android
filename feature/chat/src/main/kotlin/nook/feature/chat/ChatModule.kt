@@ -9,6 +9,8 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import nook.core.common.log.LogEvent
@@ -26,8 +28,12 @@ import nook.core.history.RestoreSyncPort
 import nook.core.rtc.ChatTransport
 import nook.core.rtc.TransferTransport
 import nook.core.shared.SharedSyncPort
+import nook.core.signaling.mailbox.Mailbox
+import nook.core.signaling.mailbox.PartnerAlerts
+import nook.core.signaling.mailbox.WaitingNotice
 import nook.core.stickers.StickerLibrary
 import nook.core.storage.StorageSession
+import nook.core.storage.db.ChatSettingKeys
 import nook.core.storage.db.VerificationState
 import nook.core.storage.partner.PartnerRecords
 import nook.core.storage.sharing.SharedItem
@@ -80,6 +86,11 @@ object ChatModule {
     fun chatNotifier(@ApplicationContext context: Context, store: ChatStore): ChatNotifier =
         ChatNotifier(context, store)
 
+    /** The Companion Link's "something waits" alert shows the chat's own neutral notification (ADR-083). */
+    @Provides
+    @Singleton
+    fun waitingNotice(notifier: ChatNotifier): WaitingNotice = WaitingNotice(notifier::onWaiting)
+
     /** The one chat engine for the life of the process; it follows the room connection's chat pipe. */
     @Provides
     @Singleton
@@ -91,6 +102,7 @@ object ChatModule {
         records: PartnerRecords,
         session: StorageSession,
         notifier: ChatNotifier,
+        mailbox: Mailbox,
         random: SecureRandomSource,
         clock: NookClock,
         dispatchers: DispatcherProvider,
@@ -107,6 +119,31 @@ object ChatModule {
         scope.launch { session.isUnlocked.filter { it }.collect { notifier.load() } }
         // A new unlock may hold offers that waited while locked.
         scope.launch { session.isUnlocked.filter { it }.collect { transfers.wake() } }
+        val alerts = PartnerAlerts(mailbox::send, clock, scope)
+        // Whether the partner listens for alerts is kept in the encrypted database: read after each unlock, written
+        // whenever a session tells (ADR-083, security review M3).
+        // A lock forgets it in memory, so a partner removed and replaced meanwhile is read afresh (review L1).
+        scope.launch {
+            // Latest only: a quick lock and unlock during the read still forgets first (round 3, L9).
+            session.isUnlocked.collectLatest { unlocked ->
+                if (!unlocked) return@collectLatest alerts.forget()
+                val stored = store.transaction { tx -> tx.setting(ChatSettingKeys.PARTNER_ALERTS) }
+                if (stored is Outcome.Success) alerts.remembered(stored.value == ON)
+            }
+        }
+        // One writer, newest value only: two quick sessions never store their answers out of order (review L2).
+        // Conflated rather than a StateFlow, so an equal answer after a re-pairing cleared the setting is still
+        // written.
+        val told = Channel<Boolean>(Channel.CONFLATED)
+        scope.launch {
+            for (on in told) {
+                store.transaction { tx -> tx.putSetting(ChatSettingKeys.PARTNER_ALERTS, if (on) ON else OFF) }
+            }
+        }
+        val partnerAlerts: (Boolean) -> Unit = { on ->
+            alerts.listening(on)
+            told.trySend(on)
+        }
         return ChatEngine(
             transport = transport,
             store = store,
@@ -124,6 +161,10 @@ object ChatModule {
             onAttachments = transfers::wake,
             beforeShred = transfers::release,
             releaseStickers = { hashes -> stickers.collect(hashes) },
+            // Only while this person shares it (rule 11, security review round 3 M-B).
+            onQueuedApart = { if (sharing.shared(SharedItem.WriteAlerts).value) alerts.queued() },
+            onTogether = alerts::together,
+            onPartnerAlerts = partnerAlerts,
         ).also { it.start() }
     }
 
@@ -145,4 +186,6 @@ object ChatModule {
 
     private val TAG = LogTag.of("Chat")
     private val FAULT = LogEvent.of("chat.fault")
+    private const val ON = "1"
+    private const val OFF = "0"
 }

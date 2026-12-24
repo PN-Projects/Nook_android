@@ -23,10 +23,12 @@
     <!-- Screenshots (ADR-059) -->
     <string name="settings_privacy_section">Privacy</string>
     <string name="settings_privacy_notifications">Message notifications</string>
-    <string name="settings_privacy_notifications_help">They only ever say \"New message\": no name, no words from the message. Turn them off and nothing about messages appears outside Nook.</string>
+    <string name="settings_privacy_notifications_help">They only ever say \"New message\": no name, no words from the message. Turn them off and nothing about messages appears outside Nook, and your partner\'s phone is told at your next chat not to send alerts while Nook is closed.</string>
     <string name="settings_sharing_section">Sharing with your partner</string>
     <string name="settings_sharing_typing">Typing and read receipts</string>
     <string name="settings_sharing_typing_help">Your partner sees \"typing…\" while you write and when you have read their messages. Turn this off and Nook stops sending both, including for messages you read while it was off.</string>
+    <string name="settings_sharing_alerts">Tell your partner when you write</string>
+    <string name="settings_sharing_alerts_help">When you send something while your phones are apart, your partner\'s phone shows \"New message\", if they turned on ringing while Nook is closed. It says nothing about what you wrote, but public brokers see when it is sent, and your partner learns that you wrote even if you delete it before it arrives. Turn this off and nothing is sent until your phones meet.</string>
     <string name="settings_sharing_presence">Online presence</string>
     <string name="settings_sharing_presence_help">While Nook is open, it stays connected to your partner\'s phone so messages arrive at once, and that shows them you are here. Turn this off and Nook connects only while you have the chat open; until then your messages wait.</string>
     <string name="settings_privacy_capture">Allow screenshots and screen recording</string>

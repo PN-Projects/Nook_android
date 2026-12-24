@@ -22,17 +22,27 @@ import nook.core.signaling.mailbox.MailboxHealth
 class CompanionSettings(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
     private val state = MutableStateFlow(preferences.getBoolean(ENABLED, false))
+    private val dismissed = MutableStateFlow(preferences.getBoolean(OFFER_DISMISSED, false))
 
     val enabled: StateFlow<Boolean> = state.asStateFlow()
+
+    /** The person said "Not now" to the conversation's offer (ADR-083); Settings keeps the switch. */
+    val offerDismissed: StateFlow<Boolean> = dismissed.asStateFlow()
 
     fun setEnabled(on: Boolean) {
         preferences.edit { putBoolean(ENABLED, on) }
         state.value = on
     }
 
+    fun dismissOffer() {
+        preferences.edit { putBoolean(OFFER_DISMISSED, true) }
+        dismissed.value = true
+    }
+
     private companion object {
         const val FILE = "nook_companion"
         const val ENABLED = "enabled"
+        const val OFFER_DISMISSED = "offer_dismissed"
     }
 }
 
@@ -114,6 +124,9 @@ object CompanionLink {
         val app = context.applicationContext
         if (on) start(app) else app.stopService(Intent(app, CompanionService::class.java))
     }
+
+    /** From the boot receiver (ADR-083): Android allows a foreground service to start from these broadcasts. */
+    internal fun startFromSystem(context: Context) = start(context.applicationContext)
 
     private fun start(context: Context) {
         try {

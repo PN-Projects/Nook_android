@@ -3,6 +3,7 @@ package nook.feature.call
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.pm.PackageInfoCompat
 import dagger.Module
@@ -13,6 +14,9 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import nook.core.common.egress.EgressPolicy
 import nook.core.common.log.LogEvent
 import nook.core.common.log.LogTag
@@ -33,12 +37,14 @@ import nook.core.signaling.BrokerFanout
 import nook.core.signaling.mailbox.Mailbox
 import nook.core.storage.StorageLayout
 import nook.core.storage.StorageSession
+import nook.core.storage.notice.NoticeMirror
 import nook.core.storage.partner.IdentityStore
 import nook.core.storage.partner.PartnerRecords
 import nook.core.storage.partner.PartnerTrust
 import nook.core.storage.sharing.SharedItem
 import nook.core.storage.sharing.SharingSettings
 import nook.feature.call.companion.CompanionSettings
+import nook.feature.call.companion.CompanionState
 import nook.feature.call.companion.KeystoreMailboxVault
 import java.io.File
 import javax.inject.Singleton
@@ -136,8 +142,16 @@ object CallModule {
         logger: NookLogger,
         sharing: SharingSettings,
         mailbox: Mailbox,
+        ringer: CallRinger,
+        companion: CompanionSettings,
     ): CallCoordinator {
+        val notices = NoticeMirror(context)
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        // ENGINEERING_STANDARDS 2.10: a fault in one job of the room connection is logged (no details) and never takes
+        // the app down; the session manager supervises its own loops (review L-10).
+        val scope = CoroutineScope(
+            SupervisorJob() + dispatchers.default + CoroutineExceptionHandler { _, _ -> logger.debug(TAG, FAULT) },
+        )
         return CallCoordinator(
             session = session,
             records = records,
@@ -152,17 +166,34 @@ object CallModule {
             device = CallDeviceMonitor(context),
             clock = clock,
             random = random,
-            // ENGINEERING_STANDARDS 2.10: a fault in one job of the room connection is logged (no details) and
-            // never takes the app down; the session manager supervises its own loops (review L-10).
-            scope = CoroutineScope(
-                SupervisorJob() + dispatchers.default + CoroutineExceptionHandler { _, _ -> logger.debug(TAG, FAULT) },
-            ),
+            scope = scope,
             appVersionCode = PackageInfoCompat.getLongVersionCode(info),
             logger = logger,
             presenceShared = sharing.shared(SharedItem.Presence),
             mailbox = mailbox,
-        ).also { it.start() }
+            // Announced only when a Waiting would show here (security review M2, round 2): the link switched on and
+            // running, notifications allowed, and message notifications not hidden. Read at each session's start.
+            alertsOn = {
+                companion.enabled.value && CompanionState.status.value.running &&
+                    NotificationManagerCompat.from(context).areNotificationsEnabled() && !notices.hidden()
+            },
+        ).also { coordinator ->
+            coordinator.start()
+            // ADR-083: a ringing call rings the phone (ringtone and vibration by the ringer mode) until it is answered,
+            // declined, cancelled or times out.
+            scope.launch {
+                // The same test as the call screen's: an incoming call not yet running (round 3, L6).
+                coordinator.view.map { it.incomingCall && !it.state.isActive() }
+                    .distinctUntilChanged()
+                    .collect { ringing -> ringer.ring(CallRinger.Source.Room, ringing) }
+            }
+        }
     }
+
+    /** One ringer for the process: the room connection and the Companion Link share its single sound. */
+    @Provides
+    @Singleton
+    fun callRinger(@ApplicationContext context: Context): CallRinger = CallRinger(context)
 
     private const val MAILBOX_SEND_FILE = "mailbox-send.key"
     private const val MAILBOX_SEND_ALIAS = "mailbox.send"

@@ -78,6 +78,7 @@ What a broker sees is narrower than that list (PROTOCOL.md section 2.6, ADR-039,
 - Attachment files encrypted individually with a streaming AEAD; per-file keys live in the encrypted database.
 - Optional setting requires fresh biometric authentication to unwrap keys after a timeout, so that a locked app has no usable keys in memory.
 - On lock, in-memory secrets are zeroed where feasible. Locking also ends an active call, so no call keeps keys past the lock (ADR-061). On wipe, keys are deleted first, then files are overwritten and removed.
+- Outside the encrypted database, app-private plain preferences hold only switches with no content: whether message notifications are hidden (`nook_chat_notice`) and the Companion Link's switch and offer state (`nook_companion`), which a locked Nook must read (ADR-083); whether screenshots are allowed (`nook_privacy`, ADR-059); and the updater's automatic-check choice (`nook_updates`). Who the partner is, whether their alerts are on, and every message stay in the encrypted database. A wipe deletes every preferences file.
 - Backup export is a single file encrypted under a key derived from a user passphrase with Argon2id using conservative cost parameters, with an authenticated format and a version header.
 
 ## 5. Platform Hardening Checklist

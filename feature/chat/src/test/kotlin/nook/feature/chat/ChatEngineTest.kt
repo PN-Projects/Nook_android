@@ -47,6 +47,8 @@ class ChatEngineTest {
         /** Wall-clock offset: a negative step moves this phone's clock back (the scheduler keeps running). */
         var clockStep = 0L
         var incoming = 0
+        var apart = 0
+        var together = 0
         private var incarnation = 0
         private var job = Job()
         lateinit var engine: ChatEngine
@@ -68,6 +70,8 @@ class ChatEngineTest {
                 scope = CoroutineScope(test.backgroundScope.coroutineContext + job),
                 shareTypingAndRead = { sharing },
                 onIncoming = { incoming += it },
+                onQueuedApart = { apart++ },
+                onTogether = { together++ },
             )
             engine.start()
         }
@@ -91,6 +95,50 @@ class ChatEngineTest {
     private fun TestScope.world(): World = World(this).also { runCurrent() }
 
     private fun TestScope.wallNow(): Long = SchedulerClock(testScheduler).nowEpochMillis()
+
+    /** ADR-083: a message stored with no ready link asks for the partner's alert; a ready link ends the spell apart. */
+    @Test
+    fun aMessageStoredApartAsksForAnAlertAndMeetingEndsTheSpell() = runTest {
+        val world = world()
+        world.a.send("before")
+        settle()
+        assertEquals(1, world.a.apart)
+        assertEquals(0, world.a.together)
+        world.pipe.connect()
+        settle()
+        assertTrue(world.a.together >= 1)
+        // With the link ready, a message goes directly and asks for no alert.
+        world.a.send("together")
+        settle()
+        assertEquals(1, world.a.apart)
+        world.pipe.disconnect()
+        settle()
+        world.a.send("after")
+        settle()
+        assertEquals(2, world.a.apart)
+        // The partner receives nothing it was not sent: the alerts are counted, not delivered as messages.
+        assertEquals(listOf("before", "together"), world.b.store.incoming().map { it.body })
+    }
+
+    /** ADR-083: only a new message asks for an alert; changes, reactions and typing apart never do. */
+    @Test
+    fun editsReactionsDeletionsAndTypingApartAskForNoAlert() = runTest {
+        val world = world()
+        world.pipe.connect()
+        settle()
+        val mine = world.a.send("first")
+        val theirs = world.b.send("reply")
+        settle()
+        world.pipe.disconnect()
+        settle()
+        val before = world.a.apart
+        world.a.engine.edit(mine, "first, edited")
+        world.a.engine.react(theirs, "\u2764\uFE0F")
+        world.a.engine.typing(true)
+        world.a.engine.delete(mine)
+        settle()
+        assertEquals(before, world.a.apart)
+    }
 
     @Test
     fun aHundredMessagesKeepCorrectStatesAcrossProcessDeathAndReconnects() = runTest {

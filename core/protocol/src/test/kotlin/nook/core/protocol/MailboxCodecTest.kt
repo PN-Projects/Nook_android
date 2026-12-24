@@ -62,6 +62,9 @@ class MailboxCodecTest {
         assertArrayEquals(ByteArray(MailboxCodec.PLAINTEXT_SIZE - 27), hello.copyOfRange(27, hello.size))
         val cancel = MailboxCodec.encodeMessage(MailboxMessage.Cancel(1, ByteArray(16) { it.toByte() }))
         assertEquals("0b00000000000000010010000102030405060708090a0b0c0d0e0f", cancel.copyOf(27).toHex())
+        val waiting = MailboxCodec.encodeMessage(MailboxMessage.Waiting(1_700_000_000_000))
+        assertEquals("0c0000018bcfe5680000000000000000", waiting.copyOf(16).toHex())
+        assertArrayEquals(ByteArray(MailboxCodec.PLAINTEXT_SIZE - 16), waiting.copyOfRange(16, waiting.size))
     }
 
     @Test
@@ -76,7 +79,8 @@ class MailboxCodecTest {
         bytes[0] = 200.toByte() // a kind from a newer version decodes the same way
         assertEquals(MailboxMessage.Reserved(200, 0), MailboxCodec.decodeMessage(bytes).value())
         // Defined kinds have their own bodies: a Reserved of their kind would encode to bytes that never decode.
-        listOf(0, MailboxCodec.HELLO, MailboxCodec.NUDGE, MailboxCodec.CANCEL, 256).forEach { kind ->
+        val defined = listOf(MailboxCodec.HELLO, MailboxCodec.NUDGE, MailboxCodec.CANCEL, MailboxCodec.WAITING)
+        (listOf(0, 256) + defined).forEach { kind ->
             assertThrows(IllegalArgumentException::class.java) { MailboxMessage.Reserved(kind, 0) }
         }
     }
@@ -97,6 +101,14 @@ class MailboxCodecTest {
                 } to bad
                 ),
             "nudge with a body" to (valid.copyOf().also { it[0] = MailboxCodec.NUDGE.toByte() } to bad),
+            "waiting with a body" to (valid.copyOf().also { it[0] = MailboxCodec.WAITING.toByte() } to bad),
+            "waiting with a one-byte zero body" to (
+                MailboxCodec.encodeMessage(MailboxMessage.Waiting(1)).also { it[10] = 1 } to bad
+                ),
+            "waiting with nonzero padding" to (
+                MailboxCodec.encodeMessage(MailboxMessage.Waiting(1)).also { it[200] = 1 } to
+                    ErrorCode.PROTOCOL_MALFORMED
+                ),
             "body past the bucket" to (valid.copyOf().also { it[9] = 1 } to bad),
             "nonzero padding" to (valid.copyOf().also { it[255] = 1 } to ErrorCode.PROTOCOL_MALFORMED),
         )
@@ -139,6 +151,7 @@ internal object MailboxGenerators {
         Arb.byteArray(Arb.constant(MailboxCodec.NONCE_SIZE), Arb.int().map { it.toByte() })
             .map { MailboxMessage.Hello(0, it) },
         sentAt.map { MailboxMessage.Nudge(it) },
+        sentAt.map { MailboxMessage.Waiting(it) },
         Arb.byteArray(Arb.constant(MailboxCodec.NONCE_SIZE), Arb.int().map { it.toByte() })
             .map { MailboxMessage.Cancel(1, it) },
         Arb.int(MailboxCodec.RESERVED).map { MailboxMessage.Reserved(it, 0) },
@@ -164,5 +177,6 @@ internal object MailboxGenerators {
         add(MailboxCodec.encodeMessage(MailboxMessage.Cancel(4, ByteArray(MailboxCodec.NONCE_SIZE) { 5 })))
         add(MailboxCodec.encodeMessage(MailboxMessage.Hello(1, ByteArray(16) { 3 })))
         add(MailboxCodec.encodeMessage(MailboxMessage.Nudge(2)))
+        add(MailboxCodec.encodeMessage(MailboxMessage.Waiting(3)))
     }
 }

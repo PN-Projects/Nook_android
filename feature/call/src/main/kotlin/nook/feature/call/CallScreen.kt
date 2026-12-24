@@ -11,7 +11,6 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -40,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -56,10 +56,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
-import nook.core.designsystem.component.NookDangerButton
+import nook.core.designsystem.component.NookIconButton
 import nook.core.designsystem.component.NookPrimaryButton
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.component.UsMotif
+import nook.core.designsystem.icon.NookIcons
 import nook.core.designsystem.secure.ScreenCapture
 import nook.core.designsystem.theme.Nook
 import nook.core.rtc.CallView
@@ -122,7 +123,7 @@ fun RoomCallPanel(viewModel: CallViewModel, enabled: Boolean) {
 }
 
 @Composable
-private fun IncomingCall(onJoin: () -> Unit, onDecline: () -> Unit) {
+internal fun IncomingCall(onJoin: () -> Unit, onDecline: () -> Unit) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
@@ -142,7 +143,7 @@ private fun IncomingCall(onJoin: () -> Unit, onDecline: () -> Unit) {
 }
 
 @Composable
-private fun CallNoticeCard(notice: CallNotice, onClose: () -> Unit) {
+internal fun CallNoticeCard(notice: CallNotice, onClose: () -> Unit) {
     val security = notice == CallNotice.Security || notice == CallNotice.MediaSecurity
     Spacer(Modifier.height(Nook.spacing.md))
     Column(
@@ -179,7 +180,7 @@ private fun CallNotice.text(): Int = when (this) {
 }
 
 @Composable
-private fun Message(text: String, color: Color) {
+internal fun Message(text: String, color: Color) {
     Spacer(Modifier.height(Nook.spacing.sm))
     Text(text, style = Nook.type.caption, color = color, textAlign = TextAlign.Center)
 }
@@ -342,64 +343,97 @@ private fun duration(millis: Long): String {
     return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, rest) else "%d:%02d".format(minutes, rest)
 }
 
+/**
+ * The call controls (UX_SPEC.md 3.4, ADR-074): low data, quality and Cover as chips above a translucent bar of round
+ * icon buttons (speaker, camera, flip, microphone) with End, red and larger, at its end. A control that is "on" in
+ * the sense the person must notice (muted, camera off, earpiece) is drawn filled.
+ */
 @Composable
 private fun Controls(view: CallView, viewModel: CallViewModel, onQuality: (() -> Unit)?) {
-    FlowRow(
+    val local = view.local
+    Row(
         horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs, Alignment.CenterHorizontally),
-        verticalArrangement = Arrangement.spacedBy(Nook.spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().widthIn(max = CONTROLS_MAX_WIDTH),
     ) {
-        val local = view.local
-        ControlButton(
-            if (local.microphoneOn) R.string.call_mute else R.string.call_unmute,
-            active = !local.microphoneOn,
-            onClick = viewModel::toggleMicrophone,
-        )
-        ControlButton(
-            if (local.cameraOn) R.string.call_camera_off else R.string.call_camera_on,
-            active = !local.cameraOn,
-            onClick = viewModel::toggleCamera,
-        )
-        ControlButton(R.string.call_flip, active = false, onClick = viewModel::switchCamera)
-        ControlButton(
-            if (view.speakerphone) R.string.call_earpiece else R.string.call_speaker,
-            active = !view.speakerphone,
-            onClick = viewModel::toggleSpeaker,
-        )
-        ControlButton(
+        Chip(
             if (view.lowData) R.string.call_low_data_on else R.string.call_low_data_off,
             active = view.lowData,
             onClick = viewModel::toggleLowData,
         )
-        onQuality?.let { ControlButton(R.string.call_quality, active = false, onClick = it) }
-    }
-    Spacer(Modifier.height(Nook.spacing.sm))
-    Row(horizontalArrangement = Arrangement.spacedBy(Nook.spacing.sm)) {
+        onQuality?.let { Chip(R.string.call_quality, active = false, onClick = it) }
         // Cover is large and unmistakable (UX_SPEC.md 3.4).
-        NookQuietButton(
-            text = stringResource(if (view.covered) R.string.call_uncover else R.string.call_cover),
+        Chip(
+            if (view.covered) R.string.call_uncover else R.string.call_cover,
+            active = view.covered,
             onClick = viewModel::toggleCover,
-            modifier = Modifier.sizeIn(minWidth = LARGE_BUTTON),
         )
-        NookDangerButton(
-            text = stringResource(R.string.call_end),
+    }
+    Spacer(Modifier.height(Nook.spacing.md))
+    Row(
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(max = CONTROLS_MAX_WIDTH)
+            .clip(Nook.shapes.pill)
+            .background(Color.Black.copy(alpha = SCRIM))
+            .padding(horizontal = Nook.spacing.sm, vertical = Nook.spacing.sm),
+    ) {
+        RoundControl(
+            icon = if (view.speakerphone) NookIcons.Speaker else NookIcons.SpeakerOff,
+            label = if (view.speakerphone) R.string.call_earpiece else R.string.call_speaker,
+            active = !view.speakerphone,
+            onClick = viewModel::toggleSpeaker,
+        )
+        RoundControl(
+            icon = if (local.cameraOn) NookIcons.Video else NookIcons.VideoOff,
+            label = if (local.cameraOn) R.string.call_camera_off else R.string.call_camera_on,
+            active = !local.cameraOn,
+            onClick = viewModel::toggleCamera,
+        )
+        RoundControl(NookIcons.FlipCamera, R.string.call_flip, active = false, onClick = viewModel::switchCamera)
+        RoundControl(
+            icon = if (local.microphoneOn) NookIcons.Mic else NookIcons.MicOff,
+            label = if (local.microphoneOn) R.string.call_mute else R.string.call_unmute,
+            active = !local.microphoneOn,
+            onClick = viewModel::toggleMicrophone,
+        )
+        NookIconButton(
+            icon = NookIcons.CallEnd,
+            label = stringResource(R.string.call_end),
             onClick = viewModel::hangup,
-            modifier = Modifier.sizeIn(minWidth = LARGE_BUTTON),
+            tint = Color.White,
+            container = Nook.colors.danger,
+            size = END_SIZE,
+            iconSize = END_ICON,
         )
     }
 }
 
 @Composable
-private fun ControlButton(label: Int, active: Boolean, onClick: () -> Unit) {
+private fun RoundControl(icon: ImageVector, label: Int, active: Boolean, onClick: () -> Unit) {
+    NookIconButton(
+        icon = icon,
+        label = stringResource(label),
+        onClick = onClick,
+        tint = if (active) Color.Black else Color.White,
+        container = if (active) Color.White else Color.White.copy(alpha = CONTROL_ALPHA),
+        size = CONTROL_SIZE,
+    )
+}
+
+@Composable
+private fun Chip(label: Int, active: Boolean, onClick: () -> Unit) {
     Text(
         text = stringResource(label),
         style = Nook.type.label,
         color = if (active) Color.Black else Color.White,
         textAlign = TextAlign.Center,
         modifier = Modifier
-            .sizeIn(minHeight = Nook.spacing.minTouchTarget, minWidth = CONTROL_MIN_WIDTH)
+            .sizeIn(minHeight = Nook.spacing.minTouchTarget)
             .clip(Nook.shapes.pill)
-            .background(if (active) Color.White else Color.White.copy(alpha = CONTROL_ALPHA))
+            .background(if (active) Color.White else Color.Black.copy(alpha = SCRIM))
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.sm),
     )
@@ -408,8 +442,9 @@ private fun ControlButton(label: Int, active: Boolean, onClick: () -> Unit) {
 private val BUBBLE_WIDTH = 108.dp
 private val BUBBLE_HEIGHT = 156.dp
 private val CONTROLS_MAX_WIDTH = 520.dp
-private val CONTROL_MIN_WIDTH = 88.dp
-private val LARGE_BUTTON = 140.dp
+private val CONTROL_SIZE = 52.dp
+private val END_SIZE = 64.dp
+private val END_ICON = 30.dp
 private const val HALF = 0.5f
 private const val SCRIM = 0.45f
 private const val CONTROL_ALPHA = 0.18f

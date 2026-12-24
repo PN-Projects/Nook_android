@@ -1,6 +1,6 @@
 # UX SPECIFICATION — Nook
 
-Design intent: an intimate, calm, premium space for two people. Not a generic messenger, not a Material default. It should feel like a dimly lit room: warm, quiet, confident, with motion that is soft and purposeful. Avoid stock gradients, avoid emoji-heavy chrome, avoid anything that reads as templated or machine-generated.
+Design intent: an intimate, calm, premium space for two people. It works like the messengers people already know (ADR-074: the conversation is home, calls are in its header, bubbles carry their time and ticks), but it looks like Nook, not like any of them, and not like a Material default. It should feel like a dimly lit room: warm, quiet, confident, with motion that is soft and purposeful. Avoid stock gradients, avoid emoji-heavy chrome, avoid anything that reads as templated or machine-generated.
 
 Note: COUPLE_UI_AND_ASSETS.md extends this specification with the couple identity system, themes, couple components and the full asset catalog and takes precedence for visual identity decisions. STICKERS.md and COUPLE_FEATURES.md define the screens for those features.
 
@@ -37,7 +37,7 @@ Bundled fonts only (no downloads): a humanist sans for UI and a soft serif for d
 
 ## 2. Navigation Map
 
-Lock Screen → Room (home) with bottom navigation: Room, Chat, Vault, Settings. Call and Watch are full-screen modes entered from the Room. Pairing flows live under onboarding and Settings.
+Lock Screen → Conversation (home, ADR-074). Its header holds the partner's avatar (the Us motif), name and presence line, a voice call and a video call button, and an overflow (Watch together, Shared photos and files, Settings). A tap on the name opens **Our space**: the Two Skies hero, connection quality, Watch together, Shared photos and files (the vault), Settings and any restore banner. Back returns to the conversation. Call and Watch are full-screen modes over everything. Pairing flows live under onboarding and Settings. An unpaired or unverified phone opens Our space, with pairing or verification as its main action.
 
 ## 3. Screens
 
@@ -60,11 +60,11 @@ Two paths: "Invite my partner" and "I have an invitation". The invite screen sho
 - **Progress.** While a restore runs, a banner at the top of the chat shows progress on both phones ("Sent 120 of 3,400 messages" or "Restored 120 of 3,400 messages. The newest come first.") with "Cancel restore". The new phone's banner also says what is not restored yet and what is never restored.
 - **Chat lines.** The chat shows centred, quiet lines that cannot be replied to or reacted to: "Safety code changed: your partner restored their history" (permanent, on the helping phone), "History restored" and "Restore cancelled".
 
-### 3.3 Room (Home)
-A calm hero area: partner nickname, presence line (Offline, Online, In a call, Watching), connection quality, and one dominant Connect button that becomes Join when the partner is already waiting. Beneath: quick actions Start Call, Watch Together, Send Something. A small banner shows queued outgoing messages count. A diagnostics entry lives in Settings, not here.
+### 3.3 Our space (formerly Room)
+Reached from the conversation header (ADR-074). A calm hero area: partner nickname, presence line (Offline, Online, In a call, Watching), connection quality, and one dominant Connect button that becomes Join when the partner is already waiting. Beneath: quick actions Start Call, Watch Together, Send Something. A small banner shows queued outgoing messages count. A diagnostics entry lives in Settings, not here.
 
 ### 3.4 Call
-Full-screen partner video with own preview as a draggable bubble. Controls: mute, camera, flip, speaker route, cover, end. Cover is large and unmistakable. Low-data toggle in the overflow. Quality indicator is subtle (three bars). Landscape supported. While in a call, a pill at top shows duration and connection path (Direct or Relayed).
+Full-screen partner video with own preview as a draggable bubble. Controls are round icon buttons on a translucent bar at the bottom (each labelled for TalkBack): mute, camera, flip, speaker route, end (red, larger); cover stays the separate unmistakable tab. A voice call shows the partner's avatar large over the blended background, with the duration under the name. Cover is large and unmistakable. Low-data toggle in the overflow. Quality indicator is subtle (three bars). Landscape supported. While in a call, a pill at top shows duration and connection path (Direct or Relayed).
 
 ### 3.5 Watch Together
 
@@ -83,7 +83,7 @@ Full-screen partner video with own preview as a draggable bubble. Controls: mute
 - **Errors:** link too slow banner with an offer to switch to Sync mode, or to lower the host cap.
 
 ### 3.6 Chat
-Conversation view with the partner's presence on top, message list, and composer. Bubbles are tonal, not saturated. Attachments appear as blurred thumbnails until accepted or opened. View-once appears as a sealed card with a single tap to open and an immediate countdown. Long-press for reply, react, copy, delete options. Composer includes attach, camera, voice note (hold to record, slide to cancel), timer selector, and send. A visible "Waiting for [partner]" status shows when messages are queued.
+Conversation view (ADR-074). Header: back to Our space is not needed (the conversation is home); the avatar and name open Our space; voice and video call buttons; overflow. List: date pills between days; bubbles tailed on the last of a run, runs grouped by author within two minutes; time and my delivery ticks inside the bubble at the bottom right; a jump-to-newest button with the unread count when scrolled up; swipe a bubble right to reply. Composer: attach (photo picker, Nook's camera, voice note, document), a growing filled text field with the sticker button inside it, and on the right the microphone when the field is empty (tap to record, with Stop and Cancel) or send once there is text; a reply or edit strip above it with the quoted text (never a protected message's) and a close button; the per-message screenshot chip shows while the person writes. The disappearing timer and media choices live in the header's overflow. Bubbles are tonal, not saturated. Attachments appear as blurred thumbnails until accepted or opened. View-once appears as a sealed card with a single tap to open and an immediate countdown. Tap or long-press a message for reply, react, copy, edit and delete; TalkBack offers Reply as an action. A visible "Waiting for [partner]" status shows when messages are queued.
 
 ### 3.7 Vault
 Grid of photos and videos with filters (Sent, Received, Videos, Voice). Multi-select for secure delete or export. Opening a view-once or sender-protected item secures the window (other items follow the screenshot setting, ADR-059); opening any item requires the lock to be fresh within the configured window. The vault never appears in the system gallery.

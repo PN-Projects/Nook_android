@@ -4,25 +4,28 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -33,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,14 +46,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
@@ -59,10 +70,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import nook.core.common.error.ErrorCode
-import nook.core.designsystem.component.NookCompactButton
+import nook.core.designsystem.component.NookIcon
+import nook.core.designsystem.component.NookIconButton
 import nook.core.designsystem.component.NookMessageField
-import nook.core.designsystem.component.NookPrimaryButton
 import nook.core.designsystem.component.NookQuietButton
+import nook.core.designsystem.component.UsMotif
+import nook.core.designsystem.icon.NookIcons
 import nook.core.designsystem.secure.ProtectFromCapture
 import nook.core.designsystem.secure.SensitiveClipboard
 import nook.core.designsystem.theme.Nook
@@ -73,28 +86,35 @@ import nook.core.stickers.StickerHash
 import nook.core.stickers.ui.StickerCache
 import nook.core.stickers.ui.StickerImage
 import nook.core.storage.db.MessageKind
-import nook.core.storage.db.MessageState
 import nook.core.storage.db.SystemLines
-import java.text.DateFormat
-import java.util.Date
+import java.time.ZoneId
 
-/** The way into chat from the room (UX_SPEC.md section 3.6). */
-@Composable
-fun ChatEntry(onOpen: () -> Unit, modifier: Modifier = Modifier) {
-    NookPrimaryButton(text = stringResource(R.string.chat_open), onClick = onOpen, modifier = modifier)
-}
+/** One entry of the conversation header's overflow menu, added by the app. */
+class ChatMenuEntry(val label: String, val icon: ImageVector, val onClick: () -> Unit)
 
 /**
- * The conversation: presence on top, messages newest at the bottom, the composer below (UX_SPEC.md section 3.6).
- * Long-press a message for reply, react, copy, edit and delete.
+ * What the app puts into the conversation from features chat may not import (ARCHITECTURE.md section 3): the call
+ * buttons of the header, the banners under it (a ringing call, a restore), and overflow entries.
+ */
+class ChatChrome(
+    val calls: @Composable RowScope.() -> Unit = {},
+    val banners: @Composable () -> Unit = {},
+    val menu: List<ChatMenuEntry> = emptyList(),
+)
+
+/**
+ * The conversation, the app's home (ADR-074, UX_SPEC.md section 3.6): the header with the partner, presence and
+ * calls, messages newest at the bottom in grouped bubbles, the composer below. Long-press or tap a message for
+ * reply, react, copy, edit and delete; swipe it right to reply.
  */
 @Composable
 fun ChatScreen(
     viewModel: ChatViewModel,
     freshness: LockFreshness,
-    onBack: () -> Unit,
+    onOpenSpace: () -> Unit,
     media: ChatMediaViewModel = hiltViewModel(),
     stickers: ChatStickers? = null,
+    chrome: ChatChrome = ChatChrome(),
 ) {
     val items by viewModel.items.collectAsStateWithLifecycle()
     val waiting by viewModel.waiting.collectAsStateWithLifecycle()
@@ -140,7 +160,8 @@ fun ChatScreen(
             .safeDrawingPadding()
             .imePadding(),
     ) {
-        Header(presence, typing, onBack, media)
+        Header(presence, typing, partnerName, onOpenSpace, media, chrome)
+        chrome.banners()
         if (alert) Notice(stringResource(R.string.chat_security_alert))
         if (busy) Notice(stringResource(R.string.media_preparing))
         problem?.let { ProblemNotice(it, media) }
@@ -287,32 +308,89 @@ private fun AskForNotifications(hidden: Boolean) {
     }
 }
 
+/**
+ * The conversation header (ADR-074 item 2): the Us motif and the partner's name, with presence or typing under it,
+ * open Our space; then the call buttons the app adds and the overflow menu.
+ */
 @Composable
-private fun Header(presence: Presence, typing: Boolean, onBack: () -> Unit, media: ChatMediaViewModel) {
+private fun Header(
+    presence: Presence,
+    typing: Boolean,
+    partnerName: String,
+    onOpenSpace: () -> Unit,
+    media: ChatMediaViewModel,
+    chrome: ChatChrome,
+) {
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = Nook.spacing.sm, vertical = Nook.spacing.xs),
+            .background(Nook.colors.surface)
+            .padding(Nook.spacing.xxs),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Nook.spacing.sm),
     ) {
-        NookQuietButton(text = stringResource(R.string.chat_back), onClick = onBack)
-        Column(Modifier.weight(1f)) {
-            Text(
-                stringResource(R.string.chat_title),
-                style = Nook.type.title,
-                color = Nook.colors.textPrimary,
-                modifier = Modifier.semantics { heading() },
-            )
-            val status = if (typing) R.string.chat_typing else presence.label()
-            Text(
-                stringResource(status),
-                style = Nook.type.caption,
-                color = Nook.colors.textSecondary,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-            )
+        val spaceLabel = stringResource(R.string.chat_open_space)
+        Row(
+            Modifier
+                .weight(1f)
+                .clip(Nook.shapes.pill)
+                .clickable(onClickLabel = spaceLabel, role = Role.Button, onClick = onOpenSpace)
+                .padding(horizontal = Nook.spacing.xs, vertical = Nook.spacing.xxs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Nook.spacing.sm),
+        ) {
+            UsMotif(closeness = 1f, contentDescription = "", size = AVATAR_SIZE)
+            Column(Modifier.weight(1f)) {
+                Text(
+                    partnerName.ifBlank { stringResource(R.string.chat_title) },
+                    style = Nook.type.title,
+                    color = Nook.colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() },
+                )
+                val status = if (typing) R.string.chat_typing else presence.label()
+                Text(
+                    stringResource(status),
+                    style = Nook.type.caption,
+                    color = if (typing || presence == Presence.Here) Nook.colors.us else Nook.colors.textSecondary,
+                    maxLines = 1,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
         }
-        MediaSettingsButton(media)
+        chrome.calls(this)
+        Overflow(media, chrome.menu)
+    }
+}
+
+/** The header's overflow: media and disappearing settings, then what the app adds (Our space, the vault, Settings). */
+@Composable
+private fun Overflow(media: ChatMediaViewModel, entries: List<ChatMenuEntry>) {
+    var open by remember { mutableStateOf(false) }
+    var mediaSettings by remember { mutableStateOf(false) }
+    Box {
+        NookIconButton(NookIcons.More, stringResource(R.string.chat_more), onClick = { open = true })
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.chat_media_settings), style = Nook.type.body) },
+                leadingIcon = { NookIcon(NookIcons.Timer) },
+                onClick = {
+                    open = false
+                    mediaSettings = true
+                },
+            )
+            entries.forEach { entry ->
+                DropdownMenuItem(
+                    text = { Text(entry.label, style = Nook.type.body) },
+                    leadingIcon = { NookIcon(entry.icon) },
+                    onClick = {
+                        open = false
+                        entry.onClick()
+                    },
+                )
+            }
+        }
+        MediaSettingsMenu(media, expanded = mediaSettings, onDismiss = { mediaSettings = false })
     }
 }
 
@@ -348,6 +426,7 @@ private fun Messages(
     modifier: Modifier,
 ) {
     val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     // Newest first with a reversed layout: the newest message sits at the bottom, next to the composer.
     LaunchedEffect(list, items.size) {
         snapshotFlow { list.firstVisibleItemIndex == 0 }.collect { atNewest -> if (atNewest) viewModel.markRead() }
@@ -367,29 +446,81 @@ private fun Messages(
     }
     if (items.isEmpty()) {
         Box(modifier.fillMaxWidth().padding(Nook.spacing.lg), contentAlignment = Alignment.Center) {
-            Text(stringResource(R.string.chat_empty), style = Nook.type.body, color = Nook.colors.textSecondary)
+            Text(
+                stringResource(R.string.chat_empty),
+                style = Nook.type.body,
+                color = Nook.colors.textSecondary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .background(Nook.colors.surface, Nook.shapes.card)
+                    .padding(Nook.spacing.md),
+            )
         }
         return
     }
-    LazyColumn(
-        state = list,
-        reverseLayout = true,
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(Nook.spacing.xs),
-    ) {
-        items(items, key = { it.id }) { item ->
-            if (item.system) {
-                SystemLine(item)
-                return@items
+    // O(n) over the loaded window, again only when the window changes.
+    val shapes = remember(items) { rowShapes(items, ZoneId.systemDefault()) }
+    val unread = remember(items) { unreadCount(items) }
+    Box(modifier.fillMaxWidth()) {
+        LazyColumn(
+            state = list,
+            reverseLayout = true,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = Nook.spacing.xs),
+        ) {
+            itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
+                val shape = shapes.getOrNull(index) ?: RowShape(tail = true, runTop = true, day = null)
+                Column {
+                    shape.day?.let { DatePill(it) }
+                    if (item.system) {
+                        SystemLine(item)
+                    } else {
+                        Bubble(
+                            item = item,
+                            shape = shape,
+                            viewModel = viewModel,
+                            media = media,
+                            onView = { onView(item) },
+                            onReply = { onReply(item) },
+                            onEdit = { onEdit(item) },
+                            sticker = sticker,
+                        )
+                    }
+                }
             }
-            Bubble(
-                item = item,
-                viewModel = viewModel,
-                media = media,
-                onView = { onView(item) },
-                onReply = { onReply(item) },
-                onEdit = { onEdit(item) },
-                sticker = sticker,
+        }
+        val away by remember { derivedStateOf { list.firstVisibleItemIndex > JUMP_AFTER } }
+        if (away) {
+            JumpToNewest(
+                unread = unread,
+                onClick = { scope.launch { list.animateScrollToItem(0) } },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(Nook.spacing.sm),
+            )
+        }
+    }
+}
+
+/** The round jump-to-newest button, with the count of unread partner messages when there are any. */
+@Composable
+private fun JumpToNewest(unread: Int, onClick: () -> Unit, modifier: Modifier) {
+    Box(modifier) {
+        NookIconButton(
+            NookIcons.ArrowDown,
+            stringResource(R.string.chat_jump_newest),
+            onClick = onClick,
+            container = Nook.colors.surfaceRaised,
+        )
+        if (unread > 0) {
+            Text(
+                if (unread > MAX_BADGE) "$MAX_BADGE+" else unread.toString(),
+                style = Nook.type.caption,
+                color = Nook.colors.background,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset(y = -Nook.spacing.xs)
+                    .background(Nook.colors.us, Nook.shapes.pill)
+                    .padding(horizontal = 6.dp)
+                    .clearAndSetSemantics {},
             )
         }
     }
@@ -424,10 +555,10 @@ internal class StickerActions(
     val onMake: ((MakeStickerSource) -> Unit)?,
 )
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Bubble(
     item: ChatItem,
+    shape: RowShape,
     viewModel: ChatViewModel,
     media: ChatMediaViewModel,
     onView: () -> Unit,
@@ -437,53 +568,51 @@ private fun Bubble(
 ) {
     var menu by remember { mutableStateOf(false) }
     var revealed by remember(item.id) { mutableStateOf(false) }
-    val alignment = if (item.mine) Alignment.CenterEnd else Alignment.CenterStart
     val shownSticker = item.sticker?.takeIf { !item.deleted }
-    // A sticker sits on the background without a bubble (STICKERS.md section 1.5).
-    val surface = when {
-        shownSticker != null -> Modifier
-        item.mine -> Modifier.background(Nook.colors.surfaceRaised, Nook.shapes.card)
-        else -> Modifier.background(Nook.colors.surface, Nook.shapes.card)
-    }
-    Box(Modifier.fillMaxWidth().padding(horizontal = Nook.spacing.sm), contentAlignment = alignment) {
-        Column(
-            Modifier
-                .widthIn(max = BUBBLE_MAX_WIDTH)
-                .then(surface)
-                .combinedClickable(
-                    onClickLabel = stringResource(R.string.chat_actions),
-                    onLongClick = { menu = true },
-                    onClick = {
-                        if (shownSticker?.sensitive == true && !revealed) revealed = true else menu = true
-                    },
-                )
-                .padding(Nook.spacing.sm),
-        ) {
-            item.reply?.let { ReplyStrip(it) }
-            val attachment = item.attachment
-            if (attachment != null && !item.deleted) AttachmentContent(item, attachment, media, onOpen = onView)
-            if (shownSticker != null) {
-                StickerContent(shownSticker, sticker.cache, revealed, onRestore = { media.accept(item.id) })
-            }
-            val bare = attachment == null && shownSticker == null
-            if (bare || item.deleted || !item.body.isNullOrEmpty()) {
-                Text(
-                    if (item.deleted) stringResource(R.string.chat_deleted) else item.body.orEmpty(),
-                    style = Nook.type.body,
-                    color = if (item.deleted) Nook.colors.textSecondary else Nook.colors.textPrimary,
-                )
-            }
-            Meta(item)
-            Menu(
-                item,
-                menu,
-                viewModel,
-                onDismiss = { menu = false },
-                onReply = onReply,
-                onEdit = onEdit,
-                sticker = sticker
-            )
+    BubbleRow(
+        item = item,
+        shape = shape,
+        onReply = onReply,
+        onTap = { if (shownSticker?.sensitive == true && !revealed) revealed = true else menu = true },
+        onLongPress = { menu = true },
+    ) {
+        item.reply?.let { ReplyQuote(it) }
+        val attachment = item.attachment
+        if (attachment != null && !item.deleted) AttachmentContent(item, attachment, media, onOpen = onView)
+        if (shownSticker != null) {
+            StickerContent(shownSticker, sticker.cache, revealed, onRestore = { media.accept(item.id) })
         }
+        val bare = attachment == null && shownSticker == null
+        if (bare || item.deleted || !item.body.isNullOrEmpty()) {
+            val text = if (item.deleted) stringResource(R.string.chat_deleted) else item.body.orEmpty()
+            TextWithMeta(
+                text = { onLayout ->
+                    Text(
+                        text,
+                        style = Nook.type.body,
+                        color = if (item.deleted) Nook.colors.textSecondary else Nook.colors.textPrimary,
+                        fontStyle = if (item.deleted) FontStyle.Italic else null,
+                        onTextLayout = onLayout,
+                    )
+                },
+                meta = { BubbleMeta(item) },
+            )
+        } else {
+            // A bare sticker keeps its time on its author's side; a media bubble at the bubble's end.
+            val side = if (shownSticker != null && !item.mine) Alignment.Start else Alignment.End
+            Box(Modifier.align(side).padding(top = Nook.spacing.xxs)) {
+                BubbleMeta(item, onBubble = shownSticker == null)
+            }
+        }
+        Menu(
+            item,
+            menu,
+            viewModel,
+            onDismiss = { menu = false },
+            onReply = onReply,
+            onEdit = onEdit,
+            sticker = sticker
+        )
     }
 }
 
@@ -515,37 +644,6 @@ private fun StickerContent(view: StickerView, cache: StickerCache, revealed: Boo
         revealed = revealed,
         description = stringResource(if (view.sensitive) R.string.chat_sticker_sensitive else R.string.chat_sticker),
     )
-}
-
-@Composable
-private fun ReplyStrip(reply: ReplyPreview) {
-    val text = if (reply.deleted || reply.body == null) stringResource(R.string.chat_deleted) else reply.body
-    Text(
-        text,
-        style = Nook.type.caption,
-        color = Nook.colors.textSecondary,
-        maxLines = 2,
-        modifier = Modifier.padding(bottom = Nook.spacing.xxs),
-    )
-}
-
-@Composable
-private fun Meta(item: ChatItem) {
-    val parts = buildList {
-        add(DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(item.timeMillis)))
-        if (item.edited && !item.deleted) add(stringResource(R.string.chat_edited))
-        if (item.mine) add(stringResource(item.state.label()))
-        listOfNotNull(item.myReaction, item.partnerReaction).forEach(::add)
-    }
-    Text(parts.joinToString(" · "), style = Nook.type.caption, color = Nook.colors.textSecondary)
-}
-
-private fun MessageState.label(): Int = when (this) {
-    MessageState.Queued, MessageState.Sending -> R.string.chat_state_waiting
-    MessageState.Sent -> R.string.chat_state_sent
-    MessageState.Delivered -> R.string.chat_state_delivered
-    MessageState.Read -> R.string.chat_state_read
-    MessageState.Failed -> R.string.chat_state_failed
 }
 
 @Composable
@@ -636,57 +734,134 @@ private fun Composer(
     LaunchedEffect(state) {
         snapshotFlow { state.text.isNotEmpty() }.collect { typing -> viewModel.typing(typing) }
     }
-    Column(Modifier.fillMaxWidth().padding(Nook.spacing.sm)) {
-        val context = when {
-            editing != null -> stringResource(R.string.chat_editing)
-            replyTo != null -> stringResource(R.string.chat_replying)
-            else -> null
-        }
-        if (context != null) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    context,
-                    style = Nook.type.caption,
-                    color = Nook.colors.textSecondary,
-                    modifier = Modifier.weight(1f),
-                )
-                NookQuietButton(text = stringResource(R.string.chat_cancel), onClick = {
-                    state.clearText()
-                    onDone()
-                })
+    var focused by remember { mutableStateOf(false) }
+    val typed by remember { derivedStateOf { state.text.isNotBlank() } }
+    val send = {
+        val text = state.text.toString()
+        if (text.isNotBlank()) {
+            if (editing != null) {
+                viewModel.edit(editing.id, text)
+            } else {
+                viewModel.send(text, replyTo?.id, protect)
             }
+            state.clearText()
+            onDone()
         }
-        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(Nook.colors.surface)
+            .padding(horizontal = Nook.spacing.xxs, vertical = Nook.spacing.xxs),
+    ) {
+        ComposerContext(replyTo, editing, onCancel = {
+            state.clearText()
+            onDone()
+        })
+        // Shown while the person writes: protection can be chosen before the first word goes in (security review L7).
+        val writing = focused || typed || protect
+        if (editing == null && writing) ProtectChip(protect, onToggle = { protect = !protect })
+        Row(verticalAlignment = Alignment.Bottom) {
             if (editing == null) AttachButton(media, onCamera = onCamera, onVoice = onVoice)
-            if (editing == null && onStickers != null) {
-                NookCompactButton(text = stringResource(R.string.chat_sticker), onClick = onStickers)
-            }
             NookMessageField(
                 state = state,
                 label = stringResource(R.string.chat_composer),
                 maxLength = ChatCodec.MAX_TEXT_BYTES / MAX_BYTES_PER_CHAR,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .onFocusChanged { focused = it.isFocused },
+                filled = true,
+                trailing = if (editing == null && onStickers != null) {
+                    { NookIconButton(NookIcons.Sticker, stringResource(R.string.chat_stickers), onClick = onStickers) }
+                } else {
+                    null
+                },
             )
-            NookPrimaryButton(text = stringResource(R.string.chat_send), onClick = {
-                val text = state.text.toString()
-                if (text.isNotBlank()) {
-                    if (editing != null) {
-                        viewModel.edit(editing.id, text)
-                    } else {
-                        viewModel.send(text, replyTo?.id, protect)
-                    }
-                    state.clearText()
-                    onDone()
-                }
-            })
+            // The microphone becomes send as soon as there is something to send (ADR-074 item 1).
+            if (typed || editing != null) {
+                NookIconButton(
+                    icon = if (editing != null) NookIcons.Check else NookIcons.Send,
+                    label = stringResource(R.string.chat_send),
+                    onClick = send,
+                    tint = Nook.colors.background,
+                    container = Nook.colors.us,
+                )
+            } else {
+                NookIconButton(NookIcons.Mic, stringResource(R.string.media_record_voice), onClick = onVoice)
+            }
         }
-        if (editing == null) {
-            NookQuietButton(
-                text = stringResource(if (protect) R.string.chat_protect_on else R.string.chat_protect_off),
-                onClick = { protect = !protect },
-            )
+    }
+}
+
+/** The strip above the field while replying or editing: what it is about, and a close button. */
+@Composable
+private fun ComposerContext(replyTo: ChatItem?, editing: ChatItem?, onCancel: () -> Unit) {
+    val (title, quoted) = when {
+        editing != null -> stringResource(R.string.chat_editing) to editing.body
+        replyTo != null -> stringResource(R.string.chat_replying) to replyQuoteText(replyTo)
+        else -> return
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(start = Nook.spacing.sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        NookIcon(if (editing != null) NookIcons.Edit else NookIcons.Reply, tint = Nook.colors.us)
+        Column(
+            Modifier
+                .weight(1f)
+                .padding(horizontal = Nook.spacing.sm)
+                .semantics(mergeDescendants = true) {},
+        ) {
+            Text(title, style = Nook.type.label, color = Nook.colors.us)
+            quoted?.let {
+                Text(
+                    it,
+                    style = Nook.type.caption,
+                    color = Nook.colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
-        Spacer(Modifier.padding(bottom = Nook.spacing.xxs))
+        NookIconButton(NookIcons.Close, stringResource(R.string.chat_cancel), onClick = onCancel)
+    }
+}
+
+/**
+ * What the reply strip quotes: the text, or what kind of item it is. A protected message is not quoted here; the
+ * composer is not inside the bubble's capture protection (ADR-059).
+ */
+@Composable
+private fun replyQuoteText(item: ChatItem): String? = when {
+    item.captureProtected -> null
+    item.sticker != null -> stringResource(R.string.chat_sticker)
+    item.attachment != null && item.body.isNullOrEmpty() -> stringResource(R.string.media_file)
+    else -> item.body
+}
+
+/** The per-message screenshot choice, as a chip over the field (ADR-059). */
+@Composable
+private fun ProtectChip(protect: Boolean, onToggle: () -> Unit) {
+    Row(
+        Modifier
+            .padding(start = Nook.spacing.sm, bottom = Nook.spacing.xxs)
+            .clip(Nook.shapes.pill)
+            .toggleable(value = protect, role = Role.Switch, onValueChange = { onToggle() })
+            .sizeIn(minHeight = Nook.spacing.minTouchTarget)
+            .padding(horizontal = Nook.spacing.sm),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs),
+    ) {
+        NookIcon(
+            if (protect) NookIcons.Shield else NookIcons.EyeOff,
+            tint = if (protect) Nook.colors.us else Nook.colors.textSecondary,
+            size = 18.dp,
+        )
+        Text(
+            stringResource(if (protect) R.string.chat_protect_on else R.string.chat_protect_off),
+            style = Nook.type.caption,
+            color = if (protect) Nook.colors.textPrimary else Nook.colors.textSecondary,
+        )
     }
 }
 
@@ -700,8 +875,10 @@ private fun makeSource(item: ChatItem): MakeStickerSource? {
 
 private const val GIF_TYPE = "image/gif"
 private val STICKER_SIZE = 160.dp
-private val BUBBLE_MAX_WIDTH = 320.dp
 private const val LOAD_MORE_MARGIN = 20
+private const val JUMP_AFTER = 3
+private const val MAX_BADGE = 99
+private val AVATAR_SIZE = 40.dp
 
 /** Characters bounded so the body always fits the wire limit in UTF-8 (at most 4 bytes per code point). */
 private const val MAX_BYTES_PER_CHAR = 4

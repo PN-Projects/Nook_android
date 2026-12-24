@@ -122,19 +122,48 @@ enum class PartnerAccent(val rgb: Int) {
 }
 
 /** Resolves the colors that depend on both partners: their own accents, adjusted for contrast, and the blend. */
-data class CoupleColors(val mine: Int, val partner: Int, val us: Int) {
+data class CoupleColors(
+    val mine: Int,
+    val partner: Int,
+    val us: Int,
+    val bubbleMine: Int = 0,
+    val bubbleTick: Int = 0,
+) {
     companion object {
+        /** How much of my accent tints my bubbles at most; lowered until both text colours keep AA on it. */
+        private const val BUBBLE_TINT = 0.30
+        private const val BUBBLE_STEPS = 10
+
         /**
          * Accents are adjusted against [background] so text or icons drawn in them stay readable, and the shared
          * color is the Oklab midpoint, adjusted the same way.
          */
         fun resolve(theme: NookColorTokens, mine: Int, partner: Int): CoupleColors {
             val background = theme.background
+            val us = ColorMath.ensureContrast(ColorMath.blend(mine, partner), background, ColorMath.AA_LARGE)
+            val bubble = bubbleFor(theme, mine)
             return CoupleColors(
                 mine = ColorMath.ensureContrast(mine, background, ColorMath.AA_LARGE),
                 partner = ColorMath.ensureContrast(partner, background, ColorMath.AA_LARGE),
-                us = ColorMath.ensureContrast(ColorMath.blend(mine, partner), background, ColorMath.AA_LARGE),
+                us = us,
+                bubbleMine = bubble,
+                bubbleTick = ColorMath.ensureContrast(us, bubble, ColorMath.AA_LARGE),
             )
+        }
+
+        /**
+         * My bubble (ADR-074 item 4): the raised surface tinted towards my accent, as much as [BUBBLE_TINT] allows
+         * while both text colours stay at AA on it. Bounded: at most [BUBBLE_STEPS] tries, and the untinted raised
+         * surface (t = 0) always passes, because the theme guarantees AA there.
+         */
+        private fun bubbleFor(theme: NookColorTokens, accent: Int): Int {
+            for (step in BUBBLE_STEPS downTo 1) {
+                val candidate = ColorMath.blend(theme.surfaceRaised, accent, BUBBLE_TINT * step / BUBBLE_STEPS)
+                val readable = ColorMath.contrast(theme.textPrimary, candidate) >= ColorMath.AA_TEXT &&
+                    ColorMath.contrast(theme.textSecondary, candidate) >= ColorMath.AA_TEXT
+                if (readable) return candidate
+            }
+            return theme.surfaceRaised
         }
     }
 }

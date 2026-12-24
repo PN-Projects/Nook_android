@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="room_title">Our room</string>
+    <string name="room_title">Our space</string>
     <string name="room_us_description">Two circles, one for each of you</string>
     <string name="room_unverified_title">Not verified yet</string>
     <string name="room_unverified_body">Your safety words were not confirmed on both phones. Until then calls stay closed. To start over, remove your partner in Settings (without blocking) and pair again.</string>
     <string name="room_settings">Settings</string>
+    <string name="room_settings_hint">Privacy, connection, updates, your partner</string>
+    <string name="room_vault">Shared photos and files</string>
+    <string name="room_vault_hint">Kept encrypted on this phone</string>
+    <string name="room_back">Back to the conversation</string>
 </resources>

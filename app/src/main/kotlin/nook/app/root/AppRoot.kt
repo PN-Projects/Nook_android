@@ -37,6 +37,7 @@ import nook.core.common.result.Outcome
 import nook.core.designsystem.component.CoverAndLock
 import nook.core.designsystem.component.CoverAndLockTab
 import nook.core.designsystem.component.LocalCoverAndLock
+import nook.core.designsystem.icon.NookIcons
 import nook.core.designsystem.secure.ScreenCapture
 import nook.core.designsystem.theme.Nook
 import nook.core.history.RestoreEngine
@@ -49,13 +50,16 @@ import nook.core.storage.partner.PartnerStatus
 import nook.core.storage.partner.PartnerTrust
 import nook.core.storage.sharing.SharedItem
 import nook.core.update.UpdateState
+import nook.feature.call.CallHeaderButtons
 import nook.feature.call.CallPresence
 import nook.feature.call.CallScreen
+import nook.feature.call.CallStrip
 import nook.feature.call.CallViewModel
 import nook.feature.call.ConnectionSection
 import nook.feature.call.RoomCallPanel
 import nook.feature.call.presence
-import nook.feature.chat.ChatEntry
+import nook.feature.chat.ChatChrome
+import nook.feature.chat.ChatMenuEntry
 import nook.feature.chat.ChatScreen
 import nook.feature.chat.ChatStickers
 import nook.feature.chat.ChatViewModel
@@ -76,7 +80,6 @@ import nook.feature.stickers.SaveToPackHost
 import nook.feature.stickers.StickerMakeHost
 import nook.feature.stickers.StickerTrayHost
 import nook.feature.vault.MakeSticker
-import nook.feature.vault.VaultButton
 import nook.feature.vault.VaultScreen
 import javax.inject.Inject
 
@@ -206,12 +209,12 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
     val partner by viewModel.partner.collectAsStateWithLifecycle()
     val pairing by viewModel.pairing.collectAsStateWithLifecycle()
     var settings by rememberSaveable { mutableStateOf(false) }
-    var chat by rememberSaveable { mutableStateOf(false) }
+    var space by rememberSaveable { mutableStateOf(false) }
     var vault by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(partner) {
         if (partner !is PartnerStatus.Paired) {
             settings = false
-            chat = false
+            space = false
             vault = false
         }
     }
@@ -238,9 +241,6 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
                     onBack = { settings = false },
                     helpRestore = { viewModel.helpRestore(context, reauthTitle) },
                 )
-            } else if (chat && verified) {
-                BackHandler { chat = false }
-                ChatScreen(hiltViewModel(), viewModel.lockFreshness, onBack = { chat = false }, stickers = chatStickers)
             } else if (vault) {
                 BackHandler { vault = false }
                 VaultScreen(
@@ -249,29 +249,82 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
                     onBack = { vault = false },
                     makeSticker = vaultSticker,
                 )
+            } else if (verified && !space) {
+                // ADR-074: the conversation is home. Chat runs only with a verified partner, like calls (the ratchet
+                // is bound to that pairing); until then Our space is home, with verification as its first line.
+                ChatScreen(
+                    hiltViewModel(),
+                    viewModel.lockFreshness,
+                    onOpenSpace = { space = true },
+                    stickers = chatStickers,
+                    chrome = chatChrome(viewModel, call, onSpace = { space = true }, onVault = { vault = true }) {
+                        settings = true
+                    },
+                )
             } else {
+                if (verified) BackHandler { space = false }
                 RoomScreen(
                     verified = verified,
                     onOpenSettings = { settings = true },
+                    onBack = if (verified) ({ space = false }) else null,
+                    onOpenVault = { vault = true },
                     callPanel = { RoomCallPanel(call, enabled = verified) },
-                    // Chat runs only with a verified partner, like calls (the ratchet is bound to that pairing).
-                    chatEntry = {
-                        val restoring by viewModel.restore.collectAsStateWithLifecycle()
-                        RestoreBanner(
-                            restoring,
-                            onCancel = viewModel::cancelRestore,
-                            onRestoreMedia = viewModel::restoreMedia,
-                            onStopServing = viewModel::stopServing,
-                        )
-                        if (verified) ChatEntry(onOpen = { chat = true })
-                        VaultButton(onOpen = { vault = true })
-                    },
+                    banners = { Restoring(viewModel) },
                 )
             }
         }
         partner is PartnerStatus.None -> PairingRoute()
         else -> Blank()
     }
+}
+
+/** The restore banner (ADR-072, ADR-073): progress, the media offer, and the helping phone's Stop. */
+@Composable
+private fun Restoring(viewModel: AppRootViewModel) {
+    val restoring by viewModel.restore.collectAsStateWithLifecycle()
+    RestoreBanner(
+        restoring,
+        onCancel = viewModel::cancelRestore,
+        onRestoreMedia = viewModel::restoreMedia,
+        onStopServing = viewModel::stopServing,
+    )
+}
+
+/**
+ * What the conversation shows from other features (ADR-074 item 2): the voice and video call buttons, a ringing call
+ * and the restore banner under the header, and the overflow's ways to Our space, the vault and Settings.
+ */
+@Composable
+private fun chatChrome(
+    viewModel: AppRootViewModel,
+    call: CallViewModel,
+    onSpace: () -> Unit,
+    onVault: () -> Unit,
+    onSettings: () -> Unit,
+): ChatChrome {
+    var microphoneDenied by rememberSaveable { mutableStateOf(false) }
+    val space = stringResource(R.string.home_our_space)
+    val vault = stringResource(R.string.home_vault)
+    val settings = stringResource(R.string.home_settings)
+    return ChatChrome(
+        calls = {
+            CallHeaderButtons(
+                call,
+                enabled = true,
+                onMicrophoneDenied = { microphoneDenied = true },
+                onStarted = { microphoneDenied = false },
+            )
+        },
+        banners = {
+            CallStrip(call, microphoneDenied)
+            Restoring(viewModel)
+        },
+        menu = listOf(
+            ChatMenuEntry(space, NookIcons.Heart, onSpace),
+            ChatMenuEntry(vault, NookIcons.Vault, onVault),
+            ChatMenuEntry(settings, NookIcons.Settings, onSettings),
+        ),
+    )
 }
 
 /**

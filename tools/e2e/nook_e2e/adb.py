@@ -134,7 +134,8 @@ class Device:
         self.sh(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
 
     def tap_text(self, text: str, contains: bool = False, timeout: float = 60) -> None:
-        self.tap_node(self.wait(text=text, contains=contains, timeout=timeout))
+        """Taps the control showing [text], or an icon button whose label is [text] (ADR-074)."""
+        self.tap_node(self.wait(text=text, desc=text, contains=contains, timeout=timeout))
         time.sleep(0.8)
 
     def scroll_to_text(self, text: str, contains: bool = False, swipes: int = 8, down: bool = True,

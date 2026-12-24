@@ -2,6 +2,21 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## UI redesign, part 1 — Conversation Home, Bubbles and Call Controls (2026-12-24)
+
+### Changed
+- **The conversation is home** (ADR-074). With a verified partner, Nook opens straight on your conversation. The header shows the two of you, your partner's presence or "Typing…", voice and video call buttons, and a menu with Our space, Shared photos and files, Settings and the media and disappearing choices.
+- **Our space** (the former room) is one tap away: tap your partner's name. It holds the call panel, any restore banner, Shared photos and files and Settings. Until the safety words are confirmed, it stays the home screen, with the "Not verified yet" banner on top.
+- **Bubbles that read like a messenger.** Your messages are tinted in your colour, your partner's in the raised surface, and messages from one person within two minutes group together. Each bubble carries its time and, on yours, the delivery ticks: a clock while waiting, one tick once sent, two once delivered, two in your shared colour once read. Days are separated by a date pill. Replies show the quoted message with a coloured bar.
+- **Swipe a message right to reply**, with a light haptic tick. TalkBack offers Reply as an action too.
+- **Jump to the newest message**: a round button appears when you scroll up, with the count of unread messages.
+- **A cleaner composer.** Attach on the left, a rounded field with the sticker button inside, and the microphone on the right, which becomes Send as soon as you type. Replying or editing shows what you are answering, with a close button. The per-message screenshot choice appears as a small chip while you write.
+- **Call controls are round icon buttons** on a translucent bar: speaker, camera, flip, microphone, and a larger red End. Low data, Quality and Cover sit as chips above them.
+- An original line icon set, drawn in code for Nook. Every icon button has a TalkBack label and a 48 dp target.
+
+### Security
+- Nothing about protection changed. Protected messages are never quoted in the reply strip. Secure-window rules, Cover and Lock, and notification rules work as before.
+
 ## M6B part 2b — Restore of Photos, Files and Stickers (2026-12-24)
 
 ### Added

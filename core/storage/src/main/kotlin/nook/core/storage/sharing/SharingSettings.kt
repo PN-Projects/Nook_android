@@ -22,6 +22,12 @@ enum class SharedItem(internal val key: String) {
      * is open) and connects only while the chat is on screen.
      */
     Presence("share.presence"),
+
+    /**
+     * That this person wrote while the phones were apart (ADR-083): one content-free alert to the partner's closed
+     * Nook, which a broker also sees the timing of. Off: nothing is sent until the phones meet (rule 11).
+     */
+    WriteAlerts("share.writeAlerts"),
 }
 
 /**

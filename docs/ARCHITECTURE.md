@@ -164,7 +164,7 @@ Reactions and on-screen text are tiny envelopes on the overlay channel, rendered
 - **Foreground service:** one service hosts the Peer Session. Its declared types depend on what is active (microphone, camera, media playback, connected device is not used). Types must be requested at the correct moment to satisfy the platform restrictions on starting camera and microphone services from the background.
 - **File access:** use the system document picker with persisted read permission on the chosen URI. Do not request broad storage permissions. Handle URI permission loss gracefully.
 - **Audio:** manage audio focus and routing explicitly; set communication mode during calls; honor Bluetooth headsets.
-- **Notifications:** one low-importance ongoing notification for the foreground service with neutral text; optional neutral message notifications.
+- **Notifications:** one low-importance ongoing notification for each foreground service with neutral text (calls, the Companion Link, a delivery hold); optional neutral message notifications; with Nook closed, a high-importance, itself silent "Incoming call" channel whose ringtone and vibration `CallRinger` plays (ADR-083). `CallRinger` is the one piece of mutable state the room connection and the Companion Link share, behind a locked interface.
 - **Lifecycle:** tolerate process death at any moment; the Peer Session reconstructs from persisted state, and queued outbound items survive.
 - **Doze and battery:** document and detect aggressive OEM battery managers and guide the user to whitelist the app when connections drop in the background.
 

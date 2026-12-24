@@ -182,9 +182,10 @@ object CallModule {
             // ADR-083: a ringing call rings the phone (ringtone and vibration by the ringer mode) until it is answered,
             // declined, cancelled or times out.
             scope.launch {
-                coordinator.view.map { it.incomingCall }.distinctUntilChanged().collect { ringing ->
-                    ringer.ring(CallRinger.Source.Room, ringing)
-                }
+                // The same test as the call screen's: an incoming call not yet running (round 3, L6).
+                coordinator.view.map { it.incomingCall && !it.state.isActive() }
+                    .distinctUntilChanged()
+                    .collect { ringing -> ringer.ring(CallRinger.Source.Room, ringing) }
             }
         }
     }

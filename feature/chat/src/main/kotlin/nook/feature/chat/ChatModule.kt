@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import nook.core.common.log.LogEvent
@@ -123,8 +124,9 @@ object ChatModule {
         // whenever a session tells (ADR-083, security review M3).
         // A lock forgets it in memory, so a partner removed and replaced meanwhile is read afresh (review L1).
         scope.launch {
-            session.isUnlocked.collect { unlocked ->
-                if (!unlocked) return@collect alerts.forget()
+            // Latest only: a quick lock and unlock during the read still forgets first (round 3, L9).
+            session.isUnlocked.collectLatest { unlocked ->
+                if (!unlocked) return@collectLatest alerts.forget()
                 val stored = store.transaction { tx -> tx.setting(ChatSettingKeys.PARTNER_ALERTS) }
                 if (stored is Outcome.Success) alerts.remembered(stored.value == ON)
             }
@@ -159,7 +161,8 @@ object ChatModule {
             onAttachments = transfers::wake,
             beforeShred = transfers::release,
             releaseStickers = { hashes -> stickers.collect(hashes) },
-            onQueuedApart = alerts::queued,
+            // Only while this person shares it (rule 11, security review round 3 M-B).
+            onQueuedApart = { if (sharing.shared(SharedItem.WriteAlerts).value) alerts.queued() },
             onTogether = alerts::together,
             onPartnerAlerts = partnerAlerts,
         ).also { it.start() }

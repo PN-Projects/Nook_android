@@ -16,6 +16,7 @@ import android.os.VibratorManager
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ProcessLifecycleOwner
 import java.io.IOException
 
@@ -51,13 +52,27 @@ class CallRinger(context: Context) {
     private var vibrator: Vibrator? = null
     private var silenced = false
 
+    /** Each source's latest ask: an expiry that waited on the lock never ends a newer ask (round 3, L1). */
+    private val asks = IntArray(Source.entries.size)
+
+    init {
+        // Checked again when Nook leaves the screen: a ring that began in front, where the channel's settings do not
+        // apply, stops if nothing would show it now (security review round 3, L-E). Observers attach on main.
+        expiry.post {
+            ProcessLifecycleOwner.get().lifecycle.addObserver(
+                LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) leftFront() },
+            )
+        }
+    }
+
     @Synchronized
     fun ring(source: Source, on: Boolean) {
         val wasRinging = sources.isNotEmpty()
         expiry.removeCallbacksAndMessages(source)
+        val ask = ++asks[source.ordinal]
         if (on) {
             sources += source
-            expiry.postAtTime({ ring(source, false) }, source, SystemClock.uptimeMillis() + MAX_RING_MILLIS)
+            expiry.postAtTime({ expire(source, ask) }, source, SystemClock.uptimeMillis() + MAX_RING_MILLIS)
         } else {
             sources -= source
         }
@@ -69,10 +84,30 @@ class CallRinger(context: Context) {
         }
     }
 
+    @Synchronized
+    private fun expire(source: Source, ask: Int) {
+        if (asks[source.ordinal] == ask) ring(source, false)
+    }
+
+    /** A new invitation replaced the one ringing: a Silence given to the old one does not carry over (round 3, M1). */
+    @Synchronized
+    fun newRing() {
+        if (!silenced) return
+        silenced = false
+        if (sources.isNotEmpty()) guarded { start() }
+    }
+
     /** The person asked for quiet: no sound or vibration until this ring ends, whichever source asks meanwhile. */
     @Synchronized
     fun silence() {
         if (sources.isEmpty()) return
+        silenced = true
+        guarded { stop() }
+    }
+
+    @Synchronized
+    private fun leftFront() {
+        if (sources.isEmpty() || silenced || alertsShown()) return
         silenced = true
         guarded { stop() }
     }
@@ -105,7 +140,8 @@ class CallRinger(context: Context) {
     private fun alertsShown(): Boolean {
         if (!NotificationManagerCompat.from(app).areNotificationsEnabled()) return false
         val channel = app.getSystemService(NotificationManager::class.java)?.getNotificationChannel(RING_CHANNEL)
-        return channel == null || channel.importance >= NotificationManager.IMPORTANCE_HIGH
+        // No channel yet means nothing has ever shown a ring outside Nook: no sound either (round 3, L10).
+        return channel != null && channel.importance >= NotificationManager.IMPORTANCE_HIGH
     }
 
     // Deprecated for writing by apps; still the only public way to read the phone's "vibrate for calls" choice.
@@ -128,8 +164,28 @@ class CallRinger(context: Context) {
         )
         created.setDataSource(app, Settings.System.DEFAULT_RINGTONE_URI)
         created.isLooping = true
-        created.prepare()
-        created.start()
+        // Prepared off this monitor: a slow media server never blocks the main thread, which takes the same lock
+        // (security review round 3, L-C). A ring that ended meanwhile never starts.
+        created.setOnPreparedListener(::prepared)
+        created.setOnErrorListener { failed, _, _ ->
+            toneFailed(failed)
+            true
+        }
+        created.prepareAsync()
+    }
+
+    @Synchronized
+    private fun prepared(ready: MediaPlayer) {
+        if (player === ready) guarded { ready.start() }
+    }
+
+    /** A tone that cannot play falls back to vibration while the ring is still wanted. */
+    @Synchronized
+    private fun toneFailed(failed: MediaPlayer) {
+        if (player !== failed) return
+        player = null
+        runCatching { failed.release() }
+        if (sources.isNotEmpty() && !silenced && vibrator == null) guarded { vibrate() }
     }
 
     private fun vibrate() {

@@ -391,6 +391,7 @@ private fun privacySettings(chat: ChatViewModel): PrivacySettings {
     val hidden by chat.notificationsHidden.collectAsStateWithLifecycle()
     val typingAndRead by chat.typingAndReadShared.collectAsStateWithLifecycle()
     val presence by chat.presenceShared.collectAsStateWithLifecycle()
+    val writeAlerts by chat.writeAlertsShared.collectAsStateWithLifecycle()
     return PrivacySettings(
         screenCaptureAllowed = allowed,
         onScreenCaptureAllowedChange = { ScreenCapture.setAllowed(context, it) },
@@ -400,6 +401,8 @@ private fun privacySettings(chat: ChatViewModel): PrivacySettings {
         onTypingAndReadSharedChange = { chat.setShared(SharedItem.TypingAndRead, it) },
         presenceShared = presence,
         onPresenceSharedChange = { chat.setShared(SharedItem.Presence, it) },
+        writeAlertsShared = writeAlerts,
+        onWriteAlertsSharedChange = { chat.setShared(SharedItem.WriteAlerts, it) },
     )
 }
 

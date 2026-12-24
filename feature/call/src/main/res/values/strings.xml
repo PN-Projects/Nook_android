@@ -102,7 +102,7 @@
     <string name="companion_link_channel">Ready for calls</string>
     <string name="companion_link_title">Nook can ring while closed</string>
     <string name="companion_title">Ring when Nook is closed</string>
-    <string name="companion_note">Keeps a small encrypted connection to each public broker so your partner\'s call can ring this phone, and a new message can show a notification, while Nook is closed. The brokers see how many encrypted messages arrive and when (they are all the same size), and this phone\'s network address. A silent notification shows while it runs, and it uses some battery. To answer you still open and unlock Nook. Turning it off erases the keys it uses.</string>
+    <string name="companion_note">Keeps a small encrypted connection to each public broker so your partner\'s call can ring this phone, and a new message can show a notification, while Nook is closed. The brokers see how many encrypted messages arrive and when (they are all the same size), and this phone\'s network address. A silent notification shows while it runs, and it uses some battery. To answer you still open and unlock Nook. Your partner\'s phone is told that alerts are on, so it can send them. Turning it off erases the keys it uses.</string>
     <string name="companion_running">Running. Brokers connected: %1$d of %2$d.</string>
     <string name="companion_stopped">Not running. It starts again when you open Nook or restart the phone.</string>
     <string name="companion_not_seeded">It can ring after your next connection with your partner.</string>

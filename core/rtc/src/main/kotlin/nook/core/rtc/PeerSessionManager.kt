@@ -2410,8 +2410,10 @@ class PeerSessionManager(
 
     /** Video codec bits (0 to 15) and protocol feature bits (16 and up) in one field. */
     private fun sendCaps(current: Attempt) {
+        // A status that cannot be read is not announced: confirmation never stops on it (security review round 3, L-B).
+        val status = runCatching { statusFeatures() }.getOrDefault(0L)
         val features = CodecFeatures.encode(engine.videoCodecSupport()) or announcedFeatures or
-            (statusFeatures() and ProtocolFeatures.ALERTS)
+            (status and ProtocolFeatures.ALERTS)
         sendControl(current, ControlMessage.Caps(Capabilities(appVersionCode, ProtocolVersion.MINOR, features)))
     }
 

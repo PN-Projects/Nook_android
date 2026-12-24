@@ -12,6 +12,7 @@ import android.content.pm.ServiceInfo
 import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
@@ -81,8 +82,11 @@ class CompanionService : Service() {
     /** Counts rings: a timeout ends only the ring it was set for, never a newer one. */
     private var ringGeneration = 0L
 
-    /** Tags handed to ring notifications, and the one the ring under way showed (its Silence must match). */
-    private var silenceTags = 0L
+    /**
+     * Tags handed to ring notifications, and the one the ring under way showed (its Silence must match). Seeded from
+     * the boot clock, so a Silence left from an earlier process never matches a new one's ring (round 3, L2).
+     */
+    private var silenceTags = SystemClock.elapsedRealtime()
     private var ringingTag = -1L
 
     /** The nonce of the invitation the ring notification shows; null when none is shown. */
@@ -90,12 +94,15 @@ class CompanionService : Service() {
 
     private var destroyed = false
 
+    @Volatile
     private var scope: CoroutineScope? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!promote()) {
+        // A Silence reaching a running link needs no new promotion: a refusal there must not stop the link (L11).
+        val silencing = intent?.action == ACTION_SILENCE && scope != null
+        if (!silencing && !promote()) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -110,7 +117,10 @@ class CompanionService : Service() {
             // A failure in one of the link's loops never takes the process down (protocol review L-C); the inbox
             // loop restarts itself, the others are status only.
             val handler = CoroutineExceptionHandler { _, _ -> }
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + handler).also(::run)
+            // Assigned before anything runs on it, so a ring's timeout always finds it (round 3, L3).
+            val created = CoroutineScope(SupervisorJob() + Dispatchers.Default + handler)
+            scope = created
+            run(created)
         }
         // ADR-083: Android starts the link again if it ends the process, so calls keep ringing and messages keep
         // alerting; a restart Android refuses (promote() false) stops it until Nook is next opened.
@@ -135,7 +145,9 @@ class CompanionService : Service() {
             var wasRinging = false
             coordinator.view.collect { view ->
                 val active = view.state != PeerState.Idle && view.state != PeerState.Failed
-                if (active || (wasRinging && !view.incomingCall)) cancelRing()
+                // Only while a ring is shown: no lock or binder call on every view change of a call (round 3, L7).
+                val over = active || (wasRinging && !view.incomingCall)
+                if (over && hasRing()) cancelRing()
                 wasRinging = view.incomingCall
             }
         }
@@ -202,6 +214,8 @@ class CompanionService : Service() {
         if (ringing != null && tag == ringingTag) ringer.silence()
     }
 
+    private fun hasRing(): Boolean = synchronized(ringLock) { ringing != null }
+
     private fun isRinging(nonce: ByteArray): Boolean = synchronized(ringLock) { ringing?.contentEquals(nonce) == true }
 
     /**
@@ -247,7 +261,9 @@ class CompanionService : Service() {
             .setAutoCancel(true)
             // Gone when the caller stops waiting: never an invitation to a call that is already over.
             .setTimeoutAfter(duration)
-            .setSilent(true)
+            // The channel itself is silent; never setSilent, which groups the notification so that it shows no
+            // heads-up and, from Android 13, no full-screen screen (protocol review round 3, H1).
+            .setOnlyAlertOnce(true)
             .setContentIntent(pending)
             .setFullScreenIntent(pending, true)
             .setDeleteIntent(silence)
@@ -256,8 +272,12 @@ class CompanionService : Service() {
         synchronized(ringLock) {
             // Destroyed, or a newer ring was built meanwhile.
             if (destroyed || silenceTags != tag) return
+            // A newer invitation replacing the one ringing: a Silence given to the old one does not carry over
+            // (protocol review round 3, M1).
+            val replaced = ringing?.let { previous -> !previous.contentEquals(hello.nonce) } == true
             ringing = hello.nonce
             ringingTag = tag
+            if (replaced) ringer.newRing()
             val generation = ++ringGeneration
             manager.notify(RING_NOTIFICATION_ID, notification)
             ringer.ring(CallRinger.Source.Mailbox, true)
@@ -277,13 +297,16 @@ class CompanionService : Service() {
      */
     private fun ensureRingChannel(manager: NotificationManager) {
         val old = manager.getNotificationChannel(OLD_RING_CHANNEL)
-        val blocked = old?.importance == NotificationManager.IMPORTANCE_NONE
+        // Any importance the person lowered on the old channel (blocked, silent, low, default) carries over, so an
+        // update never makes a discreet phone ring loudly (security review round 3, M-A). O(1).
+        val importance = old?.importance?.coerceAtMost(NotificationManager.IMPORTANCE_HIGH)
+            ?: NotificationManager.IMPORTANCE_HIGH
         if (old != null) manager.deleteNotificationChannel(OLD_RING_CHANNEL)
         manager.createNotificationChannel(
             NotificationChannel(
                 RING_CHANNEL,
                 getString(R.string.companion_ring_channel),
-                if (blocked) NotificationManager.IMPORTANCE_NONE else NotificationManager.IMPORTANCE_HIGH,
+                importance,
             ).apply {
                 // Privacy: the lock screen shows only the neutral public version; no badge.
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE

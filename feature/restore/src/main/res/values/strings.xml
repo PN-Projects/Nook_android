@@ -5,6 +5,18 @@
     <string name="restore_receiving_title">Restoring your history</string>
     <string name="restore_receiving_progress">Restored %1$s of %2$s messages. The newest come first.</string>
     <string name="restore_receiving_waiting">Waiting for your partner\'s phone to send your history.</string>
-    <string name="restore_not_restored">Photos, videos, voice notes, files, stickers, reactions and shared lists are not restored yet. View-once, disappearing and deleted messages are never restored.</string>
+    <string name="restore_not_restored">Photos, videos, voice notes, files and stickers come after the messages, when you choose. Reactions and shared lists are not restored yet. View-once, disappearing and deleted messages are never restored.</string>
     <string name="restore_cancel">Cancel restore</string>
+    <string name="restore_media_title">Your photos and files</string>
+    <string name="restore_media_ready">%1$s photos, videos, voice notes, files and stickers (%2$s) can come from your partner\'s phone. Make sure this phone has room. Nothing is fetched until you choose, and never during a call.</string>
+    <string name="restore_media_fetching">Restoring %1$s photos and files while both phones are connected. Calls go first.</string>
+    <string name="restore_media_all">Restore photos and files</string>
+    <string name="restore_serving_title">Your partner\'s new phone can fetch your photos and files</string>
+    <string name="restore_serving_until">Only their new phone can fetch them, from this phone, until %1$s.</string>
+    <string name="restore_serving_stop">Stop</string>
+    <string name="restore_serving_stop_files">Stop sharing photos and files</string>
+    <string name="restore_media_confirm_title">Restore all of them?</string>
+    <string name="restore_media_confirm_body">%1$s items (%2$s) will come to this phone: photos, videos, voice notes, files and stickers, including private ones. Protected items stay protected. You can also choose one at a time in the chat.</string>
+    <string name="restore_media_confirm_yes">Restore all</string>
+    <string name="restore_media_confirm_no">Not now</string>
 </resources>

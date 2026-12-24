@@ -5,6 +5,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import nook.core.storage.db.AttachmentEntity
+import nook.core.storage.db.AttachmentSource
 import nook.core.storage.db.ChatSettingKeys
 import nook.core.storage.db.Direction
 import nook.core.storage.db.HistoryKeys
@@ -15,7 +17,10 @@ import nook.core.storage.db.NookDatabase
 import nook.core.storage.db.PartnerEntity
 import nook.core.storage.db.RESTORE_NEWEST
 import nook.core.storage.db.RestoreKeys
+import nook.core.storage.db.StickerEntity
+import nook.core.storage.db.StickerSource
 import nook.core.storage.db.SystemLines
+import nook.core.storage.db.TransferState
 import nook.core.storage.db.VerificationState
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -66,11 +71,105 @@ class RestoreDaoTest {
         insert(id(12), kind = "System")
         insert(id(13), direction = "Incoming")
         // Message 1 belongs to the pairing that ended; 5 and 6 never reached the partner; 7 to 12 are never restored.
-        assertEquals(listOf(id(13), id(4), id(3), id(2)), dao.restorable(RESTORE_NEWEST, 10).map { it.id })
-        assertEquals(4L, dao.restorableCount())
-        assertEquals(listOf(id(4), id(3)), dao.restorable(id(13), 2).map { it.id })
-        assertEquals(listOf(id(2)), dao.restorable(id(3), 10).map { it.id })
-        assertEquals(emptyList<String>(), dao.restorable(id(2), 10).map { it.id })
+        assertEquals(listOf(id(13), id(4), id(3), id(2)), dao.restorable(RESTORE_NEWEST, 10, false).map { it.id })
+        assertEquals(4L, dao.restorableCount(false))
+        assertEquals(listOf(id(4), id(3)), dao.restorable(id(13), 2, false).map { it.id })
+        assertEquals(listOf(id(2)), dao.restorable(id(3), 10, false).map { it.id })
+        assertEquals(emptyList<String>(), dao.restorable(id(2), 10, false).map { it.id })
+        // With restored media (ADR-073) still neither: 10 is text that names an attachment, 11 a sticker without one.
+        assertEquals(listOf(id(13), id(4), id(3), id(2)), dao.restorable(RESTORE_NEWEST, 10, true).map { it.id })
+        assertEquals(4L, dao.restorableCount(true))
+    }
+
+    @Test
+    fun mediaRowsCarryTheirFileAndWhetherThisPhoneHoldsIt() {
+        runBlocking { pairing.resetPairingData(now = 5) }
+        insert(id(1), direction = "Incoming", kind = "Photo", attachment = true, attachmentId = "a1")
+        attach("a1", id(1), AttachmentSource.Received, TransferState.Complete, held = true, size = 100)
+        insert(id(2), direction = "Incoming", kind = "Photo", attachment = true, attachmentId = "a2")
+        attach("a2", id(2), AttachmentSource.Received, TransferState.Pending, held = false, size = 200)
+        insert(id(3), kind = "Photo", attachment = true, attachmentId = "a3")
+        attach("a3", id(3), AttachmentSource.Sent, TransferState.Pending, held = true, size = 300, key = KEY)
+        insert(id(4), direction = "Incoming", kind = "Sticker", attachment = true, attachmentId = "a4")
+        attach("a4", id(4), AttachmentSource.Received, TransferState.Complete, held = false, size = 400, seed = 4)
+        assertTrue(dao.offerSticker(sticker(seed = 4, sensitive = true)) > 0)
+        // An attachment message whose row is gone (shredded): read, but with nothing to serve.
+        insert(id(5), direction = "Incoming", kind = "Photo", attachment = true, attachmentId = "gone")
+
+        val rows = dao.restorable(RESTORE_NEWEST, 10, true).associateBy { it.id }
+        assertEquals(5, rows.size)
+        assertTrue(rows.getValue(id(1)).attachmentHeld)
+        assertEquals(100L, rows.getValue(id(1)).attachmentSize)
+        assertFalse("never fetched", rows.getValue(id(2)).attachmentHeld)
+        assertTrue(rows.getValue(id(3)).liveKey!!.contentEquals(KEY))
+        assertNull(rows.getValue(id(1)).liveKey)
+        val stickerRow = rows.getValue(id(4))
+        assertTrue(stickerRow.stickerHeld)
+        assertEquals(true, stickerRow.stickerSensitive)
+        assertNull(rows.getValue(id(5)).attachmentSize)
+
+        // Only files this phone holds and can serve: 1, 3 and the sticker 4 (schema 8 counts held files only).
+        val totals = dao.restorableMedia(true)
+        assertEquals(3L, totals.items)
+        assertEquals(800L, totals.bytes)
+        assertTrue(dao.stickerHeld(hash(4)))
+        assertFalse(dao.stickerHeld(hash(5)))
+        assertEquals(0L, dao.restorableMedia(false).items)
+
+        assertTrue(dao.servable(id(1), true)!!.attachmentHeld)
+        assertFalse(dao.servable(id(2), true)!!.attachmentHeld)
+        assertTrue(dao.servable(id(4), true)!!.stickerHeld)
+        assertNull("no attachment row, nothing to serve", dao.servable(id(5), true))
+        assertNull("only while the partner restores media", dao.servable(id(1), false))
+    }
+
+    @Test
+    fun aFetchedRestoredItemSettlesAsItsMessageSays() {
+        val transfers = database.transferDao()
+        insert(id(1), kind = "Photo", attachment = true, attachmentId = "mine")
+        attach("mine", id(1), AttachmentSource.Restored, TransferState.Pending, held = false, size = 10, key = KEY)
+        insert(id(2), direction = "Incoming", kind = "Photo", attachment = true, attachmentId = "theirs")
+        attach("theirs", id(2), AttachmentSource.Restored, TransferState.Pending, held = false, size = 20, key = KEY)
+        insert(id(3), direction = "Incoming", kind = "Photo", attachment = true, attachmentId = "later")
+        attach("later", id(3), AttachmentSource.Restored, TransferState.Pending, held = false, size = 30, key = KEY)
+
+        assertEquals(3L, dao.restoredWaiting())
+        assertEquals(3L, dao.restoredUnaccepted().items)
+        assertEquals(60L, dao.restoredUnaccepted().bytes)
+        assertTrue("nothing is fetched before the person chooses", transfers.waitingRestored(10).isEmpty())
+        assertTrue(transfers.accept("mine") > 0)
+        assertEquals(listOf("mine"), transfers.waitingRestored(10).map { it.id })
+        assertEquals(2, dao.acceptRestored())
+        assertEquals(listOf("theirs", "mine", "later"), transfers.waitingRestored(10).map { it.id })
+
+        for (id in listOf("mine", "theirs")) {
+            assertTrue(transfers.startIncoming(id, "p-$id", KEY) > 0)
+            assertTrue(transfers.completeIncoming(id, "v-$id", KEY) > 0)
+        }
+        assertEquals(AttachmentSource.Sent, transfers.find("mine")!!.source)
+        assertEquals(AttachmentSource.Received, transfers.find("theirs")!!.source)
+        assertEquals(1L, dao.restoredWaiting())
+        // Past the grant, or on Cancel, every file still to fetch is given up, chosen or not: its key goes, and its
+        // partial file stays named until the transfer engine shreds it.
+        assertTrue(transfers.startIncoming("later", "p-later", KEY) > 0)
+        assertEquals(1, dao.giveUpRestored(7000))
+        val given = transfers.find("later")!!
+        assertEquals(TransferState.Failed, given.transferState)
+        assertNull(given.transferKey)
+        assertFalse(given.accepted)
+        assertEquals(0L, dao.restoredWaiting())
+        assertEquals(listOf("later"), transfers.abandonedPartials(8).map { it.id })
+        assertEquals(1, transfers.clearPartial("later"))
+        assertTrue(transfers.abandonedPartials(8).isEmpty())
+    }
+
+    @Test
+    fun aRestoredStickerIsOfferedOnceAndSensitivityOnlyGrows() {
+        assertTrue(dao.offerSticker(sticker(seed = 9, sensitive = false)) > 0)
+        assertEquals(-1L, dao.offerSticker(sticker(seed = 9, sensitive = true)))
+        assertEquals(1, dao.markStickerSensitive(hash(9)))
+        assertEquals(1, count("SELECT sensitive FROM sticker"))
+        assertEquals(0, dao.markStickerSensitive(hash(10)))
     }
 
     @Test
@@ -186,14 +285,44 @@ class RestoreDaoTest {
         viewOnce: Boolean = false,
         disappear: Boolean = false,
         attachment: Boolean = false,
+        attachmentId: String = "a",
     ) = db.execSQL(
         "INSERT INTO message (id, direction, kind, body, reply_to, state, failure_code, created_at, sent_at, " +
             "delivered_at, read_at, disappear_after_seconds, disappear_deadline, view_once, view_once_consumed, " +
             "edited, deleted, attachment_id, retry_count, next_attempt_at, capture_protected, edited_at) VALUES " +
             "('$id', '$direction', '$kind', 'b', NULL, '$state', NULL, 5, NULL, NULL, NULL, " +
             "${if (disappear) "60" else "NULL"}, NULL, ${if (viewOnce) 1 else 0}, 0, 0, ${if (deleted) 1 else 0}, " +
-            "${if (attachment) "'a'" else "NULL"}, 0, NULL, 0, NULL)",
+            "${if (attachment) "'$attachmentId'" else "NULL"}, 0, NULL, 0, NULL)",
     )
+
+    @Suppress("LongParameterList") // One value per column the restore reads.
+    private fun attach(
+        id: String,
+        messageId: String,
+        source: AttachmentSource,
+        state: TransferState,
+        held: Boolean,
+        size: Long,
+        key: ByteArray? = null,
+        seed: Int = 1,
+    ) = database.transferDao().insert(
+        AttachmentEntity(
+            id = id, messageId = messageId, kind = MessageKind.Photo,
+            vaultFileName = if (held) "v-$id" else null, displayName = null, byteSize = size,
+            mimeType = "image/jpeg", contentHash = hash(seed), wrappedFileKey = if (held) KEY else null,
+            thumbnail = null, width = 1, height = 1, durationMs = null, transferState = state,
+            bytesTransferred = 0, source = source, savedToVault = held, exported = false, createdAt = 5,
+            transferKey = key,
+        ),
+    )
+
+    private fun sticker(seed: Int, sensitive: Boolean) = StickerEntity(
+        hash = hash(seed), fileId = "f$seed", vaultFileName = "s$seed", wrappedFileKey = KEY, animated = false,
+        width = 64, height = 64, frames = 1, durationMs = 0, byteSize = 400, sensitive = sensitive,
+        source = StickerSource.Received, createdAt = 5,
+    )
+
+    private fun hash(seed: Int) = ByteArray(32) { (seed + it).toByte() }
 
     private fun id(n: Int): String = "01K" + n.toString().padStart(ID_LENGTH - 3, '0')
 
@@ -211,5 +340,6 @@ class RestoreDaoTest {
         const val ID_LENGTH = 26
         const val OLD = "old-identity-hash"
         const val NEW = "new-identity-hash"
+        val KEY = ByteArray(32) { 3 }
     }
 }

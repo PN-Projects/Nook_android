@@ -68,6 +68,7 @@ import nook.core.media.VoiceRecorder
 import nook.core.protocol.chat.AttachmentKind
 import nook.core.protocol.chat.ChatCodec
 import nook.core.protocol.transfer.AbortReason
+import nook.core.storage.db.AttachmentSource
 import nook.core.storage.db.ChatRow
 import nook.core.storage.db.MessageKind
 import nook.core.storage.db.TransferState
@@ -103,6 +104,8 @@ class AttachmentView(
     val consumed: Boolean,
     /** The offer's media type, for "Make sticker" (a GIF becomes an animated sticker). */
     val mediaType: String? = null,
+    /** Restored from the partner's phone, fetched only when the person chooses (ADR-073 item 4). */
+    val restored: Boolean = false,
 ) {
     val thumbnail: ByteArray? = thumbnail?.copyOf()
 
@@ -130,6 +133,7 @@ class AttachmentView(
                 viewOnce = message.viewOnce,
                 consumed = message.viewOnceConsumed,
                 mediaType = row.attachmentType,
+                restored = row.attachmentSource == AttachmentSource.Restored,
             )
         }
     }
@@ -147,21 +151,23 @@ internal fun AttachmentContent(
     val label = kindLabel(attachment)
     Column(verticalArrangement = Arrangement.spacedBy(Nook.spacing.xxs)) {
         val state = attachment.state
+        // Fetched from the partner's phone: an offer, or a restored item of either side.
+        val fetched = !item.mine || attachment.restored
         when {
             state == null -> Caption(
                 stringResource(
                     if (attachment.consumed || attachment.viewOnce) R.string.media_opened else R.string.media_gone
                 ),
             )
-            state == TransferState.Failed -> Caption(stringResource(failureText(attachment.failure, item.mine)))
-            !item.mine && state != TransferState.Complete && !attachment.accepted -> Offer(
+            state == TransferState.Failed -> Caption(stringResource(failureText(attachment, item.mine)))
+            fetched && state != TransferState.Complete && !attachment.accepted -> Offer(
                 item,
                 attachment,
                 label,
                 settings,
                 viewModel
             )
-            state != TransferState.Complete && (!item.mine || state == TransferState.Transferring) -> Progress(
+            state != TransferState.Complete && (fetched || state == TransferState.Transferring) -> Progress(
                 item,
                 attachment,
                 viewModel
@@ -183,9 +189,12 @@ private fun Offer(
     BlurredPreview(attachment.thumbnail, label, Modifier.size(PREVIEW))
     if (attachment.failure == ErrorCode.STORAGE_FULL.stableId) Caption(stringResource(R.string.media_no_space))
     if (settings.paused) Caption(stringResource(R.string.media_paused_note))
+    if (attachment.restored) Caption(stringResource(R.string.media_restore_note))
     Row(horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
-        NookPrimaryButton(text = stringResource(R.string.media_download), onClick = { viewModel.accept(item.id) })
-        NookQuietButton(text = stringResource(R.string.media_decline), onClick = { viewModel.decline(item.id) })
+        val take = if (attachment.restored) R.string.media_restore else R.string.media_download
+        val skip = if (attachment.restored) R.string.media_restore_skip else R.string.media_decline
+        NookPrimaryButton(text = stringResource(take), onClick = { viewModel.accept(item.id) })
+        NookQuietButton(text = stringResource(skip), onClick = { viewModel.decline(item.id) })
     }
 }
 
@@ -193,9 +202,10 @@ private fun Offer(
 private fun Progress(item: ChatItem, attachment: AttachmentView, viewModel: ChatMediaViewModel) {
     val fraction = if (attachment.size > 0) (attachment.done.toFloat() / attachment.size).coerceIn(0f, 1f) else 0f
     val percent = (fraction * PERCENT).toInt()
-    Caption(stringResource(if (item.mine) R.string.media_sending else R.string.media_receiving, percent))
+    val sending = item.mine && !attachment.restored
+    Caption(stringResource(if (sending) R.string.media_sending else R.string.media_receiving, percent))
     LinearProgressIndicator(progress = { fraction }, color = Nook.colors.us, modifier = Modifier.fillMaxWidth())
-    if (item.mine) {
+    if (sending) {
         NookQuietButton(text = stringResource(R.string.media_cancel), onClick = { viewModel.cancelSending(item.id) })
     }
 }
@@ -222,6 +232,16 @@ private fun kindLabel(attachment: AttachmentView): String {
         else -> attachment.name ?: stringResource(R.string.media_file)
     }
     return "$kind · ${size(attachment.size)}"
+}
+
+private fun failureText(attachment: AttachmentView, mine: Boolean): Int =
+    if (attachment.restored) restoreFailureText(attachment.failure) else failureText(attachment.failure, mine)
+
+/** A restored item that did not come: the partner's phone no longer holds it, or stopped sharing it (ADR-073). */
+private fun restoreFailureText(failure: Int?): Int = when (failure) {
+    ErrorCode.MEDIA_FILE_UNAVAILABLE.stableId -> R.string.media_restore_unavailable
+    TransferEngine.abortCode(AbortReason.Declined) -> R.string.media_restore_skipped
+    else -> R.string.media_restore_failed
 }
 
 private fun failureText(failure: Int?, mine: Boolean): Int = when (failure) {

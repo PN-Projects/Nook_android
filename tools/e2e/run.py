@@ -818,9 +818,12 @@ class Run:
         b.wait(text="Our room", timeout=30)
         b.tap_text("Messages")
         self.allow_permissions(b)
-        self.r.check("B gets back A's message", self.wait_text(b, to_b[1:], 300) is not None)
-        self.r.check("B gets back its own message", self.wait_text(b, to_a[1:], 60) is not None)
-        self.r.check("B records 'History restored'", self.wait_text(b, "History restored", 60) is not None)
+        # The attach and sticker scenarios' restored files are newer: the chat scenario's texts sit above them.
+        self.r.check("B gets back A's message", self.find_in_chat(b, to_b[1:], 300) is not None)
+        self.r.check("B gets back its own message", self.find_in_chat(b, to_a[1:], 60) is not None)
+        # The line is the newest row: back down to it from the older messages found above.
+        line = b.scroll_to_text("History restored", contains=True, swipes=12, down=True)
+        self.r.check("B records 'History restored'", line is not None)
         self.a11y(b, "restored chat")
         self.app.launch(a)
         if a.find(text="Our room") is None:
@@ -832,9 +835,73 @@ class Run:
         # The attachment and sticker scenarios came after this message: it is further up A's chat.
         self.r.check("A still holds the chat",
                      a.scroll_to_text(to_a[1:], contains=True, swipes=12, down=False) is not None)
+        self.restore_media()
         for d in (a, b):
             d.key("KEYCODE_BACK")
             time.sleep(1)
+
+    def find_in_chat(self, d: Device, text: str, timeout: float):
+        """The message containing [text], scrolling up through the chat, within [timeout] seconds."""
+        end = time.time() + timeout
+        while True:
+            found = d.find(text=text, contains=True)
+            if found is None:
+                found = d.scroll_to_text(text, contains=True, swipes=12, down=False)
+            if found is not None or time.time() >= end:
+                return found
+            # Back to the newest, then look again once more pages have come.
+            d.scroll_to_text("never-shown-sentinel", contains=True, swipes=12, down=True)
+            time.sleep(10)
+
+    def restore_media(self) -> None:
+        """M6B part 2b (ADR-073): the attach and sticker scenarios' files come back to B only when B chooses, from
+        A's phone under a visible grant, which ends once B holds everything. Leaves both phones in their chats."""
+        a, b = self.a, self.b
+        for d in (a, b):
+            d.key("KEYCODE_BACK")
+            time.sleep(1)
+        # While the messages still go (Giving) or after (Serving): either way the grant is shown and can be stopped.
+        shown = self.wait_text(a, "can fetch them, from this phone", 60)
+        stop = a.find(text="Stop")
+        if stop is None:
+            stop = a.find(text="Stop sharing photos and files")
+        self.r.check("A shows it serves restored files, with Stop", shown is not None and stop is not None)
+        offer = self.wait_text(b, "Restore photos and files", 60)
+        self.r.check("B offers its restored files and fetches nothing before the tap (FR-MEDIA-6)", offer is not None)
+        if offer is None:
+            return
+        b.tap_text("Restore photos and files")
+        # One tap fetches private items too: it is confirmed first (security review L10).
+        self.r.check("B confirms before restoring everything", self.wait_text(b, "Restore all of them?", 10) is not None)
+        b.tap_text("Restore all")
+        time.sleep(1)
+        b.tap_text("Messages")
+        photo = None
+        for _ in range(8):
+            # The attach scenario's photo is further up B's chat; it shows "Tap to view" once fetched and checked.
+            photo = b.scroll_to_text("Tap to view", contains=True, swipes=12, down=False)
+            if photo is not None:
+                break
+            time.sleep(10)
+        self.r.check("B gets the restored photo back after the tap", photo is not None)
+        if photo is not None:
+            b.tap_node(photo)
+            time.sleep(0.8)
+            self.r.check("B opens the restored photo in the viewer", self.wait_text(b, "Viewing", 20) is not None)
+            b.tap_text("Close")
+        plain = plaintext_media_files(b, self.app.package)
+        self.r.check("B keeps no plaintext restored file", plain is None or not plain,
+                     "not scanned: release build" if plain is None else f"{len(plain)} plaintext files")
+        # B tells A it holds everything (checked every minute): A's grant, and its banner, end.
+        ended = False
+        end = time.time() + 180
+        while time.time() < end and not ended:
+            ended = a.find(text="can fetch them, from this phone", contains=True) is None
+            if not ended:
+                time.sleep(5)
+        self.r.check("A stops serving once B holds every restored file", ended)
+        a.tap_text("Messages")
+        self.wait_text(a, "Here now", 60)
 
     def pass_credential(self, d: Device, timeout: float = 20) -> bool:
         """Answers the system's screen-lock prompt (a fresh device credential check) with the test PIN."""

@@ -61,7 +61,7 @@ abstract class NookDatabase : RoomDatabase() {
     abstract fun restoreDao(): RestoreDao
 
     companion object {
-        const val VERSION = 7
+        const val VERSION = 8
         const val FILE_NAME = "nook.db"
 
         /** Every migration, in order. Destructive fallback is forbidden (DATA_MODEL.md section 4). */
@@ -72,6 +72,7 @@ abstract class NookDatabase : RoomDatabase() {
             Migration4To5,
             Migration5To6,
             Migration6To7,
+            Migration7To8,
         )
 
         /**
@@ -143,6 +144,18 @@ private const val SHARED_SCHEMA = 4
 private const val ATTACHMENT_SCHEMA = 5
 private const val STICKER_SCHEMA = 6
 private const val HISTORY_SCHEMA = 7
+private const val RESTORE_SCHEMA = 8
+
+/** M6B part 2b (ADR-073): the restored-items index. Adds an index only; no row changes. */
+object Migration7To8 : androidx.room.migration.Migration(HISTORY_SCHEMA, RESTORE_SCHEMA) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_attachment_restored` ON `attachment` " +
+                "(`source`, `accepted`, `created_at`, `id`)",
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_attachment_partial` ON `attachment` (`partial_file_name`)")
+    }
+}
 
 /** M5A (ADR-066): shared collections, their operations and materialized items. Adds tables only. */
 object Migration3To4 : androidx.room.migration.Migration(CHAT_SCHEMA, SHARED_SCHEMA) {

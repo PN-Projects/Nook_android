@@ -26,7 +26,11 @@ enum class VerificationState { Unverified, Verified, Revoked }
 
 enum class TransferState { Pending, Transferring, Complete, Failed }
 
-enum class AttachmentSource { Sent, Received }
+/**
+ * Where an attachment row came from. Restored: imported by a partner-assisted restore and not yet fetched (ADR-073);
+ * once its file is held it becomes Sent or Received by its message's direction, so the vault's filters stay right.
+ */
+enum class AttachmentSource { Sent, Received, Restored }
 
 enum class Author { Me, Partner }
 
@@ -137,6 +141,12 @@ data class MessageEntity(
         Index(value = ["content_hash"], name = "index_attachment_content_hash"),
         // M6: the transfers to run are found by state, never by scanning the vault (ADR-068).
         Index(value = ["transfer_state", "source", "created_at"], name = "index_attachment_transfer"),
+        // M6B part 2b (ADR-073): the next restored item to fetch, newest first, without a sort. A fetched item
+        // leaves 'Restored' and a failed one is no longer accepted, so the accepted range holds only waiting items.
+        Index(value = ["source", "accepted", "created_at", "id"], name = "index_attachment_restored"),
+        // Partial files exist only for items in transfer, so the non-null range is small: the given-up ones to
+        // shred are found without reading every restored row (protocol re-review 4).
+        Index(value = ["partial_file_name"], name = "index_attachment_partial"),
     ],
 )
 data class AttachmentEntity(
@@ -349,6 +359,8 @@ data class ChatRow(
     @ColumnInfo(name = "att_duration") val attachmentDuration: Long? = null,
     /** The content hash: for a sticker (M6A), its identity in the sticker library. */
     @ColumnInfo(name = "att_hash") val attachmentHash: ByteArray? = null,
+    /** Restored marks an item fetched from the partner's phone only when the person chooses (ADR-073 item 4). */
+    @ColumnInfo(name = "att_source") val attachmentSource: AttachmentSource? = null,
     /** A sticker message's library row (ADR-070): null for anything else or before its bytes are known. */
     @ColumnInfo(name = "sticker_animated") val stickerAnimated: Boolean? = null,
     @ColumnInfo(name = "sticker_sensitive") val stickerSensitive: Boolean? = null,

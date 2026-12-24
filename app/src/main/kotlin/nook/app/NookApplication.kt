@@ -25,6 +25,7 @@ import nook.feature.call.CallPresence
 import nook.feature.call.companion.CompanionLink
 import nook.feature.call.companion.CompanionSettings
 import nook.feature.call.presence
+import nook.feature.chat.TransferEngine
 import nook.feature.lock.AppLockController
 import nook.feature.lock.AppLockLifecycle
 import javax.inject.Inject
@@ -46,6 +47,9 @@ class NookApplication : Application() {
 
     @Inject
     lateinit var restoreEngine: RestoreEngine
+
+    @Inject
+    lateinit var transferEngine: TransferEngine
 
     override fun attachBaseContext(base: Context) {
         // F9: logging and Netty's leak detector off before content providers or any Netty class can load, so no
@@ -75,10 +79,18 @@ class NookApplication : Application() {
         CallLifecycle.install(this, callCoordinator)
         // CALL_QUALITY.md principle 1 (CLAUDE.md rule 16): a restore sends no pages while a call is active, so bulk
         // history never competes with call audio on the shared connection.
-        CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+        // ADR-073: restored files wait the same way (a running one stops at its next chunk), and the transfer engine
+        // looks for work whenever restored files are imported or accepted.
+        val background = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        background.launch {
             callCoordinator.view.map { it.presence() == CallPresence.InCall }.distinctUntilChanged()
-                .collect(restoreEngine::pause)
+                .collect { inCall ->
+                    restoreEngine.pause(inCall)
+                    transferEngine.callActive(inCall)
+                }
         }
+        background.launch { restoreEngine.mediaChanged.collect { transferEngine.wake() } }
+        background.launch { restoreEngine.mediaGivenUp.collect { transferEngine.sweepAbandoned() } }
         // ADR-067: the Companion Link, when the person turned it on, runs while Nook is closed.
         CompanionLink.install(this, companionSettings)
     }

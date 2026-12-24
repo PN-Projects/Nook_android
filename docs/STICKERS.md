@@ -101,6 +101,7 @@ Progress is reported and the operation is cancellable at any frame. Work runs of
 - Pack share: PackOffer lists metadata and sticker hashes; the receiver answers with the set of hashes it lacks; only those are transferred.
 - Collaborative packs use the shared collections sync engine (PROTOCOL.md section 12): sticker membership, names and ordering synchronize as small operations; sticker bytes are fetched by hash on demand.
 - Sending is blocked under the same rules as other intimate media (verified partner, sealed session) when the sticker is flagged sensitive; ordinary stickers follow the standard rules.
+- **Restore (M6B part 2b, ADR-073):** a restored sticker message reaches the new phone's library as an offer by hash, its sensitivity included. A sticker already there becomes sensitive if the restored one is, never less so. Its bytes come only when the person taps "Restore sticker" or "Restore photos and files", from the partner's library, under a key made for that message alone. A sensitive one is restored capture-protected.
 
 ## 5. Privacy Rules for Stickers
 

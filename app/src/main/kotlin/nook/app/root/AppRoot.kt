@@ -128,6 +128,12 @@ class AppRootViewModel @Inject constructor(
 
     fun cancelRestore() = restoreEngine.cancel()
 
+    /** ADR-073 item 4: the person chose to fetch every restored photo and file. */
+    fun restoreMedia() = restoreEngine.acceptAllMedia()
+
+    /** ADR-073 item 6: this phone stops serving restored files to the partner's new phone. */
+    fun stopServing() = restoreEngine.stopServing()
+
     /** The vault asks the lock whether the person authenticated recently (UX_SPEC.md 3.7). */
     val lockFreshness = LockFreshness(isFresh = lock::authenticatedWithin, onAuthenticated = lock::noteAuthenticated)
 
@@ -251,7 +257,12 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
                     // Chat runs only with a verified partner, like calls (the ratchet is bound to that pairing).
                     chatEntry = {
                         val restoring by viewModel.restore.collectAsStateWithLifecycle()
-                        RestoreBanner(restoring, onCancel = viewModel::cancelRestore)
+                        RestoreBanner(
+                            restoring,
+                            onCancel = viewModel::cancelRestore,
+                            onRestoreMedia = viewModel::restoreMedia,
+                            onStopServing = viewModel::stopServing,
+                        )
                         if (verified) ChatEntry(onOpen = { chat = true })
                         VaultButton(onOpen = { vault = true })
                     },

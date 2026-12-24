@@ -41,8 +41,9 @@ class MigrationTest {
     )
 
     // 1 -> 2 adds the M3 pairing tables; 2 -> 3 the M5 ratchet records and two message columns; 3 -> 4 the M5A
-    // shared collection tables; 4 -> 5 attachments; 5 -> 6 stickers; 6 -> 7 the history digests.
-    private val historicVersions = listOf(1, 2, 3, 4, 5, 6)
+    // shared collection tables; 4 -> 5 attachments; 5 -> 6 stickers; 6 -> 7 the history digests; 7 -> 8 the
+    // restored-items index.
+    private val historicVersions = listOf(1, 2, 3, 4, 5, 6, 7)
 
     @After
     fun tearDown() {

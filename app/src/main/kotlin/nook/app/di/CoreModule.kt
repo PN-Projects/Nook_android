@@ -32,6 +32,7 @@ import nook.core.crypto.identity.IdentityKeyManager
 import nook.core.history.HistoryEngine
 import nook.core.history.HistorySyncPort
 import nook.core.history.RestoreEngine
+import nook.core.history.RestoreMediaGrant
 import nook.core.history.RestoreSyncPort
 import nook.core.history.RoomHistoryStore
 import nook.core.history.RoomRestoreStore
@@ -255,6 +256,10 @@ object CoreProviders {
 
     @Provides
     fun restoreSyncPort(engine: RestoreEngine): RestoreSyncPort = engine
+
+    /** ADR-073: the transfer engine serves restored files only through the restore engine's grant. */
+    @Provides
+    fun restoreMediaGrant(engine: RestoreEngine): RestoreMediaGrant = engine
 
     private val SHARED = LogTag.of("Shared")
     private val FAULT = LogEvent.of("shared.fault")

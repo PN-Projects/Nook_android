@@ -462,7 +462,9 @@ private fun Bubble(
             item.reply?.let { ReplyStrip(it) }
             val attachment = item.attachment
             if (attachment != null && !item.deleted) AttachmentContent(item, attachment, media, onOpen = onView)
-            if (shownSticker != null) StickerContent(shownSticker, sticker.cache, revealed)
+            if (shownSticker != null) {
+                StickerContent(shownSticker, sticker.cache, revealed, onRestore = { media.accept(item.id) })
+            }
             val bare = attachment == null && shownSticker == null
             if (bare || item.deleted || !item.body.isNullOrEmpty()) {
                 Text(
@@ -486,9 +488,18 @@ private fun Bubble(
 }
 
 @Composable
-private fun StickerContent(view: StickerView, cache: StickerCache, revealed: Boolean) {
+private fun StickerContent(view: StickerView, cache: StickerCache, revealed: Boolean, onRestore: () -> Unit) {
+    if (view.restorable) {
+        // A restored sticker is fetched only when the person chooses (ADR-073 item 4); nothing of it shows before.
+        NookQuietButton(text = stringResource(R.string.chat_sticker_restore), onClick = onRestore)
+        return
+    }
     if (!view.ready) {
-        val text = if (view.failed) R.string.chat_sticker_failed else R.string.chat_sticker_arriving
+        val text = when {
+            view.unavailable -> R.string.media_restore_unavailable
+            view.failed -> R.string.chat_sticker_failed
+            else -> R.string.chat_sticker_arriving
+        }
         Box(Modifier.size(STICKER_SIZE), contentAlignment = Alignment.Center) {
             Text(stringResource(text), style = Nook.type.caption, color = Nook.colors.textSecondary)
         }

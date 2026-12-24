@@ -376,7 +376,7 @@ Larger logical messages are split by the layer above. A frame larger than its ch
 
 Implemented in v1.0 (M4), as type byte then body:
 - **Ready (1):** key confirmation (section 3, step 8).
-- **Caps (2):** app version code (u32), protocol minor (u8), feature bits (u32). Feature bits (ADR-063): bit 0 means this phone encodes and decodes AV1 in hardware (stated but unused: AV1 is refused under frame encryption), and bit 1 means the same for VP9. Bits 2 to 15 are reserved for video codecs. Bit 16 (ADR-066) means this phone speaks shared sync format 1 (section 12.4): the partner sends Shared chat messages only on a session where it was announced, and the bit belongs to that session. Bit 17 (ADR-068) means this phone speaks attachments (chat types 8 to 10 and the transfer channel); bit 18 (ADR-070) means it speaks stickers (chat type 11); bit 19 (ADR-071) means it speaks history checks (chat type 12, section 16.1); bit 20 (ADR-072) means it speaks partner-assisted restore (chat type 13, section 16.2). All other bits are reserved: they are sent as 0 and ignored on receipt. The partner's bits order the next call's video codecs (CALL_QUALITY.md section 4.2); an older build sends 0, which counts as software.
+- **Caps (2):** app version code (u32), protocol minor (u8), feature bits (u32). Feature bits (ADR-063): bit 0 means this phone encodes and decodes AV1 in hardware (stated but unused: AV1 is refused under frame encryption), and bit 1 means the same for VP9. Bits 2 to 15 are reserved for video codecs. Bit 16 (ADR-066) means this phone speaks shared sync format 1 (section 12.4): the partner sends Shared chat messages only on a session where it was announced, and the bit belongs to that session. Bit 17 (ADR-068) means this phone speaks attachments (chat types 8 to 10 and the transfer channel); bit 18 (ADR-070) means it speaks stickers (chat type 11); bit 19 (ADR-071) means it speaks history checks (chat type 12, section 16.1); bit 20 (ADR-072) means it speaks partner-assisted restore (chat type 13, section 16.2); bit 21 (ADR-073) means it speaks restored attachments and stickers (section 16.3). All other bits are reserved: they are sent as 0 and ignored on receipt. The partner's bits order the next call's video codecs (CALL_QUALITY.md section 4.2); an older build sends 0, which counts as software.
 - **Media (3):** flags byte; bit 0 is microphone on, bit 1 is camera on.
 - **Ping (4) / Pong (5):** 64-bit token.
 - **Hangup (6).**
@@ -514,7 +514,7 @@ Reaction (type, optional position hint, timestamp), TextBubble (short text up to
 - Major version change breaks compatibility; the app refuses to connect and tells both partners to update.
 - Minor version adds optional types; capabilities exchange gates their use. Chat is used only with a partner whose authenticated handshake minor is at least 1.
 - Minor 1 (M5) adds RoomHello (section 2.3) and the chat channel content of section 6.1. A minor-0 build ignores RoomHello, so the newer phone's quiet session simply ends unanswered.
-- Within a minor, new chat types arrive behind Caps feature bits instead of a minor bump: type 7 behind bit 16, types 8 to 10 behind bit 17, type 11 behind bit 18, type 12 behind bit 19, type 13 behind bit 20. A phone never sends a type the partner's bits for that session do not announce. Closed enumerations inside a type (the attachment kind, the sticker format) are not versioned: a new value needs a new bit.
+- Within a minor, new chat types arrive behind Caps feature bits instead of a minor bump: type 7 behind bit 16, types 8 to 10 behind bit 17, type 11 behind bit 18, type 12 behind bit 19, type 13 behind bit 20; restore's media kinds and MediaPlan and MediaDone behind bit 21. A phone never sends a type the partner's bits for that session do not announce. Closed enumerations inside a type (the attachment kind, the sticker format) are not versioned: a new value needs a new bit.
 - A compatibility test suite replays recorded frames from version 1 against every future build.
 
 ## 11. Fuzzing and Validation Requirements
@@ -757,6 +757,55 @@ All integers are big-endian. A message is at most 9,000 bytes, and nothing may f
 - New kinds or flags need a new Caps bit.
 
 **Shared hold.** Both phones set the shared hold when the restore starts (ADR-072 item 10). While it is set, shared sync (section 12.4) stops at its start with PEER_STATE_DIVERGED: nothing is sent and anything received is dropped.
+
+### 16.3 Restored Attachments and Stickers (M6B part 2b, ADR-073)
+
+On a session where the partner announced Caps bit 21, a restore also carries the messages with a photo, video, voice note, file or sticker. Their files never ride in a page: a page describes each file and carries the key to fetch it, and the new phone fetches the file over the transfer channel (section 7) only when the person chooses. The code is core:history `RestoreEngine`, `RestoreItems` and `RestoreGrants`, and feature:chat `TransferEngine`.
+
+**What is sent.** The section 16.2 rules hold, with one change: a message of the five media kinds with an attachment is sent too. Its file is offered with a key only when the source holds it:
+- an attachment it sent, or received and fully stored, with its vault file and key;
+- a sticker whose library row holds the file.
+A message the source never fetched, or whose file was deleted, is described without a key; the new phone marks it failed at once with MEDIA_FILE_UNAVAILABLE ("Not on your partner's phone any more").
+
+**Keys (ADR-073 item 2).** The source makes one random 32-byte restore secret per restore, sealed under its vault key with associated data L("nook/v1/vault/restore-media") followed by the UTF-8 bytes of the partner's stored identity-hash text, and bound to that partner. Each item's transfer key is HKDF-SHA256(secret, salt empty, info = L("nook/v1/restore/transfer-key") followed by the item's 16-byte message identifier), 32 bytes. Known-answer vector: tools/vectors/restore_media_m6b.py. An own item still offered live keeps that offer's key instead, so either fetch works. The chunks are sealed exactly as for a live offer (section 7), under the item's key and with its message identifier.
+
+**The grant (ADR-073 items 5 and 6).** The secret is the source's grant. While it lives, the source answers a transfer Request for a restored item:
+- only for a restorable media message of this pairing whose file it holds;
+- with the key derived again for that item alone;
+- without changing its own row: nothing about the source's copy fails, completes or moves.
+Anything else is answered with Abort (Unavailable), as for an unknown item. Some cases get no answer at all, so that nothing fails for good and the new phone asks again later: storage on the source is locked (or its pairing cannot be read), the restore secret cannot be opened, and the source is in a call (rule 16 holds on both phones: a file being served stops before its next chunk when a call starts, without Abort). A restored file's Done is sent once and never owed. Every chunk is sent only while the grant it was asked under lives; when the grant ends, the stream stops before its next chunk with Abort (Unavailable). The grant ends, and with it every restored key, when:
+- the requester sends MediaDone;
+- either phone cancels the restore;
+- the person on the source taps "Stop";
+- 14 days have passed since the swap;
+- the phones unpair.
+
+A grant that ended is never opened again for the same restore (the same swap): a later round still sends the remaining items, without keys. Without a stored swap time no grant opens at all.
+
+**Order and calls.** Text first, as before; restored files are fetched after live offers, newest first. The new phone starts none during a call, and a running one stops at its next chunk (its partial file is kept); a live offer accepted while a restored file is being fetched goes first, the restored one resuming after it. The source sends MediaPlan once per session, before the round's Plan, only when pages remain and it holds files to serve; its counts are the files it holds. A source with none sends no MediaPlan and opens no grant. Only a partner that announced Caps bit 21 in the session is sent, or heard on, MediaPlan and MediaDone.
+
+**Cursor.** A round that carries files stores its cursor tagged "m:". A cursor stored by a text-only round skipped every file above it, so a media round starts again from the newest; pages sent again import nothing twice.
+
+**New phone.** It imports each item's message, then for a new message only:
+- an attachment row named by the message identifier, source Restored, not accepted, with the item's key;
+- for a sticker, a library offer by hash. A sticker already in the library becomes sensitive if this one is, and never less so.
+Nothing is fetched until the person taps "Restore" on an item or "Restore photos and files" on the banner. A fetched item settles as Sent or Received by its message's direction. A restored sticker whose file the library holds already settles at once, with nothing to fetch. Once the text restore is done and no restored file is still to fetch or decide on, it sends MediaDone, once a session in up to three sessions in case one is lost with its link; it is idempotent at the source. The media phase starts with the first MediaPlan or the first stored restored file with a key, whichever comes first, so a lost MediaPlan loses nothing. 14 days after that, or when either phone cancels the restore during its text phase, every restored file still to fetch, chosen or not, is given up with MEDIA_FILE_UNAVAILABLE: its key is dropped and any partial file is shredded.
+
+**Wire additions** (all big-endian):
+
+| Type | Name | Fields |
+|------|------|--------|
+| 6 | MediaPlan | items (u32, at most 2^31 - 1), bytes (i64, 0 to items cap times the attachment cap; 0 when items is 0) |
+| 7 | MediaDone | items (u32, at most 2^31 - 1) |
+
+Page items gain:
+- flags bit 5 (HELD): a 32-byte key follows the item's media or sticker fields;
+- flags bit 6 (SENSITIVE): a sensitive sticker. It is allowed only on a sticker and only with bit 3 (capture-protected).
+- kinds: 2 photo, 3 video, 4 voice note, 5 file, 6 sticker.
+The body is 1 to 8,192 bytes for text, 0 to 1,024 (a caption) for the four attachment kinds, and 0 for a sticker. After the body:
+- media: size (i64, 1 to the attachment cap), media type (u8 length, 3 to 64 lowercase ASCII bytes as in chat type 8), content hash (32), width (u16), height (u16), duration (u32 ms), thumbnail (u16 length, at most the chat thumbnail cap), name (u8 length; empty unless a file), [key (32) when HELD];
+- sticker: format (u8: 1 static, 2 animated), size (u32), content hash (32), width (u16), height (u16), frames (u16), duration (u32 ms), [key (32) when HELD]. The shape follows chat type 11's rules.
+A key on a text item, a sensitive flag anywhere but a protected sticker, a caption on a sticker, a name on anything but a file, and any field outside these bounds are refused as malformed.
 
 ## 17. Companion Link and Mailbox Kinds
 

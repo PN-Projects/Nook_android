@@ -262,6 +262,20 @@ class AttachmentVault(
             is Outcome.Success -> Outcome.Success(SecretBytes.adopt(opened.value))
         }
 
+    /**
+     * Seals a restore's secret under the vault key, bound to the [partner] it serves (ADR-073 item 2): restore keys
+     * derived from it then need the vault key, and the blob opens for no other partner.
+     */
+    fun sealRestoreSecret(vaultKey: SecretBytes, partner: String, secret: ByteArray): Outcome<ByteArray> =
+        XChaCha20Poly1305.seal(vaultKey, secret, restoreSecretAd(partner), random)
+
+    /** The secret [sealRestoreSecret] sealed; fails closed on any change to the blob or the partner. */
+    fun openRestoreSecret(vaultKey: SecretBytes, partner: String, sealed: ByteArray): Outcome<SecretBytes> =
+        when (val opened = XChaCha20Poly1305.open(vaultKey, sealed, restoreSecretAd(partner))) {
+            is Outcome.Failure -> opened
+            is Outcome.Success -> Outcome.Success(SecretBytes.adopt(opened.value))
+        }
+
     /** Names currently stored (for tests and the integrity check). */
     fun fileNames(): Set<String> = directory.listFiles().orEmpty().filter { it.isFile }.map { it.name }.toSet()
 
@@ -313,6 +327,9 @@ class AttachmentVault(
 
     private fun transferKeyAd(attachmentId: String) =
         DomainLabel.VaultTransferKey.associatedData(attachmentId.toByteArray())
+
+    private fun restoreSecretAd(partner: String) =
+        DomainLabel.VaultRestoreSecret.associatedData(partner.toByteArray())
 
     /** Lets the cipher stream finish its final segment without closing the file before fsync. */
     private class KeepOpen(out: OutputStream) : FilterOutputStream(out) {

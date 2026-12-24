@@ -13,12 +13,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import nook.core.common.error.ErrorCode
 import nook.core.rtc.ChatLink
 import nook.core.rtc.ChatTransport
 import nook.core.rtc.PeerState
 import nook.core.rtc.RoomView
 import nook.core.stickers.StickerHash
 import nook.core.stickers.ui.StickerCache
+import nook.core.storage.db.AttachmentSource
 import nook.core.storage.db.ChatRow
 import nook.core.storage.db.Direction
 import nook.core.storage.db.MessageKind
@@ -115,7 +117,11 @@ class StickerView(
     val animated: Boolean,
     val sensitive: Boolean,
     val ready: Boolean,
-    val failed: Boolean
+    val failed: Boolean,
+    /** A restored sticker nobody chose to fetch yet (ADR-073 item 4). */
+    val restorable: Boolean = false,
+    /** A restored sticker the partner's phone no longer holds. */
+    val unavailable: Boolean = false,
 ) {
     override fun toString(): String = "StickerView(ready=$ready)"
 
@@ -130,8 +136,14 @@ class StickerView(
                 sensitive = row.stickerSensitive == true || message.captureProtected,
                 ready = row.stickerReady == true,
                 failed = row.attachmentState == TransferState.Failed && row.stickerReady != true,
+                restorable = row.attachmentSource == AttachmentSource.Restored && row.attachmentAccepted != true &&
+                    row.attachmentState in WAITING,
+                unavailable = row.attachmentSource == AttachmentSource.Restored &&
+                    row.attachmentFailure == ErrorCode.MEDIA_FILE_UNAVAILABLE.stableId,
             )
         }
+
+        private val WAITING = setOf(TransferState.Pending, TransferState.Transferring)
     }
 }
 

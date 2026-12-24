@@ -141,6 +141,12 @@ def accessibility(d: Device) -> tuple[int, list[str], list[str]]:
     nodes = d.nodes()
     clickables = [n for n in nodes if n.get("clickable") == "true" and not n.get("package", "").startswith(
         "com.android")]
+    # A control cut off by a scrolling list's edge reports only its visible part: its size is not measured there.
+    lists = [tuple(map(int, BOUNDS.match(n.get("bounds")).groups())) for n in nodes if n.get("scrollable") == "true"]
+
+    def clipped(y1: int, y2: int) -> bool:
+        return any(top <= y1 <= top + 1 or bottom - 1 <= y2 <= bottom for (_, top, _, bottom) in lists)
+
     unlabeled, small = [], []
     for n in clickables:
         x1, y1, x2, y2 = map(int, BOUNDS.match(n.get("bounds")).groups())
@@ -149,6 +155,6 @@ def accessibility(d: Device) -> tuple[int, list[str], list[str]]:
             label = " ".join((c.get("text") or c.get("content-desc") or "") for c in n.iter("node")).strip()
         if not label:
             unlabeled.append(n.get("class") or "?")
-        if (x2 - x1) < min_px or (y2 - y1) < min_px:
+        if ((x2 - x1) < min_px or (y2 - y1) < min_px) and not clipped(y1, y2):
             small.append(f"{(label[:20] or n.get('class'))} {x2 - x1}x{y2 - y1}px")
     return len(clickables), unlabeled, small

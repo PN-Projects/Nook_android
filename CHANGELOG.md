@@ -2,6 +2,24 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## M6B part 2b — Restore of Photos, Files and Stickers (2026-12-24)
+
+### Added
+- **Photos, videos, voice notes, files and stickers come back too** (HISTORY_AND_RESTORE.md section 3, ADR-073). When both phones have this version (capability bit 21), the restore also brings these messages to the new phone. Each one shows where it belongs in the chat, with its blurred preview.
+- **You choose when they download.** Nothing is fetched until you tap "Restore" on an item, or "Restore photos and files" on the banner and then confirm. The banner shows how many there are and how much space they need. They come from your partner's phone over the encrypted connection, newest first. Anything new goes first, even mid-download, and nothing restored moves while either phone is in a call.
+- **One key per item.** Each restored file is fetched under a key made for that file alone, from a secret that only your partner's phone keeps, sealed in its vault. Every file is checked against its hash before it is kept.
+- **Your partner's phone stays in control.** It shows "Your partner's new phone can fetch your photos and files" with a "Stop" button. It shares them for at most 14 days, and never changes its own copies. Sharing ends when your phone has everything, when either of you cancels, or when you unpair. "Stop" stops a file mid-download too. Once it ends, it never starts again for that restore.
+- **Nothing lost to a locked phone.** If your partner's phone is locked when your phone asks for a file, it simply asks again later. Cancelling a restore drops the keys of every file not yet downloaded and removes partial downloads.
+- A sticker already in your library is restored at once, with nothing to download.
+- **Stickers** arrive in your library as offers, sensitive ones still sensitive and capture-protected.
+
+### Known limitations
+- A file your partner's phone never downloaded, or deleted, cannot be restored. It shows "Not on your partner's phone any more".
+- Files you have not chosen within 14 days are given up. Ask your partner for a new restore to try again.
+- Reactions, shared lists, sealed items and the call log are still not restored.
+- Both phones need this version. With an older partner phone only text messages are restored, as before.
+- The 14-day sharing window and the "restore all" choice are product decisions that need owner and security sign-off (ADR-073).
+
 ## M6B part 2a — Partner-Assisted Restore of Messages (2026-12-24)
 
 ### Added

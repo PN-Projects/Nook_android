@@ -202,8 +202,14 @@ Status, part 2a (2026-12-24, ADR-072): partner-assisted restore of text messages
   - the shared hold;
   - instrumented on SQLite: the restore DAO, the swap and the pairing rule.
 
+Status, part 2b (2026-12-24, ADR-073): the restore of attachments and stickers is built and tested on emulators.
+- On a session with capability bit 21, the restore pages also carry photo, video, voice note, file and sticker messages. Each item describes its file and, when the source holds it, carries a transfer key derived for that item alone from a sealed per-restore secret.
+- The new phone fetches nothing until the person chooses, per item or all at once. Files come after live offers, newest first, and never during a call.
+- The source serves restored files through a grant without touching its own rows, and shows it with "Stop". The grant ends on MediaDone, Cancel, Stop, 14 days after the swap, or an unpairing.
+- Tests: the derived-key known answer, the codec (goldens, refusals, generators, fuzz), the engine (12 media cases), the transfer engine (7 restored-item cases), and the restore DAO on SQLite.
+
 Still open:
-- the restore of attachments and stickers (part 2b) and of shared collections, sealed items and the call log (part 2c); the restore scope choice and security delay; buddy backup, encrypted export and import, and the disclosure screens;
+- the restore of shared collections, sealed items and the call log (part 2c); the restore scope choice and security delay; buddy backup, encrypted export and import, and the disclosure screens;
 - a "delete for both" whose notice was lost is not repaired by the checks (ADR-071, needs owner sign-off);
 - two physical phones.
 

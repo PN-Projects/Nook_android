@@ -21,6 +21,7 @@ import nook.core.common.platform.SecureRandomSource
 import nook.core.common.result.Outcome
 import nook.core.crypto.identity.IdentityFingerprint
 import nook.core.history.HistorySyncPort
+import nook.core.history.RestoreMediaGrant
 import nook.core.history.RestoreSyncPort
 import nook.core.rtc.ChatTransport
 import nook.core.rtc.TransferTransport
@@ -62,6 +63,7 @@ object ChatModule {
         dispatchers: DispatcherProvider,
         logger: NookLogger,
         clock: NookClock,
+        restoreGrant: RestoreMediaGrant,
     ): TransferEngine = TransferEngine(
         transport = transport,
         store = store,
@@ -70,6 +72,7 @@ object ChatModule {
         scope = engineScope(dispatchers, logger),
         logger = logger,
         now = clock::nowEpochMillis,
+        restoreGrant = restoreGrant,
     ).also { it.start() }
 
     @Provides

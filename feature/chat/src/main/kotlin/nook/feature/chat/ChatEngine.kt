@@ -390,7 +390,8 @@ class ChatEngine(
 
     private fun startPort(plug: RatchetPort, current: LinkState) {
         plug.epoch = current.link.epoch
-        plug.port.linkUp(ChatPortLink(plug, current.link.epoch, if (current.link.offerer) 0 else 1))
+        val features = partnerFeatures?.takeIf { it.epoch == current.link.epoch }?.features ?: 0L
+        plug.port.linkUp(ChatPortLink(plug, current.link.epoch, if (current.link.offerer) 0 else 1, features))
     }
 
     /**
@@ -445,6 +446,7 @@ class ChatEngine(
         private val plug: RatchetPort,
         override val epoch: Int,
         override val rank: Int,
+        override val partnerFeatures: Long,
     ) : SharedLink {
         override suspend fun send(payload: ByteArray): LinkSend {
             val reply = CompletableDeferred<LinkSend>()

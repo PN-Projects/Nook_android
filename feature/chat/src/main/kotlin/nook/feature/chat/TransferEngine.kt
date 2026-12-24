@@ -21,6 +21,9 @@ import nook.core.common.result.Outcome
 import nook.core.common.result.failure
 import nook.core.crypto.SecretBytes
 import nook.core.crypto.primitive.TransferChunks
+import nook.core.history.RestoreAnswer
+import nook.core.history.RestoreMediaGrant
+import nook.core.history.RestoreServe
 import nook.core.protocol.chat.ChatCodec
 import nook.core.protocol.chat.MessageId
 import nook.core.protocol.shared.ProtocolFeatures
@@ -80,6 +83,11 @@ class TransferEngine(
     private val logger: NookLogger? = null,
     /** Wall-clock milliseconds, for the delivered time a Done implies. */
     private val now: () -> Long = System::currentTimeMillis,
+    /**
+     * Serves restored items' files to the partner's new phone (ADR-073 item 5); null: this phone serves none. It
+     * never changes this phone's own rows: a restored item fails or finishes only on the phone fetching it.
+     */
+    private val restoreGrant: RestoreMediaGrant? = null,
 ) {
     private sealed interface Input {
         class Link(val link: ChatLink?) : Input
@@ -89,6 +97,9 @@ class TransferEngine(
         class Frame(val inbound: TransferInbound) : Input
 
         data object Wake : Input
+
+        /** Restored files were given up: their partial files are shredded, with or without a session. */
+        data object Sweep : Input
 
         class Pump(val session: Session) : Input
 
@@ -114,6 +125,8 @@ class TransferEngine(
         var next: Long,
         /** A sticker: checked as canonical WebP and kept by the sticker library, not the attachment row (ADR-070). */
         val sticker: Boolean,
+        /** A restored item (ADR-073): it waits while a call is active, and stops at its next chunk when one starts. */
+        val restore: Boolean,
     ) {
         val contentHash: ByteArray = contentHash.copyOf()
         val total = TransferCodec.chunkCount(size)
@@ -138,6 +151,11 @@ class TransferEngine(
         val key: SecretBytes,
         val source: ChunkSource,
         var next: Long,
+        /** A restored item served under the grant: this phone's own row is never written (ADR-073 item 5). */
+        val restore: Boolean,
+        /** The grant it is served under: when that ends (a new generation, or its time), the stream stops. */
+        val grantGeneration: Long,
+        val until: Long,
     ) {
         val total = TransferCodec.chunkCount(size)
         var acked = next
@@ -190,6 +208,10 @@ class TransferEngine(
      */
     @Volatile
     private var pausedNow = false
+
+    /** A call is active: restored items wait (ADR-073 item 7, CLAUDE.md rule 16). Written only by [callActive]. */
+    @Volatile
+    private var callNow = false
     private var session: Session? = null
 
     /** Ids moving now, read by [release] from other coroutines; written only by the loop. */
@@ -218,6 +240,16 @@ class TransferEngine(
         scope.launch { transport.transferInbound.collect { inputs.send(Input.Frame(it)) } }
         scope.launch { for (wake in wakes) inputs.send(Input.Wake) }
         scope.launch { for (input in inputs) safely(input) }
+        // Partial files of items given up while this process was gone.
+        sweepAbandoned()
+    }
+
+    /**
+     * Restored files were given up (Cancel, or past the source's grant): their partial files are shredded now, even
+     * with no session up (security re-review L-C). Never blocks.
+     */
+    fun sweepAbandoned() {
+        if (inputs.trySend(Input.Sweep).isFailure) scope.launch { inputs.send(Input.Sweep) }
     }
 
     /** Something changed in storage (a new offer, a setting): look for work. Never blocks, never lost. */
@@ -231,6 +263,15 @@ class TransferEngine(
      */
     fun mediaPaused(paused: Boolean) {
         pausedNow = paused
+        wake()
+    }
+
+    /**
+     * A call started or ended. Restored items, bulk with no one waiting on them, do not start during a call, and a
+     * running one stops at its next chunk, its partial file kept; live offers go on, paced below the media.
+     */
+    fun callActive(active: Boolean) {
+        callNow = active
         wake()
     }
 
@@ -294,7 +335,20 @@ class TransferEngine(
             is Input.Link -> onLink(input.link)
             is Input.Features -> onFeatures(input.features)
             is Input.Frame -> sessionFor(input.inbound.epoch)?.let { onFrame(it, input.inbound) }
-            Input.Wake -> session?.let { pauseIfAsked(it) }
+            Input.Wake -> session?.let {
+                pauseIfAsked(it)
+                it.receiving?.takeIf { receiving -> receiving.restore && callNow }
+                    ?.let { receiving -> stopReceiving(it, receiving, skip = false) }
+                yieldToLive(it)
+                it.sending?.let { sending ->
+                    when {
+                        grantEnded(sending) -> endRestoreStream(it, sending)
+                        // Rule 16 on the serving side too: no Abort, so the item resumes after the call.
+                        sending.restore && callNow -> stopSending(it, sending, null)
+                    }
+                }
+            }
+            Input.Sweep -> shredAbandoned(session)
             // Keyed by the session object, so a session rebuilt with the same epoch never runs two chains.
             is Input.Pump -> session?.takeIf { it === input.session }?.let {
                 it.pumpQueued = false
@@ -304,10 +358,44 @@ class TransferEngine(
                 it.tickQueued = false
                 onTick(it)
             }
-            is Input.Command -> input.reply.complete(onCommand(input.command))
+            is Input.Command -> {
+                input.reply.complete(onCommand(input.command))
+                // A live offer just accepted goes before a restored item already running (protocol review M5).
+                session?.let { yieldToLive(it) }
+            }
         }
     }
 
+    /**
+     * A restored item gives way to an accepted live offer (ADR-073 item 7): it stops, its partial file kept, and the
+     * next start takes the live one. One short indexed read, only while a restored item runs.
+     */
+    private suspend fun yieldToLive(current: Session) {
+        val receiving = current.receiving?.takeIf { it.restore } ?: return
+        val live = store.transaction { it.transfers.waitingIncoming(1) }
+        if ((live as? Outcome.Success)?.value?.any { it.id !in current.skipped } == true) {
+            stopReceiving(current, receiving, skip = false)
+        }
+    }
+
+    /**
+     * Restored items given up whose partial files remain: each is shredded, a running one stopped first, and its name
+     * cleared once the file is gone (a name that cannot be shredded stays for the next sweep; the startup sweep
+     * shreds any file no row names). [MAX_SHRED] per pass, another pass queued while a full one cleared something.
+     * Runs only after a give-up and at start, not on every wake: the query reads the unaccepted restored rows, O(m).
+     */
+    private suspend fun shredAbandoned(current: Session?) {
+        val abandoned = (store.transaction { it.transfers.abandonedPartials(MAX_SHRED) } as? Outcome.Success)?.value
+        var cleared = 0
+        abandoned.orEmpty().forEach { row ->
+            current?.receiving?.takeIf { it.attachmentId == row.id }?.let { stopReceiving(current, it) }
+            val name = row.partialFileName ?: return@forEach
+            val shred = files.shredPartial(name)
+            val gone = shred is Outcome.Success || (shred as Outcome.Failure).error.code == ErrorCode.STORAGE_NOT_FOUND
+            if (gone && store.transaction { it.transfers.clearPartial(row.id) } is Outcome.Success) cleared++
+        }
+        if (abandoned.orEmpty().size == MAX_SHRED && cleared > 0) sweepAbandoned()
+    }
     // ---- Sessions ---------------------------------------------------------------------------------------------------
 
     private fun onLink(link: ChatLink?) {
@@ -370,8 +458,7 @@ class TransferEngine(
         var starts = 0
         while (starts < MAX_STARTS) {
             if (current.skipped.size >= MAX_SKIPPED) return
-            val page = store.transaction { it.transfers.waitingIncoming(CANDIDATES) }
-            val candidate = (page as? Outcome.Success)?.value?.firstOrNull { it.id !in current.skipped } ?: return
+            val candidate = nextCandidate(current) ?: return
             when (begin(current, candidate)) {
                 Begin.Started -> return
                 Begin.Finished -> if (candidate.kind != MessageKind.Sticker) starts++
@@ -381,6 +468,18 @@ class TransferEngine(
                 }
             }
         }
+    }
+
+    /**
+     * Live offers first, then restored items the person chose, newest first, and those only outside a call
+     * (ADR-073 item 7). Two short indexed reads at most.
+     */
+    private suspend fun nextCandidate(current: Session): AttachmentEntity? {
+        val live = store.transaction { it.transfers.waitingIncoming(CANDIDATES) }
+        (live as? Outcome.Success)?.value?.firstOrNull { it.id !in current.skipped }?.let { return it }
+        if (callNow) return null
+        val restored = store.transaction { it.transfers.waitingRestored(CANDIDATES) }
+        return (restored as? Outcome.Success)?.value?.firstOrNull { it.id !in current.skipped }
     }
 
     private suspend fun begin(current: Session, row: AttachmentEntity): Begin {
@@ -415,8 +514,9 @@ class TransferEngine(
         partial: Pair<String, Long>,
     ): Begin {
         val sticker = row.kind == MessageKind.Sticker
+        val restore = row.source == AttachmentSource.Restored
         val receiving =
-            Receiving(id, row.id, row.byteSize, partial.first, key, row.contentHash, partial.second, sticker)
+            Receiving(id, row.id, row.byteSize, partial.first, key, row.contentHash, partial.second, sticker, restore)
         current.receiving = receiving
         publishActive()
         incomingState.value = TransferProgress(row.messageId, receiving.next, receiving.total)
@@ -441,7 +541,9 @@ class TransferEngine(
         if (row.kind != MessageKind.Sticker) return false
         val done = store.transaction { tx ->
             tx.stickers.find(row.contentHash)?.vaultFileName != null &&
-                tx.transfers.completeSticker(row.id).also { if (it) oweDone(tx, id) }
+                tx.transfers.completeSticker(row.id).also { done ->
+                    if (done) oweDone(tx, id, row.source == AttachmentSource.Restored)
+                }
         }
         if ((done as? Outcome.Success)?.value != true) return false
         row.partialFileName?.let { files.shredPartial(it) }
@@ -506,7 +608,7 @@ class TransferEngine(
             if (index != receiving.next) return
             receiving.resync = false
         }
-        if (pausedNow) return stopReceiving(current, receiving, skip = false)
+        if (pausedNow || receiving.restore && callNow) return stopReceiving(current, receiving, skip = false)
         receiving.idleTicks = 0
         receiving.asks = 0
         val expectedLast = index == receiving.total - 1
@@ -575,7 +677,7 @@ class TransferEngine(
         if (receiving.sticker) return finishSticker(current, receiving, file)
         val completed = store.transaction { tx ->
             tx.transfers.completeIncoming(receiving.attachmentId, file.fileName, file.wrappedFileKey)
-                .also { done -> if (done) oweDone(tx, receiving.id) }
+                .also { done -> if (done) oweDone(tx, receiving.id, receiving.restore) }
         }
         val kept = when ((completed as? Outcome.Success)?.value) {
             // Declined or deleted meanwhile: the new file has no row to name it, and no Done is owed (protocol L1).
@@ -632,7 +734,7 @@ class TransferEngine(
         val offered = tx.transfers.find(receiving.attachmentId) ?: return Adopted.Gone
         if (!matches(offered, info)) return Adopted.Mismatch
         if (!tx.transfers.completeSticker(receiving.attachmentId)) return Adopted.Gone
-        oweDone(tx, receiving.id)
+        oweDone(tx, receiving.id, receiving.restore)
         val described = StickerEntity(
             hash = receiving.contentHash, fileId = null, vaultFileName = null, wrappedFileKey = null,
             animated = info.animated, width = info.width, height = info.height, frames = info.frames,
@@ -684,7 +786,13 @@ class TransferEngine(
      * would otherwise leave the sender holding the transfer key and a view-once copy. A repeat is harmless (the sender
      * ignores Done for an item it no longer sends). At most [MAX_OWED] are kept, the newest.
      */
-    private fun oweDone(tx: ChatTx, id: MessageId) {
+    /**
+     * A restored item's Done is sent once and never owed: the source holds no offer for it (only its rare own live
+     * offer), and a history of them must not push a live item's owed Done out of the bounded list (protocol
+     * re-review 2).
+     */
+    private fun oweDone(tx: ChatTx, id: MessageId, restored: Boolean) {
+        if (restored) return
         val owed = owed(tx.setting(ChatSettingKeys.TRANSFER_DONE_OWED)).filter { it.first != id.text } + (id.text to 0)
         tx.putSetting(ChatSettingKeys.TRANSFER_DONE_OWED, format(owed.takeLast(MAX_OWED)))
     }
@@ -697,9 +805,8 @@ class TransferEngine(
         // Only items of this pairing still on this phone (protocol re-review M4).
         val owed = (
             store.transaction { tx ->
-                owed(tx.setting(ChatSettingKeys.TRANSFER_DONE_OWED)).filter { (id, _) ->
-                    (tx.find(id)?.createdAt ?: Long.MIN_VALUE) >= since
-                }
+                // ADR-072 amendment item 13: restored rows predate the pairing time and still belong to it.
+                owed(tx.setting(ChatSettingKeys.TRANSFER_DONE_OWED)).filter { (id, _) -> tx.ofThisPairing(id, since) }
             } as? Outcome.Success
             )?.value.orEmpty()
         // One attempt each, no waiting: an unsent Done simply stays owed (protocol re-review L3).
@@ -710,7 +817,7 @@ class TransferEngine(
         store.transaction { tx ->
             // Read again: an item finished while these went out is kept with its own count.
             val now = owed(tx.setting(ChatSettingKeys.TRANSFER_DONE_OWED))
-                .filter { (id, _) -> (tx.find(id)?.createdAt ?: Long.MIN_VALUE) >= since }
+                .filter { (id, _) -> tx.ofThisPairing(id, since) }
                 .map { (id, count) -> if (id in sent) id to count + 1 else id to count }
                 .filter { it.second < DONE_SESSIONS }
             tx.putSetting(ChatSettingKeys.TRANSFER_DONE_OWED, format(now))
@@ -814,14 +921,26 @@ class TransferEngine(
         val counted = current.requests.getOrPut(request.id) { RequestCount() }
         if (counted.served >= MAX_REPEATS) return
         counted.served++
-        val ready = sendable(request)
-        if (ready == null) {
-            control(current, TransferMessage.Abort(request.id, AbortReason.Unavailable))
-            return
+        val ready = when (val found = sendable(request)) {
+            is Lookup.Ready -> found.sendable
+            // Storage locked, or a restored item during a call: no answer, so the partner asks again later and
+            // nothing fails for good (protocol review H1, security review L5).
+            Lookup.Later -> return
+            Lookup.Refused -> {
+                control(current, TransferMessage.Abort(request.id, AbortReason.Unavailable))
+                return
+            }
         }
+        try {
+            serve(current, request, ready)
+        } finally {
+            // A restored item's key was derived for this request only; a live offer's is the row's own.
+            if (ready.restore) ready.key.fill(0)
+        }
+    }
+
+    private suspend fun serve(current: Session, request: TransferMessage.Request, ready: Sendable) {
         val row = ready.row
-        val key = ready.key
-        val total = ready.total
         current.sending?.let(::closeSending)
         current.sending = null
         val source = when (val opened = files.openSource(ready.fileId, ready.fileName, ready.wrapped)) {
@@ -829,35 +948,127 @@ class TransferEngine(
             is Outcome.Failure -> {
                 // Locked: the partner asks again next session. Anything else: the file is gone.
                 if (opened.error.code != ErrorCode.STORAGE_LOCKED) {
-                    store.transaction { it.transfers.fail(row.id, opened.error.code.stableId, false) }
+                    if (!ready.restore) {
+                        store.transaction {
+                            it.transfers.fail(
+                                row.id,
+                                opened.error.code.stableId,
+                                false
+                            )
+                        }
+                    }
                     control(current, TransferMessage.Abort(request.id, AbortReason.Unavailable))
                 }
                 return
             }
         }
-        current.sending = Sending(request.id, row.id, row.byteSize, SecretBytes.copyOf(key), source, request.firstChunk)
+        val key = SecretBytes.copyOf(ready.key)
+        current.sending = Sending(
+            request.id,
+            row.id,
+            row.byteSize,
+            key,
+            source,
+            request.firstChunk,
+            ready.restore,
+            ready.grantGeneration,
+            ready.until,
+        )
         publishActive()
-        store.transaction { it.transfers.progress(row.id, request.firstChunk * TransferCodec.CHUNK_SIZE) }
-        outgoingState.value = TransferProgress(row.messageId, request.firstChunk, total)
+        if (!ready.restore) {
+            store.transaction { it.transfers.progress(row.id, request.firstChunk * TransferCodec.CHUNK_SIZE) }
+        }
+        outgoingState.value = TransferProgress(row.messageId, request.firstChunk, ready.total)
         pump(current)
     }
 
-    /** What a Request needs: an own item still to send, with its file and keys, asked from a chunk it has. */
-    private suspend fun sendable(request: TransferMessage.Request): Sendable? {
-        val row = ownAttachment(request.id) ?: return null
-        val total = row.byteSize.takeIf { it in 1..MAX_SIZE }?.let(TransferCodec::chunkCount)
-            ?.takeIf { request.firstChunk < it } ?: return null
-        val key = row.transferKey?.takeIf { it.size == TransferChunks.KEY_SIZE } ?: return null
-        if (row.kind == MessageKind.Sticker) return stickerSendable(row, key, total)
-        val fileName = row.vaultFileName ?: return null
-        val wrapped = row.wrappedFileKey ?: return null
-        return Sendable(row, row.id, fileName, wrapped, key, total)
+    /** What a Request finds. */
+    private sealed interface Lookup {
+        class Ready(val sendable: Sendable) : Lookup
+
+        /** Never servable: the partner is told (Abort). */
+        data object Refused : Lookup
+
+        /** Not now: no answer. */
+        data object Later : Lookup
     }
 
-    /** The sticker library holds a sticker's file (ADR-070); the message's row names it by hash. */
-    private suspend fun stickerSendable(row: AttachmentEntity, key: ByteArray, total: Long): Sendable? {
+    /** What a Request needs: an own item still to send, with its file and keys, asked from a chunk it has. */
+    private suspend fun sendable(request: TransferMessage.Request): Lookup {
+        val row = when (val own = ownAttachment(request.id)) {
+            is Outcome.Failure -> return Lookup.Later
+            is Outcome.Success -> own.value ?: return restoreSendable(request)
+        }
+        val total = chunksOf(row, request)
+        val key = row.transferKey?.takeIf { it.size == TransferChunks.KEY_SIZE }
+        return when {
+            total == null || key == null -> Lookup.Refused
+            row.kind == MessageKind.Sticker -> stickerSendable(row, key, total, null)
+            else -> fileSendable(row, key, total, null)
+        }
+    }
+
+    /** An attachment's own vault file, when this phone holds it. */
+    private fun fileSendable(row: AttachmentEntity, key: ByteArray, total: Long, terms: RestoreTerms?): Lookup {
+        val fileName = row.vaultFileName ?: return Lookup.Refused
+        val wrapped = row.wrappedFileKey ?: return Lookup.Refused
+        return Lookup.Ready(Sendable(row, row.id, fileName, wrapped, key, total, terms))
+    }
+
+    /** The item's chunk count, when [request] starts inside it. */
+    private fun chunksOf(row: AttachmentEntity, request: TransferMessage.Request): Long? =
+        row.byteSize.takeIf { it in 1..MAX_SIZE }?.let(TransferCodec::chunkCount)?.takeIf { request.firstChunk < it }
+
+    /**
+     * A restored item the partner's new phone asks for (ADR-073 item 5): served only while the grant is live, for a
+     * restorable item of this pairing whose file this phone holds, under the key derived for it alone.
+     */
+    private suspend fun restoreSendable(request: TransferMessage.Request): Lookup {
+        val grant = restoreGrant ?: return Lookup.Refused
+        // Rule 16 on this side too: no restored file is read or sealed during a call (security review L5).
+        if (callNow) return Lookup.Later
+        // Read before the grant is asked, so an end that comes between them still stops this stream.
+        val generation = grant.generation
+        val served = when (val answer = grant.serve(request.id.text)) {
+            is RestoreAnswer.Serve -> answer.serve
+            RestoreAnswer.Refused -> return Lookup.Refused
+            RestoreAnswer.Later -> return Lookup.Later
+        }
+        val key = served.key.use { secret -> secret.read { it.copyOf() } }
+        val ready = restoreReady(request, served, key, RestoreTerms(generation, served.until))
+        if (ready !is Lookup.Ready) key.fill(0)
+        return ready
+    }
+
+    /** The grant a restored item is served under: its generation then, and its end. */
+    private class RestoreTerms(val generation: Long, val until: Long)
+
+    private suspend fun restoreReady(
+        request: TransferMessage.Request,
+        served: RestoreServe,
+        key: ByteArray,
+        terms: RestoreTerms,
+    ): Lookup {
+        val row = when (val found = store.transaction { it.transfers.find(served.attachmentId) }) {
+            is Outcome.Failure -> return Lookup.Later
+            is Outcome.Success -> found.value?.takeIf { it.contentHash.contentEquals(served.contentHash) }
+        }
+        val total = row?.let { chunksOf(it, request) } ?: return Lookup.Refused
+        return if (served.sticker) stickerSendable(row, key, total, terms) else fileSendable(row, key, total, terms)
+    }
+
+    /**
+     * The sticker library holds a sticker's file (ADR-070); the message's row names it by hash. A live offer whose
+     * sticker was deleted fails; a restored one only goes unserved.
+     */
+    private suspend fun stickerSendable(
+        row: AttachmentEntity,
+        key: ByteArray,
+        total: Long,
+        restore: RestoreTerms?,
+    ): Lookup {
         val found = store.transaction { it.stickers.find(row.contentHash) }
-        if (found !is Outcome.Success) return null
+        if (found !is Outcome.Success) return Lookup.Later
         val sticker = found.value?.takeIf { it.byteSize.toLong() == row.byteSize }
         val fileId = sticker?.fileId
         val fileName = sticker?.vaultFileName
@@ -865,10 +1076,12 @@ class TransferEngine(
         if (fileId == null || fileName == null || wrapped == null) {
             // Deleted from the library: this item can never be served, so it fails and drops its transfer key
             // (ADR-069: the key lives until Done or Abort; protocol review M6A M3). The caller sends Abort.
-            store.transaction { it.transfers.fail(row.id, ErrorCode.STORAGE_NOT_FOUND.stableId, false) }
-            return null
+            if (restore == null) {
+                store.transaction { it.transfers.fail(row.id, ErrorCode.STORAGE_NOT_FOUND.stableId, false) }
+            }
+            return Lookup.Refused
         }
-        return Sendable(row, fileId, fileName, wrapped, key, total)
+        return Lookup.Ready(Sendable(row, fileId, fileName, wrapped, key, total, restore))
     }
 
     private class Sendable(
@@ -879,26 +1092,52 @@ class TransferEngine(
         val wrapped: ByteArray,
         val key: ByteArray,
         val total: Long,
+        /** Served under the restore grant ([restoreSendable]), on these terms; null for an own live offer. */
+        terms: RestoreTerms?,
     ) {
+        val restore = terms != null
+        val grantGeneration = terms?.generation ?: 0L
+        val until = terms?.until ?: Long.MAX_VALUE
+
         override fun toString(): String = "Sendable(redacted)"
     }
 
-    /** Own item [id] still to send, of this pairing; null for anything else. */
-    private suspend fun ownAttachment(id: MessageId): AttachmentEntity? {
-        val since = pairing()?.pairedAtMillis ?: return null
+    /**
+     * Own item [id] still to send, of this pairing; null for anything else; a failure when that cannot be told now
+     * (storage locked), so no Abort fails it on the partner's phone for good (protocol review H1).
+     */
+    private suspend fun ownAttachment(id: MessageId): Outcome<AttachmentEntity?> {
+        val since = pairing()?.pairedAtMillis ?: return failure(ErrorCode.STORAGE_LOCKED)
         val found = store.transaction { tx ->
-            tx.find(id.text)?.takeIf { it.direction == Direction.Outgoing && it.createdAt >= since }
+            tx.find(id.text)?.takeIf { it.direction == Direction.Outgoing && tx.ofThisPairing(it.id, since) }
                 ?.attachmentId?.let(tx.transfers::find)
         }
-        return (found as? Outcome.Success)?.value?.takeIf {
-            it.source == AttachmentSource.Sent && it.messageId == id.text && it.transferState in ACTIVE
+        return when (found) {
+            is Outcome.Failure -> found
+            is Outcome.Success -> Outcome.Success(
+                found.value?.takeIf {
+                    it.source == AttachmentSource.Sent && it.messageId == id.text && it.transferState in ACTIVE
+                },
+            )
         }
     }
+
+    /** The grant [sending] is served under ended (MediaDone, Stop, Cancel, its time): protocol review M4. */
+    private fun grantEnded(sending: Sending): Boolean =
+        sending.restore && (restoreGrant?.generation != sending.grantGeneration || now() >= sending.until)
+
+    /** Stops a restored stream whose grant ended: the partner's phone is told; nothing here changes. */
+    private suspend fun endRestoreStream(current: Session, sending: Sending) =
+        stopSending(current, sending, ErrorCode.MEDIA_FILE_UNAVAILABLE)
 
     /** Fills the window: reads, seals and sends chunks until [WINDOW] are unacknowledged or the channel is full. */
     private suspend fun pump(current: Session) {
         val sending = current.sending ?: return
         while (sending.next < sending.total && sending.next - sending.acked < WINDOW) {
+            // Before every chunk: a grant that ended lets no further chunk go (protocol review M4), and no restored
+            // chunk goes during a call (rule 16; stopped without Abort, so it resumes after). O(1).
+            if (grantEnded(sending)) return endRestoreStream(current, sending)
+            if (sending.restore && callNow) return stopSending(current, sending, null)
             val payload = sending.pending ?: seal(current, sending) ?: return
             when (transport.sendTransfer(current.epoch, payload)) {
                 ChatSend.Sent -> {
@@ -946,7 +1185,8 @@ class TransferEngine(
         closeSending(sending)
         if (current.sending === sending) current.sending = null
         if (code == null) return
-        store.transaction { it.transfers.fail(sending.attachmentId, code.stableId, false) }
+        // A restored item fails on the phone fetching it only: this phone's own copy stays as it is.
+        if (!sending.restore) store.transaction { it.transfers.fail(sending.attachmentId, code.stableId, false) }
         control(current, TransferMessage.Abort(sending.id, AbortReason.Unavailable))
     }
 
@@ -977,7 +1217,9 @@ class TransferEngine(
                 counted.served = 0
             }
         }
-        store.transaction { it.transfers.progress(sending.attachmentId, sending.acked * TransferCodec.CHUNK_SIZE) }
+        if (!sending.restore) {
+            store.transaction { it.transfers.progress(sending.attachmentId, sending.acked * TransferCodec.CHUNK_SIZE) }
+        }
         outgoingState.value = TransferProgress(ack.id.text, sending.acked, sending.total)
         pump(current)
     }
@@ -988,7 +1230,7 @@ class TransferEngine(
             closeSending(it)
             current.sending = null
         }
-        val row = ownAttachment(done.id) ?: return
+        val row = (ownAttachment(done.id) as? Outcome.Success)?.value ?: return
         val since = pairing()?.pairedAtMillis ?: return
         store.transaction { tx ->
             // Done means the partner stored the offer too: a lost Delivered never leaves the message to fail when
@@ -1050,7 +1292,8 @@ class TransferEngine(
         }
         val since = pairing()?.pairedAtMillis ?: return
         val partial = store.transaction { tx ->
-            val message = tx.find(abort.id.text)?.takeIf { it.createdAt >= since } ?: return@transaction null
+            val message = tx.find(abort.id.text)?.takeIf { tx.ofThisPairing(it.id, since) }
+                ?: return@transaction null
             val row = message.attachmentId?.let(tx.transfers::find) ?: return@transaction null
             row.partialFileName.also { tx.transfers.fail(row.id, code, false) }
         }
@@ -1061,7 +1304,7 @@ class TransferEngine(
         if (command is TransferCommand.Release) return releaseActive(command.messageId)
         val since = pairing()?.pairedAtMillis ?: return failure(ErrorCode.PEER_NO_PARTNER)
         val found = store.transaction { tx ->
-            tx.find(command.messageId)?.takeIf { it.createdAt >= since }?.let { message ->
+            tx.find(command.messageId)?.takeIf { tx.ofThisPairing(it.id, since) }?.let { message ->
                 message.attachmentId?.let(tx.transfers::find)?.let { message.direction to it }
             }
         }
@@ -1070,19 +1313,22 @@ class TransferEngine(
             is Outcome.Success -> found.value ?: return failure(ErrorCode.STORAGE_NOT_FOUND)
         }
         val id = MessageId.parse(command.messageId) ?: return failure(ErrorCode.STORAGE_NOT_FOUND)
+        // A restored item is fetched like an offer whichever of the two wrote it (ADR-073 item 4).
+        val restored = row.source == AttachmentSource.Restored
+        val fetched = direction == Direction.Incoming || restored
         return when (command) {
-            is TransferCommand.Accept -> if (direction == Direction.Incoming) {
+            is TransferCommand.Accept -> if (fetched) {
                 session?.skipped?.remove(row.id)
                 done(store.transaction { it.transfers.accept(row.id) })
             } else {
                 failure(ErrorCode.STORAGE_NOT_FOUND)
             }
-            is TransferCommand.Decline -> if (direction == Direction.Incoming) {
+            is TransferCommand.Decline -> if (fetched) {
                 stop(id, row, AbortReason.Declined, dropThumbnail = true)
             } else {
                 failure(ErrorCode.STORAGE_NOT_FOUND)
             }
-            is TransferCommand.Cancel -> if (direction == Direction.Outgoing) {
+            is TransferCommand.Cancel -> if (direction == Direction.Outgoing && !restored) {
                 stop(id, row, AbortReason.Cancelled, dropThumbnail = false)
             } else {
                 failure(ErrorCode.STORAGE_NOT_FOUND)
@@ -1167,6 +1413,9 @@ class TransferEngine(
         /** Room kept free beyond the partial and vault copies. */
         const val SPACE_RESERVE = 64L * 1024 * 1024
         private const val CANDIDATES = 16
+
+        /** Abandoned partial files shredded per wake (protocol review M6). */
+        private const val MAX_SHRED = 8
         private const val MAX_STARTS = 8
         private const val MAX_SKIPPED = 64
         private const val MAX_MALFORMED = 8

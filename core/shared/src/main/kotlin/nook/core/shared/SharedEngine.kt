@@ -50,6 +50,9 @@ interface SharedLink {
     /** This phone's author rank: 0 for the phone whose identity sorts lower (the session's offerer), else 1. */
     val rank: Int
 
+    /** The partner's Caps feature bits in this session as known when the link came up; 0 when unknown. */
+    val partnerFeatures: Long get() = 0L
+
     suspend fun send(payload: ByteArray): LinkSend
 
     /**

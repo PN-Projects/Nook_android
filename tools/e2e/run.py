@@ -34,7 +34,8 @@ STALE_DNS = "unresolvable.invalid"
 # Scenarios that connect to the brokers: after any of them the gate must have seen a broker (positive control).
 CONNECTING = {"pair", "call", "chat", "attach", "sticker", "watch", "ring", "restore", "negatives", "offline",
               "unreachable", "block"}
-SCENARIOS = ["install", "pair", "call", "chat", "attach", "sticker", "watch", "stream", "ring", "restore", "logs", "negatives",
+SCENARIOS = ["install", "pair", "call", "chat", "attach", "sticker", "watch", "stream", "archive", "ring", "restore", "logs",
+             "negatives",
              "offline", "unreachable", "block"]
 # Watch Together's test film: generated on the host with ffmpeg, pushed to each phone's Download folder.
 WATCH_FILM = "nook-e2e-film.mp4"
@@ -595,6 +596,127 @@ class Run:
                      WATCH_FILM not in b.sh("ls /sdcard/Download", check=False))
         a.sh(f"rm -f /sdcard/Download/{WATCH_FILM}", check=False)
 
+    def archive(self) -> None:
+        """M6B (ADR-082): A saves an encrypted archive (passphrase twice, then its screen lock, then the system's save
+        screen) and opens it again: the whole file checks out first, and merging it adds nothing twice. The file holds
+        no readable text from the chat, and B is refused A's archive. Needs a paired, verified pair."""
+        a, b = self.a, self.b
+        name = f"nook-e2e-archive-{int(time.time())}.nook"
+        a.sh("rm -f /sdcard/Download/nook-e2e-archive-*.nook", check=False)
+        b.sh("rm -f /sdcard/Download/nook-e2e-archive-*.nook", check=False)
+        marker = f"archive line {int(time.time()) % 100000}"
+        self.app.launch(a)
+        self.app.home(a)
+        self._send_message(a, marker)
+        self.app.to_settings(a)
+        button = a.scroll_to_text("Open backup and archive")
+        if not self.r.check("A's settings offer Backup and archive", button is not None):
+            return
+        a.tap_node(button)
+        # The section title and its button share the words: the button is the last match.
+        self.wait_text(a, "Save an archive", 10)
+        matches = [n for n in a.nodes() if n.get("text") == "Save an archive"]
+        if not self.r.check("A's archive screen offers to save", bool(matches)):
+            return
+        a.tap_node(matches[-1])
+        if not self.r.check("A asks for a passphrase twice", self.wait_text(a, "Passphrase again", 10) is not None):
+            return
+        self._archive_passphrase(a, "e2e-archive-passphrase", twice=True)
+        self.r.check("A confirms with the screen lock before saving", self.pass_credential(a))
+        saved = self._save_as(a, name)
+        self.r.check("the system's save screen takes the archive's name", saved)
+        done = self.wait_text(a, "Archive saved", 180)
+        self.r.check("A saves the archive", done is not None, a.texts()[:6].__str__() if done is None else "")
+        if done is None:
+            return
+        size = a.sh(f"stat -c %s /sdcard/Download/{name}", check=False).strip()
+        self.r.check("the archive file exists and is not empty", size.isdigit() and int(size) > 49, size)
+        head = a.sh(f"head -c 8 /sdcard/Download/{name}", check=False)
+        self.r.check("the file starts with the archive magic", head.startswith("NOOKARCH"), head[:8])
+        found = a.sh(f"grep -c '{marker}' /sdcard/Download/{name}", check=False).strip()
+        self.r.check("the archive holds no readable chat text", found in ("0", ""), found)
+        a.tap_text("Done", timeout=10)
+
+        # Open it again on A: everything checks out, and nothing is added twice.
+        a.tap_text("Open an archive", timeout=10)
+        if not self.r.check("A picks the archive in the system picker", self._pick_film(a, name)):
+            return
+        self._archive_passphrase(a, "e2e-archive-passphrase", twice=False)
+        ready = self.wait_text(a, "This archive is complete", 180)
+        self.r.check("A checks the whole archive before changing anything", ready is not None,
+                     str(a.texts()[:6]) if ready is None else "")
+        if ready is None:
+            return
+        a.tap_text("Bring it back", timeout=10)
+        merged = self.wait_text(a, "Done:", 180)
+        detail = merged.get("text", "") if merged is not None else str(a.texts()[:6])
+        self.r.check("bringing it back on the same phone adds nothing twice",
+                     merged is not None and " 0 messages brought back" in detail, detail)
+        a.tap_text("Done", timeout=10)
+        a.key(4)
+
+        # B is refused A's archive: it was saved by its partner's phone.
+        a.adb("pull", f"/sdcard/Download/{name}", os.path.join(tempfile.gettempdir(), name))
+        b.adb("push", os.path.join(tempfile.gettempdir(), name), f"/sdcard/Download/{name}")
+        os.remove(os.path.join(tempfile.gettempdir(), name))
+        self.app.launch(b)
+        self.app.to_settings(b)
+        button = b.scroll_to_text("Open backup and archive")
+        if not self.r.check("B's settings offer Backup and archive", button is not None):
+            return
+        b.tap_node(button)
+        b.tap_text("Open an archive", timeout=10)
+        if not self.r.check("B picks A's archive", self._pick_film(b, name)):
+            return
+        self._archive_passphrase(b, "e2e-archive-passphrase", twice=False)
+        refused = self.wait_text(b, "saved on your partner", 180)
+        self.r.check("B is refused its partner's archive", refused is not None, str(b.texts()[:6]) if refused is None else "")
+        b.tap_text("Try again", timeout=10)
+        b.key(4)
+        for d in (a, b):
+            d.sh(f"rm -f /sdcard/Download/{name}", check=False)
+            leaked = plaintext_media_files(d, self.app.package)
+            self.r.check(f"{d.serial}: no plaintext files after the archive", leaked == [], str(leaked))
+
+    def _archive_passphrase(self, d: Device, text: str, twice: bool) -> None:
+        d.tap_text("Passphrase", timeout=10)
+        d.type_text(text)
+        if twice:
+            d.tap_text("Passphrase again", timeout=10)
+            d.type_text(text)
+        d.key(4)  # hide the keyboard so Continue is on screen
+        time.sleep(1)
+        d.tap_text("Continue", timeout=10)
+
+    def _save_as(self, d: Device, name: str) -> bool:
+        """The system's save screen: our name in its file name field, into Downloads, then Save."""
+        field = None
+        end = time.time() + 20
+        while time.time() < end and field is None:
+            field = next((n for n in d.nodes() if n.get("class", "").endswith("EditText")
+                          and n.get("package", "").endswith("documentsui")), None)
+            time.sleep(1)
+        if field is None:
+            return False
+        for label in ("Show roots", "Open navigation drawer"):
+            if d.find(desc=label) is not None:
+                d.tap_desc(label)
+                if self.wait_text(d, "Downloads", 5) is not None:
+                    d.tap_text("Downloads")
+                break
+        d.tap_node(field)
+        d.key("KEYCODE_MOVE_END")
+        for _ in range(48):
+            d.key("KEYCODE_DEL")
+        d.type_text(name)
+        d.key(4)
+        time.sleep(1)
+        for label in ("Save", "SAVE"):
+            if d.find(text=label) is not None:
+                d.tap_text(label)
+                return True
+        return False
+
     def _private_files(self, d: Device) -> dict[str, int] | None:
         """Sizes of the files in Nook's private storage (debug builds only: run-as); None when unreadable."""
         if self.build != "debug":
@@ -627,9 +749,9 @@ class Run:
                         "-shortest", out], check=True, timeout=300, stdin=subprocess.DEVNULL)
         return out
 
-    def _pick_film(self, d: Device) -> bool:
-        """The system picker: the film from Recent or, failing that, from Downloads."""
-        found = self.wait_text(d, WATCH_FILM, 10)
+    def _pick_film(self, d: Device, name: str = WATCH_FILM) -> bool:
+        """The system picker: the film (or [name]) from Recent or, failing that, from Downloads."""
+        found = self.wait_text(d, name, 10)
         if found is None:
             for label in ("Show roots", "Open navigation drawer"):
                 if d.find(desc=label) is not None:
@@ -638,7 +760,7 @@ class Run:
             # The drawer slides in: wait for it rather than reading the screen once.
             if self.wait_text(d, "Downloads", 5) is not None:
                 d.tap_text("Downloads")
-            found = self.wait_text(d, WATCH_FILM, 15)
+            found = self.wait_text(d, name, 15)
         if found is None:
             return False
         d.tap_node(found)

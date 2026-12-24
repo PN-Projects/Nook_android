@@ -84,16 +84,18 @@ class ArchiveCipherTest {
             good.copyOf(good.size - 1), // short
             good + 0, // long
             good.copyOf().also { it[0] = 'X'.code.toByte() }, // magic
-            good.copyOf().also { it[9] = 2 }, // version 2
             good.copyOf().also { it[10] = 2 }, // KDF 2
             good.copyOf().also { it[12] = 0 }, // no memory: below the conservative set
             good.copyOf().also { it[11] = 0x7F }, // ~2 TiB: above the cap
             good.copyOf().also { it[15] = 2 }, // two passes
             good.copyOf().also { it[15] = 11 }, // eleven passes
+            good.copyOf().also { it[16] = 3 }, // three lanes: below the conservative four
             good.copyOf().also { it[16] = 0 }, // no lanes
             good.copyOf().also { it[16] = 17 }, // seventeen lanes
         )
         cases.forEach { assertEquals(ErrorCode.STORAGE_ARCHIVE_INVALID, ArchiveHeader.parse(it).code()) }
+        // A newer version is not garbage: the screen asks for an update.
+        assertEquals(ErrorCode.STORAGE_ARCHIVE_UNSUPPORTED, ArchiveHeader.parse(good.copyOf().also { it[9] = 2 }).code())
         assertEquals(ErrorCode.STORAGE_ARCHIVE_INVALID, ArchiveHeader.read(ByteArrayInputStream(good.copyOf(20))).code())
 
         // Fuzz: random headers never throw.
@@ -103,7 +105,9 @@ class ArchiveCipherTest {
             repeat(1 + random.nextInt(4)) { bytes[random.nextInt(bytes.size)] = random.nextInt().toByte() }
             when (val parsed = ArchiveHeader.parse(bytes)) {
                 is Outcome.Success -> assertTrue(parsed.value.params.isAtLeastConservative)
-                is Outcome.Failure -> assertEquals(ErrorCode.STORAGE_ARCHIVE_INVALID, parsed.error.code)
+                is Outcome.Failure -> assertTrue(
+                    parsed.error.code in setOf(ErrorCode.STORAGE_ARCHIVE_INVALID, ErrorCode.STORAGE_ARCHIVE_UNSUPPORTED),
+                )
             }
         }
     }

@@ -168,6 +168,7 @@ Still open:
 
 Deliverables: daily digests and repair; restore source and requester flows with biometric-gated invitation, mandatory SAS, scope choice, identity replacement and audit lines; newest-first paged restore with resumable attachments and shared collections; exclusions; buddy backup with recovery code; encrypted export and import and scheduled export to a chosen folder; disclosure screens.
 Acceptance: all acceptance tests in HISTORY_AND_RESTORE.md section 8; restore time to first usable screen under 15 seconds on a healthy link.
+Status, encrypted export and import (2026-12-25, ADR-082): built. Settings, Backup and archive saves a passphrase-locked archive (Argon2id, streaming AES-GCM, typed records) and brings one back in two passes (check everything, confirm, merge); imports live in a read-only Earlier history. JVM tests: independent known-answer vectors (argon2-cffi, `cryptography`), frozen record bytes, fuzzing, walker rules, and export to import end to end. Not yet: sticker library, shared collections and call log in the archive, scheduled export.
 Status, part 1 (2026-12-24, ADR-071): history mirror checks are built and tested on emulators.
 - `core:history` compares both phones' message history over the chat ratchet (chat type 12, capability bit 19):
   - per-day digests are a count plus an XOR of item hashes;

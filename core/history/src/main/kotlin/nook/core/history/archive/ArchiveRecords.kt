@@ -18,14 +18,22 @@ object ArchiveLimits {
     const val CHUNK_BYTES = 64 * 1024
     const val MAX_FILE_BYTES = ChatCodec.MAX_ATTACHMENT_BYTES
     const val MAX_BODY_BYTES = ChatCodec.MAX_TEXT_BYTES
-    const val MAX_EMOJI_BYTES = 64
+    /** ChatCodec's reaction bound (protocol review H1). */
+    const val MAX_EMOJI_BYTES = 32
     const val MAX_NAME_BYTES = 1024
     const val MAX_MIME_BYTES = 255
     const val MAX_THUMBNAIL_BYTES = 64 * 1024
+
+    /** The sticker library's thumbnail bound (StickerLimits), and the wire's u16 side (protocol review M5). */
+    const val MAX_STICKER_THUMBNAIL_BYTES = 16 * 1024
+    const val MAX_SIDE = 0xFFFF
     const val MAX_FINGERPRINT_BYTES = 128
     const val MAX_LANGUAGE_BYTES = 35
     const val HASH_BYTES = 32
     const val ID_CHARS = 26
+
+    /** An own attachment's identifier: 16 random bytes as lowercase hex (ChatEngine OWN_ATTACHMENT_ID). */
+    const val HEX_ID_CHARS = 32
 
     /** Rows per export read and per import transaction, and the byte bound of one import transaction. */
     const val PAGE_ROWS = 200
@@ -140,6 +148,8 @@ internal object ArchiveCodec {
     private const val STICKER_ANIMATED = 1
     private const val STICKER_SENSITIVE = 2
     private const val STICKER_FLAGS = STICKER_ANIMATED or STICKER_SENSITIVE
+    private val PRINTABLE = 0x21..0x7E
+    private val HEX_ID = Regex("[0-9a-f]{32}")
 
     fun type(record: ArchiveRecord): Int = when (record) {
         is ArchiveRecord.Manifest -> RecordType.MANIFEST
@@ -256,7 +266,7 @@ internal object ArchiveCodec {
         val flags = r.u8()
         if (flags and FLAGS.inv() != 0) throw Fields.Invalid()
         val editedAt = r.optI64()
-        val attachmentId = r.optText(1, ArchiveLimits.ID_CHARS)
+        val attachmentId = if (r.bool()) r.attachmentId() else null
         // Text has a body and no file; media has a file. Anything else would import as an unreadable row.
         val shaped = if (kind == ArchiveKind.Text) body != null && attachmentId == null else attachmentId != null
         if (!shaped) throw Fields.Invalid()
@@ -268,7 +278,7 @@ internal object ArchiveCodec {
     }
 
     private fun attachment(r: Fields.Reader): ArchiveRecord.Attachment {
-        val id = r.text(1, ArchiveLimits.ID_CHARS)
+        val id = r.attachmentId()
         val kind = r.kind()
         if (kind == ArchiveKind.Text) throw Fields.Invalid()
         val name = r.optText(0, ArchiveLimits.MAX_NAME_BYTES)
@@ -287,7 +297,9 @@ internal object ArchiveCodec {
         if (sticker and STICKER_FLAGS.inv() != 0) throw Fields.Invalid()
         // A sticker needs its size and frame count for the library row; other kinds never carry sticker fields.
         val shaped = if (kind == ArchiveKind.Sticker) {
-            width != null && height != null && frames != null && size <= Int.MAX_VALUE
+            width != null && height != null && frames != null && size <= Int.MAX_VALUE &&
+                width <= ArchiveLimits.MAX_SIDE && height <= ArchiveLimits.MAX_SIDE && frames <= ArchiveLimits.MAX_SIDE &&
+                (thumbnail?.size ?: 0) <= ArchiveLimits.MAX_STICKER_THUMBNAIL_BYTES
         } else {
             sticker == 0 && frames == null
         }
@@ -304,7 +316,10 @@ internal object ArchiveCodec {
     }
 
     private fun watch(r: Fields.Reader) = ArchiveRecord.Watch(
-        fingerprint = r.text(1, ArchiveLimits.MAX_FINGERPRINT_BYTES),
+        // Printable ASCII only: byte order (SQLite) and UTF-16 order (the walker) then agree (protocol review L7).
+        fingerprint = r.text(1, ArchiveLimits.MAX_FINGERPRINT_BYTES).also { f ->
+            if (f.any { it.code !in PRINTABLE }) throw Fields.Invalid()
+        },
         displayName = r.text(0, ArchiveLimits.MAX_NAME_BYTES),
         lastPositionMs = r.i64(),
         durationMs = r.i64(),
@@ -316,9 +331,18 @@ internal object ArchiveCodec {
     private fun Fields.Reader.kind(): ArchiveKind = u8().let { code -> ArchiveKind.entries.firstOrNull { it.code == code } }
         ?: throw Fields.Invalid()
 
+    /** A message identifier in its one canonical spelling, so string order and equality are identity (review M6). */
     private fun Fields.Reader.id(): String = text(ArchiveLimits.ID_CHARS, ArchiveLimits.ID_CHARS).also {
-        if (TimeSortableId.parse(it) !is Outcome.Success) throw Fields.Invalid()
+        if (!canonicalId(it)) throw Fields.Invalid()
     }
+
+    /** A canonical time-sortable identifier, or an own attachment's 32 lowercase hex characters (review C1). */
+    private fun Fields.Reader.attachmentId(): String = text(1, ArchiveLimits.HEX_ID_CHARS).also {
+        if (!canonicalId(it) && !HEX_ID.matches(it)) throw Fields.Invalid()
+    }
+
+    private fun canonicalId(text: String): Boolean =
+        text.length == ArchiveLimits.ID_CHARS && (TimeSortableId.parse(text) as? Outcome.Success)?.value?.toString() == text
 
     private fun Fields.Reader.optId(): String? = if (bool()) id() else null
 

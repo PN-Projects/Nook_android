@@ -4,7 +4,6 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
-import kotlinx.coroutines.flow.Flow
 
 /**
  * The pairing epoch of messages imported from an encrypted archive (ADR-082 item 7). Never the current epoch (that is
@@ -85,12 +84,16 @@ interface ArchiveDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     fun insertSticker(row: StickerEntity): Long
 
-    /** Gives a sticker row without a file the file an import wrote; 0 when it already had one. */
+    /** Gives a sticker row without a file the file an import wrote, with its size; 0 when it already had one. */
     @Query(
-        "UPDATE sticker SET file_id = :fileId, vault_file_name = :fileName, wrapped_file_key = :wrappedKey " +
-            "WHERE hash = :hash AND vault_file_name IS NULL",
+        "UPDATE sticker SET file_id = :fileId, vault_file_name = :fileName, wrapped_file_key = :wrappedKey, " +
+            "byte_size = :byteSize WHERE hash = :hash AND vault_file_name IS NULL",
     )
-    fun attachStickerFile(hash: ByteArray, fileId: String, fileName: String, wrappedKey: ByteArray): Int
+    fun attachStickerFile(hash: ByteArray, fileId: String, fileName: String, wrappedKey: ByteArray, byteSize: Int): Int
+
+    /** Takes back messages of this import whose attachment identifier turned out to be taken. */
+    @Query("DELETE FROM message WHERE id IN (:ids) AND pairing_epoch != $ARCHIVE_EPOCH")
+    fun dropUnattached(ids: List<String>): Int
 
     /** Sticky, as everywhere (STICKERS.md section 5 rule 2). */
     @Query("UPDATE sticker SET sensitive = 1 WHERE hash = :hash")
@@ -110,6 +113,6 @@ interface ArchiveDao {
     )
     suspend fun earlierPage(before: String, limit: Int): List<MessageEntity>
 
-    @Query("SELECT EXISTS(SELECT 1 FROM message WHERE pairing_epoch = $ARCHIVE_EPOCH AND deleted = 0)")
-    fun hasEarlier(): Flow<Boolean>
+    @Query("SELECT COUNT(*) FROM message WHERE pairing_epoch = $ARCHIVE_EPOCH AND deleted = 0")
+    suspend fun earlierCount(): Long
 }

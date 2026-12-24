@@ -74,6 +74,7 @@ import nook.feature.pairing.PairingCoordinator
 import nook.feature.pairing.PairingPhase
 import nook.feature.pairing.ui.PairingRoute
 import nook.feature.qualitylab.QualityLabPanel
+import nook.feature.restore.ArchiveScreen
 import nook.feature.restore.RestoreBanner
 import nook.feature.room.RoomScreen
 import nook.feature.settings.PartnerSummary
@@ -243,6 +244,7 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
     var settings by rememberSaveable { mutableStateOf(false) }
     var space by rememberSaveable { mutableStateOf(false) }
     var vault by rememberSaveable { mutableStateOf(false) }
+    var archive by rememberSaveable { mutableStateOf(false) }
     val watch: WatchViewModel = hiltViewModel()
     LaunchedEffect(partner) {
         if (partner !is PartnerStatus.Paired) {
@@ -262,7 +264,9 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
         pairingActive -> PairingRoute()
         partner is PartnerStatus.Paired -> {
             val verified = (partner as PartnerStatus.Paired).verified
-            if (settings) {
+            if (archive) {
+                ArchiveScreen(hiltViewModel(), onBack = { archive = false })
+            } else if (settings) {
                 val context = LocalContext.current
                 val reauthTitle = stringResource(R.string.restore_reauth_title)
                 SettingsScreen(
@@ -273,6 +277,7 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
                     privacy = privacySettings(hiltViewModel()),
                     onBack = { settings = false },
                     helpRestore = { viewModel.helpRestore(context, reauthTitle) },
+                    archive = { archive = true },
                 )
             } else if (vault) {
                 BackHandler { vault = false }

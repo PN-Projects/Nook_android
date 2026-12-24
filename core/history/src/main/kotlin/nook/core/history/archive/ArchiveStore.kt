@@ -48,6 +48,47 @@ class ArchiveImportRow(val item: ArchiveItem, val file: ArchiveWrittenFile?) {
     override fun toString(): String = "ArchiveImportRow(${item.message.kind})"
 }
 
+/**
+ * One export read: the items to write and the database page they came from. [scanned] and [last] describe the rows
+ * read, before any was left out, so paging never ends early or skips (protocol review M1).
+ */
+class ArchiveExportPage(val items: List<ArchiveExportItem>, val scanned: Int, val last: String?)
+
+/** What one import transaction did: the messages it inserted, and written files no row came to hold (to shred). */
+class ArchiveImported(val inserted: Set<String>, val unused: List<ArchiveWrittenFile>)
+
+/**
+ * Where pass one keeps the archive's encrypted bytes while it checks them, so pass two reads exactly what was checked
+ * (ADR-082 item 5, security review H2): a private, never backed up file, still encrypted under the archive key.
+ */
+interface ArchiveStaging {
+    fun create(): java.io.OutputStream
+
+    fun open(): InputStream
+
+    /** Deletes the staged copy; nothing when there is none. */
+    fun delete()
+}
+
+/** [ArchiveStaging] in one private file. */
+class FileArchiveStaging(private val file: java.io.File) : ArchiveStaging {
+    override fun create(): java.io.OutputStream {
+        file.parentFile?.mkdirs()
+        return java.io.FileOutputStream(file)
+    }
+
+    override fun open(): InputStream = java.io.FileInputStream(file)
+
+    override fun delete() {
+        file.delete()
+    }
+
+    companion object {
+        /** The staged copy's name inside the no-backup directory; deleted at every start. */
+        const val NAME = "archive-staged"
+    }
+}
+
 /** Totals for an export's progress. */
 data class ArchiveTotals(val messages: Long, val fileBytes: Long)
 
@@ -60,8 +101,8 @@ interface ArchiveStore {
 
     suspend fun totals(): Outcome<ArchiveTotals>
 
-    /** Exportable messages after [after] (exclusive) in identifier order, at most [limit]. */
-    suspend fun exportPage(after: String, limit: Int): Outcome<List<ArchiveExportItem>>
+    /** Exportable messages after [after] (exclusive) in identifier order: at most [limit] rows read. */
+    suspend fun exportPage(after: String, limit: Int): Outcome<ArchiveExportPage>
 
     /** Watch progress after [after] (exclusive) in fingerprint order, at most [limit]. */
     suspend fun watchPage(after: String, limit: Int): Outcome<List<ArchiveRecord.Watch>>
@@ -74,8 +115,11 @@ interface ArchiveStore {
     /** Streams [source] into the vault for [item]'s attachment; at most its declared size. */
     suspend fun writeFile(item: ArchiveItem, source: InputStream): Outcome<ArchiveWrittenFile>
 
-    /** Inserts [rows] in one transaction, merge only; returns the identifiers of the messages it inserted. */
-    suspend fun importRows(rows: List<ArchiveImportRow>): Outcome<Set<String>>
+    /**
+     * Inserts [rows] in one transaction, merge only. A message whose attachment identifier turns out to be taken is not
+     * inserted; a written file no row holds is returned as unused.
+     */
+    suspend fun importRows(rows: List<ArchiveImportRow>): Outcome<ArchiveImported>
 
     /** Shreds a written file that no row came to reference. */
     suspend fun discard(file: ArchiveWrittenFile)

@@ -349,6 +349,10 @@ interface RestoreDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     fun importMessages(rows: List<MessageEntity>): List<Long>
 
+    /** Removes archive-imported copies of [ids] so restored rows replace them (ADR-082). At most one page of ids. */
+    @Query("DELETE FROM message WHERE id IN (:ids) AND pairing_epoch = $ARCHIVE_EPOCH")
+    fun dropArchived(ids: List<String>): Int
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     fun insertMessage(row: MessageEntity)
 }

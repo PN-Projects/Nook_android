@@ -102,6 +102,9 @@ enum class ErrorCode(val family: ErrorFamily, val stableId: Int, val retryable: 
     /** The archive was exported by the current partner's phone (ADR-082 item 8). */
     STORAGE_ARCHIVE_FOREIGN(ErrorFamily.Storage, 4010, retryable = false),
 
+    /** A Nook archive of a newer format version than this app reads: update Nook (protocol review M8). */
+    STORAGE_ARCHIVE_UNSUPPORTED(ErrorFamily.Storage, 4011, retryable = false),
+
     // Protocol (wire format)
     PROTOCOL_MALFORMED(ErrorFamily.Protocol, 5000, retryable = false),
     PROTOCOL_TRUNCATED(ErrorFamily.Protocol, 5001, retryable = false),

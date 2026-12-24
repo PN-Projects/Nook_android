@@ -122,6 +122,8 @@ Restored media (M6B part 2b, ADR-073), with one index (schema 8):
 
 Chat decides "this pairing" for receipts, edits, deletions and reactions by the pairing epoch (ADR-072 amendment item 13): a message is of this pairing when its epoch is current and it was created at or after the pairing time, or written after epochs existed (a restore's import).
 
+Archive imports (ADR-082 item 7) set pairing epoch -2 on the messages they insert (the insert trigger stamps the current epoch; the import moves its own rows in the same transaction). Epochs are 0 or more, so these rows are never of the current pairing: not in history digests, repair, restore or the chat, only in the read-only earlier history (a scan by identifier, newest first, O(k + s + log n) for s newer rows of other epochs). Their attachments are Complete with source Sent or Received by direction, so the vault shows them; a sticker's file is the library's, keyed by content hash with file identifier `sticker-<hex>`. No table or migration is added.
+
 The restore token is the invitation's pairing secret: it lives only in the pairing state and goes with it. The audit lines are `message` rows of kind System, written as own Delivered rows (so they never become the read position sent to the partner), whose body is a stable code (`SystemLines`) the chat screen translates. Restorable messages are read newest first as a primary-key range below the cursor, at most 200 rows a page, O(k + s + log n) for k rows read and s non-restorable rows skipped; an import inserts with "ignore" on the identifier, O(log n) per message.
 
 ### BuddyBackupHeld (on the partner's phone) and BuddyBackupMine

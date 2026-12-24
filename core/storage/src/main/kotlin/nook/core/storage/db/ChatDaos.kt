@@ -29,6 +29,13 @@ interface ChatDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     fun insertIgnoring(message: MessageEntity): Long
 
+    /**
+     * Removes an archive-imported copy of message [id] so the live one takes its place (ADR-082): an imported row never
+     * hides a message of the current pairing. Its attachment row goes with it; the vault sweep shreds the file. O(log n).
+     */
+    @Query("DELETE FROM message WHERE id = :id AND pairing_epoch = $ARCHIVE_EPOCH")
+    fun dropArchived(id: String): Int
+
     @Query("SELECT * FROM message WHERE id = :id")
     fun find(id: String): MessageEntity?
 
@@ -52,7 +59,8 @@ interface ChatDao {
         LEFT JOIN message r ON r.id = m.reply_to
         LEFT JOIN attachment a ON a.id = m.attachment_id
         LEFT JOIN sticker s ON m.kind = 'Sticker' AND s.hash = a.content_hash
-        WHERE m.created_at > :afterCreated OR (m.created_at = :afterCreated AND m.id >= :afterId)
+        WHERE (m.created_at > :afterCreated OR (m.created_at = :afterCreated AND m.id >= :afterId))
+            AND m.pairing_epoch != $ARCHIVE_EPOCH
         ORDER BY m.created_at DESC, m.id DESC
         LIMIT :cap
         """,
@@ -60,7 +68,10 @@ interface ChatDao {
     fun window(afterCreated: Long, afterId: String, cap: Int): Flow<List<ChatRow>>
 
     /** The cursor of the message [offset] places from the newest: O(offset + log n), offset bounded by the window. */
-    @Query("SELECT created_at, id FROM message ORDER BY created_at DESC, id DESC LIMIT 1 OFFSET :offset")
+    @Query(
+        "SELECT created_at, id FROM message WHERE pairing_epoch != $ARCHIVE_EPOCH " +
+            "ORDER BY created_at DESC, id DESC LIMIT 1 OFFSET :offset",
+    )
     suspend fun cursorAt(offset: Int): ChatCursor?
 
     /**
@@ -170,7 +181,7 @@ interface ChatDao {
     @Query(
         """
         SELECT COUNT(*) FROM message
-        WHERE direction = 'Incoming' AND deleted = 0
+        WHERE direction = 'Incoming' AND deleted = 0 AND pairing_epoch != $ARCHIVE_EPOCH
             AND (created_at > :afterCreated OR (created_at = :afterCreated AND id > :afterId))
         """,
     )
@@ -180,7 +191,7 @@ interface ChatDao {
     @Query(
         """
         SELECT id FROM message INDEXED BY index_message_direction_created_id
-        WHERE direction = 'Incoming' AND created_at >= :since
+        WHERE direction = 'Incoming' AND created_at >= :since AND pairing_epoch != $ARCHIVE_EPOCH
         ORDER BY created_at DESC, id DESC LIMIT 1
         """,
     )

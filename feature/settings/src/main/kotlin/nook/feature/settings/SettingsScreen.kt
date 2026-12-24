@@ -41,6 +41,7 @@ enum class PartnerSummary { None, Unverified, Verified }
  * secure dialog that offers removing with or without blocking (ADR-047 item 7). [revokePartner] takes the block
  * choice and returns true when the partner was removed. [helpRestore] (ADR-072 item 2), offered with a verified
  * partner after a warning: it asks for the device credential and makes a restore code; true when the code is out.
+ * [archive] opens Backup and archive (ADR-082).
  */
 @Composable
 fun SettingsScreen(
@@ -51,6 +52,7 @@ fun SettingsScreen(
     privacy: PrivacySettings,
     onBack: () -> Unit,
     helpRestore: (suspend () -> Boolean)? = null,
+    archive: (() -> Unit)? = null,
 ) {
     BackHandler(onBack = onBack)
     var confirming by remember { mutableStateOf(false) }
@@ -140,6 +142,34 @@ fun SettingsScreen(
                         style = Nook.type.body,
                         color = Nook.colors.textPrimary,
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+            }
+            if (archive != null) {
+                Spacer(Modifier.height(Nook.spacing.md))
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Nook.colors.surface, Nook.shapes.card)
+                        .padding(Nook.spacing.md),
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_archive_section),
+                        style = Nook.type.title,
+                        color = Nook.colors.textPrimary,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    Spacer(Modifier.height(Nook.spacing.xs))
+                    Text(
+                        text = stringResource(R.string.settings_archive_hint),
+                        style = Nook.type.body,
+                        color = Nook.colors.textSecondary,
+                    )
+                    Spacer(Modifier.height(Nook.spacing.sm))
+                    NookQuietButton(
+                        text = stringResource(R.string.settings_archive_open),
+                        onClick = archive,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }

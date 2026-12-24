@@ -14,15 +14,35 @@ internal class ArchiveStop(val code: ErrorCode) : IOException(null, null) {
     override fun fillInStackTrace(): Throwable = this
 }
 
-/** Writes records as type (u8), payload length (u32) and payload (ADR-082 item 3). */
+/**
+ * Writes records as type (u8), payload length (u32) and payload (ADR-082 item 3). Every record but a Chunk is decoded
+ * again before it is written, so the writer can never produce a record the reader refuses (protocol review H2); one
+ * that would is a typed stop (STORAGE_CORRUPT), never an exception the caller does not expect. The payload is zeroed
+ * once written: it may hold message text or file bytes.
+ */
 internal class RecordWriter(private val out: OutputStream) {
     fun write(record: ArchiveRecord) {
         val payload = ArchiveCodec.encode(record)
-        check(payload.size <= ArchiveLimits.MAX_RECORD_BYTES) { "Invariant: record within the format's bound" }
-        val length = payload.size
-        out.write(ArchiveCodec.type(record))
-        out.write(byteArrayOf((length ushr 24).toByte(), (length ushr 16).toByte(), (length ushr 8).toByte(), length.toByte()))
-        out.write(payload)
+        try {
+            if (!fits(record, payload)) throw ArchiveStop(ErrorCode.STORAGE_CORRUPT)
+            val length = payload.size
+            out.write(ArchiveCodec.type(record))
+            out.write(byteArrayOf((length ushr 24).toByte(), (length ushr 16).toByte(), (length ushr 8).toByte(), length.toByte()))
+            out.write(payload)
+        } finally {
+            payload.fill(0)
+        }
+    }
+
+    companion object {
+        /** The reader would accept [record] as written. */
+        fun fits(record: ArchiveRecord): Boolean = ArchiveCodec.encode(record).let { payload ->
+            fits(record, payload).also { payload.fill(0) }
+        }
+
+        private fun fits(record: ArchiveRecord, payload: ByteArray): Boolean =
+            payload.size <= ArchiveLimits.MAX_RECORD_BYTES &&
+                (record is ArchiveRecord.Chunk || ArchiveCodec.decode(ArchiveCodec.type(record), payload) is Outcome.Success)
     }
 }
 
@@ -116,7 +136,7 @@ internal class ArchiveWalker(input: InputStream) {
 
     suspend fun walk(visitor: ArchiveVisitor): ArchiveRecord.End {
         manifest = take() as? ArchiveRecord.Manifest ?: invalid()
-        if (manifest.contentVersion != ArchiveLimits.CONTENT_VERSION) invalid()
+        if (manifest.contentVersion != ArchiveLimits.CONTENT_VERSION) throw ArchiveStop(ErrorCode.STORAGE_ARCHIVE_UNSUPPORTED)
         var lastId: String? = null
         var lastWatch: String? = null
         while (true) {
@@ -184,6 +204,7 @@ internal class ArchiveWalker(input: InputStream) {
      */
     private inner class FileStream(private val attachment: ArchiveRecord.Attachment) : InputStream() {
         private val digest = MessageDigest.getInstance("SHA-256")
+        private val one = ByteArray(1)
         private var chunk: ByteArray = EMPTY
         private var at = 0
         private var remaining = attachment.byteSize
@@ -191,10 +212,7 @@ internal class ArchiveWalker(input: InputStream) {
         var stop: ArchiveStop? = null
             private set
 
-        override fun read(): Int {
-            val one = ByteArray(1)
-            return if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 0xFF
-        }
+        override fun read(): Int = if (read(one, 0, 1) < 0) -1 else one[0].toInt() and BYTE_MASK
 
         override fun read(target: ByteArray, offset: Int, length: Int): Int {
             if (length == 0) return 0
@@ -219,9 +237,12 @@ internal class ArchiveWalker(input: InputStream) {
                 return@guard false
             }
             val next = reader.next() as? ArchiveRecord.Chunk ?: invalid()
-            if (next.bytes.size > remaining) invalid()
-            remaining -= next.bytes.size
+            // Every chunk but the last is full: one encoding per file (protocol review L6).
+            val size = next.bytes.size
+            if (size > remaining || (size < ArchiveLimits.CHUNK_BYTES && size.toLong() != remaining)) invalid()
+            remaining -= size
             digest.update(next.bytes)
+            chunk.fill(0)
             chunk = next.bytes
             at = 0
             true
@@ -237,5 +258,6 @@ internal class ArchiveWalker(input: InputStream) {
 
     private companion object {
         val EMPTY = ByteArray(0)
+        const val BYTE_MASK = 0xFF
     }
 }

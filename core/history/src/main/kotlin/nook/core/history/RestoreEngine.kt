@@ -912,6 +912,8 @@ class RestoreEngine(
         val items = page.items.filter { it.id.timeMillis < pairedAt && it.createdAt < pairedAt }
             .filter { current.media || !it.kind.media }
         val messages = items.map { RestoreItems.message(it, now) }
+        // A copy imported from an archive gives way to the restored row, which belongs to the current pairing.
+        if (messages.isNotEmpty()) dao.dropArchived(messages.map { it.id })
         val ids = dao.importMessages(messages)
         val freshIndexes = items.indices.filter { index -> ids.getOrNull(index)?.let { it != -1L } == true }
         val fresh = freshIndexes.map(items::get)

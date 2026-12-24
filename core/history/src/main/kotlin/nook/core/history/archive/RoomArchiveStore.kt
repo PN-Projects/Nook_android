@@ -47,11 +47,11 @@ class RoomArchiveStore(
         dao.count().let { ArchiveTotals(it.messages, it.bytes ?: 0) }
     }
 
-    override suspend fun exportPage(after: String, limit: Int): Outcome<List<ArchiveExportItem>> = read { dao ->
+    override suspend fun exportPage(after: String, limit: Int): Outcome<ArchiveExportPage> = read { dao ->
         val messages = dao.exportPage(after, limit)
         val reactions = dao.reactions(messages.map { it.id }).groupBy { it.messageId }
         val attachments = dao.attachments(messages.mapNotNull { it.attachmentId }).associateBy { it.id }
-        messages.mapNotNull { message ->
+        val items = messages.mapNotNull { message ->
             val mine = reactions[message.id].orEmpty().map { ArchiveRows.reaction(it) }
             val attachment = message.attachmentId?.let { attachments[it] }
             when {
@@ -63,6 +63,7 @@ class RoomArchiveStore(
                 else -> ArchiveRows.mediaItem(message, mine, attachment)
             }
         }
+        ArchiveExportPage(items, messages.size, messages.lastOrNull()?.id)
     }
 
     override suspend fun watchPage(after: String, limit: Int): Outcome<List<ArchiveRecord.Watch>> = read { dao ->
@@ -75,7 +76,8 @@ class RoomArchiveStore(
         }
     }
 
-    override suspend fun presence(item: ArchiveItem): Outcome<ArchivePresence> = read { dao ->
+    /** Two point reads; no transaction needed, as the batch insert ignores whatever appears in between. */
+    override suspend fun presence(item: ArchiveItem): Outcome<ArchivePresence> = plain { dao ->
         val attachment = item.attachment
         when {
             dao.present(item.message.id, attachment?.id) -> ArchivePresence.Present
@@ -109,28 +111,50 @@ class RoomArchiveStore(
         }
     }
 
-    override suspend fun importRows(rows: List<ArchiveImportRow>): Outcome<Set<String>> = write { dao ->
+    /**
+     * One transaction: messages, then their attachments; a message whose attachment identifier is taken by now is taken
+     * back, so no message ever points at another message's attachment (protocol review M3). Times are clamped to now
+     * (security review M1).
+     */
+    override suspend fun importRows(rows: List<ArchiveImportRow>): Outcome<ArchiveImported> = write { dao ->
         val now = clock.nowEpochMillis()
-        val results = dao.insertMessages(rows.map { ArchiveRows.messageEntity(it.item.message) })
-        val inserted = rows.filterIndexed { index, _ -> results[index] != -1L }
+        val results = dao.insertMessages(rows.map { ArchiveRows.messageEntity(it.item.message, now) })
+        val added = rows.filterIndexed { index, _ -> results[index] != -1L }
+        val withAttachment = added.mapNotNull { row -> ArchiveRows.attachmentEntity(row)?.let { row to it } }
+        val attached = dao.insertAttachments(withAttachment.map { it.second })
+        val orphaned = withAttachment.filterIndexed { index, _ -> attached[index] == -1L }.map { it.first.item.message.id }.toSet()
+        // A media message whose file was not written (not importable as media) is taken back too.
+        val fileless = added.filter { row ->
+            row.item.attachment != null && row.item.attachment.kind != ArchiveKind.Sticker && row.file == null
+        }.map { it.item.message.id }
+        val dropped = orphaned + fileless
+        if (dropped.isNotEmpty()) dao.dropUnattached(dropped.toList())
+        val inserted = added.filter { it.item.message.id !in dropped }
         dao.markArchived(inserted.map { it.item.message.id })
-        dao.insertReactions(inserted.flatMap { row -> row.item.reactions.map { ArchiveRows.reactionEntity(row.item, it) } })
-        dao.insertAttachments(inserted.mapNotNull { row -> ArchiveRows.attachmentEntity(row) })
-        inserted.forEach { row -> sticker(dao, row, now) }
-        inserted.map { it.item.message.id }.toSet()
+        dao.insertReactions(inserted.flatMap { row -> row.item.reactions.map { ArchiveRows.reactionEntity(row.item, it, now) } })
+        val unused = inserted.mapNotNull { row -> sticker(dao, row, now) }
+        ArchiveImported(inserted.map { it.item.message.id }.toSet(), unused)
     }
 
-    /** A sticker's library row: created with the written file, or given it, or left as it is (held already). */
-    private fun sticker(dao: ArchiveDao, row: ArchiveImportRow, now: Long) {
-        val attachment = row.item.attachment?.takeIf { it.kind == ArchiveKind.Sticker } ?: return
+    /**
+     * A sticker's library row: created with the written file, or given it, or left as it is (held already). Returns the
+     * written file when the row already held one, for the caller to shred.
+     */
+    private fun sticker(dao: ArchiveDao, row: ArchiveImportRow, now: Long): ArchiveWrittenFile? {
+        val attachment = row.item.attachment?.takeIf { it.kind == ArchiveKind.Sticker } ?: return null
         val file = row.file
         val existing = dao.sticker(attachment.contentHash)
-        when {
-            existing == null -> dao.insertSticker(ArchiveRows.stickerEntity(attachment, file, now))
-            file != null -> dao.attachStickerFile(attachment.contentHash, file.fileId, file.fileName, file.wrappedKey)
+        val unused = when {
+            existing == null -> {
+                dao.insertSticker(ArchiveRows.stickerEntity(attachment, file, now))
+                null
+            }
+            file == null -> null
+            dao.attachStickerFile(attachment.contentHash, file.fileId, file.fileName, file.wrappedKey, file.byteSize.toInt()) == 1 -> null
+            else -> file
         }
-        // A file that found the row already holding one is left to the vault's sweep at the next start.
         if (attachment.sensitive) dao.markStickerSensitive(attachment.contentHash)
+        return unused
     }
 
     override suspend fun discard(file: ArchiveWrittenFile) {
@@ -144,6 +168,10 @@ class RoomArchiveStore(
     override suspend fun freeBytes(): Long = withContext(dispatchers.io) { freeSpace() }
 
     private suspend fun <T> read(block: (ArchiveDao) -> T): Outcome<T> = write(block)
+
+    private suspend fun <T> plain(block: (ArchiveDao) -> T): Outcome<T> = session.withStorage { storage ->
+        withContext(dispatchers.io) { block(storage.database.archiveDao()) }
+    }
 
     private suspend fun <T> write(block: (ArchiveDao) -> T): Outcome<T> = session.withStorage { storage ->
         withContext(dispatchers.io) {
@@ -217,12 +245,16 @@ internal object ArchiveRows {
 
     /** The vault binds a file to this identifier: the attachment's own, or the library's for a sticker. */
     fun fileId(attachment: ArchiveRecord.Attachment): String = if (attachment.kind == ArchiveKind.Sticker) {
-        STICKER_PREFIX + attachment.contentHash.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        STICKER_PREFIX + hex(attachment.contentHash)
     } else {
         attachment.id
     }
 
-    fun messageEntity(record: ArchiveRecord.Message) = MessageEntity(
+    /**
+     * The row an imported message becomes. Its times are clamped to [now], so a crafted archive cannot stall cursors
+     * that follow the newest time (security review M1); the edit time is not kept, as editing is closed for it.
+     */
+    fun messageEntity(record: ArchiveRecord.Message, now: Long) = MessageEntity(
         id = record.id,
         direction = if (record.outgoing) Direction.Outgoing else Direction.Incoming,
         kind = kind(record.kind),
@@ -230,10 +262,10 @@ internal object ArchiveRows {
         replyTo = record.replyTo,
         state = if (record.read) MessageState.Read else MessageState.Delivered,
         failureCode = null,
-        createdAt = record.createdAt,
-        sentAt = record.sentAt,
-        deliveredAt = record.deliveredAt,
-        readAt = record.readAt,
+        createdAt = record.createdAt.coerceAtMost(now),
+        sentAt = record.sentAt?.coerceAtMost(now),
+        deliveredAt = record.deliveredAt?.coerceAtMost(now),
+        readAt = record.readAt?.coerceAtMost(now),
         disappearAfterSeconds = null,
         disappearDeadline = null,
         viewOnce = false,
@@ -244,11 +276,12 @@ internal object ArchiveRows {
         retryCount = 0,
         nextAttemptAt = null,
         captureProtected = record.captureProtected,
-        editedAt = record.editedAt,
+        editedAt = null,
     )
 
-    fun reactionEntity(item: ArchiveItem, record: ArchiveRecord.Reaction) =
-        ReactionEntity(item.message.id, if (record.mine) Author.Me else Author.Partner, record.emoji, record.time)
+    fun reactionEntity(item: ArchiveItem, record: ArchiveRecord.Reaction, now: Long) = ReactionEntity(
+        item.message.id, if (record.mine) Author.Me else Author.Partner, record.emoji, record.time.coerceAtMost(now),
+    )
 
     /** The attachment row; a sticker's file lives in the library, so its row holds none. */
     fun attachmentEntity(row: ArchiveImportRow): AttachmentEntity? {
@@ -318,5 +351,38 @@ internal object ArchiveRows {
         ArchiveKind.VoiceNote -> MessageKind.VoiceNote
         ArchiveKind.File -> MessageKind.File
         ArchiveKind.Sticker -> MessageKind.Sticker
+    }
+}
+
+/** One message of the earlier history (ADR-082 item 7), as the read-only view shows it. */
+data class EarlierMessage(
+    val id: String,
+    val outgoing: Boolean,
+    val kind: ArchiveKind,
+    val body: String?,
+    val createdAt: Long,
+    val edited: Boolean,
+) {
+    override fun toString(): String = "EarlierMessage($kind)"
+}
+
+/** The earlier history imported from archives: never part of the current chat, read only. */
+class EarlierHistory(private val session: StorageSession, private val dispatchers: DispatcherProvider) {
+    suspend fun count(): Outcome<Long> = session.withStorage { storage ->
+        withContext(dispatchers.io) { storage.database.archiveDao().earlierCount() }
+    }
+
+    /** Newest first, before [before] (exclusive; null for the newest), at most [limit]. */
+    suspend fun page(before: String?, limit: Int): Outcome<List<EarlierMessage>> = session.withStorage { storage ->
+        withContext(dispatchers.io) {
+            storage.database.archiveDao().earlierPage(before ?: NEWEST, limit).map {
+                EarlierMessage(it.id, it.direction == Direction.Outgoing, ArchiveRows.kind(it.kind), it.body, it.createdAt, it.edited)
+            }
+        }
+    }
+
+    private companion object {
+        /** Above every identifier: Crockford base32 never uses '~'. */
+        const val NEWEST = "~"
     }
 }

@@ -67,7 +67,8 @@ class ArchiveHeader private constructor(val params: Argon2id.Params, private val
 
         /**
          * Total: exactly [SIZE] bytes, the magic, version 1, Argon2id, and parameters no weaker than the conservative
-         * set and within Argon2id's bounds; anything else is STORAGE_ARCHIVE_INVALID.
+         * set (memory, passes and lanes) and within Argon2id's bounds. Another version is
+         * STORAGE_ARCHIVE_UNSUPPORTED; anything else is STORAGE_ARCHIVE_INVALID.
          */
         fun parse(bytes: ByteArray): Outcome<ArchiveHeader> {
             if (bytes.size != SIZE || !bytes.copyOfRange(0, MAGIC.size).contentEquals(MAGIC)) return invalid()
@@ -77,10 +78,15 @@ class ArchiveHeader private constructor(val params: Argon2id.Params, private val
             val memory = get(bytes, at, U32).also { at += U32 }
             val passes = get(bytes, at, U8).also { at += U8 }
             val lanes = get(bytes, at, U8).also { at += U8 }
-            if (version != VERSION.toLong() || kdf != KDF_ARGON2ID.toLong()) return invalid()
+            // A newer version is told apart from garbage, so the screen can say "update Nook"; the header is plain.
+            if (version != VERSION.toLong()) return failure(ErrorCode.STORAGE_ARCHIVE_UNSUPPORTED)
+            if (kdf != KDF_ARGON2ID.toLong()) return invalid()
             if (memory > Argon2id.MAX_MEMORY_KIB || passes > MAX_PASSES || lanes !in 1..MAX_LANES) return invalid()
             val params = Argon2id.Params(memory.toInt(), passes.toInt(), lanes.toInt())
-            if (!params.isWithinBounds || !params.isAtLeastConservative) return invalid()
+            val conservative = Argon2id.Params.Conservative
+            if (!params.isWithinBounds || !params.isAtLeastConservative || params.parallelism < conservative.parallelism) {
+                return invalid()
+            }
             return Outcome.Success(ArchiveHeader(params, bytes.copyOfRange(at, SIZE)))
         }
 

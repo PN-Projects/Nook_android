@@ -9,6 +9,8 @@ import nook.core.common.error.ErrorCode
 import nook.core.common.result.Outcome
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
@@ -48,7 +50,7 @@ class ArchiveCodecTest {
         assertArrayEquals(attachment.thumbnail, back.thumbnail)
         assertEquals(attachment.displayName, back.displayName)
         val sticker = ArchiveRecord.Attachment(
-            id = "s", kind = ArchiveKind.Sticker, displayName = null, byteSize = 10, mimeType = "image/webp",
+            id = "0123456789abcdef0123456789abcdef", kind = ArchiveKind.Sticker, displayName = null, byteSize = 10, mimeType = "image/webp",
             contentHash = ByteArray(32), thumbnail = null, width = 512, height = 512, durationMs = 0, createdAt = 1,
             savedToVault = false, animated = true, frames = 12, sensitive = true,
         )
@@ -59,6 +61,44 @@ class ArchiveCodecTest {
         val end = ArchiveRecord.End(1, 2, 3, 4, 5)
         assertEquals(end, roundTrip(end))
         assertEquals(1, (roundTrip(manifest) as ArchiveRecord.Manifest).contentVersion)
+    }
+
+    @Test
+    fun `identifiers, emoji and sticker bounds follow the reader's rules, and the writer refuses what the reader would`() {
+        val hex = "0123456789abcdef0123456789abcdef"
+        fun attachment(
+            id: String = attachment.id,
+            kind: ArchiveKind = ArchiveKind.Photo,
+            thumbnail: ByteArray? = attachment.thumbnail,
+            width: Int? = 10,
+        ) = ArchiveRecord.Attachment(
+            id = id, kind = kind, displayName = null, byteSize = 10, mimeType = "image/jpeg", contentHash = ByteArray(32),
+            thumbnail = thumbnail, width = width, height = 20, durationMs = 0, createdAt = 9, savedToVault = false,
+            frames = if (kind == ArchiveKind.Sticker) 1 else null,
+        )
+        // The sticker shape these bounds are probed against is itself accepted.
+        assertTrue(RecordWriter.fits(attachment(kind = ArchiveKind.Sticker, thumbnail = ByteArray(16))))
+        // A sent attachment's identifier is 32 hex characters (protocol review C1); a message's never is.
+        assertEquals(hex, (roundTrip(attachment(id = hex)) as ArchiveRecord.Attachment).id)
+        assertEquals(hex, (roundTrip(photo.copy(attachmentId = hex)) as ArchiveRecord.Message).attachmentId)
+        val refused = listOf(
+            text.copy(id = hex),
+            text.copy(id = "01hzx0000000000000000000ab"), // not the canonical spelling
+            text.copy(id = "01HZX0000000000000000000A"),
+            photo.copy(attachmentId = hex.uppercase()),
+            attachment(id = hex.dropLast(1)),
+            ArchiveRecord.Reaction(true, "", 1), // security review H3
+            ArchiveRecord.Reaction(true, "x".repeat(ArchiveLimits.MAX_EMOJI_BYTES + 1), 1),
+            attachment(kind = ArchiveKind.Sticker, thumbnail = ByteArray(ArchiveLimits.MAX_STICKER_THUMBNAIL_BYTES + 1)),
+            attachment(kind = ArchiveKind.Sticker, width = ArchiveLimits.MAX_SIDE + 1),
+            ArchiveRecord.Watch("a b", "Film", 1, 2, 3, null, null),
+        )
+        refused.forEach { record ->
+            assertTrue("$record", ArchiveCodec.decode(ArchiveCodec.type(record), ArchiveCodec.encode(record)) is Outcome.Failure)
+            assertFalse("$record", RecordWriter.fits(record))
+            val stop = runCatching { RecordWriter(ByteArrayOutputStream()).write(record) }.exceptionOrNull()
+            assertEquals("$record", ErrorCode.STORAGE_CORRUPT, (stop as ArchiveStop).code)
+        }
     }
 
     /**
@@ -170,7 +210,7 @@ class ArchiveCodecTest {
             "media without its attachment" to listOf(manifest, photo, ArchiveRecord.End(1, 0, 1, 0, 0)),
             "attachment of another message" to list.toMutableList().also {
                 it[photoAt + 1] = ArchiveRecord.Attachment(
-                    "other", ArchiveKind.Photo, null, attachment.byteSize, "image/jpeg", attachment.contentHash,
+                    "01HZX0000000000000000000AC", ArchiveKind.Photo, null, attachment.byteSize, "image/jpeg", attachment.contentHash,
                     null, null, null, null, 0, false,
                 )
             },
@@ -192,7 +232,8 @@ class ArchiveCodecTest {
         cases.forEach { (name, records) ->
             val outcome = walk(stream(*records.toTypedArray()))
             if (outcome !is Outcome.Failure) fail("accepted: $name")
-            assertEquals(name, ErrorCode.STORAGE_ARCHIVE_INVALID, (outcome as Outcome.Failure).error.code)
+            val expected = if (name == "version 2") ErrorCode.STORAGE_ARCHIVE_UNSUPPORTED else ErrorCode.STORAGE_ARCHIVE_INVALID
+            assertEquals(name, expected, (outcome as Outcome.Failure).error.code)
         }
         // A stream cut inside any record is refused, never thrown.
         val whole = stream(*valid)

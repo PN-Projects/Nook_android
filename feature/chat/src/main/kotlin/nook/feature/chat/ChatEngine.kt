@@ -1013,6 +1013,13 @@ class ChatEngine(
      * The partner may change only messages of this pairing: never a previous partner's (security review H1). Restored
      * messages count, though their times predate the restore pairing (ADR-072 amendment item 13).
      */
+    /**
+     * A reply target only when it is a message of this pairing (ADR-082 security review H1): never a message brought back
+     * from an archive or an earlier partner's, whose identifier would tell the partner when it was written.
+     */
+    private fun replyOf(tx: ChatTx, target: String?, since: Long): String? =
+        target?.let(MessageId::parse)?.takeIf { ofThisPairing(tx, it, since) }?.text
+
     private fun ofThisPairing(
         tx: ChatTx,
         target: MessageId,
@@ -1118,7 +1125,8 @@ class ChatEngine(
         val stored = store.transaction { tx ->
             // Own identifiers only ever increase, across restarts and clock steps too (protocol review M9).
             if (lastId == null) lastId = tx.newestOutgoing()?.let(MessageId::parse)
-            val row = outgoingRow(nextId(now), body, replyTo, command.captureProtected, timer(tx))
+            val reply = replyOf(tx, replyTo, paired.pairedAtMillis)
+            val row = outgoingRow(nextId(now), body, reply, command.captureProtected, timer(tx))
             tx.insert(row)
             row
         }
@@ -1183,7 +1191,8 @@ class ChatEngine(
         val stored = store.transaction { tx ->
             if (lastId == null) lastId = tx.newestOutgoing()?.let(MessageId::parse)
             val id = nextId(now)
-            val row = outgoingRow(id, draft.caption.ifEmpty { null }, replyTo?.text, draft.protected, timer(tx))
+            val reply = replyOf(tx, replyTo?.text, paired.pairedAtMillis)
+            val row = outgoingRow(id, draft.caption.ifEmpty { null }, reply, draft.protected, timer(tx))
                 .copy(kind = draft.kind.toMessageKind(), attachmentId = draft.attachmentId, viewOnce = draft.viewOnce)
             tx.insert(row)
             tx.transfers.insert(draft.row(id, random.nextBytes(TRANSFER_KEY_BYTES)))
@@ -1214,7 +1223,7 @@ class ChatEngine(
             if (lastId == null) lastId = tx.newestOutgoing()?.let(MessageId::parse)
             val id = nextId(now)
             val protected = command.captureProtected || sticker.sensitive
-            val row = outgoingRow(id, null, replyTo?.text, protected, timer(tx))
+            val row = outgoingRow(id, null, replyOf(tx, replyTo?.text, paired.pairedAtMillis), protected, timer(tx))
                 .copy(kind = MessageKind.Sticker, attachmentId = attachmentId)
             tx.insert(row)
             tx.transfers.insert(ownStickerRow(attachmentId, id, sticker, random.nextBytes(TRANSFER_KEY_BYTES), now))

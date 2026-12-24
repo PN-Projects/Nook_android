@@ -189,7 +189,10 @@ private class RoomChatTx(database: NookDatabase) : ChatTx {
     override val transfers: TransferTx = RoomTransferTx(database.transferDao())
     override val stickers: StickerTx = RoomStickerTx(database.stickerDao())
 
-    override fun insert(message: MessageEntity): Boolean = chat.insertIgnoring(message) != -1L
+    override fun insert(message: MessageEntity): Boolean {
+        chat.dropArchived(message.id)
+        return chat.insertIgnoring(message) != -1L
+    }
 
     override fun find(id: String): MessageEntity? = chat.find(id)
 

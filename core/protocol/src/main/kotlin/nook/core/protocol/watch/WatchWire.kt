@@ -70,22 +70,28 @@ enum class EndReason(val id: Int) {
  * sender's monotonic clock in nanoseconds; positions are media milliseconds; speeds are per mille (1000 = normal).
  */
 sealed interface WatchMessage {
-    /** Sync mode: each phone plays its own copy; [fingerprint] (section 8.1) proves both copies are the same file. */
+    /**
+     * Sync mode: each phone plays its own copy; [fingerprint] (section 8.1) proves both copies are the same file.
+     * [stream] (Stream mode, M8, ADR-076): only the proposer has the file, and the partner reads it over the stream
+     * channel (section 8); then [fingerprint] names the file and [size] bounds every range.
+     */
     class Propose(
         val id: WatchId,
         val size: Long,
         fingerprint: ByteArray,
         val durationMillis: Long,
         val name: String,
+        val stream: Boolean = false,
     ) : WatchMessage {
         val fingerprint: ByteArray = fingerprint.copyOf()
 
         override fun equals(other: Any?): Boolean = other is Propose && other.id == id && other.size == size &&
-            other.fingerprint.contentEquals(fingerprint) && other.durationMillis == durationMillis && other.name == name
+            other.fingerprint.contentEquals(fingerprint) && other.durationMillis == durationMillis &&
+            other.name == name && other.stream == stream
 
         override fun hashCode(): Int = id.hashCode()
 
-        override fun toString(): String = "Propose(size=$size, name=redacted)"
+        override fun toString(): String = "Propose(size=$size, stream=$stream, name=redacted)"
     }
 
     data class Accept(val id: WatchId) : WatchMessage
@@ -156,6 +162,9 @@ object WatchCodec {
     private const val END = 8
     private const val CLOCK_PING = 9
     private const val CLOCK_PONG = 10
+
+    /** A Propose for Stream mode (M8, ADR-076): the same body under its own type, so a Sync-only phone refuses it. */
+    private const val PROPOSE_STREAM = 11
     private const val PLAYING = 1
     private const val ID = WatchId.SIZE
     private const val LONG = Long.SIZE_BYTES
@@ -193,8 +202,9 @@ object WatchCodec {
             val name = message.name.encodeToByteArray()
             check(message.size in 1..MAX_SIZE && message.fingerprint.size == FINGERPRINT_SIZE)
             check(name.size in 1..MAX_NAME_BYTES && message.durationMillis in 0..MAX_POSITION_MILLIS)
+            val type = if (message.stream) PROPOSE_STREAM else PROPOSE
             WireWriter(1 + ID + LONG + FINGERPRINT_SIZE + LONG + 1 + name.size)
-                .u8(PROPOSE).bytes(message.id.bytes).i64(message.size).bytes(message.fingerprint)
+                .u8(type).bytes(message.id.bytes).i64(message.size).bytes(message.fingerprint)
                 .i64(message.durationMillis).u8(name.size).bytes(name).toByteArray()
         }
         is WatchMessage.Accept -> WireWriter(1 + ID).u8(ACCEPT).bytes(message.id.bytes).toByteArray()
@@ -236,7 +246,8 @@ object WatchCodec {
     /** Total: any input yields a message or a typed error; trailing bytes are refused. O(n) in the input. */
     fun decode(bytes: ByteArray): Outcome<WatchMessage> = parseWire(bytes) { reader ->
         when (reader.u8()) {
-            PROPOSE -> decodePropose(reader)
+            PROPOSE -> decodePropose(reader, stream = false)
+            PROPOSE_STREAM -> decodePropose(reader, stream = true)
             ACCEPT -> WatchMessage.Accept(id(reader))
             DECLINE -> WatchMessage.Decline(id(reader), DeclineReason.fromId(reader.u8()) ?: invalid())
             READY -> WatchMessage.Ready(id(reader), position(reader))
@@ -264,7 +275,7 @@ object WatchCodec {
         }
     }
 
-    private fun decodePropose(reader: WireReader): WatchMessage.Propose {
+    private fun decodePropose(reader: WireReader, stream: Boolean): WatchMessage.Propose {
         val id = id(reader)
         val size = reader.i64()
         if (size !in 1..MAX_SIZE) invalid()
@@ -272,7 +283,7 @@ object WatchCodec {
         val duration = reader.i64()
         if (duration !in 0..MAX_POSITION_MILLIS) invalid()
         val name = reader.utf8(reader.u8(), 1, MAX_NAME_BYTES)
-        return WatchMessage.Propose(id, size, fingerprint, duration, name)
+        return WatchMessage.Propose(id, size, fingerprint, duration, name, stream)
     }
 
     private fun id(reader: WireReader) = WatchId(reader.fixed(WatchId.SIZE))

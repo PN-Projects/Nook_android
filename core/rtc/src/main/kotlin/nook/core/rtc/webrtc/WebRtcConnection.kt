@@ -422,7 +422,13 @@ internal class WebRtcConnection private constructor(
     override fun canSend(channel: SessionChannel): Boolean {
         if (closed) return false
         val dataChannel = channels[channel] ?: return false
-        val limit = if (channel.maxFrame > SMALL_LIMIT_FRAME) BULK_BUFFER_LIMIT else SMALL_BUFFER_LIMIT
+        val limit = when {
+            // A seek's urgent chunk waits behind whatever the stream channel already buffered: keep that short
+            // (protocol review M3): about a quarter second at 4 Mbit/s, a few seconds at the in-call floor.
+            channel == SessionChannel.Stream -> STREAM_BUFFER_LIMIT
+            channel.maxFrame > SMALL_LIMIT_FRAME -> BULK_BUFFER_LIMIT
+            else -> SMALL_BUFFER_LIMIT
+        }
         return dataChannel.state() == DataChannel.State.OPEN && dataChannel.bufferedAmount() <= limit
     }
 
@@ -671,6 +677,7 @@ internal class WebRtcConnection private constructor(
         private const val SMALL_LIMIT_FRAME = 4 * 1024
         private const val SMALL_BUFFER_LIMIT = 256L * 1024
         private const val BULK_BUFFER_LIMIT = 1024L * 1024
+        private const val STREAM_BUFFER_LIMIT = 128L * 1024
 
         /**
          * An allow-list (security review R2): VP8 and VP9, the codecs shown to pass frame encryption, plus the

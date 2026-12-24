@@ -37,6 +37,12 @@ class FakeNetwork {
     var uplinkBps = 10_000_000.0
     var uplinkLoss = 0.0
 
+    /** The candidate pair's consent answers (`responsesReceived`); null leaves the member out, as an old library. */
+    var pairResponses: Long? = null
+
+    /** Whether each report finds a consent check answered since the last one. */
+    var responsesAdvance = true
+
     /** What the sender reports: the video codec in use and whether a hardware encoder runs it. */
     var sendingCodec = "video/VP9"
     var hardwareEncoder = true
@@ -331,7 +337,13 @@ class FakeConnection(
             "T" to StatEntry("transport", mapOf("selectedCandidatePairId" to "P")),
             "P" to StatEntry(
                 "candidate-pair",
-                mapOf("availableOutgoingBitrate" to network.uplinkBps, "currentRoundTripTime" to 0.05),
+                buildMap {
+                    put("availableOutgoingBitrate", network.uplinkBps)
+                    put("currentRoundTripTime", 0.05)
+                    val responses = network.pairResponses?.let { if (network.responsesAdvance) it + 1 else it }
+                    network.pairResponses = responses
+                    if (responses != null) put("responsesReceived", responses)
+                },
             ),
             "R" to StatEntry("remote-inbound-rtp", mapOf("fractionLost" to network.uplinkLoss)),
             "V" to StatEntry(

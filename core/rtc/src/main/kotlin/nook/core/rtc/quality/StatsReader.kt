@@ -52,6 +52,7 @@ class StatsReader {
             atMillis = atMillis,
             roundTripMs = pair.number("currentRoundTripTime")?.let(::secondsToMs)
                 ?: remoteRoundTrip(entries),
+            pairResponses = pair.number("responsesReceived")?.toLong(),
             availableOutgoingBps = pair.number("availableOutgoingBitrate")?.toIntBounded(),
             outgoingLoss = outgoingLoss(entries),
             incomingLoss = lossOf(
@@ -120,7 +121,7 @@ class StatsReader {
             "jitterBufferDelay", "jitterBufferEmittedCount", "currentRoundTripTime", "availableOutgoingBitrate",
             "roundTripTime", "fractionLost", "jitter", "frameWidth", "frameHeight", "framesPerSecond", "freezeCount",
             "totalFreezesDuration", "qualityLimitationReason", "powerEfficientEncoder", "codecId", "mimeType",
-            "selectedCandidatePairId", "localCandidateId", "remoteCandidateId", "candidateType",
+            "selectedCandidatePairId", "localCandidateId", "remoteCandidateId", "candidateType", "responsesReceived",
         )
 
         /** The types [read] needs, kept first when a report is larger than the bound (protocol review L5). */

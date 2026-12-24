@@ -34,7 +34,7 @@ STALE_DNS = "unresolvable.invalid"
 # Scenarios that connect to the brokers: after any of them the gate must have seen a broker (positive control).
 CONNECTING = {"pair", "call", "chat", "attach", "sticker", "watch", "ring", "restore", "negatives", "offline",
               "unreachable", "block"}
-SCENARIOS = ["install", "pair", "call", "chat", "attach", "sticker", "watch", "ring", "restore", "logs", "negatives",
+SCENARIOS = ["install", "pair", "call", "chat", "attach", "sticker", "watch", "stream", "ring", "restore", "logs", "negatives",
              "offline", "unreachable", "block"]
 # Watch Together's test film: generated on the host with ffmpeg, pushed to each phone's Download folder.
 WATCH_FILM = "nook-e2e-film.mp4"
@@ -51,6 +51,10 @@ class Results:
         self.rows.append((name, bool(ok), detail))
         print(f"[{'PASS' if ok else 'FAIL'}] {name} {detail}".rstrip(), flush=True)
         return bool(ok)
+
+    def note(self, text: str) -> None:
+        """An informational line in the report that is not a pass or fail check."""
+        print(f"[INFO] {text}", flush=True)
 
     @property
     def failed(self) -> list[tuple[str, bool, str]]:
@@ -448,6 +452,9 @@ class Run:
         a.tap_text("Watch together")
         if not self.r.check("A picks the film in the system picker", self._pick_film(a)):
             return
+        # M8: with a partner that can receive a stream, Nook asks how; both hold the film here (Sync mode).
+        if self.wait_text(a, "How do you want to watch?", 10) is not None:
+            a.tap_text("We both have it")
         invited = self.wait_text(b, "Watch together?", 60)
         if not self.r.check("B gets the invitation in the conversation", invited is not None,
                             "" if invited is not None else f"screen={redact(b.texts())[:8]}"):
@@ -496,10 +503,105 @@ class Run:
         for d in (a, b):
             d.sh(f"rm -f /sdcard/Download/{WATCH_FILM}", check=False)
 
+    def stream(self) -> None:
+        """M8 (ADR-076): only A holds the film; A streams it; B joins without picking anything; both play in step;
+        A's skip moves both; B's phone keeps none of the film once they stop."""
+        a, b = self.a, self.b
+        # A light film (about 0.4 Mbit/s): two emulators' user-mode network carries a data channel at only about
+        # 1.2 Mbit/s (measured on this harness), less than the default test film needs. Phones are not this slow.
+        film = self._watch_film(video_kbps=300)
+        found = film is not None
+        if not self.r.check("a test film is generated with ffmpeg", found, "" if found else "ffmpeg not found"):
+            return
+        a.adb("push", film, f"/sdcard/Download/{WATCH_FILM}", timeout=120)
+        b.sh(f"rm -f /sdcard/Download/{WATCH_FILM}", check=False)
+        before = self._private_files(b)
+        for d in (a, b):
+            self.app.to_chat(d)
+        for d in (a, b):
+            if not self.r.check(f"{d.serial} sees the partner here", self.wait_text(d, "Here now", 120) is not None):
+                return
+        a.tap_text(flows.CHAT_MORE)
+        a.tap_text("Watch together")
+        if not self.r.check("A picks the film in the system picker", self._pick_film(a)):
+            return
+        asked = self.wait_text(a, "How do you want to watch?", 15) is not None
+        if not self.r.check("A is asked how to watch (B's phone can receive a stream)", asked):
+            return
+        a.tap_text("Stream from my phone")
+        invited = self.wait_text(b, "streamed from their phone", 60)
+        if not self.r.check("B gets a streaming invitation in the conversation", invited is not None,
+                            "" if invited else f"screen={redact(b.texts())[:8]}"):
+            return
+        b.tap_text("Watch")
+        t = time.time()
+        playing = [d for d in (a, b) if self._watch_wait(d, "Pause", 60)]
+        self.r.check("both phones count down and play, B from A's stream", len(playing) == 2,
+                     f"{time.time() - t:.1f}s")
+        if len(playing) < 2:
+            return
+        samples, synced = 0, 0
+        for _ in range(4):
+            time.sleep(8)
+            for d in (a, b):
+                self._watch_controls(d)
+                samples += 1
+                synced += d.find(text="Both in sync") is not None
+        # Reported, not gated: on the emulators' ~1 Mbit/s path the film queues ahead of the watch messages in one
+        # direction only, which biases the clock estimate the chip relies on by a few hundred ms (ADR-081). The
+        # objective check is where both phones stop.
+        self.r.note(f"sync chip while streaming: {synced}/{samples} samples showed 'Both in sync'")
+        self._watch_press(a, "Pause", lambda: a.find(desc="Play") is not None)
+        paused = self._watch_wait(b, "Play", 10) and self._watch_wait(a, "Play", 5)
+        self.r.check("A's pause pauses both", paused)
+        pa, pb = self._watch_position(a), self._watch_position(b)
+        for d, position in ((a, pa), (b, pb)):
+            if position is None:
+                self.r.note(f"{d.serial} shows no position: {[t for t in d.texts() if t][:12]}")
+        self.r.check("both stop at the same second while streaming", pa is not None and pa == pb, f"A={pa} B={pb}")
+        self._watch_press(a, "Forward 10 seconds", lambda: (self._watch_position(a) or 0) - (pa or 0) >= 5)
+        time.sleep(4)
+        qa, qb = self._watch_position(a), self._watch_position(b)
+        self.r.check("A's skip moves both, B fetching the new part", None not in (pa, qa, qb) and qa == qb and
+                     9 <= qa - pa <= 11, f"before={pa} A={qa} B={qb}")
+        self._watch_press(b, "Play", lambda: b.find(desc="Pause") is not None)
+        self.r.check("B's play resumes both", self._watch_wait(a, "Pause", 15) and self._watch_wait(b, "Pause", 5))
+        self.r.check("B is not told the link is too slow", b.find(text="slower than this film needs", contains=True)
+                     is None)
+        b.key("KEYCODE_BACK")
+        b.tap_text("Stop")
+        left = self.wait_text(b, "You stopped watching.", 15) is not None and \
+            self.wait_text(a, "Your partner stopped watching.", 15) is not None
+        self.r.check("leaving ends the film on both phones", left)
+        for d in (a, b):
+            if d.find(text="Close") is not None:
+                d.tap_text("Close")
+        if before is not None:
+            after = self._private_files(b) or {}
+            # New large files only: the database may grow, but a film-sized new file would be a cache.
+            fresh = [name for name in after if name not in before]
+            self.r.check("B keeps none of the film in its private storage (memory only, ADR-076)", not fresh,
+                         f"new large files={len(fresh)}")
+        self.r.check("B's shared storage holds no copy of the film",
+                     WATCH_FILM not in b.sh("ls /sdcard/Download", check=False))
+        a.sh(f"rm -f /sdcard/Download/{WATCH_FILM}", check=False)
+
+    def _private_files(self, d: Device) -> dict[str, int] | None:
+        """Sizes of the files in Nook's private storage (debug builds only: run-as); None when unreadable."""
+        if self.build != "debug":
+            return None
+        out = d.sh(f"run-as {self.app.package} sh -c 'find . -type f -size +1000k | xargs -r ls -l'", check=False)
+        files = {}
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 8 and parts[4].isdigit():
+                files[parts[-1]] = int(parts[4])
+        return files
+
     @staticmethod
-    def _watch_film() -> str | None:
+    def _watch_film(video_kbps: int | None = None) -> str | None:
         """A five-minute 640x360 H.264 and AAC test film (the scenario outlasts two minutes), made in a private
-        temporary folder."""
+        temporary folder. [video_kbps] caps the video bitrate (Stream mode: the emulators' link is the limit)."""
         import shutil  # noqa: PLC0415
         ffmpeg = os.environ.get("NOOK_FFMPEG") or shutil.which("ffmpeg")
         if not ffmpeg:
@@ -509,7 +611,10 @@ class Run:
         subprocess.run([ffmpeg, "-nostdin", "-y", "-loglevel", "error",
                         "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30",
                         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "300", "-c:v", "libx264",
-                        "-preset", "veryfast", "-pix_fmt", "yuv420p", "-g", "60", "-c:a", "aac", "-b:a", "96k",
+                        "-preset", "veryfast", "-pix_fmt", "yuv420p", "-g", "60",
+                        *(["-b:v", f"{video_kbps}k", "-maxrate", f"{video_kbps}k", "-bufsize", f"{video_kbps * 2}k"]
+                          if video_kbps else []),
+                        "-c:a", "aac", "-b:a", "64k" if video_kbps else "96k",
                         "-shortest", out], check=True, timeout=300, stdin=subprocess.DEVNULL)
         return out
 

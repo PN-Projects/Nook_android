@@ -321,6 +321,84 @@ class WatchSessionTest {
     }
 
     @Test
+    fun `a degraded path does not end the session on silence, and its return gives a fresh grace`() {
+        // ADR-081: ICE takes several seconds to notice an outage and restart; the film must outlive that.
+        val sim = Sim(offsetB = 0, delayAtoB = 30.ms, delayBtoA = 30.ms)
+        sim.start()
+        sim.runFor(5_000.ms)
+        sim.drop = { _, _ -> true }
+        for (phone in listOf(sim.a, sim.b)) sim.degrade(phone, true)
+        sim.runFor(15_000.ms)
+        assertEquals("plays on through the outage", WatchPhase.Playing, sim.b.session.phase)
+        assertEquals(WatchPhase.Playing, sim.a.session.phase)
+        for (phone in listOf(sim.a, sim.b)) sim.degrade(phone, false)
+        sim.runFor(8_000.ms)
+        assertEquals("the grace starts again when the path is back", WatchPhase.Playing, sim.b.session.phase)
+        sim.drop = { _, _ -> false }
+        sim.runFor(15_000.ms)
+        assertEquals("heard again: it goes on", WatchPhase.Playing, sim.b.session.phase)
+        sim.drop = { from, _ -> from === sim.a }
+        sim.runFor(12_000.ms)
+        assertEquals(
+            "silence on a healthy path still ends it",
+            WatchPhase.Ended(WatchEnd.ConnectionLost),
+            sim.b.session.phase,
+        )
+    }
+
+    @Test
+    fun `outages one after another cannot keep a silent partner's session alive`() {
+        // Security review M1: each recovery gives a grace, but silence still ends it after the absolute bound.
+        val sim = Sim(offsetB = 0, delayAtoB = 30.ms, delayBtoA = 30.ms)
+        sim.start()
+        sim.runFor(5_000.ms)
+        sim.drop = { from, _ -> from === sim.a }
+        var elapsed = 0L
+        while (sim.b.session.phase == WatchPhase.Playing && elapsed < 2 * WatchSession.MAX_SILENCE_NANOS) {
+            sim.degrade(sim.b, true)
+            sim.runFor(5_000.ms)
+            sim.degrade(sim.b, false)
+            sim.runFor(3_000.ms)
+            elapsed += 8_000.ms
+        }
+        assertEquals(WatchPhase.Ended(WatchEnd.ConnectionLost), sim.b.session.phase)
+        assertTrue(
+            "ended near the bound: ${elapsed / 1_000_000} ms",
+            elapsed <= WatchSession.MAX_SILENCE_NANOS + 8_000.ms,
+        )
+    }
+
+    @Test
+    fun `a degraded path sends only slow heartbeats behind the restart`() {
+        // Review L2 and re-review 1: no pings or Ready resends pile up while ICE restarts; heartbeats at half rate.
+        val sim = Sim(offsetB = 0, delayAtoB = 30.ms, delayBtoA = 30.ms)
+        sim.start()
+        sim.runFor(5_000.ms)
+        // An outage is seen on both phones.
+        for (phone in listOf(sim.a, sim.b)) sim.degrade(phone, true)
+        val before = listOf(sim.a, sim.b).map(sim::sentBy)
+        sim.runFor(10_000.ms)
+        val during = sim.sentBy(sim.a) - before[0]
+        assertTrue("a heartbeat every 4 s, nothing else: $during", during in 1..3)
+        for (phone in listOf(sim.a, sim.b)) sim.degrade(phone, false)
+        sim.runFor(1_000.ms)
+        assertTrue("speaks again once the path is back", sim.sentBy(sim.a) > before[0])
+        assertEquals(WatchPhase.Playing, sim.b.session.phase)
+    }
+
+    @Test
+    fun `a phone that alone sees its path degraded does not lose its partner`() {
+        // Protocol re-review 1: the partner may already be Connected; it must keep hearing heartbeats.
+        val sim = Sim(offsetB = 0, delayAtoB = 30.ms, delayBtoA = 30.ms)
+        sim.start()
+        sim.runFor(5_000.ms)
+        sim.degrade(sim.a, true)
+        sim.runFor(30_000.ms)
+        assertEquals(WatchPhase.Playing, sim.b.session.phase)
+        assertEquals(WatchPhase.Playing, sim.a.session.phase)
+    }
+
+    @Test
     fun `an unanswered invitation expires`() {
         val sim = Sim(offsetB = 0, delayAtoB = 30.ms, delayBtoA = 30.ms)
         sim.drop = { _, _ -> true }
@@ -431,6 +509,7 @@ class WatchSessionTest {
         val session = WatchSession(newId = { WatchId(ByteArray(WatchId.SIZE) { id }) }, newToken = { tokens++ })
             .also { it.setVisible(true, 0) }
         var playing = false
+        var sent = 0
         var anchorPos = 0.0
         var anchorAt = 0L
         var rate = 1.0
@@ -483,6 +562,10 @@ class WatchSessionTest {
         fun act(phone: Phone, action: WatchSession.(Long) -> List<WatchEffect>) {
             phone.session.action(phone.local(now)).forEach { apply(phone, it) }
         }
+
+        fun degrade(phone: Phone, degraded: Boolean) = phone.session.linkDegraded(degraded, phone.local(now))
+
+        fun sentBy(phone: Phone): Int = phone.sent
 
         fun runFor(nanos: Long) {
             val end = now + nanos
@@ -541,6 +624,7 @@ class WatchSessionTest {
         private fun apply(phone: Phone, effect: WatchEffect) {
             when (effect) {
                 is WatchEffect.Send -> {
+                    phone.sent++
                     val other = if (phone === a) b else a
                     if (!drop(phone, effect.message)) {
                         val bytes = (WatchCodec.encode(effect.message) as Outcome.Success).value

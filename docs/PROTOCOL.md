@@ -409,13 +409,14 @@ Carried inside control type 7, so they ride the control channel's sealing, count
 | 8 | End | id 8, reason u8 (1 Left, 2 Finished, 3 FileLost) |
 | 9 | ClockPing | token i64, t0 i64 |
 | 10 | ClockPong | token i64, t0 i64 (echoed), t1 i64 (ping received), t2 i64 (pong sent) |
+| 11 | Propose, Stream mode (M8, ADR-076) | as type 1; only the proposer has the file, and the partner reads it over the stream channel (section 8). Sent only when both phones announced Caps bit 23 |
 
 Rules (core:protocol `WatchCodec`, core:media `WatchSession`):
 - **Sync mode only in M7.** The proposer leads the shared timeline; the other phone follows. Accept is sent only when this phone's own copy has the same size and fingerprint; otherwise Decline DifferentFile.
 - **Gating.** Sent and accepted only when both phones announced Caps bit 22; a Watch frame on a session where either phone did not is a security failure of the session.
 - **Phases.** Ready, Command, State and Buffering are valid only in an accepted session. One that arrives while this phone is only invited is never obeyed: the invitation lapses (Decline NotNow); while running, a sequence number more than 1,024 above the highest seen ends the watch session. Decline is valid only while inviting; End withdraws an unanswered invitation silently. Such traffic for a session this phone does not have (or has ended) is answered with End Left, so a partner whose End was lost while apart stops too.
 - **Crossed invitations.** When both phones propose at once, the invitation with the smaller id (unsigned byte order) stands on both: the other phone withdraws its own with End and shows the partner's invitation.
-- **Timeouts.** An invitation lapses after 2 minutes, preparing after 60 seconds, and a session without a connection after 5 minutes. While connected, a partner silent for 10 seconds (it sends State every 2 seconds) ends the session.
+- **Timeouts.** An invitation lapses after 2 minutes, preparing after 60 seconds, and a session without a connection after 5 minutes. While connected, a partner silent for 10 seconds (it sends State every 2 seconds) ends the session. While the session's path is degraded or reconnecting (ADR-081) a phone sends State every 4 seconds but no clock pings or Ready resends, and silence does not end the session; the path's return, or a new connection, gives a fresh 10-second grace. Silence ends the session after 180 seconds on one connection, and after 8 minutes across new connections, however the path behaves.
 - **Clock.** Each phone pings five times, 400 ms apart, once the session is accepted, then once every 30 seconds, and five times again after any instant it could not map; a ping is answered only inside an accepted session. The offset is the NTP estimate of the lowest round-trip sample of the last eight, none older than two minutes or with a round trip over three seconds; the echoed t0 must equal the one this phone sent with that token. Every instant a phone sends is its monotonic clock plus a random shift fixed for the session (below 2^48 ns), so the partner learns clock differences but never this phone's uptime. Ready waits for one sample (at most five seconds).
 - **Ready** carries the position the player opened at (informational; the first Play starts at 0). It is resent every second until the session starts, so a lost Ready never strands both phones.
 - **Commands.** A command names the position the timeline has at its instant; the instant is the issuer's now plus half the best round trip plus 100 ms (150 to 800 ms). The receiver maps the instant to its own clock and acts then, or at once, ahead by the lateness, when it has passed. A mapped instant more than 5 seconds in the past or more than 5.8 seconds ahead is never honoured as given: the command acts on arrival and the clocks are measured again. Every command carries the session speed, which the receiver adopts with it; speed changes take effect at the instant. The first Play, which the leader issues once both phones are Ready, starts at position 0 three seconds out (the countdown).
@@ -528,6 +529,19 @@ Rules:
 - Host enforces a maximum concurrent requests and a bitrate cap from settings; when throttled it replies with an advisory so the guest slows read-ahead rather than retrying aggressively.
 - Guest verifies the total length announced in WatchPropose against any range response; a mismatch aborts playback with a clear error.
 - The file's fingerprint (see below) is exchanged in WatchPropose; in Stream mode the guest does not verify the whole file, but verifies a rolling hash of selected blocks on the host's request to detect a file replaced mid-session.
+
+As implemented (M8, ADR-076, core:protocol `StreamCodec`), every message is bound to the watch session's 8-byte id, all integers big-endian:
+
+| Type | Message | Body after the type byte and the session id |
+|---|---|---|
+| 1 | Request (guest to host) | number u32, offset i64 (0 to 2^40 − 1), length u32 (1 to 262,144), priority u8 (0 urgent, 1 normal, 2 background) |
+| 2 | Cancel (guest to host) | number u32 |
+| 3 | Data (host to guest) | number u32, offset within the range u32 (under 262,144), last u8 (0 or 1), then 1 to 16,000 bytes to the end; the offset plus the bytes stay within 262,144 |
+| 4 | Refused (host to guest) | number u32, reason u8 (1 out of bounds, 2 unavailable, 3 throttled) |
+
+Decoding is total: unknown types, out-of-range fields and trailing bytes are refused. The stream channel is ordered and reliable (ADR-076 item 1), so a range's chunks arrive in order; each must continue its range exactly. Stream mode is proposed with a Propose under type 11 (section 5.1) and gated by Caps bit 23. Not implemented: the rolling block check named above (ADR-076 known limits).
+
+Session rules (ADR-076): stream frames that arrive before the partner's Caps are kept (at most 32) and judged when Caps arrives; a stream frame from a partner whose Caps lack bit 23 is a security failure. More than 32 kept frames, an inbound overrun, the channel closing or a sealed frame the channel would not take close the stream for that session, never the session. A message queued for one link is never sent on the next: the guest asks again there under new numbers, and the host answers on the link each request came on. The stream channel's send buffer is held to 128 KiB. Background priority is defined but not sent today.
 
 ### 8.1 File Fingerprint
 

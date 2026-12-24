@@ -8,11 +8,22 @@ package nook.core.rtc
  * on the session loop only, so it needs no locking.
  */
 class ChatPacer(
-    private val rateBytesPerSecond: Long = RATE_BYTES_PER_SECOND,
-    private val burstBytes: Long = BURST_BYTES,
+    private var rateBytesPerSecond: Long = RATE_BYTES_PER_SECOND,
+    private var burstBytes: Long = BURST_BYTES,
 ) {
     private var tokens = burstBytes
     private var lastMillis: Long? = null
+
+    /**
+     * A new average rate and burst from now on (the stream's budget follows the call, ADR-076). Tokens above the new
+     * burst are dropped, so a lower budget takes effect at once.
+     */
+    fun setRate(bytesPerSecond: Long, burst: Long = burstBytes) {
+        require(bytesPerSecond > 0 && burst > 0) { "Invariant: a pacing rate and burst are positive" }
+        rateBytesPerSecond = bytesPerSecond
+        burstBytes = burst
+        tokens = minOf(tokens, burst)
+    }
 
     /** Takes [bytes] from the bucket at [nowMillis] (monotonic); false leaves the bucket as it was. */
     fun take(bytes: Int, nowMillis: Long): Boolean {

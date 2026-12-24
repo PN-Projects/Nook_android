@@ -121,6 +121,7 @@ Either phone can be **Host** (owns the file) in Stream mode. In Sync mode both p
 - Request pacing is driven by the player's buffer level: aim for 30 to 60 seconds ahead, cap the in-flight bytes, and throttle so that call audio quality is not damaged.
 - Because the guest receives the original bytes, container features (multiple audio tracks, embedded subtitles, chapters) work exactly as in a local file, and each person picks tracks independently.
 - If sustained throughput is lower than the file's average bitrate, the guest sees a clear banner explaining that this film is too heavy for the current link and suggesting Sync mode or lower-bitrate versions. Real-time transcoding is out of scope for v1 (see DECISIONS.md, ADR-006).
+- As built (M8, ADR-076): the stream channel is opened ordered (the replay window would refuse deep reordering); the host paces at twice the film's average bitrate and caps the call's video at step 4 while serving; during a call the stream follows the call's bulk budget, a background flow that yields when the call's round trip shows queuing (LEDBAT, RFC 6817), and in a quiet session the same rule with a Quiet profile fed by the ICE candidate pair's round trip (ADR-080); the guest's cache is memory only (no spill file is built), at most 16 MiB with the player's buffer bounded at 32 MiB, zeroed when the session ends. The guest asks for fixed 256 KiB blocks, so a block is cached whole or not at all; that replaces the interval set above with O(1) bookkeeping per block.
 
 ### 6.3 Sync Protocol
 

@@ -17,7 +17,10 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -43,12 +46,14 @@ import javax.inject.Inject
 class WatchViewModel @Inject constructor(internal val coordinator: WatchCoordinator) : ViewModel() {
     val ui: StateFlow<WatchUi> get() = coordinator.ui
 
-    fun propose(uri: Uri) = coordinator.propose(uri)
+    fun propose(uri: Uri, stream: Boolean = false) = coordinator.propose(uri, stream)
 
     /** The system picker opens (true) or returns (false). */
     fun picking(active: Boolean) = coordinator.picking(active)
 
     fun accept(uri: Uri) = coordinator.accept(uri)
+
+    fun acceptStream() = coordinator.acceptStream()
 
     fun decline() = coordinator.decline()
 
@@ -66,13 +71,34 @@ val WatchUi.fullScreen: Boolean
 
 /**
  * Opens the system picker for a video and proposes it; returns the action for a menu entry. The picker grants
- * access to the one file chosen; Nook never asks for storage permission.
+ * access to the one file chosen; Nook never asks for storage permission. When the partner's phone can receive a
+ * stream (ADR-076), the person chooses how: stream it from this phone, or each plays their own copy.
  */
 @Composable
 fun rememberWatchStarter(viewModel: WatchViewModel): () -> Unit {
+    val ui by viewModel.ui.collectAsStateWithLifecycle()
+    var picked by remember { mutableStateOf<Uri?>(null) }
     val launcher = rememberLauncherForActivityResult(LocalVideo) { uri ->
         viewModel.picking(false)
-        uri?.let(viewModel::propose)
+        if (uri != null && ui.canStream) picked = uri else uri?.let { viewModel.propose(it) }
+    }
+    picked?.let { uri ->
+        NookConfirmDialog(
+            title = stringResource(R.string.watch_mode_title),
+            body = stringResource(R.string.watch_mode_body),
+            confirmText = stringResource(R.string.watch_mode_stream),
+            dismissText = stringResource(R.string.watch_cancel),
+            extraText = stringResource(R.string.watch_mode_sync),
+            onConfirm = {
+                picked = null
+                viewModel.propose(uri, stream = true)
+            },
+            onExtra = {
+                picked = null
+                viewModel.propose(uri, stream = false)
+            },
+            onDismiss = { picked = null },
+        )
     }
     return { launcher.pick(viewModel) }
 }
@@ -131,7 +157,10 @@ fun WatchBanner(viewModel: WatchViewModel, modifier: Modifier = Modifier) {
             Text(stringResource(R.string.watch_invited_title), style = Nook.type.title, color = Nook.colors.textPrimary)
         }
         Text(
-            stringResource(R.string.watch_invited_body, ui.title),
+            stringResource(
+                if (invited.file.stream) R.string.watch_invited_stream_body else R.string.watch_invited_body,
+                ui.title,
+            ),
             style = Nook.type.body,
             color = Nook.colors.textPrimary,
             maxLines = 3,
@@ -151,7 +180,11 @@ fun WatchBanner(viewModel: WatchViewModel, modifier: Modifier = Modifier) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Nook.colors.us)
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
-                NookCompactButton(stringResource(R.string.watch_choose_copy), onClick = { picker.pick(viewModel) })
+                if (invited.file.stream) {
+                    NookCompactButton(stringResource(R.string.watch_join), onClick = viewModel::acceptStream)
+                } else {
+                    NookCompactButton(stringResource(R.string.watch_choose_copy), onClick = { picker.pick(viewModel) })
+                }
                 NookQuietButton(stringResource(R.string.watch_not_now), onClick = viewModel::decline)
             }
         }

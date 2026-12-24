@@ -155,6 +155,9 @@ class WatchCoordinator @Inject constructor(
         run(session.accept(file.size, file.fingerprint, clock.monotonicNanos()))
     }
 
+    /** The system picker opened (true) or returned (false): the link is kept while the person chooses. */
+    fun picking(active: Boolean) = transport.setPicking(active)
+
     fun decline() = guarded { run(session.decline()) }
 
     fun leave() = guarded { run(session.leave()) }

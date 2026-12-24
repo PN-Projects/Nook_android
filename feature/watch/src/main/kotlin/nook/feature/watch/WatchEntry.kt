@@ -43,6 +43,9 @@ class WatchViewModel @Inject constructor(internal val coordinator: WatchCoordina
 
     fun propose(uri: Uri) = coordinator.propose(uri)
 
+    /** The system picker opens (true) or returns (false). */
+    fun picking(active: Boolean) = coordinator.picking(active)
+
     fun accept(uri: Uri) = coordinator.accept(uri)
 
     fun decline() = coordinator.decline()
@@ -64,9 +67,13 @@ val WatchUi.fullScreen: Boolean
 @Composable
 fun rememberWatchStarter(viewModel: WatchViewModel): () -> Unit {
     val launcher = rememberLauncherForActivityResult(LocalVideo) { uri ->
+        viewModel.picking(false)
         uri?.let(viewModel::propose)
     }
-    return { launcher.launch(VIDEO_TYPES) }
+    return {
+        viewModel.picking(true)
+        launcher.launch(VIDEO_TYPES)
+    }
 }
 
 /**
@@ -78,6 +85,7 @@ fun WatchBanner(viewModel: WatchViewModel, modifier: Modifier = Modifier) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val current by rememberUpdatedState(viewModel)
     val picker = rememberLauncherForActivityResult(LocalVideo) { uri ->
+        viewModel.picking(false)
         uri?.let(current::accept)
     }
     ui.notice?.let { notice ->
@@ -128,7 +136,10 @@ fun WatchBanner(viewModel: WatchViewModel, modifier: Modifier = Modifier) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Nook.colors.us)
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
-                NookCompactButton(stringResource(R.string.watch_choose_copy), onClick = { picker.launch(VIDEO_TYPES) })
+                NookCompactButton(stringResource(R.string.watch_choose_copy), onClick = {
+                    viewModel.picking(true)
+                    picker.launch(VIDEO_TYPES)
+                })
                 NookQuietButton(stringResource(R.string.watch_not_now), onClick = viewModel::decline)
             }
         }

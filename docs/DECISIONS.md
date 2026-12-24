@@ -1648,6 +1648,7 @@ Decision:
 11. **Calls.** Watch fills the screen. A running call shrinks to a pill over the player whose Mute and End stay one tap away, which keeps ADR-061's promise; the call goes on unchanged underneath.
 
 Consequences and known limits:
+- Picking a film opens the system file picker, which puts Nook in the background and would end the quiet session (ADR-065) the invitation needs. While a picker opened from Watch Together is in front, the quiet session is kept, for at most 2 minutes; the partner sees Nook as open during that time, which is true to the person's intent (they are choosing a film to watch together).
 - The partner sees the file's name, size and duration with the invitation (needed to pick the same copy). Nothing else about the file is sent.
 - An invitation reaches the partner only while both phones have a session (Nook open on both, quiet session or call). Inviting a partner who is away shows "Watch together needs your partner in Nook right now". Mailbox invitations are not part of M7.
 - The partner's position marker and the sync chip are estimates from the last heartbeat.

@@ -263,7 +263,15 @@ interface WatchTransport {
      */
     fun setWatching(active: Boolean)
 
+    /**
+     * The system file picker that Watch Together opened is in front. Nook is in the background while it is, which
+     * would end the quiet session and with it the link the invitation needs, so the session is kept while the picker
+     * is open, for at most [PICKER_HOLD_MILLIS] (the person is still choosing a film in Nook's own flow).
+     */
+    fun setPicking(active: Boolean)
+
     companion object {
+        const val PICKER_HOLD_MILLIS = 120_000L
         const val WATCH_PAYLOAD_MAX = ControlCodec.MAX_WATCH_PAYLOAD
         const val WATCH_INBOUND_CAPACITY = 64
     }

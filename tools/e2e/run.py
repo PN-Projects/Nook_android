@@ -620,7 +620,13 @@ class Run:
         time.sleep(3)
         services = b.sh(f"dumpsys activity services {self.app.package}", check=False)
         self.r.check("the Companion Link runs as a foreground service", "CompanionService" in services)
-        self.r.check("Settings shows the link's health", self.wait_text(b, "Brokers connected", 30) is not None)
+        health = None
+        end = time.time() + 30
+        while health is None and time.time() < end:  # The line may sit below the fold once the link is on.
+            health = b.find(text="Brokers connected", contains=True) or b.scroll_to_text("Brokers connected", True, 4)
+            if health is None:
+                time.sleep(2)
+        self.r.check("Settings shows the link's health", health is not None)
         b.key(4)
         time.sleep(1)
         for d in (a, b):
@@ -637,9 +643,12 @@ class Run:
         self.r.check("a call with the link on seeds the mailbox", seeded,
                      "" if seeded else f"rang={rang} verified={verified} "
                                        f"screens={redact(a.texts())[-8:]} / {redact(b.texts())[-8:]}")
+        # One hang-up ends the call on both phones: the second End may vanish before it can be tapped.
         for d in (a, b):
-            if d.find(desc="End") is not None:
-                d.tap_text("End")
+            end_button = d.find(desc="End")
+            if end_button is not None:
+                d.tap_node(end_button)
+                break
         time.sleep(5)
         b.key("KEYCODE_HOME")  # Nook closed on B: room signaling stops listening; the link stays.
         time.sleep(8)

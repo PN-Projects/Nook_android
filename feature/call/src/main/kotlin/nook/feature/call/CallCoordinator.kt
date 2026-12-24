@@ -165,6 +165,10 @@ class CallCoordinator(
     private val mutex = Mutex()
     private val port = RelayPort()
     private val foreground = MutableStateFlow(false)
+
+    /** A picker opened from Nook is in front (WatchTransport.setPicking); cleared on return or after the hold. */
+    private val picking = MutableStateFlow(false)
+    private var pickingTimeout: Job? = null
     private val listeningState = MutableStateFlow(false)
     private val chatOpen = MutableStateFlow(false)
     private val watching = MutableStateFlow(false)
@@ -247,7 +251,8 @@ class CallCoordinator(
         scope.launch {
             val callActive = manager.view.map { it.state.isActive() }.distinctUntilChanged()
             val visible = combine(presenceShared, chatOpen, watching) { shared, open, watch -> shared || open || watch }
-            combine(listeningState, foreground, callActive, visible) { listen, front, call, show ->
+            val present = combine(foreground, picking) { front, pick -> front || pick }
+            combine(listeningState, present, callActive, visible) { listen, front, call, show ->
                 listen && front && !call && show
             }
                 .distinctUntilChanged()
@@ -305,6 +310,17 @@ class CallCoordinator(
 
     override fun setWatching(active: Boolean) {
         watching.value = active
+    }
+
+    override fun setPicking(active: Boolean) {
+        pickingTimeout?.cancel()
+        picking.value = active
+        if (active) {
+            pickingTimeout = scope.launch {
+                delay(WatchTransport.PICKER_HOLD_MILLIS)
+                picking.value = false
+            }
+        }
     }
 
     /**

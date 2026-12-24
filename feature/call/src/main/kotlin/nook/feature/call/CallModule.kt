@@ -25,6 +25,7 @@ import nook.core.crypto.keystore.AndroidKeystoreKeyWrapper
 import nook.core.crypto.keystore.WrappingPolicy
 import nook.core.rtc.ChatTransport
 import nook.core.rtc.TransferTransport
+import nook.core.rtc.WatchTransport
 import nook.core.rtc.quality.QualityControls
 import nook.core.rtc.webrtc.CallVideo
 import nook.core.rtc.webrtc.WebRtcEngine
@@ -64,6 +65,10 @@ object CallModule {
     /** The attachment pipe, the same session's transfer channel (ADR-068). */
     @Provides
     fun transferTransport(coordinator: CallCoordinator): TransferTransport = coordinator
+
+    /** Watch Together's pipe, the same session's control channel (ADR-075). */
+    @Provides
+    fun watchTransport(coordinator: CallCoordinator): WatchTransport = coordinator
 
     @Provides
     @Singleton

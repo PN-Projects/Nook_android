@@ -68,6 +68,8 @@ Full-screen partner video with own preview as a draggable bubble. Controls are r
 
 ### 3.5 Watch Together
 
+As built in M7 (ADR-075): "Watch together" in the conversation's menu opens the system picker; the partner's invitation card appears under the conversation header with "Choose my copy" and "Not now"; Sync mode only until M8; a running call shows as a pill (Mute, End) over the player. Player gestures follow ADR-074 item 5.
+
 **Start flow:** Choose file (system picker) → App inspects file (name, duration, audio languages, subtitles) → Choose mode (Stream from my phone, or We both have this file; the app recommends Sync if the file is large relative to measured uplink) → Partner receives a clear invitation card showing the title and mode → Both press Ready → Countdown 3-2-1.
 
 **Player screen (landscape primary):**

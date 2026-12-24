@@ -166,6 +166,7 @@ dependencies {
     implementation(project(":feature:stickers"))
     implementation(project(":feature:vault"))
     implementation(project(":feature:restore"))
+    implementation(project(":feature:watch"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

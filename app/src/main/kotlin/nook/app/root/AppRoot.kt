@@ -7,6 +7,8 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -16,11 +18,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -51,6 +55,7 @@ import nook.core.storage.partner.PartnerTrust
 import nook.core.storage.sharing.SharedItem
 import nook.core.update.UpdateState
 import nook.feature.call.CallHeaderButtons
+import nook.feature.call.CallPill
 import nook.feature.call.CallPresence
 import nook.feature.call.CallScreen
 import nook.feature.call.CallStrip
@@ -81,6 +86,11 @@ import nook.feature.stickers.StickerMakeHost
 import nook.feature.stickers.StickerTrayHost
 import nook.feature.vault.MakeSticker
 import nook.feature.vault.VaultScreen
+import nook.feature.watch.WatchBanner
+import nook.feature.watch.WatchScreen
+import nook.feature.watch.WatchViewModel
+import nook.feature.watch.fullScreen
+import nook.feature.watch.rememberWatchStarter
 import javax.inject.Inject
 
 /** Whether onboarding made the identity; null while storage is locked or not read yet. */
@@ -178,16 +188,38 @@ private fun RootContent(
     inCall: Boolean,
     cover: CoverAndLock,
 ) {
+    val watch: WatchViewModel = hiltViewModel()
+    val watchUi by watch.ui.collectAsStateWithLifecycle()
+    val watching = watchUi.fullScreen
     Box(Modifier.fillMaxSize()) {
         // Under a call the screens stay composed (their state survives the call) but are hidden from accessibility
         // services, so TalkBack never reads or offers the room behind the call.
-        Box(if (inCall) Modifier.fillMaxSize().clearAndSetSemantics {} else Modifier.fillMaxSize()) {
+        Box(if (inCall || watching) Modifier.fillMaxSize().clearAndSetSemantics {} else Modifier.fillMaxSize()) {
             Screens(viewModel, updates, call)
             // ADR-057: the update card sits over every unlocked screen, inside the same secure window.
             UpdateCardHost(updates)
         }
-        // ADR-061: an active call covers everything, so its controls (End above all) are always one tap away.
-        if (inCall) {
+        if (watching) {
+            // Watch together fills the screen (ADR-075); a running call shrinks to a pill whose Mute and End stay one
+            // tap away (ADR-061). Nothing beneath takes a touch.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false) } },
+            )
+            WatchScreen(watch) {
+                if (inCall) {
+                    CallPill(
+                        call,
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .safeDrawingPadding()
+                            .padding(top = 56.dp),
+                    )
+                }
+            }
+        } else if (inCall) {
+            // ADR-061: an active call covers everything, so its controls (End above all) are always one tap away.
             // Nothing beneath a call takes a touch: a tap on the partner's video or a label must never open the
             // chat, the vault or Settings behind it. A layer with pointer input wins the hit test over its lower
             // siblings, so every touch the call screen does not use ends here.
@@ -211,6 +243,7 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
     var settings by rememberSaveable { mutableStateOf(false) }
     var space by rememberSaveable { mutableStateOf(false) }
     var vault by rememberSaveable { mutableStateOf(false) }
+    val watch: WatchViewModel = hiltViewModel()
     LaunchedEffect(partner) {
         if (partner !is PartnerStatus.Paired) {
             settings = false
@@ -257,17 +290,25 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
                     viewModel.lockFreshness,
                     onOpenSpace = { space = true },
                     stickers = chatStickers,
-                    chrome = chatChrome(viewModel, call, onSpace = { space = true }, onVault = { vault = true }) {
+                    chrome = chatChrome(
+                        viewModel,
+                        call,
+                        watch,
+                        onSpace = { space = true },
+                        onVault = { vault = true }
+                    ) {
                         settings = true
                     },
                 )
             } else {
                 if (verified) BackHandler { space = false }
+                val startWatch = rememberWatchStarter(watch)
                 RoomScreen(
                     verified = verified,
                     onOpenSettings = { settings = true },
                     onBack = if (verified) ({ space = false }) else null,
                     onOpenVault = { vault = true },
+                    onWatch = if (verified) startWatch else null,
                     callPanel = { RoomCallPanel(call, enabled = verified) },
                     banners = { Restoring(viewModel) },
                 )
@@ -298,11 +339,14 @@ private fun Restoring(viewModel: AppRootViewModel) {
 private fun chatChrome(
     viewModel: AppRootViewModel,
     call: CallViewModel,
+    watch: WatchViewModel,
     onSpace: () -> Unit,
     onVault: () -> Unit,
     onSettings: () -> Unit,
 ): ChatChrome {
     var microphoneDenied by rememberSaveable { mutableStateOf(false) }
+    val startWatch = rememberWatchStarter(watch)
+    val watchTogether = stringResource(nook.feature.watch.R.string.watch_entry)
     val space = stringResource(R.string.home_our_space)
     val vault = stringResource(R.string.home_vault)
     val settings = stringResource(R.string.home_settings)
@@ -317,9 +361,11 @@ private fun chatChrome(
         },
         banners = {
             CallStrip(call, microphoneDenied)
+            WatchBanner(watch)
             Restoring(viewModel)
         },
         menu = listOf(
+            ChatMenuEntry(watchTogether, NookIcons.Watch, startWatch),
             ChatMenuEntry(space, NookIcons.Heart, onSpace),
             ChatMenuEntry(vault, NookIcons.Vault, onVault),
             ChatMenuEntry(settings, NookIcons.Settings, onSettings),

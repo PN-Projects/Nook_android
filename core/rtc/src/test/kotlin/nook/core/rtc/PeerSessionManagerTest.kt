@@ -131,13 +131,26 @@ class PeerSessionManagerTest {
         val both get() = listOf(a, b)
     }
 
-    private fun TestScope.world(bRelationshipSeed: Long = RELATIONSHIP_SEED, aFeatures: Long = 0): World {
+    private fun TestScope.world(
+        bRelationshipSeed: Long = RELATIONSHIP_SEED,
+        aFeatures: Long = 0,
+        bFeatures: Long = 0,
+    ): World {
         val network = FakeNetwork()
         val (sa, sb) = FakeSignaling.pair()
         sa.clock = SchedulerClock(testScheduler)
         sb.clock = SchedulerClock(testScheduler)
         val a = Phone(backgroundScope, this, sa, network, seed = 1, partnerSeed = 2, features = aFeatures)
-        val b = Phone(backgroundScope, this, sb, network, 2, partnerSeed = 1, relationshipSeed = bRelationshipSeed)
+        val b = Phone(
+            backgroundScope,
+            this,
+            sb,
+            network,
+            2,
+            partnerSeed = 1,
+            relationshipSeed = bRelationshipSeed,
+            features = bFeatures,
+        )
         a.manager.start()
         b.manager.start()
         runCurrent()
@@ -556,6 +569,32 @@ class PeerSessionManagerTest {
         settle()
         // The bits belong to the session: a later session must announce them again.
         world.both.forEach { assertNull(it.manager.partnerFeatures.value) }
+    }
+
+    @Test
+    fun watchPayloadsFlowBetweenPhonesThatBothAnnouncedWatch() = runTest {
+        val world = world(aFeatures = ProtocolFeatures.WATCH, bFeatures = ProtocolFeatures.WATCH)
+        val toB = mutableListOf<WatchInbound>()
+        backgroundScope.launch { world.b.manager.watchInbound.collect { toB += it } }
+        openRoom(world)
+        val epoch = world.a.epoch()
+        assertEquals(ChatSend.Sent, world.a.manager.sendWatch(epoch, byteArrayOf(9, 8)))
+        runCurrent()
+        assertEquals(listOf(listOf<Byte>(9, 8)), toB.map { it.payload.toList() })
+        assertEquals(world.b.epoch(), toB.single().epoch)
+        assertEquals("payloads are redacted", "WatchInbound(${world.b.epoch()}, size=2)", toB.single().toString())
+        assertEquals(ChatSend.Closed, world.a.manager.sendWatch(epoch, ByteArray(0)))
+        assertEquals(ChatSend.Closed, world.a.manager.sendWatch(epoch, ByteArray(WatchTransport.WATCH_PAYLOAD_MAX + 1)))
+        assertEquals(ChatSend.Closed, world.a.manager.sendWatch(epoch + 1, byteArrayOf(1)))
+    }
+
+    @Test
+    fun watchIsNeverSentToAPartnerThatDidNotAnnounceIt() = runTest {
+        val world = world(aFeatures = ProtocolFeatures.WATCH)
+        openRoom(world)
+        assertEquals(ChatSend.Closed, world.a.manager.sendWatch(world.a.epoch(), byteArrayOf(1)))
+        assertEquals(ChatSend.Closed, world.b.manager.sendWatch(world.b.epoch(), byteArrayOf(1)))
+        world.both.forEach { assertNotNull("the session stays up", it.manager.link.value) }
     }
 
     @Test

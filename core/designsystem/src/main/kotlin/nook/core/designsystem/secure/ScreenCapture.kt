@@ -46,6 +46,14 @@ object ScreenCapture {
     /** The person's choice for this phone; false until [load]. */
     val allowed: StateFlow<Boolean> = allowedFlow.asStateFlow()
 
+    private val blockedFlow = MutableStateFlow(true)
+
+    /**
+     * The current decision as a flow, for surfaces the window flag does not reliably cover (a video SurfaceView has
+     * its own secure flag): it changes with the person's choice and whenever protected content opens or closes.
+     */
+    val blocked: StateFlow<Boolean> = blockedFlow.asStateFlow()
+
     /** Pure decision, unit-tested: capture is possible only when allowed and nothing on screen is protected. */
     fun isBlocked(allowed: Boolean, openProtectors: Int): Boolean = !allowed || openProtectors > 0
 
@@ -95,6 +103,7 @@ object ScreenCapture {
 
     private fun applyAll() {
         val blocked = isBlockedNow()
+        blockedFlow.value = blocked
         windows.forEach { SecureWindow.setCaptureBlocked(it, blocked) }
     }
 

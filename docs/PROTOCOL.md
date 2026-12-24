@@ -358,7 +358,8 @@ A failure ends the session: CRYPTO_AUTHENTICATION_FAILED or SIGNALING_REPLAY_REJ
 Sending:
 - Back-pressure is checked before a frame is sealed, so a full buffer never uses up a counter.
 - The control channel's buffer limit is 256 KiB; bulk channels allow 1 MiB.
-- Informational control messages (Caps, Media, Ping, Pong) are skipped while the buffer is full. If Ready cannot be sent, the attempt fails.
+- Informational control messages (Media, Ping, Pong) are skipped while the buffer is full. If Ready or Caps cannot be sent, the attempt fails: a skipped Caps would make the partner treat this phone's later feature messages (Watch, section 5.1) as an attack.
+- Watch (type 7) is never skipped and never paced behind media: when the buffer is full the sender is told Busy and retries (20 times, 25 ms apart) before giving the message up; the watch session's heartbeats repair a message given up. Watch shares the session loop's outbound queue (64 entries) with chat and transfer frames, so a command can wait behind them; this is a known limit (ADR-075).
 
 | Channel | Id | Max frame | Ordered | Reliable |
 |---|---|---|---|---|
@@ -376,10 +377,11 @@ Larger logical messages are split by the layer above. A frame larger than its ch
 
 Implemented in v1.0 (M4), as type byte then body:
 - **Ready (1):** key confirmation (section 3, step 8).
-- **Caps (2):** app version code (u32), protocol minor (u8), feature bits (u32). Feature bits (ADR-063): bit 0 means this phone encodes and decodes AV1 in hardware (stated but unused: AV1 is refused under frame encryption), and bit 1 means the same for VP9. Bits 2 to 15 are reserved for video codecs. Bit 16 (ADR-066) means this phone speaks shared sync format 1 (section 12.4): the partner sends Shared chat messages only on a session where it was announced, and the bit belongs to that session. Bit 17 (ADR-068) means this phone speaks attachments (chat types 8 to 10 and the transfer channel); bit 18 (ADR-070) means it speaks stickers (chat type 11); bit 19 (ADR-071) means it speaks history checks (chat type 12, section 16.1); bit 20 (ADR-072) means it speaks partner-assisted restore (chat type 13, section 16.2); bit 21 (ADR-073) means it speaks restored attachments and stickers (section 16.3). All other bits are reserved: they are sent as 0 and ignored on receipt. The partner's bits order the next call's video codecs (CALL_QUALITY.md section 4.2); an older build sends 0, which counts as software.
+- **Caps (2):** app version code (u32), protocol minor (u8), feature bits (u32). Feature bits (ADR-063): bit 0 means this phone encodes and decodes AV1 in hardware (stated but unused: AV1 is refused under frame encryption), and bit 1 means the same for VP9. Bits 2 to 15 are reserved for video codecs. Bit 16 (ADR-066) means this phone speaks shared sync format 1 (section 12.4): the partner sends Shared chat messages only on a session where it was announced, and the bit belongs to that session. Bit 17 (ADR-068) means this phone speaks attachments (chat types 8 to 10 and the transfer channel); bit 18 (ADR-070) means it speaks stickers (chat type 11); bit 19 (ADR-071) means it speaks history checks (chat type 12, section 16.1); bit 20 (ADR-072) means it speaks partner-assisted restore (chat type 13, section 16.2); bit 21 (ADR-073) means it speaks restored attachments and stickers (section 16.3); bit 22 (ADR-075) means it speaks Watch Together in Sync mode (control type 7, section 5.1). All other bits are reserved: they are sent as 0 and ignored on receipt. The partner's bits order the next call's video codecs (CALL_QUALITY.md section 4.2); an older build sends 0, which counts as software.
 - **Media (3):** flags byte; bit 0 is microphone on, bit 1 is camera on.
 - **Ping (4) / Pong (5):** 64-bit token.
 - **Hangup (6).**
+- **Watch (7):** the rest of the frame is one Watch Together message (section 5.1), 1 to 4,043 bytes. Sent and accepted only on a session where both phones announced Caps bit 22; a Watch frame from a partner that did not announce it ends the session as a security failure.
 
 A type unknown to this build is ignored only when the sender's minor version is newer (learned from the handshake). Otherwise it ends the session.
 - From a newer minor, known types may also carry extra trailing fields, and Media may carry extra flag bits. Both are skipped, never copied.
@@ -387,16 +389,42 @@ A type unknown to this build is ignored only when the sender's minor version is 
 
 Planned for later milestones (types assigned when implemented):
 - **Presence:** foreground, background, in-call, in-movie, cover active.
-- **ClockPing / ClockPong:** four timestamps for offset estimation.
-- **Capabilities extensions:** codecs, supported watch modes, maximum chunk size.
-- **WatchPropose:** file descriptor (display name, size, duration if known, fingerprint, mode Stream or Sync, controller policy).
-- **WatchAccept / WatchDecline / WatchReady:** negotiation and readiness (player prepared, buffer filled to threshold).
-- **WatchCommand:** Play, Pause, Seek, SetSpeed, with command sequence, target media position, target shared-timeline instant, issuer.
-- **WatchState:** periodic position heartbeat (every 2 seconds) for drift correction and recovery.
-- **WatchBuffering / WatchResumed:** buffer stalls and coordinated resume with countdown.
-- **WatchEnd.**
+- **Capabilities extensions:** supported watch modes (Stream mode, M8), maximum chunk size.
 - **LanguageHint:** preferred audio and subtitle language tags (optional match).
 - **QualityHint:** bandwidth and cover-mode adjustments.
+
+### 5.1 Watch Together Messages (M7, ADR-075)
+
+Carried inside control type 7, so they ride the control channel's sealing, counters and replay protection. Every watch payload is padded to exactly 320 bytes before it is carried (u16 length, the message, then zeros that must be zero; anything else is malformed), so a frame's size does not tell an observer which message it is. The first byte of the message is the watch type; integers are big-endian; instants are the sender's monotonic clock in nanoseconds (i64, never wall time); positions are media milliseconds (i64, 0 to 86,400,000); speeds are per mille (u16, 250 to 2,000); the watch id is 8 random bytes chosen by the proposer. Every message has exactly its size: trailing bytes, an unknown type or an out-of-range field is malformed, and the receiving phone ends the watch session (not the call).
+
+| Type | Message | Body after the type byte |
+|------|---------|--------------------------|
+| 1 | Propose | id 8, file size i64 (1 to 2^40), fingerprint 32 (section 8.1), duration i64 (milliseconds, 0 when unknown, at most 86,400,000), name length u8 (1 to 200), name (strict UTF-8) |
+| 2 | Accept | id 8 |
+| 3 | Decline | id 8, reason u8 (1 NotNow, 2 DifferentFile, 3 Busy) |
+| 4 | Ready | id 8, position i64 |
+| 5 | Command | id 8, seq u32, action u8 (1 Play, 2 Pause, 3 Seek, 4 Speed), position i64, instant i64, speed u16 |
+| 6 | State | id 8, seq u32 (the last applied), playing u8 (0 or 1), position i64, instant i64, speed u16 |
+| 7 | Buffering | id 8, position i64 |
+| 8 | End | id 8, reason u8 (1 Left, 2 Finished, 3 FileLost) |
+| 9 | ClockPing | token i64, t0 i64 |
+| 10 | ClockPong | token i64, t0 i64 (echoed), t1 i64 (ping received), t2 i64 (pong sent) |
+
+Rules (core:protocol `WatchCodec`, core:media `WatchSession`):
+- **Sync mode only in M7.** The proposer leads the shared timeline; the other phone follows. Accept is sent only when this phone's own copy has the same size and fingerprint; otherwise Decline DifferentFile.
+- **Gating.** Sent and accepted only when both phones announced Caps bit 22; a Watch frame on a session where either phone did not is a security failure of the session.
+- **Phases.** Ready, Command, State and Buffering are valid only in an accepted session. One that arrives while this phone is only invited is never obeyed: the invitation lapses (Decline NotNow); while running, a sequence number more than 1,024 above the highest seen ends the watch session. Decline is valid only while inviting; End withdraws an unanswered invitation silently. Such traffic for a session this phone does not have (or has ended) is answered with End Left, so a partner whose End was lost while apart stops too.
+- **Crossed invitations.** When both phones propose at once, the invitation with the smaller id (unsigned byte order) stands on both: the other phone withdraws its own with End and shows the partner's invitation.
+- **Timeouts.** An invitation lapses after 2 minutes, preparing after 60 seconds, and a session without a connection after 5 minutes. While connected, a partner silent for 10 seconds (it sends State every 2 seconds) ends the session.
+- **Clock.** Each phone pings five times, 400 ms apart, once the session is accepted, then once every 30 seconds, and five times again after any instant it could not map; a ping is answered only inside an accepted session. The offset is the NTP estimate of the lowest round-trip sample of the last eight, none older than two minutes or with a round trip over three seconds; the echoed t0 must equal the one this phone sent with that token. Every instant a phone sends is its monotonic clock plus a random shift fixed for the session (below 2^48 ns), so the partner learns clock differences but never this phone's uptime. Ready waits for one sample (at most five seconds).
+- **Ready** carries the position the player opened at (informational; the first Play starts at 0). It is resent every second until the session starts, so a lost Ready never strands both phones.
+- **Commands.** A command names the position the timeline has at its instant; the instant is the issuer's now plus half the best round trip plus 100 ms (150 to 800 ms). The receiver maps the instant to its own clock and acts then, or at once, ahead by the lateness, when it has passed. A mapped instant more than 5 seconds in the past or more than 5.8 seconds ahead is never honoured as given: the command acts on arrival and the clocks are measured again. Every command carries the session speed, which the receiver adopts with it; speed changes take effect at the instant. The first Play, which the leader issues once both phones are Ready, starts at position 0 three seconds out (the countdown).
+- **Order.** seq is a Lamport counter: a phone issues max(seen) + 1. A command applies only when (seq, issuer) is greater than the last applied, the leader winning an equal seq, so concurrent commands converge on the same winner on both phones within one round trip.
+- **State** every 2 seconds in an accepted session (not while preparing or disconnected, and never between a command and its instant, when the player still shows the old position). A State whose instant is before the receiver's last applied command took effect, or more than 10 seconds old, is ignored. One with a greater seq than the receiver's last applied repairs a lost command by adopting the sender's state (also for a follower still preparing because the start was lost); one with a smaller seq is stale and ignored; the follower also adopts the leader's play state and speed when they disagree for more than 1.5 seconds after the last command. The follower corrects drift from it: under 40 ms nothing; 40 to 300 ms a speed nudge of 1 to 5 percent (proportional, until under 15 ms); beyond 300 ms a seek, at most once every 2 seconds.
+- **Buffering.** A phone whose player stalls for more than 0.9 seconds sends Buffering and a Pause; when it is ready again it sends Play from the stalled position, one second further out than usual, so both resume together, unless a newer command (a seek, a pause, a play) was applied meanwhile, which then stands.
+- **Link loss** pauses locally; the watch session survives a reconnect (a new epoch), realigns the clock and resumes on a person's Play; a session lost while preparing prepares again. An invitation does not survive a link loss. An End or Decline written while apart is sent on the next connection.
+- **Out of sight.** A phone on which Nook is not in front never starts playback by itself (the countdown waits, a stall does not resume), pauses both when anything else starts it, and so answers a partner's Play with Pause until Nook is in front again.
+- **End** stops the session on both phones. No message carries anything about the file's content beyond its name, size, duration and fingerprint.
 
 ## 6. Chat Channel Messages
 
@@ -503,7 +531,9 @@ Rules:
 
 ### 8.1 File Fingerprint
 
-Computed on the host in the background, never blocking playback: size plus hashes of the first, middle and last blocks plus a sampled hash of evenly spaced blocks (fixed count, fixed size) so the cost is constant regardless of file size. Used in Sync mode to verify both phones have the same file, and as the key for resume positions.
+Computed in the background, never blocking playback: size plus hashes of the first, middle and last blocks plus a sampled hash of evenly spaced blocks (fixed count, fixed size) so the cost is constant regardless of file size. Used in Sync mode to verify both phones have the same file, and as the key for resume positions.
+
+As implemented (M7, core:media `WatchFingerprint`): SHA-256 over the UTF-8 label `nook/v1/watch/fingerprint`, the size as a big-endian i64, the 64 KiB at offset 0, the 64 KiB centred on the middle (from max(0, size/2 − 32 KiB)), the last 64 KiB (from max(0, size − 64 KiB)), then sixteen 4 KiB blocks at offsets size/17 × i for i = 1 to 16 (integer division), each range cut at the end of the file. At most 256 KiB is read whatever the size. It proves that two copies are the same file with overwhelming likelihood for real media; it is not a security boundary (each phone plays its own file, and no content moves).
 
 ## 9. Overlay Channel
 
@@ -514,7 +544,7 @@ Reaction (type, optional position hint, timestamp), TextBubble (short text up to
 - Major version change breaks compatibility; the app refuses to connect and tells both partners to update.
 - Minor version adds optional types; capabilities exchange gates their use. Chat is used only with a partner whose authenticated handshake minor is at least 1.
 - Minor 1 (M5) adds RoomHello (section 2.3) and the chat channel content of section 6.1. A minor-0 build ignores RoomHello, so the newer phone's quiet session simply ends unanswered.
-- Within a minor, new chat types arrive behind Caps feature bits instead of a minor bump: type 7 behind bit 16, types 8 to 10 behind bit 17, type 11 behind bit 18, type 12 behind bit 19, type 13 behind bit 20; restore's media kinds and MediaPlan and MediaDone behind bit 21. A phone never sends a type the partner's bits for that session do not announce. Closed enumerations inside a type (the attachment kind, the sticker format) are not versioned: a new value needs a new bit.
+- Within a minor, new chat types arrive behind Caps feature bits instead of a minor bump: type 7 behind bit 16, types 8 to 10 behind bit 17, type 11 behind bit 18, type 12 behind bit 19, type 13 behind bit 20; restore's media kinds and MediaPlan and MediaDone behind bit 21; control type 7 (Watch) behind bit 22, which both phones must announce. A phone never sends a type the partner's bits for that session do not announce. Closed enumerations inside a type (the attachment kind, the sticker format) are not versioned: a new value needs a new bit.
 - A compatibility test suite replays recorded frames from version 1 against every future build.
 
 ## 11. Fuzzing and Validation Requirements

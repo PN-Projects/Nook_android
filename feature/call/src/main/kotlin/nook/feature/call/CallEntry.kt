@@ -1,17 +1,25 @@
 package nook.feature.call
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import nook.core.designsystem.component.NookIcon
 import nook.core.designsystem.component.NookIconButton
 import nook.core.designsystem.icon.NookIcons
 import nook.core.designsystem.theme.Nook
@@ -82,3 +90,42 @@ fun CallStrip(viewModel: CallViewModel, microphoneDenied: Boolean) {
         notice?.let { CallNoticeCard(it, onClose = viewModel::dismissNotice) }
     }
 }
+
+/**
+ * A running call while Watch together fills the screen (ADR-075): mute and End stay one tap away, as ADR-061 asks of
+ * any screen over a call; the call itself goes on unchanged underneath.
+ */
+@Composable
+fun CallPill(viewModel: CallViewModel, modifier: Modifier = Modifier) {
+    val view by viewModel.view.collectAsStateWithLifecycle()
+    val microphoneOn = view.local.microphoneOn
+    Row(
+        modifier = modifier
+            .background(Color.Black.copy(alpha = PILL_SCRIM), Nook.shapes.pill)
+            .padding(horizontal = Nook.spacing.xs, vertical = Nook.spacing.xxs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xxs),
+    ) {
+        NookIcon(NookIcons.Phone, tint = Nook.colors.success, size = 18.dp)
+        Text(stringResource(R.string.call_on_call), style = Nook.type.label, color = Color.White)
+        NookIconButton(
+            icon = if (microphoneOn) NookIcons.Mic else NookIcons.MicOff,
+            label = stringResource(if (microphoneOn) R.string.call_mute else R.string.call_unmute),
+            onClick = viewModel::toggleMicrophone,
+            tint = Color.White,
+            size = 40.dp,
+            iconSize = 20.dp,
+        )
+        NookIconButton(
+            icon = NookIcons.CallEnd,
+            label = stringResource(R.string.call_end),
+            onClick = viewModel::hangup,
+            tint = Color.White,
+            container = Nook.colors.danger,
+            size = 40.dp,
+            iconSize = 20.dp,
+        )
+    }
+}
+
+private const val PILL_SCRIM = 0.6f

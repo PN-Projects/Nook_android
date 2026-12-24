@@ -8,5 +8,7 @@
     <string name="room_settings_hint">Privacy, connection, updates, your partner</string>
     <string name="room_vault">Shared photos and files</string>
     <string name="room_vault_hint">Kept encrypted on this phone</string>
+    <string name="room_watch">Watch together</string>
+    <string name="room_watch_hint">Play the same film in step, each from your own copy</string>
     <string name="room_back">Back to the conversation</string>
 </resources>

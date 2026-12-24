@@ -29,6 +29,7 @@ enum class SessionChannel(
     Control(0, "control", SMALL_FRAME, ordered = true, reliable = true),
     Chat(1, "chat", SMALL_FRAME, ordered = true, reliable = true),
     Transfer(2, "transfer", BULK_FRAME, ordered = true, reliable = true),
+
     // Ordered since M8 (ADR-076): a reordering deeper than the 64-frame replay window would fail a valid stream.
     Stream(3, "stream", BULK_FRAME, ordered = true, reliable = true),
     Overlay(4, "overlay", SMALL_FRAME, ordered = false, reliable = false),

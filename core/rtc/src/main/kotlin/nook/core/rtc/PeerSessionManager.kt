@@ -288,6 +288,12 @@ interface WatchTransport {
     /** At most [STREAM_PAYLOAD_MAX] bytes. Never throws. Busy: try again shortly; Closed: no stream in [epoch]. */
     suspend fun sendStream(epoch: Int, payload: ByteArray): ChatSend
 
+    /**
+     * The session whose stream channel closed or was overrun while the session went on (ADR-076): Stream mode cannot
+     * continue in it, and the watch layer says so instead of waiting. Null until that happens.
+     */
+    val streamClosed: StateFlow<Int?>
+
     /** This phone serves a film in Stream mode: a call's video is capped (CALL_QUALITY.md section 4.4). */
     fun setStreaming(active: Boolean)
 
@@ -699,7 +705,7 @@ class PeerSessionManager(
     private val watchIn = Channel<WatchInbound>(WatchTransport.WATCH_INBOUND_CAPACITY)
     private val transferPacer = ChatPacer(TRANSFER_CALL_RATE_BYTES_PER_SECOND, TRANSFER_CALL_BURST_BYTES)
     private val streamIn = Channel<StreamInbound>(WatchTransport.STREAM_INBOUND_CAPACITY)
-    private val streamPacer = ChatPacer(STREAM_CALL_RATE_BYTES_PER_SECOND, STREAM_CALL_BURST_BYTES)
+    private val streamPacer = ChatPacer(CallQuality.START_BULK_BPS / 8, STREAM_CALL_BURST_BYTES)
 
     /** This phone serves a Stream mode film (ADR-076): the call's video ceiling is lowered while it does. */
     private var streaming = false
@@ -751,6 +757,11 @@ class PeerSessionManager(
 
     /** Opened stream plaintexts, in order (see [WatchTransport.streamInbound]). */
     val streamInbound: Flow<StreamInbound> = streamIn.receiveAsFlow()
+
+    private val streamClosedState = MutableStateFlow<Int?>(null)
+
+    /** See [WatchTransport.streamClosed]. */
+    val streamClosed: StateFlow<Int?> = streamClosedState.asStateFlow()
 
     /**
      * The Quality Lab's live view (CALL_QUALITY.md section 6): the current call's last minute of statistics and the
@@ -1960,7 +1971,7 @@ class PeerSessionManager(
                 // Attachments wait for the next session; chat and the call are not affected (ADR-068).
                 event.channel == SessionChannel.Transfer && current.confirmed -> current.transferClosed = true
                 // Stream mode waits for the next session; the watch session has its own reconnect wait (ADR-076).
-                event.channel == SessionChannel.Stream && current.confirmed -> current.streamClosed = true
+                event.channel == SessionChannel.Stream && current.confirmed -> closeStream(current)
                 current.confirmed -> end(current, CallEnd.PartnerHungUp)
                 else -> fail(current, ErrorCode.PEER_CONNECTION_FAILED)
             }
@@ -2148,6 +2159,7 @@ class PeerSessionManager(
                 partnerVideo = current.peer.partnerSigningKey.copyOf() to video
                 val decoded = video.filterValues { it.hardwareDecode }.keys
                 current.quality?.onPartnerVideo(decoded)?.let { target -> applyTarget(current, target) }
+                if (alive(current)) flushStream(current)
             }
             is ControlMessage.Media -> if (!current.room) viewState.update { it.copy(partner = message.state) }
             is ControlMessage.Ping -> sendControl(current, ControlMessage.Pong(message.token))
@@ -2327,6 +2339,16 @@ class PeerSessionManager(
         while (alive(current) && current.earlyTransfer.isNotEmpty()) {
             deliverTransfer(current, current.earlyTransfer.removeFirst())
         }
+        flushStream(current)
+    }
+
+    /**
+     * Stream frames wait for the partner's Caps as well as its Ready: Caps travels on the control channel, a separate
+     * SCTP stream, so the partner's first film bytes may overtake it (protocol review H2). Called once the chat pipe
+     * is open and again when Caps arrives; Caps can only follow Ready, so one of the two always finds both.
+     */
+    private fun flushStream(current: Attempt) {
+        if (!current.confirmed || current.partnerCaps == null) return
         while (alive(current) && current.earlyStream.isNotEmpty()) {
             deliverStream(current, current.earlyStream.removeFirst())
         }
@@ -2378,11 +2400,12 @@ class PeerSessionManager(
         }
     }
 
-    /** Like [onTransferFrame], for the stream channel (ADR-076). */
+    /** Like [onTransferFrame], for the stream channel (ADR-076), but kept until the partner's Caps ([flushStream]). */
     private fun onStreamFrame(current: Attempt, bytes: ByteArray) {
         when {
             current.session == null -> fail(current, ErrorCode.CRYPTO_HANDSHAKE_FAILED, security = true)
-            current.confirmed -> deliverStream(current, bytes)
+            current.confirmed && current.partnerCaps != null && current.earlyStream.isEmpty() ->
+                deliverStream(current, bytes)
             current.earlyStream.size >= MAX_EARLY_STREAM -> fail(current, ErrorCode.PLATFORM_RESOURCE_EXHAUSTED)
             else -> current.earlyStream.addLast(bytes)
         }
@@ -2399,11 +2422,17 @@ class PeerSessionManager(
         if (!streamAgreed(current)) return fail(current, ErrorCode.PROTOCOL_UNKNOWN_TYPE, security = true)
         when (val opened = session.cipher.open(SessionChannel.Stream, bytes)) {
             is Outcome.Failure -> fail(current, opened.error.code, security = true)
-            is Outcome.Success -> if (!streamIn.trySend(StreamInbound(current.id, opened.value)).isSuccess) {
-                opened.value.fill(0)
-                current.streamClosed = true
+            is Outcome.Success -> {
+                // The guest's window bounds honest traffic far below the queue: an overrun is a misbehaving peer.
+                if (!streamIn.trySend(StreamInbound(current.id, opened.value)).isSuccess) closeStream(current)
+                opened.value.fill(0) // StreamInbound holds its own copy; film bytes are not left behind (review L1).
             }
         }
+    }
+
+    private fun closeStream(current: Attempt) {
+        current.streamClosed = true
+        streamClosedState.value = current.id
     }
 
     private fun streamAgreed(current: Attempt): Boolean {
@@ -2436,7 +2465,8 @@ class PeerSessionManager(
 
     /**
      * A stream payload (ADR-076), only when both phones announced Stream mode in this session. During a call it is
-     * paced under [STREAM_CALL_RATE_BYTES_PER_SECOND] as a ceiling behind the host's own pacing (rule 16).
+     * paced at the call's own budget for bulk data ([CallQuality.bulkBudgetBps]), which follows the congestion
+     * controller's estimate each second and drops to its floor when packets are lost or delay grows (rule 16).
      */
     private fun onStreamOut(event: Event.ChatOut): ChatSend {
         val current = attempt?.takeIf { it.id == event.epoch && it.confirmed && !it.streamClosed }
@@ -2445,7 +2475,11 @@ class PeerSessionManager(
         val session = current.session ?: return ChatSend.Closed
         val connection = current.connection ?: return ChatSend.Closed
         if (!connection.canSend(SessionChannel.Stream)) return ChatSend.Busy
-        if (!current.room && !streamPacer.take(event.payload.size, clock.bootElapsedMillis())) return ChatSend.Busy
+        if (!current.room) {
+            val budget = current.quality?.bulkBudgetBps ?: CallQuality.START_BULK_BPS
+            streamPacer.setRate(budget / BITS_PER_BYTE)
+            if (!streamPacer.take(event.payload.size, clock.bootElapsedMillis())) return ChatSend.Busy
+        }
         val frame = (session.cipher.seal(SessionChannel.Stream, event.payload) as? Outcome.Success)?.value
         if (frame != null && connection.send(SessionChannel.Stream, frame)) return ChatSend.Sent
         // A sealed frame that did not leave is a counter gap the partner would treat as an attack: stop here.
@@ -2810,14 +2844,16 @@ class PeerSessionManager(
         /** The channels this manager reads; the others are not used yet and their frames are ignored. */
         val READ_CHANNELS =
             setOf(SessionChannel.Control, SessionChannel.Chat, SessionChannel.Transfer, SessionChannel.Stream)
-        const val MAX_EARLY_STREAM = 8
 
         /**
-         * During a call: a ceiling of 12 Mbit/s for a film's bytes, behind the host's pacing at the film's own bitrate
-         * (ADR-076). Audio and the capped call video keep their share (CALL_QUALITY.md sections 2 and 4.4).
+         * Stream frames kept until the partner's Ready and Caps: a guest's first wave after a reconnect is up to nine
+         * requests, so 32 leaves room, and at most 32 sealed frames (about 512 KiB) are ever held.
          */
-        const val STREAM_CALL_RATE_BYTES_PER_SECOND = 1_536L * 1024
-        const val STREAM_CALL_BURST_BYTES = 256L * 1024
+        const val MAX_EARLY_STREAM = 32
+
+        /** During a call the stream's rate follows the call's budget; its bursts stay small (ADR-076). */
+        const val STREAM_CALL_BURST_BYTES = 64L * 1024
+        private const val BITS_PER_BYTE = 8L
 
         /**
          * Opened transfer frames waiting for the attachment engine: twice the sender's 64-chunk window plus its

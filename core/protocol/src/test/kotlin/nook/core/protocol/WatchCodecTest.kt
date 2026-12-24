@@ -79,7 +79,9 @@ class WatchCodecTest {
                 WatchMessage.Propose(id, 1_500_000_000, ByteArray(32) { 0xAB.toByte() }, 5_400_000, "Film \u00e9"),
             // Stream mode (M8, ADR-076): the same body under type 11.
             "0b0102030405060708000000005968" + "2f00" + "ab".repeat(32) + "00000000005265c00746696c6d20c3a9" to
-                WatchMessage.Propose(id, 1_500_000_000, ByteArray(32) { 0xAB.toByte() }, 5_400_000, "Film \u00e9", true),
+                WatchMessage.Propose(
+                    id, 1_500_000_000, ByteArray(32) { 0xAB.toByte() }, 5_400_000, "Film \u00e9", stream = true,
+                ),
             "020102030405060708" to WatchMessage.Accept(id),
             "03010203040506070802" to WatchMessage.Decline(id, DeclineReason.DifferentFile),
             "0401020304050607080000000000000000" to WatchMessage.Ready(id, 0),

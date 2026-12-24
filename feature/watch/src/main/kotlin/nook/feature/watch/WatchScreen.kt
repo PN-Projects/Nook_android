@@ -132,7 +132,10 @@ fun WatchScreen(viewModel: WatchViewModel, overlay: @Composable BoxScope.() -> U
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         when (val phase = ui.phase) {
             is WatchPhase.Inviting -> Waiting(
-                text = stringResource(if (ui.streamed) R.string.watch_inviting_stream else R.string.watch_inviting, ui.title),
+                text = stringResource(
+                    if (ui.streamed) R.string.watch_inviting_stream else R.string.watch_inviting,
+                    ui.title
+                ),
                 action = stringResource(R.string.watch_cancel),
                 onAction = coordinator::leave,
             )

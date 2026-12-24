@@ -202,8 +202,9 @@ object WatchCodec {
             val name = message.name.encodeToByteArray()
             check(message.size in 1..MAX_SIZE && message.fingerprint.size == FINGERPRINT_SIZE)
             check(name.size in 1..MAX_NAME_BYTES && message.durationMillis in 0..MAX_POSITION_MILLIS)
+            val type = if (message.stream) PROPOSE_STREAM else PROPOSE
             WireWriter(1 + ID + LONG + FINGERPRINT_SIZE + LONG + 1 + name.size)
-                .u8(if (message.stream) PROPOSE_STREAM else PROPOSE).bytes(message.id.bytes).i64(message.size).bytes(message.fingerprint)
+                .u8(type).bytes(message.id.bytes).i64(message.size).bytes(message.fingerprint)
                 .i64(message.durationMillis).u8(name.size).bytes(name).toByteArray()
         }
         is WatchMessage.Accept -> WireWriter(1 + ID).u8(ACCEPT).bytes(message.id.bytes).toByteArray()

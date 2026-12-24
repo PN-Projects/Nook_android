@@ -341,6 +341,9 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
     fun fail(): List<WatchEffect> =
         if (phase is WatchPhase.Invited) outOfTurn() else end(EndReason.Left, WatchEnd.Broken)
 
+    /** Stream mode, as the guest: the host said its file cannot be read any more (ADR-076). */
+    fun partnerLost(): List<WatchEffect> = end(EndReason.Left, WatchEnd.PartnerFileLost)
+
     /**
      * Whether Nook's screen can be seen. Unseen, this phone never starts playback by itself (the countdown, a stall's
      * resume); the coordinator pauses anything that starts anyway. Seen again, a start that was waiting goes ahead.

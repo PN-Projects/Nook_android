@@ -318,6 +318,8 @@ class CallCoordinator(
 
     override suspend fun sendStream(epoch: Int, payload: ByteArray): ChatSend = manager.sendStream(epoch, payload)
 
+    override val streamClosed: StateFlow<Int?> get() = manager.streamClosed
+
     override fun setStreaming(active: Boolean) = manager.setStreaming(active)
 
     override fun abortChat(epoch: Int, security: Boolean) = manager.abortChat(epoch, security)

@@ -39,17 +39,21 @@ internal interface WatchPlayerEvents {
 
 /** What the player reads: this phone's own copy, or the partner's film over the stream channel (ADR-076). */
 internal sealed interface WatchMedia {
-    data class Local(val uri: Uri) : WatchMedia
+    // Not a data class: a content URI can name the file, and must never reach a log line (review L9).
+    class Local(val uri: Uri) : WatchMedia {
+        override fun toString(): String = "Local(redacted)"
+    }
 
     class Stream(val client: StreamClient) : WatchMedia
 }
 
 /**
  * The film's player (ADR-075, ADR-076): an ExoPlayer that only ever reads the picked content:// URI, or in Stream mode
- * only the stream client (no HTTP or other network data source is built, so nothing can leave the phone from here). It executes the session's effects at their
- * instants on this phone's monotonic clock (System.nanoTime, as the session layer uses) and reports readiness and
- * stalls. Audio focus is not requested: a focus loss would pause one phone alone and break the shared timeline, and
- * the call's own audio keeps its communication mode. Main thread only; [release] on every exit path.
+ * only the stream client (no HTTP or other network data source is built, so nothing can leave the phone from here).
+ * It executes the session's effects at their instants on this phone's monotonic clock (System.nanoTime, as the
+ * session layer uses) and reports readiness and stalls. Audio focus is not requested: a focus loss would pause one
+ * phone alone and break the shared timeline, and the call's own audio keeps its communication mode. Main thread
+ * only; [release] on every exit path.
  */
 @OptIn(UnstableApi::class)
 internal class WatchPlayer(
@@ -245,9 +249,18 @@ internal class WatchPlayer(
          * held, so the stream rests between bursts instead of competing with the call all the time.
          */
         private fun streamLoadControl(): LoadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(STREAM_MIN_BUFFER_MILLIS, STREAM_MAX_BUFFER_MILLIS, START_BUFFER_MILLIS, RESUME_MILLIS)
+            .setBufferDurationsMs(
+                STREAM_MIN_BUFFER_MILLIS,
+                STREAM_MAX_BUFFER_MILLIS,
+                START_BUFFER_MILLIS,
+                RESUME_MILLIS
+            )
+            // Bounded in bytes too, whatever the film's bitrate (security review M2): about 33 s of an 8 Mbit/s film.
+            .setTargetBufferBytes(STREAM_BUFFER_BYTES)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
+        private const val STREAM_BUFFER_BYTES = 32 shl 20
         private const val STREAM_MIN_BUFFER_MILLIS = 30_000
         private const val STREAM_MAX_BUFFER_MILLIS = 60_000
         private const val START_BUFFER_MILLIS = 2_500

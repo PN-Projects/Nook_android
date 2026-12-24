@@ -49,9 +49,19 @@ class CallQuality(choices: QualityChoices, device: DeviceState, start: VideoStep
     /** The target to apply when the connection opens; afterwards changes come from the other methods. */
     fun initial(): QualityTarget = controller.target().also { applied = it }
 
+    /**
+     * What a film streamed during this call may use, in bits per second (ADR-076, rule 16): 80 percent of the
+     * congestion controller's estimate left after the media actually sent, between [MIN_BULK_BPS] and [MAX_BULK_BPS].
+     * The floor applies when this phone's packets are being lost (over 5 percent) or the round trip passes 500 ms, so
+     * the film backs off first, before audio suffers. [START_BULK_BPS] until the first estimate.
+     */
+    var bulkBudgetBps: Long = START_BULK_BPS
+        private set
+
     fun onReport(atMillis: Long, report: Map<String, StatEntry>): QualityTarget? {
         val sample = reader.read(atMillis, report)
         ring.add(sample)
+        bulkBudgetBps = bulkBudget(sample)
         sample.hardwareEncoder?.let { localHardware = it }
         sample.videoCodec?.let(VideoCodec::ofName)?.let { sendingCodec = it }
         // A new cap (a software encoder, another codec) must reach the sender even when the sample changes nothing.
@@ -109,6 +119,24 @@ class CallQuality(choices: QualityChoices, device: DeviceState, start: VideoStep
         streaming = choices.streaming,
     )
 
+    private fun bulkBudget(sample: QualitySample): Long {
+        val troubled = (sample.outgoingLoss ?: 0.0) > BULK_LOSS_LIMIT || (sample.roundTripMs ?: 0) > BULK_RTT_LIMIT_MS
+        if (troubled) return MIN_BULK_BPS
+        val available = sample.availableOutgoingBps ?: return bulkBudgetBps
+        val media = (sample.sentBps ?: 0).toLong()
+        return ((available - media) * BULK_SHARE_PERCENT / PERCENT).coerceIn(MIN_BULK_BPS, MAX_BULK_BPS)
+    }
+
     private fun changed(target: QualityTarget): QualityTarget? =
         if (target == applied) null else target.also { applied = it }
+
+    companion object {
+        const val MIN_BULK_BPS = 256_000L
+        const val START_BULK_BPS = 2_000_000L
+        const val MAX_BULK_BPS = 12_000_000L
+        private const val BULK_SHARE_PERCENT = 80L
+        private const val PERCENT = 100L
+        private const val BULK_LOSS_LIMIT = 0.05
+        private const val BULK_RTT_LIMIT_MS = 500
+    }
 }

@@ -51,15 +51,26 @@ class StreamHost(
     private var tokensAt: Long? = null
     private var unavailable = false
     private var closed = false
-    private val chunk = ByteArray(StreamCodec.MAX_CHUNK)
+
+    /** The session (link) the queued requests came on: a newer one starts afresh, an older one is ignored. */
+    var epoch: Int = Int.MIN_VALUE
+        @Synchronized get
+        private set
 
     /** True once the file could not be read: the watch session should end as this phone's file lost. */
     val lost: Boolean @Synchronized get() = unavailable
 
-    /** A guest message; returns what to send back at once (refusals). Messages for another session are ignored. */
+    /**
+     * A guest message that came on link [onEpoch]; returns what to send back at once (refusals). Messages for another
+     * watch session or an older link are ignored; the first message of a newer link drops what the old one asked.
+     */
     @Synchronized
-    fun receive(message: StreamMessage): List<StreamMessage> {
-        if (closed || message.id != session) return emptyList()
+    fun receive(message: StreamMessage, onEpoch: Int): List<StreamMessage> {
+        if (closed || message.id != session || onEpoch < epoch) return emptyList()
+        if (onEpoch > epoch) {
+            reset()
+            epoch = onEpoch
+        }
         return when (message) {
             is StreamMessage.Request -> onRequest(message)
             is StreamMessage.Cancel -> {
@@ -102,23 +113,23 @@ class StreamHost(
         }
         val size = minOf(StreamCodec.MAX_CHUNK, head.length - head.sent)
         if (tokens < size) return null
-        val bytes = try {
+        val bytes = ByteArray(size)
+        try {
             if (source.size() != fileSize) throw IOException("replaced")
-            source.readFully(head.offset + head.sent, chunk, size)
-            chunk.copyOf(size)
+            source.readFully(head.offset + head.sent, bytes, size)
         } catch (_: IOException) {
+            bytes.fill(0)
             unavailable = true
             pending.remove(head.request)
             return StreamMessage.Refused(session, head.request, StreamRefusal.Unavailable)
-        } finally {
-            chunk.fill(0)
         }
         tokens -= size
         val at = head.sent
         head.sent += size
         val last = head.sent == head.length
         if (last) pending.remove(head.request)
-        return StreamMessage.Data(session, head.request, at, last, bytes)
+        // The message keeps its own copy; this one is zeroed so the film is not left on the heap (review L1).
+        return StreamMessage.Data(session, head.request, at, last, bytes).also { bytes.fill(0) }
     }
 
     /** How long until [next] could send, at [nowNanos]: 0 when it can now, null when nothing is queued. */
@@ -195,8 +206,12 @@ class StreamHost(
         /** One full block. */
         const val BURST_BYTES = StreamCodec.MAX_RANGE.toLong()
 
-        /** Floor and ceiling of the pacing rate: 8 Mbit/s to 64 Mbit/s. */
-        const val MIN_RATE = 1L shl 20
+        /**
+         * Floor and ceiling of the pacing rate: 2 Mbit/s to 64 Mbit/s. The floor is low so that a light film on a
+         * slow link never takes more than it needs (protocol review H3); during a call the session's adaptive budget
+         * paces below this anyway (CALL_QUALITY.md section 4.4).
+         */
+        const val MIN_RATE = 256L shl 10
         const val MAX_RATE = 8L shl 20
 
         /** Without a known duration: 16 Mbit/s. */

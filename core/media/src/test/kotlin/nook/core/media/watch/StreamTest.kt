@@ -43,7 +43,11 @@ class StreamTest {
 
     private fun film(size: Int) = Film(Random(size).nextBytes(size))
 
-    private fun drain(host: StreamHost, now: Long = 0): List<StreamMessage> = generateSequence { host.next(now) }.toList()
+    private fun drain(host: StreamHost, now: Long = 0): List<StreamMessage> = generateSequence {
+        host.next(
+            now
+        )
+    }.toList()
 
     // ---- Host -------------------------------------------------------------------------------------------------------
 
@@ -51,7 +55,7 @@ class StreamTest {
     fun `host serves a range as ordered chunks and clips it at the end of the file`() {
         val file = film(300_000)
         val host = StreamHost(id, file, 300_000, unlimited, burstBytes = unlimited)
-        assertTrue(host.receive(StreamMessage.Request(id, 4, 262_144, 262_144, StreamPriority.Normal)).isEmpty())
+        assertTrue(host.receive(StreamMessage.Request(id, 4, 262_144, 262_144, StreamPriority.Normal), 0).isEmpty())
         val chunks = drain(host).map { it as StreamMessage.Data }
         assertEquals(3, chunks.size)
         assertEquals(listOf(0, 16_000, 32_000), chunks.map { it.at })
@@ -64,10 +68,10 @@ class StreamTest {
     @Test
     fun `urgent ranges overtake read-ahead within one chunk`() {
         val host = StreamHost(id, film(1_000_000), 1_000_000, unlimited, burstBytes = unlimited)
-        host.receive(StreamMessage.Request(id, 1, 0, 262_144, StreamPriority.Background))
-        host.receive(StreamMessage.Request(id, 2, 262_144, 262_144, StreamPriority.Normal))
+        host.receive(StreamMessage.Request(id, 1, 0, 262_144, StreamPriority.Background), 0)
+        host.receive(StreamMessage.Request(id, 2, 262_144, 262_144, StreamPriority.Normal), 0)
         assertEquals(2L, (host.next(0) as StreamMessage.Data).request)
-        host.receive(StreamMessage.Request(id, 3, 524_288, 32_000, StreamPriority.Urgent))
+        host.receive(StreamMessage.Request(id, 3, 524_288, 32_000, StreamPriority.Urgent), 0)
         val order = drain(host).map { (it as StreamMessage.Data).request }
         assertEquals(listOf(3L, 3L), order.take(2))
         assertEquals(2L, order[2])
@@ -77,13 +81,13 @@ class StreamTest {
     @Test
     fun `cancel drops a half sent range and a cancel flood keeps the queues bounded`() {
         val host = StreamHost(id, film(1_000_000), 1_000_000, unlimited, burstBytes = unlimited)
-        host.receive(StreamMessage.Request(id, 1, 0, 262_144, StreamPriority.Normal))
+        host.receive(StreamMessage.Request(id, 1, 0, 262_144, StreamPriority.Normal), 0)
         host.next(0)
-        host.receive(StreamMessage.Cancel(id, 1))
+        host.receive(StreamMessage.Cancel(id, 1), 0)
         assertNull(host.next(0))
         repeat(100_000) { n ->
-            host.receive(StreamMessage.Request(id, 10L + n, 0, 1, StreamPriority.Urgent))
-            host.receive(StreamMessage.Cancel(id, 10L + n))
+            host.receive(StreamMessage.Request(id, 10L + n, 0, 1, StreamPriority.Urgent), 0)
+            host.receive(StreamMessage.Cancel(id, 10L + n), 0)
         }
         assertEquals(0, host.queued)
         assertNull(host.next(0))
@@ -93,15 +97,15 @@ class StreamTest {
     fun `too many ranges are throttled and ranges outside the file refused`() {
         val host = StreamHost(id, film(1_000), 1_000, unlimited, burstBytes = unlimited)
         repeat(StreamHost.MAX_QUEUED) { n ->
-            assertTrue(host.receive(StreamMessage.Request(id, n.toLong(), 0, 10, StreamPriority.Normal)).isEmpty())
+            assertTrue(host.receive(StreamMessage.Request(id, n.toLong(), 0, 10, StreamPriority.Normal), 0).isEmpty())
         }
-        val extra = host.receive(StreamMessage.Request(id, 99, 0, 10, StreamPriority.Urgent)).single()
+        val extra = host.receive(StreamMessage.Request(id, 99, 0, 10, StreamPriority.Urgent), 0).single()
         assertEquals(StreamMessage.Refused(id, 99, StreamRefusal.Throttled), extra)
-        val outside = host.receive(StreamMessage.Request(id, 100, 1_000, 10, StreamPriority.Urgent)).single()
+        val outside = host.receive(StreamMessage.Request(id, 100, 1_000, 10, StreamPriority.Urgent), 0).single()
         assertEquals(StreamRefusal.OutOfBounds, (outside as StreamMessage.Refused).reason)
         // A repeat of a queued number is served once; another session's messages change nothing.
-        assertTrue(host.receive(StreamMessage.Request(id, 0, 0, 10, StreamPriority.Normal)).isEmpty())
-        assertTrue(host.receive(StreamMessage.Request(other, 500, 0, 10, StreamPriority.Normal)).isEmpty())
+        assertTrue(host.receive(StreamMessage.Request(id, 0, 0, 10, StreamPriority.Normal), 0).isEmpty())
+        assertTrue(host.receive(StreamMessage.Request(other, 500, 0, 10, StreamPriority.Normal), 0).isEmpty())
         assertEquals(StreamHost.MAX_QUEUED, host.queued)
     }
 
@@ -110,7 +114,7 @@ class StreamTest {
         val rate = 1L shl 20
         val host = StreamHost(id, film(4_000_000), 4_000_000, rate)
         repeat(15) { n ->
-            host.receive(StreamMessage.Request(id, n.toLong(), n * 262_144L, 262_144, StreamPriority.Normal))
+            host.receive(StreamMessage.Request(id, n.toLong(), n * 262_144L, 262_144, StreamPriority.Normal), 0)
         }
         var sent = 0L
         var now = 0L
@@ -132,8 +136,8 @@ class StreamTest {
     fun `a replaced or unreadable file refuses everything as unavailable`() {
         val file = film(600_000)
         val host = StreamHost(id, file, 600_000, unlimited, burstBytes = unlimited)
-        host.receive(StreamMessage.Request(id, 1, 0, 100_000, StreamPriority.Normal))
-        host.receive(StreamMessage.Request(id, 2, 100_000, 100_000, StreamPriority.Normal))
+        host.receive(StreamMessage.Request(id, 1, 0, 100_000, StreamPriority.Normal), 0)
+        host.receive(StreamMessage.Request(id, 2, 100_000, 100_000, StreamPriority.Normal), 0)
         host.next(0)
         file.replaced = true
         val refusals = drain(host)
@@ -142,26 +146,42 @@ class StreamTest {
             refusals.map { (it as StreamMessage.Refused).reason },
         )
         assertTrue(host.lost)
-        val later = host.receive(StreamMessage.Request(id, 3, 0, 10, StreamPriority.Urgent)).single()
+        val later = host.receive(StreamMessage.Request(id, 3, 0, 10, StreamPriority.Urgent), 0).single()
         assertEquals(StreamRefusal.Unavailable, (later as StreamMessage.Refused).reason)
 
         val broken = film(10_000).also { it.broken = true }
         val failing = StreamHost(id, broken, 10_000, unlimited, burstBytes = unlimited)
-        failing.receive(StreamMessage.Request(id, 1, 0, 10, StreamPriority.Normal))
+        failing.receive(StreamMessage.Request(id, 1, 0, 10, StreamPriority.Normal), 0)
         assertEquals(StreamRefusal.Unavailable, (failing.next(0) as StreamMessage.Refused).reason)
     }
 
     @Test
+    fun `a newer link starts afresh and an older link is ignored`() {
+        val host = StreamHost(id, film(1_000_000), 1_000_000, unlimited, burstBytes = unlimited)
+        host.receive(StreamMessage.Request(id, 1, 0, 100_000, StreamPriority.Normal), 3)
+        assertEquals(1, host.queued)
+        // Asked on link 4 before this phone noticed the change: the old link's request goes, the new one stays.
+        host.receive(StreamMessage.Request(id, 1, 0, 50_000, StreamPriority.Urgent), 4)
+        assertEquals(1, host.queued)
+        assertEquals(4, host.epoch)
+        host.receive(StreamMessage.Request(id, 2, 0, 10, StreamPriority.Urgent), 3)
+        assertEquals("a late request from the old link is ignored", 1, host.queued)
+        val sent = drain(host).sumOf { (it as StreamMessage.Data).bytes.size }
+        assertEquals(50_000, sent)
+    }
+
+    @Test
     fun `the pacing rate follows the film's bitrate within bounds`() {
-        // 2 GB over 2 hours is about 278 kB/s: twice that, then the floor of 1 MiB/s applies.
-        assertEquals(StreamHost.MIN_RATE, StreamHost.rateFor(2_000_000_000, 7_200_000))
+        // 0.5 GB over 2 hours is about 69 kB/s: twice that is under the floor of 256 KiB/s; 2 GB gives about 556 kB/s.
+        assertEquals(StreamHost.MIN_RATE, StreamHost.rateFor(500_000_000, 7_200_000))
+        assertEquals(555_554L, StreamHost.rateFor(2_000_000_000, 7_200_000))
         // 20 GB over 1 hour is about 5.6 MB/s: twice that is over the ceiling.
         assertEquals(StreamHost.MAX_RATE, StreamHost.rateFor(20_000_000_000, 3_600_000))
         assertEquals(4_000_000L, StreamHost.rateFor(6_000_000_000, 3_000_000))
         assertEquals(StreamHost.DEFAULT_RATE, StreamHost.rateFor(1_000, 0))
     }
 
-    // ---- Guest alone --------------------------------------------------------------------------------------------------
+    // ---- Guest alone ------------------------------------------------------------------------------------------------
 
     private class Outbox : (StreamMessage) -> Boolean {
         val sent = ArrayList<StreamMessage>()
@@ -195,6 +215,11 @@ class StreamTest {
             client.receive(StreamMessage.Refused(id, first.request, StreamRefusal.OutOfBounds)),
         )
         assertEquals(StreamVerdict.Broken, client.receive(StreamMessage.Cancel(id, 1)))
+        // A refusal of a number never asked changes nothing, even "unavailable" (security review L4).
+        assertEquals(
+            StreamVerdict.Fine,
+            client.receive(StreamMessage.Refused(id, 999_999, StreamRefusal.Unavailable)),
+        )
         assertEquals(StreamVerdict.Fine, client.receive(StreamMessage.Cancel(other, 1)))
         client.close()
         now++
@@ -281,6 +306,66 @@ class StreamTest {
     }
 
     @Test
+    fun `a read-ahead block the player comes to wait on is asked again as urgent`() {
+        val now = 0L
+        val out = Outbox()
+        val block = StreamClient.BLOCK.toLong()
+        val client = StreamClient(id, block * 6, 0, { now }, out)
+        startReadInBackground(client, 0)
+        val ahead = awaitRequest(out, block * 2)
+        assertEquals(StreamPriority.Normal, ahead.priority)
+        // The player seeks to block 2 before any of it arrived (protocol review M7).
+        startReadInBackground(client, block * 2)
+        var urgent: StreamMessage.Request? = null
+        repeat(200) {
+            urgent = out.requests().lastOrNull { it.offset == block * 2 && it.priority == StreamPriority.Urgent }
+            if (urgent != null) return@repeat
+            Thread.sleep(10)
+        }
+        assertTrue("asked again as urgent", checkNotNull(urgent).request > ahead.request)
+        val cancels = synchronized(out.sent) { out.sent.filterIsInstance<StreamMessage.Cancel>() }
+        assertTrue(cancels.any { it.request == ahead.request })
+        client.close()
+    }
+
+    @Test
+    fun `a queued request is not stuck while the stream as a whole moves`() {
+        var now = 0L
+        val out = Outbox()
+        val block = StreamClient.BLOCK.toLong()
+        val client = StreamClient(id, block * 4, 0, { now }, out)
+        startReadInBackground(client, 0)
+        val waiting = awaitRequest(out, 0)
+        val served = awaitRequest(out, block)
+        // The host serves block 1 slowly; block 0 waits its turn (protocol review M4).
+        now += StreamClient.REQUEST_TIMEOUT_NANOS - 1
+        assertEquals(
+            StreamVerdict.Fine,
+            client.receive(StreamMessage.Data(id, served.request, 0, false, ByteArray(10)))
+        )
+        now += StreamClient.REQUEST_TIMEOUT_NANOS - 1
+        client.tick(now)
+        fun cancelled() = synchronized(out.sent) { out.sent.filterIsInstance<StreamMessage.Cancel>() }
+        assertTrue("still waiting, not asked again", cancelled().none { it.request == waiting.request })
+        now += 2
+        client.tick(now)
+        assertTrue("nothing moved for the whole timeout", cancelled().any { it.request == waiting.request })
+        client.close()
+    }
+
+    @Test
+    fun `bad read arguments are an IO error, never a crash`() {
+        val client = StreamClient(id, 1_000, 0, { 0L }, Outbox())
+        try {
+            client.read(0, ByteArray(4), 2, 4)
+            fail("expected an IOException")
+        } catch (_: IOException) {
+            // The player's contract (review L11).
+        }
+        client.close()
+    }
+
+    @Test
     fun `a link that delivers nothing while asked is reported too slow`() {
         var now = 0L
         val out = Outbox()
@@ -330,7 +415,7 @@ class StreamTest {
                 var busy = false
                 while (true) {
                     val message = toHost.poll() ?: break
-                    host.receive(message).forEach { if (client.receive(it) != StreamVerdict.Fine) broken.set(true) }
+                    host.receive(message, 0).forEach { if (client.receive(it) != StreamVerdict.Fine) broken.set(true) }
                     busy = true
                 }
                 maxInFlight.accumulateAndGet(client.inFlight, ::maxOf)

@@ -612,8 +612,45 @@ class PeerSessionManagerTest {
         assertEquals(listOf(listOf<Byte>(4, 2), largest.toList()), toB.map { it.plaintext.toList() })
         assertEquals("payloads are redacted", "StreamInbound(${world.b.epoch()}, size=2)", toB.first().toString())
         assertEquals(ChatSend.Closed, world.a.manager.sendStream(epoch, ByteArray(0)))
-        assertEquals(ChatSend.Closed, world.a.manager.sendStream(epoch, ByteArray(WatchTransport.STREAM_PAYLOAD_MAX + 1)))
+        assertEquals(
+            ChatSend.Closed,
+            world.a.manager.sendStream(epoch, ByteArray(WatchTransport.STREAM_PAYLOAD_MAX + 1))
+        )
         assertEquals(ChatSend.Closed, world.a.manager.sendStream(epoch + 1, byteArrayOf(1)))
+        world.both.forEach { assertNotNull("the session stays up", it.manager.link.value) }
+    }
+
+    @Test
+    fun streamThatOvertakesThePartnersCapsWaitsForThem() = runTest {
+        // Protocol review H2: Caps rides the control stream, film bytes their own, so they may arrive first.
+        val both = ProtocolFeatures.WATCH or ProtocolFeatures.WATCH_STREAM
+        val world = world(aFeatures = both, bFeatures = both)
+        val toA = mutableListOf<StreamInbound>()
+        backgroundScope.launch { world.a.manager.streamInbound.collect { toA += it } }
+        val held = ArrayList<ByteArray>()
+        var sealed = 0
+        // B's Ready passes; its later sealed control frames (Caps first) are held back.
+        world.network.onFrame = { from, channel, frame ->
+            val sealedControl = channel == SessionChannel.Control && frame[0].toInt() and LOW_NIBBLE == SEALED
+            if (from.engine === world.b.engine && sealedControl && sealed++ > 0) {
+                held += frame
+                null
+            } else {
+                frame
+            }
+        }
+        wantRooms(world.b)
+        world.a.manager.connectRoom()
+        settle()
+        assertNotNull("A has B's Ready", world.a.manager.link.value)
+        assertEquals(ChatSend.Sent, world.b.manager.sendStream(world.b.epoch(), byteArrayOf(7)))
+        runCurrent()
+        assertTrue("kept, not delivered", toA.isEmpty())
+        assertNotNull("and not a failure", world.a.manager.link.value)
+        world.network.onFrame = { _, _, frame -> frame }
+        held.toList().forEach { world.network.inject(world.a.engine, SessionChannel.Control, it) }
+        runCurrent()
+        assertEquals(listOf<Byte>(7), toA.map { it.plaintext.single() })
         world.both.forEach { assertNotNull("the session stays up", it.manager.link.value) }
     }
 

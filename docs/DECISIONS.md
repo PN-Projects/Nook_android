@@ -1648,7 +1648,7 @@ Decision:
 11. **Calls.** Watch fills the screen. A running call shrinks to a pill over the player whose Mute and End stay one tap away, which keeps ADR-061's promise; the call goes on unchanged underneath.
 
 Consequences and known limits:
-- Picking a film opens the system file picker, which puts Nook in the background and would end the quiet session (ADR-065) the invitation needs. While a picker opened from Watch Together is in front, the quiet session is kept, for at most 2 minutes; the partner sees Nook as open during that time, which is true to the person's intent (they are choosing a film to watch together).
+- Picking a film opens the system file picker, which puts Nook in the background, locks it on the default lock delay and ends the quiet session (ADR-065) the invitation needs. While a picker opened from Watch Together is in front, the lock and the quiet session both count the trip as being in Nook, for at most 2 minutes (ADR-077); the partner sees Nook as open during that time, which matches what the person is doing (choosing a film to watch together).
 - The partner sees the file's name, size and duration with the invitation (needed to pick the same copy). Nothing else about the file is sent.
 - An invitation reaches the partner only while both phones have a session (Nook open on both, quiet session or call). Inviting a partner who is away shows "Watch together needs your partner in Nook right now". Mailbox invitations are not part of M7.
 - The partner's position marker and the sync chip are estimates from the last heartbeat.
@@ -1662,3 +1662,34 @@ Consequences and known limits:
 - The per-session clock shift hides uptime from one session; a partner who joins many sessions within one boot can narrow it (to about 3.3 days divided by the number of sessions). Each needs consent.
 - Traffic analysis: fixed 320-byte frames every 2 seconds, plus bursts when someone acts, show a network or relay observer that a watch session runs and when people use the controls (no content, no file details).
 - Media3 1.9.0's vulnerability status was not checked against a CVE database for this change; recheck before a release. Only the local ContentDataSource path is reachable, which narrows but does not remove parser exposure to a hostile file the person chose.
+
+## ADR-077 — A system picker Nook opens counts as being in Nook, once and for at most two minutes (app lock)
+
+Status: Accepted (2026-12-24). Amends ADR-037 (app lock policy). Security-relevant: this narrows the "lock immediately" default for one case.
+
+Context: the app lock's default delay is Immediately (ADR-037): leaving Nook locks storage and zeroes its keys at once. Picking a film for Watch Together opens the platform's file chooser, a separate activity, so Nook "leaves" itself: storage locked, the quiet session ended, and the person came back to the lock screen with no session to send the invitation on. The two-emulator run of M7 found it. The same holds for any system picker Nook opens.
+
+Decision:
+1. A feature that opens a system picker for the person, in one of Nook's own flows, announces it first (core:common `PickerTrips.opening`) and again from the picker's result callback (`returned`). Today only Watch Together does.
+2. The app lock counts that one trip as still being in Nook: on leaving, it waits until the trip's bound (two minutes from the announcement) or the chosen delay, whichever is longer, instead of locking at once. The return is checked synchronously against the boot-elapsed clock, as for every delay, so a late timer never shows content after the bound.
+3. The trip ends at the next return, whichever way the person came back; the next departure locks as chosen. An announcement while locked does nothing.
+4. The quiet session is kept while the picker is in front, within the same bound (ADR-075), only if one was already wished for (presence shared, the chat open or a watch session): a picker never starts one, so with presence off the partner learns nothing new. The hold ends when the picker returns.
+5. A lock or an unlock clears any announcement, so a picker launch that failed without a callback never carries over. Only the two picker launch sites in feature:watch announce trips; this is a coding rule, not enforced by the type system.
+
+Residual risk (flagged): if the person leaves the picker for the home screen or another app instead of returning, Nook stays unlocked in the background for up to two minutes from when the picker opened, though the default promises an immediate lock. Nothing is on screen in that time (Nook is not in front; recents show the secure-window snapshot rules of ADR-059 unchanged), and opening Nook again within it shows the conversation without asking. The bound is short and only an announced picker starts it. If the launch itself fails, the announcement stays until the next return or the bound.
+
+Alternatives rejected: keeping the immediate lock (Watch Together's Sync mode could then never be started on the default setting); an in-app file browser (needs storage permission, which Nook never asks for, ADR-075).
+
+## ADR-079 — Watch Together drift seeks aim ahead, back off, and do not count as stalls (M7)
+
+Status: Accepted (2026-12-24). Amends ADR-075 (drift correction) and ARCHITECTURE.md section 6.3. Not security-relevant.
+
+Context: in the two-emulator run of M7 the follower kept falling out of step. Its drift correction seeked whenever the gap passed 300 ms (ARCHITECTURE.md section 6.3), aimed at where the leader was at that moment. An exact seek decodes from the previous key frame, and the leader keeps playing meanwhile, so the follower landed behind again; the seek's own buffering lasted longer than the 900 ms stall threshold, so both phones paused (FR-WATCH-4) and resumed, and the cycle repeated. A real film with key frames several seconds apart does the same on a real phone.
+
+Decision:
+1. The drift controller learns the seek latency. One second after each drift seek, it measures the gap that remains and folds half of it into a lead, bounded to 0 to 3 seconds; later seeks aim that far ahead of the leader. The lead belongs to the phone, so an explicit seek or pause keeps it.
+2. Drift seeks back off. A seek needed again within four cooldowns of the last one doubles the cooldown (2 seconds at first, 16 seconds at most), and the speed nudge (at most 5 %) closes the gap in between. A quiet spell, or any explicit seek or pause, restores the base cooldown.
+3. Buffering within 3 seconds of a seek the player made itself (a drift seek, a scheduled start or a resume) is the tail of that seek, not a stall. Buffering that lasts beyond the grace is still a stall and pauses both phones; outside the grace the 900 ms threshold is unchanged.
+4. While the follower's player is buffering, its position says nothing about drift: no correction is made, so a seek is never issued on top of one still landing, and the latency is measured only once the seek has landed.
+
+Consequences: a seek that misses lands closer each time, and a phone that cannot hold the timeline converges by speed instead of looping. A real stall right after a seek is announced up to about 2 seconds later than before. No wire or security change. A phone that cannot decode the film in real time still stalls and pauses both phones, as FR-WATCH-4 requires; the emulator run found one such virtual device (host GPU rendering), and both E2E emulators now use the same software renderer.

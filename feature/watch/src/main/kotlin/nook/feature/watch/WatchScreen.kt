@@ -9,6 +9,7 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
@@ -50,6 +51,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -329,7 +331,10 @@ private fun Player(coordinator: WatchCoordinator, ui: WatchUi, onLeave: () -> Un
                 )
             }
         } else {
-            AnimatedVisibility(controls, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
+            // Faded by alpha rather than AnimatedVisibility, whose exiting content takes no touches: a tap on a
+            // button as the controls fade still presses it, instead of falling through and bringing them back.
+            val shown by animateFloatAsState(if (controls) 1f else 0f, label = "controls")
+            if (controls || shown > 0f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = shown }) {
                 Controls(
                     ui = ui,
                     playing = playing,
@@ -479,7 +484,7 @@ private fun Controls(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                SyncLine(ui, position)
+                SyncLine(ui)
             }
             NookIconButton(NookIcons.Subtitles, stringResource(R.string.watch_tracks), onTracks, tint = Color.White)
             NookIconButton(NookIcons.Speed, stringResource(R.string.watch_speed), onSpeed, tint = Color.White)
@@ -588,9 +593,9 @@ private fun Controls(
 
 /** "Both in sync" or "Syncing…", from the partner's reported playhead; nothing before the first report. */
 @Composable
-private fun SyncLine(ui: WatchUi, position: Long) {
-    val partner = ui.partnerPositionMillis ?: return
-    val synced = abs(partner - position) <= IN_SYNC_MILLIS || ui.phase !is WatchPhase.Playing
+private fun SyncLine(ui: WatchUi) {
+    val gap = ui.partnerGapMillis ?: return
+    val synced = abs(gap) <= IN_SYNC_MILLIS || ui.phase !is WatchPhase.Playing
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xxs)

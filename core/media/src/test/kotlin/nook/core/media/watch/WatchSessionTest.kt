@@ -62,6 +62,21 @@ class WatchSessionTest {
     }
 
     @Test
+    fun `a follower whose seeks take time is not seeked again while one lands and converges`() {
+        val sim = Sim(offsetB = 0, delayAtoB = 25.ms, delayBtoA = 25.ms)
+        // Slower than the seek cooldown: without the buffering guard a second seek lands on top of the first.
+        sim.b.seekLatency = 2_500.ms
+        sim.start()
+        sim.runFor(5_000.ms)
+        sim.b.anchorPos -= 2_000.0
+        sim.runFor(60_000.ms)
+        assertEquals(0, sim.b.seeksWhileLanding)
+        // The learned lead and the backoff bound the seeks; speed closes the rest.
+        assertTrue("seeks ${sim.b.seeks}", sim.b.seeks <= 5)
+        assertAligned(sim, 40)
+    }
+
+    @Test
     fun `either phone pauses, seeks and resumes both`() {
         val sim = Sim(offsetB = 1_000_000_000L, delayAtoB = 50.ms, delayBtoA = 50.ms)
         sim.start()
@@ -425,16 +440,28 @@ class WatchSessionTest {
         var closed = false
         var now = 0L
 
+        /** How long a seek takes to land; the position stands still and the player reports buffering meanwhile. */
+        var seekLatency = 0L
+        var seeks = 0
+        var seeksWhileLanding = 0
+
+        val buffering: Boolean get() = playing && now < anchorAt
+
         fun local(global: Long) = global + offsetNanos
 
         fun exact(global: Long = now): Double =
-            if (playing) anchorPos + (global - anchorAt) / 1e6 * rate * skew * speed / 1_000 else anchorPos
+            if (playing && global > anchorAt) {
+                anchorPos + (global - anchorAt) / 1e6 * rate * skew * speed / 1_000
+            } else {
+                anchorPos
+            }
 
         fun position(): Long = exact().toLong()
 
         fun rebase(global: Long) {
             anchorPos = exact(global)
-            anchorAt = global
+            // A seek still landing keeps its landing instant.
+            anchorAt = maxOf(global, anchorAt)
         }
     }
 
@@ -472,7 +499,8 @@ class WatchSessionTest {
                         act(phone) { local -> playerReady(0, local) }
                     }
                     if (now % TICK == 0L) {
-                        act(phone) { local -> tick(PlayerSnapshot(phone.position(), phone.playing), local) }
+                        val snapshot = PlayerSnapshot(phone.position(), phone.playing, phone.buffering)
+                        act(phone) { local -> tick(snapshot, local) }
                     }
                 }
             }
@@ -484,7 +512,7 @@ class WatchSessionTest {
             due.forEach { (_, to, bytes) ->
                 val message = (WatchCodec.decode(bytes) as Outcome.Success).value
                 val local = to.local(now)
-                val snapshot = PlayerSnapshot(to.position(), to.playing)
+                val snapshot = PlayerSnapshot(to.position(), to.playing, to.buffering)
                 to.session.receive(message, local, snapshot, local).forEach { apply(to, it) }
             }
         }
@@ -526,8 +554,10 @@ class WatchSessionTest {
                     phone.rate = effect.factor
                 }
                 is WatchEffect.Seek -> {
+                    phone.seeks++
+                    if (phone.buffering) phone.seeksWhileLanding++
                     phone.anchorPos = effect.positionMillis.toDouble()
-                    phone.anchorAt = now
+                    phone.anchorAt = now + phone.seekLatency
                 }
                 WatchEffect.Hold -> {
                     phone.rebase(now)

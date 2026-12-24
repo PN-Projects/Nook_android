@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import nook.core.common.platform.DispatcherProvider
 import nook.core.common.platform.NookClock
+import nook.core.common.platform.PickerTrips
 import nook.core.common.platform.SecureRandomSource
 import nook.core.common.result.Outcome
 import nook.core.media.watch.PlayerSnapshot
@@ -60,6 +61,11 @@ data class WatchUi(
     val speedPermille: Int = WatchSession.NORMAL_SPEED,
     /** Where the partner's player is now, by their last report; null before one arrives. */
     val partnerPositionMillis: Long? = null,
+    /**
+     * How far the partner's playhead is from this phone's, both taken at the same instant; null before a report or
+     * without a player. The sync line reads this, not two positions sampled at different times.
+     */
+    val partnerGapMillis: Long? = null,
     /** This phone has a player open (the full-screen player belongs on screen). */
     val playerOpen: Boolean = false,
 ) {
@@ -81,6 +87,7 @@ class WatchCoordinator @Inject constructor(
     private val clock: NookClock,
     private val random: SecureRandomSource,
     private val dispatchers: DispatcherProvider,
+    private val trips: PickerTrips,
 ) : WatchPlayerEvents {
     // A last resort only: every handler below catches its own failure and ends the watch session (review M7).
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.main + CoroutineExceptionHandler { _, _ -> })
@@ -155,8 +162,14 @@ class WatchCoordinator @Inject constructor(
         run(session.accept(file.size, file.fingerprint, clock.monotonicNanos()))
     }
 
-    /** The system picker opened (true) or returned (false): the link is kept while the person chooses. */
-    fun picking(active: Boolean) = transport.setPicking(active)
+    /**
+     * The system picker opened (true) or returned (false): the app lock and the link both count the trip as being in
+     * Nook, within their bounds (ADR-077), so the choice still has a session to go to.
+     */
+    fun picking(active: Boolean) {
+        if (active) trips.opening() else trips.returned()
+        transport.setPicking(active)
+    }
 
     fun decline() = guarded { run(session.decline()) }
 
@@ -386,7 +399,7 @@ class WatchCoordinator @Inject constructor(
 
     private fun snapshot(): PlayerSnapshot {
         val open = player ?: return PlayerSnapshot(0, false)
-        return PlayerSnapshot(open.positionMillis, open.playing)
+        return PlayerSnapshot(open.positionMillis, open.playing, open.buffering)
     }
 
     private fun now(): Long = clock.monotonicNanos()
@@ -399,6 +412,8 @@ class WatchCoordinator @Inject constructor(
             val elapsedMillis = (now() - session.partnerAtNanos) / NANOS_PER_MILLI
             position + (elapsedMillis * session.speedPermille / WatchSession.NORMAL_SPEED).coerceAtLeast(0)
         }
+        val own = player?.positionMillis
+        val gap = if (partnerNow != null && own != null) partnerNow - own else null
         state.value = WatchUi(
             phase = session.phase,
             role = session.role,
@@ -410,6 +425,7 @@ class WatchCoordinator @Inject constructor(
             notice = notice,
             speedPermille = session.speedPermille,
             partnerPositionMillis = partnerNow,
+            partnerGapMillis = gap,
             playerOpen = player != null,
         )
     }

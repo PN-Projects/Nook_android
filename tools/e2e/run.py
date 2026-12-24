@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 import traceback
+from collections.abc import Callable
 from contextlib import ExitStack
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -449,7 +450,7 @@ class Run:
             return
         invited = self.wait_text(b, "Watch together?", 60)
         if not self.r.check("B gets the invitation in the conversation", invited is not None,
-                            "" if invited else f"screen={redact(b.texts())[:8]}"):
+                            "" if invited is not None else f"screen={redact(b.texts())[:8]}"):
             return
         b.tap_text("Choose my copy")
         if not self.r.check("B picks its own copy", self._pick_film(b)):
@@ -468,20 +469,17 @@ class Run:
                 samples += 1
                 synced += d.find(text="Both in sync") is not None
         self.r.check("the phones report being in sync", synced >= samples - 1, f"{synced}/{samples} samples")
-        self._watch_controls(b)
-        b.tap_text("Pause")
+        self._watch_press(b, "Pause", lambda: b.find(desc="Play") is not None)
         paused = self._watch_wait(a, "Play", 10) and self._watch_wait(b, "Play", 5)
         self.r.check("B's pause pauses both", paused)
         pa, pb = self._watch_position(a), self._watch_position(b)
         self.r.check("both stop at the same second", pa is not None and pa == pb, f"A={pa} B={pb}")
-        self._watch_controls(a)
-        a.tap_text("Forward 10 seconds")
+        self._watch_press(a, "Forward 10 seconds", lambda: (self._watch_position(a) or 0) - (pa or 0) >= 5)
         time.sleep(3)
         qa, qb = self._watch_position(a), self._watch_position(b)
         self.r.check("A's skip moves both by ten seconds", None not in (pa, qa, qb) and qa == qb and
                      9 <= qa - pa <= 11, f"before={pa} A={qa} B={qb}")
-        self._watch_controls(a)
-        a.tap_text("Play")
+        self._watch_press(a, "Play", lambda: a.find(desc="Pause") is not None)
         self.r.check("A's play resumes both", self._watch_wait(b, "Pause", 10) and self._watch_wait(a, "Pause", 5))
         self.a11y(a, "player")
         a.key("KEYCODE_BACK")
@@ -500,16 +498,19 @@ class Run:
 
     @staticmethod
     def _watch_film() -> str | None:
-        """A two-minute 640x360 H.264 and AAC test film, made once per run in a private temporary folder."""
+        """A five-minute 640x360 H.264 and AAC test film (the scenario outlasts two minutes), made in a private
+        temporary folder."""
         import shutil  # noqa: PLC0415
         ffmpeg = os.environ.get("NOOK_FFMPEG") or shutil.which("ffmpeg")
         if not ffmpeg:
             return None
         out = os.path.join(tempfile.mkdtemp(prefix="nook-e2e-watch-"), WATCH_FILM)
-        subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30",
-                        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "120", "-c:v", "libx264",
+        # -nostdin and a null stdin: run in the background, ffmpeg otherwise waits on the inherited console.
+        subprocess.run([ffmpeg, "-nostdin", "-y", "-loglevel", "error",
+                        "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30",
+                        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "300", "-c:v", "libx264",
                         "-preset", "veryfast", "-pix_fmt", "yuv420p", "-g", "60", "-c:a", "aac", "-b:a", "96k",
-                        "-shortest", out], check=True, timeout=300)
+                        "-shortest", out], check=True, timeout=300, stdin=subprocess.DEVNULL)
         return out
 
     def _pick_film(self, d: Device) -> bool:
@@ -520,7 +521,8 @@ class Run:
                 if d.find(desc=label) is not None:
                     d.tap_text(label)
                     break
-            if d.find(text="Downloads") is not None:
+            # The drawer slides in: wait for it rather than reading the screen once.
+            if self.wait_text(d, "Downloads", 5) is not None:
                 d.tap_text("Downloads")
             found = self.wait_text(d, WATCH_FILM, 15)
         if found is None:
@@ -531,13 +533,42 @@ class Run:
     @staticmethod
     def _watch_controls(d: Device) -> None:
         """Shows the player's controls (they fade after three seconds) with one tap in the middle."""
+        # Android's one-time immersive-mode notice ("Viewing full screen") covers the player on a fresh phone.
+        notice = d.find(text="Got it")
+        if notice is not None and d.find(text="Viewing full screen") is not None:
+            d.tap_node(notice)
+            time.sleep(1)
         if d.find(desc="Back 10 seconds") is not None:
             return
+        Run._watch_show(d)
+        time.sleep(1.2)
+
+    @staticmethod
+    def _watch_show(d: Device) -> None:
+        """One tap on the video, away from the buttons: toggles the player's controls."""
         size = d.sh("wm size", check=False).strip().split()[-1]
         width, height = (int(v) for v in size.split("x")) if "x" in size else (1080, 2400)
         # Landscape on screen: the larger side is the width.
         d.sh(f"input tap {max(width, height) // 2} {min(width, height) // 3}")
-        time.sleep(1.2)
+
+    def _watch_press(self, d: Device, label: str, took: Callable[[], bool], tries: int = 3) -> bool:
+        """Presses the player button [label]. The controls fade three seconds after they appear and one screen read
+        takes one to three seconds on an emulator, so the controls are shown afresh (after letting them fade) and the
+        button is tapped from the same read that found it. [took] confirms the press; else it retries."""
+        for _ in range(tries):
+            end = time.time() + 8
+            while d.find(desc="Back 10 seconds") is not None and time.time() < end:
+                time.sleep(0.5)
+            self._watch_show(d)
+            time.sleep(0.3)
+            node = d.find(desc=label)
+            if node is None:
+                continue
+            d.tap_node(node)
+            time.sleep(1)
+            if took():
+                return True
+        return False
 
     def _watch_wait(self, d: Device, label: str, timeout: float) -> bool:
         """The play or pause button shows [label] within [timeout] seconds."""

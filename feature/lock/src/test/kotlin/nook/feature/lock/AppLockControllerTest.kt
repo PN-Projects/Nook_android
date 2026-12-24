@@ -180,6 +180,79 @@ class AppLockControllerTest {
     }
 
     @Test
+    fun `a picker trip counts as being in Nook, once, and only within its bound`() = runTest {
+        // ADR-077: the delay is Immediately by default; choosing a film must not lock storage on the way.
+        val lock = controller()
+        lock.unlockNow()
+        lock.opening()
+        lock.processStopped()
+        runCurrent()
+        assertEquals(LockState.Unlocked, lock.state.value)
+        assertTrue(storage.open)
+        clock.advanceMillis(20_000)
+        advanceTimeBy(20_000)
+        lock.processStarted()
+        lock.returned()
+        runCurrent()
+        assertEquals("back within the trip", LockState.Unlocked, lock.state.value)
+        // The trip was used: the next departure locks at once again.
+        lock.processStopped()
+        runCurrent()
+        assertEquals(LockState.Locked, lock.state.value)
+        assertFalse(storage.open)
+    }
+
+    @Test
+    fun `a picker trip that outlasts its bound locks`() = runTest {
+        val lock = controller()
+        lock.unlockNow()
+        lock.opening()
+        lock.processStopped()
+        runCurrent()
+        clock.advanceMillis(PICKER_TRIP_MILLIS)
+        advanceTimeBy(PICKER_TRIP_MILLIS + 1)
+        runCurrent()
+        assertEquals(LockState.Locked, lock.state.value)
+        assertFalse(storage.open)
+    }
+
+    @Test
+    fun `a late return from a long picker trip shows nothing`() = runTest {
+        val lock = controller()
+        lock.unlockNow()
+        lock.opening()
+        lock.processStopped()
+        runCurrent()
+        // The timer has not run yet (deep sleep), but the return is checked against the boot clock.
+        clock.advanceMillis(PICKER_TRIP_MILLIS + 1)
+        lock.processStarted()
+        assertEquals(LockState.Locked, lock.state.value)
+    }
+
+    @Test
+    fun `a lock clears an announcement that never left`() = runTest {
+        // Security review L1: a picker that failed to launch, then Lock now, then an unlock: no trip is left over.
+        val lock = controller()
+        lock.unlockNow()
+        lock.opening()
+        lock.lockNow()
+        lock.unlockNow()
+        lock.processStopped()
+        runCurrent()
+        assertEquals(LockState.Locked, lock.state.value)
+    }
+
+    @Test
+    fun `a picker trip announced while locked changes nothing`() = runTest {
+        val lock = controller()
+        lock.opening()
+        lock.unlockNow()
+        lock.processStopped()
+        runCurrent()
+        assertEquals(LockState.Locked, lock.state.value)
+    }
+
+    @Test
     fun `leaving for the device credential screen does not relock`() = runTest {
         val lock = controller()
         assertTrue(lock.beginAuthentication())

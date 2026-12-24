@@ -63,6 +63,32 @@ class WatchPartsTest {
     }
 
     @Test
+    fun `a seek aims ahead by the latency it learned and repeated seeks back off`() {
+        val second = 1_000_000_000L
+        val drift = DriftController()
+        assertEquals(DriftController.Decision.Seek(10_000), drift.decide(9_000, 10_000, 0))
+        // One second later the seek has landed 400 ms behind the leader: half of that is learned.
+        assertTrue(drift.decide(10_600, 11_000, second) is DriftController.Decision.Nudge)
+        assertEquals(200L, drift.leadMillis)
+        // The next seek, right after the cooldown, aims 200 ms ahead and doubles the cooldown.
+        assertEquals(DriftController.Decision.Seek(12_200), drift.decide(11_000, 12_000, 2 * second))
+        assertTrue(drift.decide(12_600, 13_000, 3 * second) is DriftController.Decision.Nudge)
+        assertEquals(400L, drift.leadMillis)
+        assertTrue(drift.decide(13_000, 14_000, 5 * second) is DriftController.Decision.Nudge)
+        assertTrue(drift.decide(14_000, 15_000, 6 * second) is DriftController.Decision.Seek)
+        // Landing ahead lowers the estimate; it never goes negative or past its bound.
+        drift.decide(16_000, 15_000, 7 * second)
+        assertEquals(0L, drift.leadMillis)
+        // A reset (an explicit seek or pause) restores the base cooldown but keeps what was learned about the phone.
+        drift.reset()
+        assertTrue(drift.decide(20_000, 21_000, 8 * second) is DriftController.Decision.Seek)
+        drift.decide(10_000, 21_000, 9 * second)
+        assertEquals(DriftController.MAX_LEAD_MILLIS, drift.leadMillis)
+        val far = drift.decide(0, 23_000, 50 * second)
+        assertEquals(DriftController.Decision.Seek(23_000 + DriftController.MAX_LEAD_MILLIS), far)
+    }
+
+    @Test
     fun `fingerprint is stable, size bound, content sensitive and reads a constant amount`() {
         val random = Random(42)
         val data = random.nextBytes(5_000_000)

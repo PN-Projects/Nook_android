@@ -69,6 +69,9 @@ internal class WatchPlayer(
     private var announced = false
     private var stalled = false
     private var released = false
+
+    /** Until this uptime, buffering is the tail of a seek this player made, not a stall (ADR-079). */
+    private var seekGraceUntil = 0L
     private val pendingAction = Runnable { runPending() }
     private var pending: WatchEffect.Schedule? = null
     private val stallCheck = Runnable {
@@ -91,7 +94,11 @@ internal class WatchPlayer(
                 }
                 Player.STATE_BUFFERING -> if (announced && exo.playWhenReady) {
                     handler.removeCallbacks(stallCheck)
-                    handler.postDelayed(stallCheck, STALL_MILLIS)
+                    // An exact seek decodes from the previous key frame, which a long-GOP film or a slow decoder
+                    // can take well over the stall threshold for; pausing both phones for it would feed the next
+                    // drift seek and loop. A seek's buffering gets its grace; a real stall still pauses both.
+                    val grace = seekGraceUntil - SystemClock.uptimeMillis()
+                    handler.postDelayed(stallCheck, maxOf(STALL_MILLIS, grace))
                 }
                 Player.STATE_ENDED -> events.onPlayerEnded()
                 else -> Unit
@@ -117,6 +124,9 @@ internal class WatchPlayer(
     /** The intent, not the momentary state: a player buffering toward play counts as playing. */
     val playing: Boolean get() = !released && exo.playWhenReady
 
+    /** Loading or decoding toward the position (a seek still landing): drift is not judged meanwhile. */
+    val buffering: Boolean get() = !released && exo.playbackState == Player.STATE_BUFFERING
+
     val durationMillis: Long get() = if (released) 0 else exo.duration.takeIf { it != C.TIME_UNSET } ?: 0
 
     val bufferedMillis: Long get() = if (released) 0 else exo.bufferedPosition
@@ -139,7 +149,7 @@ internal class WatchPlayer(
             if (!(exo.playWhenReady && abs(expectedThen - effect.positionMillis) < CONTINUE_MILLIS)) {
                 // Park at the target so the decoder is ready when the instant comes.
                 exo.playWhenReady = false
-                exo.seekTo(effect.positionMillis)
+                seekTo(effect.positionMillis)
             }
         }
         pending = effect
@@ -159,7 +169,7 @@ internal class WatchPlayer(
         val target = effect.positionMillis + if (effect.play) (lateMillis * speed).toLong() else 0
         // Playing on: a small gap is left to the drift correction rather than a visible seek.
         val snap = if (effect.play) CONTINUE_MILLIS else PAUSE_SNAP_MILLIS
-        if (abs(exo.currentPosition - target) > snap) exo.seekTo(target)
+        if (abs(exo.currentPosition - target) > snap) seekTo(target)
         exo.playWhenReady = effect.play
     }
 
@@ -171,7 +181,12 @@ internal class WatchPlayer(
     }
 
     fun seek(positionMillis: Long) {
-        if (!released) exo.seekTo(positionMillis)
+        if (!released) seekTo(positionMillis)
+    }
+
+    private fun seekTo(positionMillis: Long) {
+        seekGraceUntil = SystemClock.uptimeMillis() + SEEK_GRACE_MILLIS
+        exo.seekTo(positionMillis)
     }
 
     fun hold() {
@@ -204,6 +219,7 @@ internal class WatchPlayer(
     companion object {
         const val SKIP_MILLIS = 10_000L
         private const val STALL_MILLIS = 900L
+        private const val SEEK_GRACE_MILLIS = 3_000L
         private const val CONTINUE_MILLIS = 80L
         private const val PAUSE_SNAP_MILLIS = 30L
         private const val PERMILLE = 1_000f

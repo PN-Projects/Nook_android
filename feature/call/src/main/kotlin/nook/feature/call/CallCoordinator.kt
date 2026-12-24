@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
@@ -169,6 +170,13 @@ class CallCoordinator(
     /** A picker opened from Nook is in front (WatchTransport.setPicking); cleared on return or after the hold. */
     private val picking = MutableStateFlow(false)
     private var pickingTimeout: Job? = null
+
+    /** A quiet session is wished for now (presence shared, chat open or a watch session): read by [setPicking]. */
+    @Volatile
+    private var wished = false
+
+    /** Nook is in front, or a picker it opened is (a short, bounded hold: the person is still in Nook's flow). */
+    private val present = combine(foreground, picking) { front, pick -> front || pick }
     private val listeningState = MutableStateFlow(false)
     private val chatOpen = MutableStateFlow(false)
     private val watching = MutableStateFlow(false)
@@ -222,7 +230,7 @@ class CallCoordinator(
     fun start() {
         manager.start()
         scope.launch {
-            combine(session.isUnlocked, trust.status, foreground, manager.view) { unlocked, status, front, call ->
+            combine(session.isUnlocked, trust.status, present, manager.view) { unlocked, status, front, call ->
                 val verified = (status as? PartnerStatus.Paired)?.verified == true
                 // The partner's identity is part of the policy: a restore swaps it while it stays Verified (ADR-072
                 // amendment item 15), and nothing keyed to the old identity may outlive that.
@@ -250,8 +258,12 @@ class CallCoordinator(
         // kept only while presence is shared or the chat itself is on screen (rule 11, COUPLE_FEATURES.md 4).
         scope.launch {
             val callActive = manager.view.map { it.state.isActive() }.distinctUntilChanged()
-            val visible = combine(presenceShared, chatOpen, watching) { shared, open, watch -> shared || open || watch }
-            val present = combine(foreground, picking) { front, pick -> front || pick }
+            // The chat counts as closed while the picker covers it; the pick itself is the wish to talk.
+            // A picker only keeps a session already wished for (security review M1): it never starts one, so with
+            // presence off, opening it from anywhere but an open chat or watch session shows nothing to the partner.
+            val wish = combine(presenceShared, chatOpen, watching) { shared, open, watch -> shared || open || watch }
+                .onEach { wished = it }
+            val visible = combine(wish, picking) { wanted, pick -> wanted || pick }
             combine(listeningState, present, callActive, visible) { listen, front, call, show ->
                 listen && front && !call && show
             }
@@ -314,8 +326,8 @@ class CallCoordinator(
 
     override fun setPicking(active: Boolean) {
         pickingTimeout?.cancel()
-        picking.value = active
-        if (active) {
+        picking.value = active && wished
+        if (picking.value) {
             pickingTimeout = scope.launch {
                 delay(WatchTransport.PICKER_HOLD_MILLIS)
                 picking.value = false

@@ -88,7 +88,11 @@ sealed interface WatchEffect {
 }
 
 /** Where the local player is right now. */
-data class PlayerSnapshot(val positionMillis: Long, val playing: Boolean)
+/**
+ * The local player as the session sees it. [buffering]: the player is loading or decoding toward [positionMillis] (a
+ * seek still landing), so its position says nothing about drift yet (ADR-079).
+ */
+data class PlayerSnapshot(val positionMillis: Long, val playing: Boolean, val buffering: Boolean = false)
 
 /**
  * One Watch Together session in Sync mode (ARCHITECTURE.md section 6, ADR-075), independent of the transport and the
@@ -620,6 +624,8 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
         nowNanos: Long,
     ): List<WatchEffect> {
         if (role != WatchRole.Follower || !message.playing || phase != WatchPhase.Playing) return emptyList()
+        // A seek still landing: correcting now would seek again on top of it (ADR-079).
+        if (player.buffering) return emptyList()
         return when (val decision = drift.decide(player.positionMillis, expected, nowNanos)) {
             DriftController.Decision.Hold -> listOf(WatchEffect.Rate(1.0))
             is DriftController.Decision.Nudge -> listOf(WatchEffect.Rate(decision.factor))

@@ -126,7 +126,7 @@ Either phone can be **Host** (owns the file) in Stream mode. In Sync mode both p
 
 - Clock alignment: the two phones exchange a burst of timestamped pings over the control channel and select the sample with the lowest round-trip time to estimate the offset between their monotonic clocks (never wall time), repeated every 30 seconds.
 - Every transport command carries a Lamport sequence number, a target media position and a target instant on the sender's monotonic clock; the receiver maps the instant to its own clock and schedules the action for it (PROTOCOL.md section 5.1).
-- Steady-state drift correction: if the local player differs from the expected position by 40 to 300 ms, apply a tiny playback speed adjustment (a few percent) until aligned; beyond 300 ms, seek.
+- Steady-state drift correction: if the local player differs from the expected position by 40 to 300 ms, apply a tiny playback speed adjustment (a few percent) until aligned; beyond 300 ms, seek, aiming ahead by the seek latency this phone has measured, with a cooldown that doubles while seeks keep recurring; the buffering a seek causes is not a stall for its first 3 seconds (ADR-079).
 - Conflict rule for simultaneous commands from both phones: the command with the higher (sequence, role) tuple wins, the leader winning an equal sequence; both phones apply the same rule, so they converge on one winner within one round trip.
 
 ### 6.4 Overlays

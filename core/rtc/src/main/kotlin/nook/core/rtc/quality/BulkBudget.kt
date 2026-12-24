@@ -11,7 +11,11 @@ package nook.core.rtc.quality
  * - this phone's packets being lost (over [LOSS_LIMIT]) or a round trip over the profile's limit: the floor;
  * - a round trip more than the profile's queue target above the lowest of the last [BASE_WINDOW] samples (queuing
  *   delay): halved;
- * - otherwise, on a fresh round-trip measurement, it grows by the profile's ramp, up to [MAX_BPS].
+ * - otherwise, on a fresh round-trip measurement, it grows by the profile's ramp, up to [MAX_BPS];
+ * - no fresh round trip for [FRESH_LIMIT_MILLIS] (consent answers stuck behind a queue, or lost): halved each sample,
+ *   because a missing answer is itself the congestion signal (protocol review 1, security review M2).
+ * Once at the floor, [STARVE_RUNS] more signals to back off drop it to the profile's starved rate, for an uplink
+ * slower than the floor (protocol review 5). A new path ([newPath]) forgets the base round trip (protocol review 3).
  *
  * The SCTP transport underneath runs its own congestion control too, but it is loss-based and fills a deep queue
  * before it slows; this keeps the film from filling the queue ahead of the voice, the watch messages and the ICE
@@ -28,24 +32,35 @@ class BulkBudget(private val profile: Profile = Profile.Call) {
     enum class Profile(
         val startBps: Long,
         val floorBps: Long,
+        val starvedBps: Long,
         val rampPercent: Long,
         val queueTargetMs: Int,
         val roundTripLimitMs: Int?,
         val lossRequired: Boolean,
     ) {
-        Call(MIN_BPS, MIN_BPS, RAMP_PERCENT, QUEUE_TARGET_MS, RTT_LIMIT_MS, lossRequired = true),
-        Quiet(QUIET_START_BPS, QUIET_FLOOR_BPS, QUIET_RAMP_PERCENT, QUIET_QUEUE_TARGET_MS, null, lossRequired = false),
+        Call(MIN_BPS, MIN_BPS, MIN_BPS, RAMP_PERCENT, QUEUE_TARGET_MS, RTT_LIMIT_MS, lossRequired = true),
+        Quiet(
+            QUIET_START_BPS,
+            QUIET_FLOOR_BPS,
+            QUIET_STARVED_BPS,
+            QUIET_RAMP_PERCENT,
+            QUIET_QUEUE_TARGET_MS,
+            null,
+            lossRequired = false,
+        ),
     }
 
     private var bps = profile.startBps
     private var atMillis: Long? = null
+    private var freshAtMillis: Long? = null
+    private var floorRuns = 0
     private val roundTrips = IntArray(BASE_WINDOW) { Int.MAX_VALUE }
     private var next = 0
 
     /**
      * One sample's statistics at [nowMillis]; nulls are measures the library did not report. [fresh] is false when the
-     * round trip is the same measurement as before (no consent check answered since): the budget then only stays
-     * current, so a stale figure never ramps it.
+     * round trip is the same measurement as before (no consent check answered since): a stale figure never ramps
+     * the budget, and none for [FRESH_LIMIT_MILLIS] backs it off.
      */
     fun onSample(nowMillis: Long, loss: Double?, roundTripMs: Int?, fresh: Boolean = true) {
         atMillis = nowMillis
@@ -54,16 +69,40 @@ class BulkBudget(private val profile: Profile = Profile.Call) {
             bps = profile.floorBps
             return
         }
-        if (!fresh) return
+        if (!fresh) {
+            val since = freshAtMillis ?: nowMillis.also { freshAtMillis = it }
+            if (nowMillis - since > FRESH_LIMIT_MILLIS) backOff()
+            return
+        }
+        freshAtMillis = nowMillis
         roundTrips[next] = roundTripMs
         next = (next + 1) % BASE_WINDOW
         val base = roundTrips.min()
         val limit = profile.roundTripLimitMs
-        bps = when {
-            (loss ?: 0.0) > LOSS_LIMIT || (limit != null && roundTripMs > limit) -> profile.floorBps
-            roundTripMs - base > profile.queueTargetMs -> maxOf(profile.floorBps, bps / 2)
-            else -> minOf(MAX_BPS, bps * profile.rampPercent / PERCENT)
+        when {
+            (loss ?: 0.0) > LOSS_LIMIT || (limit != null && roundTripMs > limit) -> bps = profile.floorBps
+            roundTripMs - base > profile.queueTargetMs -> backOff()
+            else -> {
+                floorRuns = 0
+                bps = minOf(MAX_BPS, bps * profile.rampPercent / PERCENT)
+            }
         }
+    }
+
+    /** The path changed (an ICE restart or a new candidate pair): its base round trip is learned afresh. */
+    fun newPath() {
+        roundTrips.fill(Int.MAX_VALUE)
+        next = 0
+    }
+
+    /** Halved down to the floor; held there by [STARVE_RUNS] more signals, then the starved rate. */
+    private fun backOff() {
+        if (bps > profile.floorBps) {
+            bps = maxOf(profile.floorBps, bps / 2)
+            return
+        }
+        floorRuns = (floorRuns + 1).coerceAtMost(STARVE_RUNS)
+        if (floorRuns >= STARVE_RUNS) bps = profile.starvedBps
     }
 
     /** The budget at [nowMillis]: the floor when the statistics stopped. */
@@ -91,6 +130,13 @@ class BulkBudget(private val profile: Profile = Profile.Call) {
 
         /** RFC 6817's target queuing delay. */
         const val QUIET_QUEUE_TARGET_MS = 100
+
+        /** Below a 512 kbit/s uplink: the film waits so the consent checks and watch messages get through. */
+        const val QUIET_STARVED_BPS = 128_000L
+
+        /** About two ICE consent intervals on a stable path (libwebrtc's, not measured on phones). */
+        const val FRESH_LIMIT_MILLIS = 6_000L
+        const val STARVE_RUNS = 3
         private const val PERCENT = 100L
     }
 }

@@ -109,10 +109,73 @@ class BulkBudgetTest {
         now += 1_000
         budget.onSample(now, loss = null, roundTripMs = 320 + BulkBudget.QUIET_QUEUE_TARGET_MS + 1)
         assertEquals(grown / 2, budget.bps(now))
+        var reachedFloor = false
         repeat(10) {
             now += 1_000
             budget.onSample(now, loss = null, roundTripMs = 2_000)
+            if (budget.bps(now) == BulkBudget.QUIET_FLOOR_BPS) reachedFloor = true
         }
-        assertEquals(BulkBudget.QUIET_FLOOR_BPS, budget.bps(now))
+        assertTrue("held at the floor first", reachedFloor)
+        // Still queuing at the floor: an uplink slower than the floor; the film waits at the starved rate.
+        assertEquals(BulkBudget.QUIET_STARVED_BPS, budget.bps(now))
+        now += 1_000
+        budget.onSample(now, loss = null, roundTripMs = 320)
+        assertEquals(
+            "a clear path grows again",
+            BulkBudget.QUIET_STARVED_BPS * BulkBudget.QUIET_RAMP_PERCENT / 100,
+            budget.bps(now),
+        )
+    }
+
+    @Test
+    fun aQuietSessionBacksOffWhenNoFreshRoundTripArrives() {
+        // Protocol review 1: consent answers stuck behind the film's queue are the congestion signal, not "no change".
+        val budget = BulkBudget(BulkBudget.Profile.Quiet)
+        var now = 0L
+        repeat(10) {
+            now += 1_000
+            budget.onSample(now, loss = null, roundTripMs = 40)
+        }
+        val peak = budget.bps(now)
+        repeat((BulkBudget.FRESH_LIMIT_MILLIS / 1_000).toInt()) {
+            now += 1_000
+            budget.onSample(now, loss = null, roundTripMs = 40, fresh = false)
+        }
+        assertEquals("held within the limit", peak, budget.bps(now))
+        now += 1_000
+        budget.onSample(now, loss = null, roundTripMs = 40, fresh = false)
+        assertEquals("halved past it", peak / 2, budget.bps(now))
+        repeat(30) {
+            now += 1_000
+            budget.onSample(now, loss = null, roundTripMs = 40, fresh = false)
+        }
+        assertEquals("down to the starved rate", BulkBudget.QUIET_STARVED_BPS, budget.bps(now))
+    }
+
+    @Test
+    fun aNewPathForgetsTheOldBaseRoundTrip() {
+        // Protocol review 3: after a move to a longer path, its round trip is its base, not a queue.
+        val budget = BulkBudget(BulkBudget.Profile.Quiet)
+        var now = 0L
+        repeat(5) {
+            now += 1_000
+            budget.onSample(now, loss = null, roundTripMs = 40)
+        }
+        val before = budget.bps(now)
+        budget.newPath()
+        now += 1_000
+        budget.onSample(now, loss = null, roundTripMs = 250)
+        assertEquals(before * BulkBudget.QUIET_RAMP_PERCENT / 100, budget.bps(now))
+    }
+
+    @Test
+    fun aCallBudgetIsUnchangedByTheQuietRules() {
+        val budget = BulkBudget()
+        var now = 0L
+        repeat(20) {
+            now += 1_000
+            budget.onSample(now, loss = 0.0, roundTripMs = 2_000)
+        }
+        assertEquals("a call's floor is its starved rate", BulkBudget.MIN_BPS, budget.bps(now))
     }
 }

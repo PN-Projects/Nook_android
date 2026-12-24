@@ -153,6 +153,9 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
 
     /** The session's path is degraded or reconnecting (ADR-081): the partner's silence means nothing meanwhile. */
     private var degraded = false
+
+    /** After the path came back, silence ends the session no earlier than this (ADR-081). */
+    private var graceUntil = 0L
     private var preparingWhenLost = false
 
     /** Unseen until told otherwise (fails closed): the coordinator reports the process lifecycle. */
@@ -385,12 +388,19 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
 
     /**
      * The session's path went degraded (ICE lost its checks and restarts) or came back, the session itself unchanged
-     * (ADR-081). Meanwhile each phone plays on its own clock and silence does not end the film; once the path is back,
-     * the partner gets a fresh silence grace and drift correction realigns the phones. A restart that fails ends the
-     * session, and [linkLost] takes over with its own deadline.
+     * (ADR-081). Meanwhile each phone plays on its own clock, sends nothing that would pile up behind the restart,
+     * and silence does not end the film. Once the path is back, the partner gets a fresh silence grace, the clock is
+     * measured again and drift correction starts afresh. Silence ends the session after [MAX_SILENCE_NANOS] whatever
+     * the path does, so outages one after another cannot keep a silent session alive (security review M1). A restart
+     * that fails ends the link, and [linkLost] takes over with its own deadline.
      */
     fun linkDegraded(isDegraded: Boolean, nowNanos: Long) {
-        if (degraded && !isDegraded) lastHeard = nowNanos
+        if (degraded && !isDegraded) {
+            graceUntil = nowNanos + SILENCE_NANOS
+            restartPings(nowNanos)
+            nextHeartbeat = nowNanos
+            drift.reset()
+        }
         degraded = isDegraded
     }
 
@@ -426,7 +436,11 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
         // The partner speaks at least every heartbeat while connected: silence means it is gone. Preparing has its
         // own deadline (a large file may take a while to open).
         if (phase == WatchPhase.Preparing) return preparingTick(session, nowNanos) + pingIfDue(nowNanos)
-        if (!degraded && nowNanos - lastHeard > SILENCE_NANOS) return end(EndReason.Left, WatchEnd.ConnectionLost)
+        val silence = nowNanos - lastHeard
+        val silent = silence > MAX_SILENCE_NANOS || (!degraded && silence > SILENCE_NANOS && nowNanos > graceUntil)
+        if (silent) return end(EndReason.Left, WatchEnd.ConnectionLost)
+        // Nothing queues behind a restarting path: heartbeats and pings resume once it is back.
+        if (degraded) return emptyList()
         // Not between a command and its instant: the player still shows the old position (protocol review H3).
         val heartbeatDue = nowNanos >= appliedAtNanos && nowNanos >= nextHeartbeat
         val beat = if (heartbeatDue) {
@@ -868,6 +882,9 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
         const val MAX_SEQ_STEP = 1_024L
         const val READY_RESEND_NANOS = 1_000_000_000L
         const val SILENCE_NANOS = 3 * HEARTBEAT_NANOS + 4_000_000_000L
+
+        /** Beyond one link outage's recovery budget in core:rtc (about 100 s), however the path behaves. */
+        const val MAX_SILENCE_NANOS = 120_000_000_000L
 
         /** About 3 days: wide enough to hide uptime, narrow enough that no instant can overflow. */
         private const val WIRE_SHIFT_MASK = (1L shl 48) - 1

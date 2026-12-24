@@ -1663,6 +1663,27 @@ class PeerSessionManagerTest {
     }
 
     @Test
+    fun linkDegradedFollowsTheRestartAndClearsWhenTheSessionEnds() = runTest {
+        // ADR-081: the watch layer suspends its silence rule only while this is true; it must never stay stuck.
+        val world = world()
+        connect(world, world.a, world.b)
+        world.both.forEach { assertFalse(it.manager.linkDegraded.value) }
+        world.network.breakLink()
+        runCurrent()
+        assertTrue("restarting", world.offerer.manager.linkDegraded.value)
+        advanceTimeBy(5.seconds)
+        runCurrent()
+        assertConnected(world)
+        world.both.forEach { assertFalse("back", it.manager.linkDegraded.value) }
+        world.network.breakLink()
+        runCurrent()
+        assertTrue(world.offerer.manager.linkDegraded.value)
+        world.offerer.manager.hangup()
+        runCurrent()
+        world.both.forEach { assertFalse("ended", it.manager.linkDegraded.value) }
+    }
+
+    @Test
     fun aLostPathIsRestoredWithAnIceRestart() = runTest {
         val world = world()
         connect(world, world.a, world.b)

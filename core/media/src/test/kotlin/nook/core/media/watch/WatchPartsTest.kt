@@ -102,6 +102,8 @@ class WatchPartsTest {
             val now = tick * second / 10
             leader += 50 // half speed
             follower += 100
+            // Decided on each heartbeat (every 2 seconds), as WatchSession does (protocol review 6).
+            if (tick % 20 != 0) continue
             when (drift.decide(follower, leader, now)) {
                 is DriftController.Decision.Seek -> {
                     seeks++
@@ -113,6 +115,33 @@ class WatchPartsTest {
         }
         assertTrue("about one seek per base cooldown, not backing off: $seeks", seeks >= 10)
         assertTrue("never seconds apart: $worst ms", worst <= 1_500)
+    }
+
+    @Test
+    fun `seeks that overshoot and undershoot in turn still back off`() {
+        // Protocol review 2: an overshoot must not reset the backoff that undershoots built.
+        val second = 1_000_000_000L
+        val drift = DriftController()
+        var now = 0L
+        var seeks = 0
+        var overshoot = true
+        var leader = 0L
+        var follower = 1_000L
+        while (now < 60 * second) {
+            now += second / 10
+            leader += 100
+            follower += 100
+            when (val decision = drift.decide(follower, leader, now)) {
+                is DriftController.Decision.Seek -> {
+                    seeks++
+                    follower = decision.positionMillis + if (overshoot) 800 else -800
+                    overshoot = !overshoot
+                }
+                else -> Unit
+            }
+        }
+        // Without backoff: one seek per 2 s cooldown, about 30.
+        assertTrue("backs off: $seeks seeks in a minute", seeks <= 15)
     }
 
     @Test

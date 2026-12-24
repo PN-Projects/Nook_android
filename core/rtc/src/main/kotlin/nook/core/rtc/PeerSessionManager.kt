@@ -1283,6 +1283,7 @@ class PeerSessionManager(
         }
         val nonce = joining ?: SessionNonce.random(random)
         val current = Attempt(++attemptIds, nonce, peer, clock.nowEpochMillis(), room)
+        linkDegradedState.value = false
         attempt = current
         if (room) return beginRoom(current, joining != null)
         qualityState.value = null // The last call's numbers are never shown as this call's (L3).
@@ -2393,9 +2394,13 @@ class PeerSessionManager(
         val bulk = current.quietBulk ?: return
         val sample = current.quietReader?.read(event.atMillis, event.report) ?: return
         val responses = sample.pairResponses
-        val fresh = responses == null || responses != current.pairResponses
+        val previous = current.pairResponses
+        // A counter that went down is a new candidate pair: a new path, with its own base round trip.
+        if (responses != null && previous != null && responses < previous) bulk.newPath()
         current.pairResponses = responses
-        bulk.onSample(event.atMillis, sample.outgoingLoss, sample.roundTripMs, fresh)
+        // Without the counter nothing tells a fresh round trip from a stale one: the floor (fails closed).
+        val roundTrip = if (responses == null) null else sample.roundTripMs
+        bulk.onSample(event.atMillis, sample.outgoingLoss, roundTrip, fresh = responses != previous)
     }
 
     /** Video codec bits (0 to 15) and protocol feature bits (16 and up) in one field. */
@@ -2574,7 +2579,12 @@ class PeerSessionManager(
         // checks share the path, and SCTP's loss-based control alone fills a deep queue before it slows).
         val now = clock.monotonicNanos() / NANOS_PER_MILLI
         val bps = if (current.room) {
-            current.quietBulk?.bps(now) ?: BulkBudget.Profile.Quiet.floorBps
+            // While ICE restarts, its checks need the path more than the film does.
+            if (linkDegradedState.value) {
+                BulkBudget.Profile.Quiet.starvedBps
+            } else {
+                current.quietBulk?.bps(now) ?: BulkBudget.Profile.Quiet.floorBps
+            }
         } else {
             current.quality?.bulkBudgetBps(now) ?: BulkBudget.MIN_BPS
         }
@@ -2819,10 +2829,8 @@ class PeerSessionManager(
         // An invited call given up before the partner joined: the mailbox stops it ringing there (ADR-067).
         val mayBeInvited = current.invited || current.placed
         if (mayBeInvited && !current.partnerJoined && !partnerEnded) cancelledInvitations(current.nonce)
-        if (linkState.value?.epoch == current.id) {
-            linkState.value = null
-            linkDegradedState.value = false
-        }
+        if (linkState.value?.epoch == current.id) linkState.value = null
+        linkDegradedState.value = false
         if (featuresState.value?.epoch == current.id) featuresState.value = null
         remember(current.nonce)
         current.aliases.forEach(::remember)
@@ -2896,7 +2904,9 @@ class PeerSessionManager(
     }
 
     private fun setState(state: PeerState) {
+        val wasDegraded = linkDegradedState.value
         linkDegradedState.value = state == PeerState.Degraded || state == PeerState.Reconnecting
+        if (wasDegraded && state == PeerState.Connected) attempt?.quietBulk?.newPath()
         if (attempt?.room == true) {
             if (roomState.value.state == state) return
             roomState.value = roomState.value.copy(state = state)

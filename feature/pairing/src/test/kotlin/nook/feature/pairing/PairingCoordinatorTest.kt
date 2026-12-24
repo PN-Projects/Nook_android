@@ -57,6 +57,7 @@ private fun Outcome<*>.code(): ErrorCode? = errorOrNull()?.code
  * through simulated brokers; a mismatch aborts both; expiry, single use, tampering, replay, a forged handshake,
  * identity change, revoke and re-pair, lock and resume, and lossy networks.
  */
+@Suppress("LargeClass") // One two-phone fixture (Phone, World) serves every pairing and restore scenario.
 class PairingCoordinatorTest {
     private class Phone(seed: Long, brokers: List<Broker>, clock: NookClock, scope: CoroutineScope) {
         val random = SeededRandomSource(seed)
@@ -756,6 +757,148 @@ class PairingCoordinatorTest {
         assertNull(alice.records.pending)
     }
 
+    // ---- Partner-assisted restore (ADR-072) ---------------------------------------------------------------------
+
+    /** Alice and Bob are paired; Bob's phone is lost and his new phone joins Alice's restore code. */
+    private suspend fun TestScope.restoreCompare(alice: Phone, bob: Phone, newBob: Phone) {
+        pairAndVerify(alice, bob)
+        until { alice.records.pending == null && bob.records.pending == null }
+        alice.coordinator.dismiss()
+        alice.coordinator.createRestoreInvitation().value()
+        assertTrue(alice.code().startsWith(InvitationCodec.RESTORE_PREFIX))
+        assertTrue((alice.phase as PairingPhase.Inviting).restore)
+        newBob.coordinator.join(alice.code()).value()
+        assertTrue((newBob.phase as PairingPhase.Joining).restore)
+        until { alice.phase is PairingPhase.Comparing && newBob.phase is PairingPhase.Comparing }
+    }
+
+    @Test
+    fun `a restore swaps the lost identity for the new one only after the linger and keeps the pairing time`() =
+        runTest {
+            val world = World(this)
+            val alice = world.phone(1, this).setUp()
+            val bob = world.phone(2, this).setUp()
+            val newBob = world.phone(3, this).setUp()
+            restoreCompare(alice, bob, newBob)
+            val oldBob = bob.keys().fingerprint.toHex()
+            val pairedAt = requireNotNull(alice.records.partnerRow).pairedAt
+            val comparing = alice.phase as PairingPhase.Comparing
+            assertTrue(comparing.restore && comparing.restoreSource)
+            assertEquals(alice.words(), newBob.words())
+            // While comparing, the old partner is untouched (ADR-072 item 3).
+            assertEquals(oldBob, alice.records.partnerRow?.identityHash)
+            assertEquals(VerificationState.Verified, alice.records.partnerRow?.verificationState)
+            alice.coordinator.confirmMatch()
+            newBob.coordinator.confirmMatch()
+            until { alice.phase == PairingPhase.Verified && newBob.phase == PairingPhase.Verified }
+            // Lingering: still the old partner.
+            assertEquals(oldBob, alice.records.partnerRow?.identityHash)
+            until { alice.records.pending == null && newBob.records.pending == null }
+            val newHash = newBob.keys().fingerprint.toHex()
+            assertEquals(newHash, alice.records.partnerRow?.identityHash)
+            assertEquals(VerificationState.Verified, alice.records.partnerRow?.verificationState)
+            assertEquals(pairedAt, alice.records.partnerRow?.pairedAt)
+            assertTrue("the lost identity is blocked", oldBob in alice.records.revoked)
+            assertEquals(newHash, alice.records.restoreSource)
+            assertEquals(1, alice.records.systemLines.size)
+            assertEquals(alice.keys().fingerprint.toHex(), newBob.records.restoreRequester)
+            assertEquals(PairingPhase.Idle, alice.phase)
+            assertTrue(alice.relationship().contentEquals(newBob.relationship()))
+        }
+
+    @Test
+    fun `the lost phone joining its own restore code is refused before any words`() = runTest {
+        val world = World(this)
+        val alice = world.phone(1, this).setUp()
+        val bob = world.phone(2, this).setUp()
+        pairAndVerify(alice, bob)
+        until { alice.records.pending == null && bob.records.pending == null }
+        alice.coordinator.dismiss()
+        alice.coordinator.createRestoreInvitation().value()
+        // Bob's old phone, with its partner row gone but its identity kept, tries the restore code.
+        bob.records.forgetPartner()
+        bob.coordinator.join(alice.code()).value()
+        until { alice.phase is PairingPhase.Failed }
+        assertEquals(PairingPhase.Failed(PairingFailure.SecurityCheckFailed), alice.phase)
+        assertEquals(bob.keys().fingerprint.toHex(), alice.records.partnerRow?.identityHash)
+        assertEquals(VerificationState.Verified, alice.records.partnerRow?.verificationState)
+        assertTrue(alice.records.revoked.isEmpty())
+        assertNull(alice.records.restoreSource)
+    }
+
+    @Test
+    fun `a restore whose words do not match leaves the old partner as it was`() = runTest {
+        val world = World(this)
+        val alice = world.phone(1, this).setUp()
+        val bob = world.phone(2, this).setUp()
+        val newBob = world.phone(3, this).setUp()
+        restoreCompare(alice, bob, newBob)
+        newBob.coordinator.confirmMatch()
+        alice.coordinator.rejectMatch()
+        until { newBob.phase is PairingPhase.Failed }
+        assertEquals(bob.keys().fingerprint.toHex(), alice.records.partnerRow?.identityHash)
+        assertEquals(VerificationState.Verified, alice.records.partnerRow?.verificationState)
+        assertNull(alice.records.pending)
+        assertTrue(alice.records.revoked.isEmpty())
+        assertNull(alice.records.restoreSource)
+        assertNull(newBob.records.partnerRow)
+    }
+
+    @Test
+    fun `a cancel during the restore linger keeps the old partner`() = runTest {
+        val world = World(this)
+        val alice = world.phone(1, this).setUp()
+        val bob = world.phone(2, this).setUp()
+        val newBob = world.phone(3, this).setUp()
+        restoreCompare(alice, bob, newBob)
+        newBob.coordinator.confirmMatch()
+        until { (alice.phase as? PairingPhase.Comparing)?.partnerConfirmed == true }
+        alice.coordinator.confirmMatch()
+        assertEquals(PairingPhase.Verified, alice.phase)
+        newBob.coordinator.cancel()
+        until { alice.phase is PairingPhase.Failed }
+        assertEquals(bob.keys().fingerprint.toHex(), alice.records.partnerRow?.identityHash)
+        assertTrue(alice.records.revoked.isEmpty())
+        assertNull(alice.records.restoreSource)
+    }
+
+    @Test
+    fun `a lock during the restore linger swaps at the next unlock`() = runTest {
+        val world = World(this)
+        val alice = world.phone(1, this).setUp()
+        val bob = world.phone(2, this).setUp()
+        val newBob = world.phone(3, this).setUp()
+        restoreCompare(alice, bob, newBob)
+        alice.coordinator.confirmMatch()
+        newBob.coordinator.confirmMatch()
+        until { alice.phase == PairingPhase.Verified && newBob.phase == PairingPhase.Verified }
+        alice.lock()
+        advanceTimeBy(LINGER_PLUS_MILLIS)
+        alice.unlock()
+        assertEquals(newBob.keys().fingerprint.toHex(), alice.records.partnerRow?.identityHash)
+        assertNull(alice.records.pending)
+        assertEquals(PairingPhase.Idle, alice.phase)
+    }
+
+    @Test
+    fun `restore codes need a verified partner to make and no partner to join`() = runTest {
+        val world = World(this)
+        val alice = world.phone(1, this).setUp()
+        val bob = world.phone(2, this).setUp()
+        val carol = world.phone(3, this).setUp()
+        assertEquals(ErrorCode.STORAGE_NOT_FOUND, alice.coordinator.createRestoreInvitation().code())
+        pairAndVerify(alice, bob)
+        until { alice.records.pending == null && bob.records.pending == null }
+        alice.coordinator.dismiss()
+        bob.coordinator.dismiss()
+        alice.coordinator.createRestoreInvitation().value()
+        // A paired phone never takes a restore code, not even from its own partner.
+        assertEquals(ErrorCode.PEER_ALREADY_PAIRED, bob.coordinator.join(alice.code()).code())
+        // A restore code with its prefix changed is not a pairing code (its checksum label differs).
+        val forged = alice.code().replaceFirst(InvitationCodec.RESTORE_PREFIX, InvitationCodec.PREFIX)
+        assertEquals(ErrorCode.SIGNALING_INVITATION_INVALID, carol.coordinator.join(forged).code())
+    }
+
     @Test
     fun `the gate table allows only chat while unverified`() {
         val unverified = PartnerStatus.Paired("ab", verified = false)
@@ -771,5 +914,6 @@ class PairingCoordinatorTest {
 
     private companion object {
         const val STEP_MILLIS = 250L
+        const val LINGER_PLUS_MILLIS = 61_000L
     }
 }

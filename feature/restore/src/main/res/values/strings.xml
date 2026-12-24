@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="restore_giving_title">Giving your history to your partner\'s new phone</string>
+    <string name="restore_giving_progress">Sent %1$s of %2$s messages. Keep Nook open on both phones.</string>
+    <string name="restore_receiving_title">Restoring your history</string>
+    <string name="restore_receiving_progress">Restored %1$s of %2$s messages. The newest come first.</string>
+    <string name="restore_receiving_waiting">Waiting for your partner\'s phone to send your history.</string>
+    <string name="restore_not_restored">Photos, videos, voice notes, files, stickers, reactions and shared lists are not restored yet. View-once, disappearing and deleted messages are never restored.</string>
+    <string name="restore_cancel">Cancel restore</string>
+</resources>

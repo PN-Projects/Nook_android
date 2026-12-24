@@ -327,6 +327,7 @@ object PairingHandshake {
         commitment = init.commitment.toByteArray(),
         inviterEphemeralKey = inviterEphemeral,
         inviterNonce = inviterNonce,
+        restore = invitation.restore,
     )
 
     /** Any DH failure (a low-order or malformed peer key) is a failed handshake, never a crash. */

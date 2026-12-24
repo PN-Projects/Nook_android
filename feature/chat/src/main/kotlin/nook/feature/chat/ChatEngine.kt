@@ -115,6 +115,8 @@ class ChatEngine(
     private val shared: SharedSyncPort? = null,
     /** History mirror checks, carried inside this ratchet (ADR-071); null: not part of this build. */
     private val history: SharedSyncPort? = null,
+    /** Partner-assisted restore, carried inside this ratchet (ADR-072); null: not part of this build. */
+    private val restore: SharedSyncPort? = null,
     /** The files behind attachments, for crypto-shredding consumed and expired items (M6); null in text-only tests. */
     private val files: AttachmentFiles? = null,
     /** Called after an attachment offer is stored, so transfers look for work (M6). */
@@ -230,10 +232,11 @@ class ChatEngine(
     /** The partner's feature bits for the newest session it announced them in. */
     private var partnerFeatures: PartnerFeatures? = null
 
-    /** Shared sync and history checks: each is linked to at most one session at a time. */
+    /** Shared sync, history checks and restore: each is linked to at most one session at a time. */
     private val ports: List<RatchetPort> = listOfNotNull(
         shared?.let { RatchetPort(it, ProtocolFeatures.SHARED_SYNC, ChatMessage::Shared) },
         history?.let { RatchetPort(it, ProtocolFeatures.HISTORY, ChatMessage::History, strict = true) },
+        restore?.let { RatchetPort(it, ProtocolFeatures.RESTORE, ChatMessage::Restore, strict = true) },
     )
 
     /** The partner is typing (cleared after [TYPING_TIMEOUT] without a refresh, or when the session ends). */
@@ -408,6 +411,19 @@ class ChatEngine(
         }
     }
 
+    /**
+     * The partner started a new session ([firstContact]): what this phone sent may be lost, so it goes again, once.
+     * The ports start over before the frame's own port message is handed over, so a resync never discards it
+     * (protocol re-review L1). True when this frame started it over.
+     */
+    private fun startOver(current: LinkState, firstContact: Boolean): Boolean {
+        if (!firstContact || current.resent) return false
+        current.resent = true
+        current.sentUpTo = ""
+        resyncPorts(current)
+        return true
+    }
+
     /** Port messages of this session may have been lost: each port starts over (bounded there). */
     private fun resyncPorts(current: LinkState) {
         ports.forEach { plug -> if (plug.epoch == current.link.epoch) plug.port.resync(current.link.epoch) }
@@ -448,6 +464,11 @@ class ChatEngine(
         override fun outboxChanged(after: String) {
             // Dropped only while the inbox is full; the next session walks the whole outbox anyway.
             inputs.trySend(Input.Resend(epoch, after))
+        }
+
+        override fun flushNow() {
+            // Dropped only while the inbox is full; the next flush sends the same.
+            inputs.trySend(Input.Flush)
         }
     }
 
@@ -720,6 +741,7 @@ class ChatEngine(
             current.ready = true
             flush()
         }
+        val fresh = startOver(current, received.firstContact)
         received.typing?.let(::setTyping)
         received.port?.let { (feature, payload) ->
             onPort(current, ports.firstOrNull { it.feature == feature }, payload)
@@ -736,13 +758,8 @@ class ChatEngine(
         received.deadline?.let(::armSweep)
         if (received.firstContact) {
             current.wantRestart = false
-            if (!current.resent) {
-                // The partner started a new session: what this phone sent under the old one may be lost. Once.
-                current.resent = true
-                current.sentUpTo = ""
-                resyncPorts(current)
-                flush()
-            }
+            // What this phone sent under the old session may be lost: it goes again, once.
+            if (fresh) flush()
         }
     }
 
@@ -805,6 +822,7 @@ class ChatEngine(
         is ChatMessage.Typing -> Received(typing = message.active)
         is ChatMessage.Shared -> Received(port = ProtocolFeatures.SHARED_SYNC to message.payload)
         is ChatMessage.History -> Received(port = ProtocolFeatures.HISTORY to message.payload)
+        is ChatMessage.Restore -> Received(port = ProtocolFeatures.RESTORE to message.payload)
         is ChatMessage.Attachment -> {
             val row = incomingOffer(message, now, since)
             val stored = tx.insert(row)
@@ -989,9 +1007,15 @@ class ChatEngine(
         accepted = accepted,
     )
 
-    /** The partner may change only messages of this pairing: never a previous partner's (security review H1). */
-    private fun ofThisPairing(tx: ChatTx, target: MessageId, since: Long): Boolean =
-        (tx.find(target.text)?.createdAt ?: Long.MIN_VALUE) >= since
+    /**
+     * The partner may change only messages of this pairing: never a previous partner's (security review H1). Restored
+     * messages count, though their times predate the restore pairing (ADR-072 amendment item 13).
+     */
+    private fun ofThisPairing(
+        tx: ChatTx,
+        target: MessageId,
+        since: Long
+    ): Boolean = tx.ofThisPairing(target.text, since)
 
     /** One reaction per person per message, the latest wins; a reaction to a message not stored here is dropped. */
     private fun applyReaction(tx: ChatTx, message: ChatMessage.Reaction, since: Long) {

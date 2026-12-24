@@ -1,5 +1,6 @@
 package nook.app.root
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -38,7 +39,10 @@ import nook.core.designsystem.component.CoverAndLockTab
 import nook.core.designsystem.component.LocalCoverAndLock
 import nook.core.designsystem.secure.ScreenCapture
 import nook.core.designsystem.theme.Nook
+import nook.core.history.RestoreEngine
+import nook.core.history.RestoreStatus
 import nook.core.media.LockFreshness
+import nook.core.media.reauthenticate
 import nook.core.storage.StorageSession
 import nook.core.storage.partner.IdentityStore
 import nook.core.storage.partner.PartnerStatus
@@ -61,6 +65,7 @@ import nook.feature.pairing.PairingCoordinator
 import nook.feature.pairing.PairingPhase
 import nook.feature.pairing.ui.PairingRoute
 import nook.feature.qualitylab.QualityLabPanel
+import nook.feature.restore.RestoreBanner
 import nook.feature.room.RoomScreen
 import nook.feature.settings.PartnerSummary
 import nook.feature.settings.PrivacySettings
@@ -83,6 +88,7 @@ class AppRootViewModel @Inject constructor(
     private val coordinator: PairingCoordinator,
     trust: PartnerTrust,
     private val lock: AppLockController,
+    private val restoreEngine: RestoreEngine,
 ) : ViewModel() {
     private val identity = MutableStateFlow<Boolean?>(null)
 
@@ -110,6 +116,17 @@ class AppRootViewModel @Inject constructor(
     }
 
     suspend fun revokePartner(block: Boolean): Boolean = coordinator.revokePartner(block) is Outcome.Success
+
+    /**
+     * Settings, "Help your partner restore" (ADR-072 item 2): a fresh device credential or biometric check every time,
+     * never a recent unlock, then a restore code. True once the code is out.
+     */
+    suspend fun helpRestore(context: Context, title: String): Boolean =
+        reauthenticate(context, title) && coordinator.createRestoreInvitation() is Outcome.Success
+
+    val restore: StateFlow<RestoreStatus> = restoreEngine.status
+
+    fun cancelRestore() = restoreEngine.cancel()
 
     /** The vault asks the lock whether the person authenticated recently (UX_SPEC.md 3.7). */
     val lockFreshness = LockFreshness(isFresh = lock::authenticatedWithin, onAuthenticated = lock::noteAuthenticated)
@@ -204,6 +221,8 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
         partner is PartnerStatus.Paired -> {
             val verified = (partner as PartnerStatus.Paired).verified
             if (settings) {
+                val context = LocalContext.current
+                val reauthTitle = stringResource(R.string.restore_reauth_title)
                 SettingsScreen(
                     partner = if (verified) PartnerSummary.Verified else PartnerSummary.Unverified,
                     connection = { ConnectionSection(hiltViewModel()) },
@@ -211,6 +230,7 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
                     updates = updateSettings(updates),
                     privacy = privacySettings(hiltViewModel()),
                     onBack = { settings = false },
+                    helpRestore = { viewModel.helpRestore(context, reauthTitle) },
                 )
             } else if (chat && verified) {
                 BackHandler { chat = false }
@@ -230,6 +250,8 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
                     callPanel = { RoomCallPanel(call, enabled = verified) },
                     // Chat runs only with a verified partner, like calls (the ratchet is bound to that pairing).
                     chatEntry = {
+                        val restoring by viewModel.restore.collectAsStateWithLifecycle()
+                        RestoreBanner(restoring, onCancel = viewModel::cancelRestore)
                         if (verified) ChatEntry(onOpen = { chat = true })
                         VaultButton(onOpen = { vault = true })
                     },

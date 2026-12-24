@@ -454,6 +454,31 @@ class ChatEngineTest {
     }
 
     @Test
+    fun deletionsOfRestoredMessagesReachTheOtherPhoneBothWays() = runTest {
+        // ADR-072 amendment item 13: a restored phone paired after its messages were written, yet they are of this
+        // pairing, so "delete for both" works on them in both directions (security review H2, protocol review H1).
+        val world = world()
+        world.pipe.connect()
+        settle()
+        val fromA = world.a.send("from A, later restored")
+        val fromB = world.b.send("from B, later restored")
+        settle()
+        world.pipe.disconnect()
+        settle()
+        advanceTimeBy(1.seconds)
+        // B is the restored phone: its pairing time is the restore's, and both rows came in by the restore.
+        world.b.pairing = ChatPairing(byteArrayOf(1, 2, 3), wallNow())
+        world.b.store.restored += listOf(fromA, fromB)
+        world.pipe.connect()
+        settle()
+        world.a.engine.delete(fromA)
+        world.b.engine.delete(fromB)
+        settle()
+        assertTrue("A's deletion applies on the restored phone", world.b.store.messages[fromA]!!.deleted)
+        assertTrue("the restored phone's deletion reaches A", world.a.store.messages[fromB]!!.deleted)
+    }
+
+    @Test
     fun malformedOrSplicedInputEndsTheSessionAsASecurityFailure() = runTest {
         val world = world()
         world.pipe.connect()

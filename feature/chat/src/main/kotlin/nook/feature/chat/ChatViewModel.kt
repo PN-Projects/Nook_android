@@ -57,6 +57,8 @@ class ChatItem(
     val sticker: StickerView? = null,
     /** The message has a disappearing timer. */
     val disappears: Boolean = false,
+    /** A local line (ADR-072): [body] is a stable code, shown in the reader's language, never as a bubble. */
+    val system: Boolean = false,
 ) {
     /**
      * Whether what this message shows may be kept as a sticker (Make sticker, Save to pack): never when its sender
@@ -98,6 +100,7 @@ class ChatItem(
                 attachment = if (message.kind == MessageKind.Sticker) null else AttachmentView.of(row),
                 sticker = StickerView.of(row),
                 disappears = message.disappearAfterSeconds != null,
+                system = message.kind == MessageKind.System,
             )
         }
     }

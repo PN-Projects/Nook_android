@@ -106,6 +106,18 @@ Implementation (M6B, schema 7, ADR-071): `history_day` (day primary key, count, 
 ### RestoreSession
 Role (Source, Requester), token hash, expiry, scope, state, last committed cursor per category, counts, audit identifiers.
 
+Implementation (M6B part 2a, ADR-072): no table and no schema change. The restore state is pairing-scoped settings (`RestoreKeys`), deleted by any unpairing:
+- the source's partner identity, cursor (oldest acknowledged identifier), acknowledged count, the read position saved at the swap and the swap time;
+- a Cancel owed to the partner;
+- the requester's partner identity, planned count and imported count;
+- the shared hold.
+
+A mailbox wipe owed after a swap (`restore.mailbox_wipe_owed`) is kept outside the pairing scope until the wipe is done.
+
+Chat decides "this pairing" for receipts, edits, deletions and reactions by the pairing epoch (ADR-072 amendment item 13): a message is of this pairing when its epoch is current and it was created at or after the pairing time, or written after epochs existed (a restore's import).
+
+The restore token is the invitation's pairing secret: it lives only in the pairing state and goes with it. The audit lines are `message` rows of kind System, written as own Delivered rows (so they never become the read position sent to the partner), whose body is a stable code (`SystemLines`) the chat screen translates. Restorable messages are read newest first as a primary-key range below the cursor, at most 200 rows a page, O(k + s + log n) for k rows read and s non-restorable rows skipped; an import inserts with "ignore" on the identifier, O(log n) per message.
+
 ### BuddyBackupHeld (on the partner's phone) and BuddyBackupMine
 Held: opaque blob file reference, version, size, received time (content unreadable). Mine: last sent version, recovery check value (not the code), schedule.
 

@@ -54,6 +54,9 @@ commitment = sha(L('nook/v1/pair/commit', nE))
 th1 = sha(L('nook/v1/pair/transcript', bytes([1, minor]) + struct.pack('>q', expiry) + sI + aI + sE + aE + eE + commitment + eI + nI))
 assert th1.hex() == inp['th1'], 'TH1'
 th2 = sha(L('nook/v1/pair/transcript-final', th1 + nE))
+# ADR-072 amendment item 14: a restore code's TH1 has its own label over the same fields.
+th1_restore = sha(L('nook/v1/pair/restore-transcript', bytes([1, minor]) + struct.pack('>q', expiry) + sI + aI + sE + aE + eE + commitment + eI + nI))
+assert th1_restore != th1
 assert th2.hex() == inp['th2'], 'TH2'
 hs = hkdf(dh(e_eph, eI) + dh(e_agree, aI) + ps, th1, L('nook/v1/pair/handshake'))
 K = lambda label, transcript: hkdf(hs, b'', L(label, transcript))
@@ -86,5 +89,6 @@ print('ABORT_INVITER', abI.hex())
 print('ABORT_INVITEE', abE.hex())
 print('ABORT_INVITER_EARLY', abI_early.hex())
 print('SAS', sas)
+print('RESTORE_TH1', th1_restore.hex())
 print('INVITATION_TEXT', text)
 print('ALL CHECKS PASSED')

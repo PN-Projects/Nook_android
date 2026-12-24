@@ -126,6 +126,8 @@ private fun IdlePage(ui: PairingUiState, viewModel: PairingViewModel) {
             enabled = !ui.busy,
             modifier = Modifier.fillMaxWidth(),
         )
+        Spacer(Modifier.height(Nook.spacing.md))
+        Caption(stringResource(R.string.pair_home_restore_hint))
         Problem(ui.problem)
     }
 }
@@ -191,8 +193,15 @@ private fun InvitePage(phase: PairingPhase.Inviting, notice: ConnectionNotice, v
     // The invitation is a single-use secret: never capturable, whatever the screenshot setting (ADR-059).
     ProtectFromCapture()
     Page {
-        Title(stringResource(R.string.pair_invite_title))
-        Body(stringResource(R.string.pair_invite_body, durationText(remaining)))
+        if (phase.restore) {
+            // ADR-072 item 2: the source sees what it gives away before anything moves.
+            Title(stringResource(R.string.pair_restore_invite_title))
+            Body(stringResource(R.string.pair_restore_invite_body, durationText(remaining)))
+            Caption(stringResource(R.string.pair_restore_warning))
+        } else {
+            Title(stringResource(R.string.pair_invite_title))
+            Body(stringResource(R.string.pair_invite_body, durationText(remaining)))
+        }
         Notice(notice)
         Spacer(Modifier.height(Nook.spacing.lg))
         QrImage(
@@ -244,7 +253,9 @@ private fun JoiningPage(phase: PairingPhase.Joining, notice: ConnectionNotice, v
     Page {
         CircularProgressIndicator(color = Nook.colors.textSecondary, modifier = Modifier.size(PROGRESS_SIZE))
         Spacer(Modifier.height(Nook.spacing.lg))
-        Title(stringResource(R.string.pair_joining_title))
+        Title(
+            stringResource(if (phase.restore) R.string.pair_restore_joining_title else R.string.pair_joining_title),
+        )
         Body(stringResource(R.string.pair_joining_body, durationText(remaining)))
         Notice(notice)
         Spacer(Modifier.height(Nook.spacing.xl))
@@ -269,6 +280,11 @@ private fun ComparePage(
         Title(stringResource(R.string.pair_compare_title))
         Body(stringResource(R.string.pair_compare_body))
         Caption(stringResource(R.string.pair_compare_no_words_hint))
+        if (phase.restore) {
+            // HISTORY_AND_RESTORE.md section 3 step 3: the SAS is mandatory; a live video call is strongly advised.
+            Caption(stringResource(R.string.pair_restore_video))
+            if (phase.restoreSource) Caption(stringResource(R.string.pair_restore_warning))
+        }
         Spacer(Modifier.height(Nook.spacing.xl))
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,

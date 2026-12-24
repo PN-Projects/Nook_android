@@ -2,6 +2,34 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## M6B part 2a — Partner-Assisted Restore of Messages (2026-12-24)
+
+### Added
+- **Help your partner restore** (HISTORY_AND_RESTORE.md section 3, ADR-072). If your partner lost their phone or reinstalled Nook, you can give their new phone your chat history:
+  1. On your phone, open Settings, "Help your partner restore". Confirm it is you with your fingerprint, face or screen lock. Your phone then shows a one-time restore code, valid for 30 minutes.
+  2. Your partner enters the code on the new phone ("I have an invitation"). The new phone must not be paired with anyone.
+  3. You both compare the safety words, ideally on a live video call.
+  Nothing moves before the words match. Until then, the old phone stays paired and working. A restore code never works as a pairing code, and a pairing code never works as a restore code.
+- **The identity swap.** One minute after the words match, your phone blocks the old phone for good and pairs the new one in its place. The chat history, the time you paired, your shared lists and your vault stay. The chat keeps a permanent line: "Safety code changed: your partner restored their history".
+- **The transfer.** Text messages go to the new phone newest first, inside the chat's post-quantum ratchet, in acknowledged pages (capability bit 20). The phones show progress on both sides and offer "Cancel restore". An interrupted restore resumes where it stopped, and nothing is imported twice. Messages are turned around for the new phone: what you received becomes theirs to have sent. Read marks are carried over conservatively.
+- **Safety around the swap.**
+  - A restore code relabelled as a pairing code in transit, or the reverse, fails before any safety words.
+  - The lost phone cannot join its own restore code.
+  - When the swap happens, any call, chat session and listening keyed to the lost phone end, and the call mailbox is crypto-shredded.
+- **Delete for both on restored messages.** Delete for both, edits and reactions work on restored messages in both directions.
+
+### Known limitations
+- Only text messages are restored for now. Photos, videos, voice notes, files, stickers, reactions, shared lists, sealed items and the call log are not; they come in the next parts. The new phone says so.
+- View-once, disappearing and deleted messages are never restored.
+- Shared lists stop syncing between the two phones after a restore, on both phones, until shared restore exists. Nothing in them is lost.
+- There is no scope choice and no security delay yet.
+- Restoring needs the helping phone to still be paired with the lost phone. After an unpairing, that history cannot be restored to a new pairing.
+- Restored messages older than the restore are not covered by the history checks on the new phone.
+- Once you confirm the safety words, the swap happens when the minute is up; you cannot back out during that minute.
+- A restore pauses while you are on a call and goes on when the call ends.
+- Messages exchanged with the lost phone while the safety words were compared are not restored.
+- Tested on emulators only, not on two physical phones.
+
 ## M6B part 1 — History Mirror Checks (2026-12-24)
 
 ### Added

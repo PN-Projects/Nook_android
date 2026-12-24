@@ -28,6 +28,15 @@ class RoomPolicyTest {
     }
 
     @Test
+    fun listeningForAnotherIdentityIsTornDown() {
+        // ADR-072 amendment item 15: a restore swaps the Verified identity; nothing built for the old one stays.
+        assertTrue(RoomPolicy.mustRebuild(listening = true, listeningFor = "old", partner = "new"))
+        assertTrue(RoomPolicy.mustRebuild(listening = true, listeningFor = "old", partner = null))
+        assertFalse(RoomPolicy.mustRebuild(listening = true, listeningFor = "same", partner = "same"))
+        assertFalse(RoomPolicy.mustRebuild(listening = false, listeningFor = "old", partner = "new"))
+    }
+
+    @Test
     fun anUnlockedVerifiedPhoneListensInTheForegroundOrDuringACall() {
         assertTrue(RoomPolicy.wanted(unlocked = true, verified = true, foreground = true, callActive = false).listen)
         assertTrue(RoomPolicy.wanted(unlocked = true, verified = true, foreground = false, callActive = true).listen)

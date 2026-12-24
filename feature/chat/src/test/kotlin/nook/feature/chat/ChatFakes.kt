@@ -41,6 +41,9 @@ import java.util.TreeMap
  */
 class MemoryChatStore : ChatStore {
     private val mutex = Mutex()
+
+    /** Messages a restore imported (Room tells them by their epoch): of this pairing whatever their time. */
+    val restored: MutableSet<String> = HashSet()
     var messages = TreeMap<String, MessageEntity>()
         private set
     var reactions = HashMap<Pair<String, Author>, ReactionEntity>()
@@ -115,6 +118,11 @@ class MemoryChatStore : ChatStore {
 
         override fun find(id: String): MessageEntity? = messages[id]
 
+        override fun ofThisPairing(id: String, since: Long): Boolean =
+            messages[id]?.let { current(it, since) } == true
+
+        private fun current(row: MessageEntity, since: Long) = row.createdAt >= since || row.id in restored
+
         override fun undelivered(afterId: String, limit: Int): List<MessageEntity> = messages.tailMap(afterId, false)
             .values.filter { it.direction == Direction.Outgoing && it.state in UNDELIVERED && !it.deleted }.take(limit)
 
@@ -146,7 +154,7 @@ class MemoryChatStore : ChatStore {
 
         override fun markDelivered(ids: List<String>, at: Long, since: Long) = ids.forEach { id ->
             update(id) {
-                if (it.direction == Direction.Outgoing && it.state in UNDELIVERED && it.createdAt >= since) {
+                if (it.direction == Direction.Outgoing && it.state in UNDELIVERED && current(it, since)) {
                     it.copy(state = MessageState.Delivered, deliveredAt = at)
                 } else {
                     it
@@ -158,7 +166,7 @@ class MemoryChatStore : ChatStore {
             messages.headMap(upTo, true).keys.toList().forEach { id ->
                 update(id) {
                     val read = it.direction == Direction.Outgoing && it.state == MessageState.Delivered
-                    if (read && it.createdAt >= since) {
+                    if (read && current(it, since)) {
                         it.copy(state = MessageState.Read, readAt = at)
                     } else {
                         it

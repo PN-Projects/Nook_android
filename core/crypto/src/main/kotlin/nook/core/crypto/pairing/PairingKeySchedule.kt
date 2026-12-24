@@ -45,6 +45,12 @@ class TranscriptInputs(
     val commitment: ByteArray,
     val inviterEphemeralKey: ByteArray,
     val inviterNonce: ByteArray,
+    /**
+     * The invitation was a restore code (ADR-072 amendment item 14). The code's kind is only checksummed, not keyed, so
+     * it is bound here: phones that disagree about it derive different transcripts, and key confirmation fails before
+     * any safety words are shown.
+     */
+    val restore: Boolean = false,
 ) {
     init {
         require(major in 0..BYTE_MAX && minor in 0..BYTE_MAX) { "Invariant: version bytes" }
@@ -121,7 +127,8 @@ object PairingKeySchedule {
             field.copyInto(body, offset)
             offset += FIELD_SIZE
         }
-        return Sha256.digest(DomainLabel.PairTranscript.associatedData(body))
+        val label = if (inputs.restore) DomainLabel.PairRestoreTranscript else DomainLabel.PairTranscript
+        return Sha256.digest(label.associatedData(body))
     }
 
     fun transcript2(transcript1: ByteArray, inviteeNonce: ByteArray): ByteArray {

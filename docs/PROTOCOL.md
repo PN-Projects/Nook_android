@@ -137,7 +137,7 @@ Notation: `L(label, x)` is the label's length (4 bytes, big-endian), the label's
 | Value | Definition |
 |-------|------------|
 | Commitment | SHA-256(L(`nook/v1/pair/commit`, nE)), nE the invitee's 32-byte random nonce |
-| TH1 | SHA-256(L(`nook/v1/pair/transcript`, major ‖ minor ‖ inv.expiry (8) ‖ inv.signing ‖ inv.agreement ‖ E.signing ‖ E.agreement ‖ E.ephemeral ‖ commitment ‖ I.ephemeral ‖ nI)) |
+| TH1 | SHA-256(L(`nook/v1/pair/transcript`, major ‖ minor ‖ inv.expiry (8) ‖ inv.signing ‖ inv.agreement ‖ E.signing ‖ E.agreement ‖ E.ephemeral ‖ commitment ‖ I.ephemeral ‖ nI)). For a restore code (section 2.5) the label is `nook/v1/pair/restore-transcript` (ADR-072 amendment item 14): a code relabelled in transit fails key confirmation before any safety words |
 | TH2 | SHA-256(L(`nook/v1/pair/transcript-final`, TH1 ‖ nE)) |
 | hs | HKDF-SHA256(ikm = X25519(E.ephemeral, I.ephemeral) ‖ X25519(E.agreement, I.agreement) ‖ pairing secret, salt = TH1, info = L(`nook/v1/pair/handshake`, empty)), 32 bytes |
 | Inviter signature | Ed25519(I.signing, L(`nook/v1/pair/sign/inviter`, TH1)) |
@@ -194,6 +194,9 @@ A phone that fails locally (storage, Keystore) sends PairAbort(Cancelled), not F
   - it is rejected when it names the invitee's own identity or a revoked identity;
   - expired or malformed invitations produce a precise error and never partial state.
 - **Custom broker host names** are not carried in this version (ADR-044).
+- **Restore codes (ADR-072).** A restore invitation has the same 112 bytes, but its text prefix is `NOOKR1:` and its checksum label is `nook/v1/pair/restore-invitation`. A restore code therefore never parses as a pairing code, and a pairing code never parses as a restore code. When both prefixes occur in the input, the earlier one is used. The pairing secret is the one-time restore token. The same validity rules apply. On top of them:
+  - only a phone with a Verified partner creates one, after a fresh device credential or biometric prompt;
+  - only a phone with no partner at all joins one (PEER_ALREADY_PAIRED otherwise).
 
 ## 3. Session Establishment
 
@@ -373,7 +376,7 @@ Larger logical messages are split by the layer above. A frame larger than its ch
 
 Implemented in v1.0 (M4), as type byte then body:
 - **Ready (1):** key confirmation (section 3, step 8).
-- **Caps (2):** app version code (u32), protocol minor (u8), feature bits (u32). Feature bits (ADR-063): bit 0 means this phone encodes and decodes AV1 in hardware (stated but unused: AV1 is refused under frame encryption), and bit 1 means the same for VP9. Bits 2 to 15 are reserved for video codecs. Bit 16 (ADR-066) means this phone speaks shared sync format 1 (section 12.4): the partner sends Shared chat messages only on a session where it was announced, and the bit belongs to that session. Bit 17 (ADR-068) means this phone speaks attachments (chat types 8 to 10 and the transfer channel); bit 18 (ADR-070) means it speaks stickers (chat type 11); bit 19 (ADR-071) means it speaks history checks (chat type 12, section 16.1). All other bits are reserved: they are sent as 0 and ignored on receipt. The partner's bits order the next call's video codecs (CALL_QUALITY.md section 4.2); an older build sends 0, which counts as software.
+- **Caps (2):** app version code (u32), protocol minor (u8), feature bits (u32). Feature bits (ADR-063): bit 0 means this phone encodes and decodes AV1 in hardware (stated but unused: AV1 is refused under frame encryption), and bit 1 means the same for VP9. Bits 2 to 15 are reserved for video codecs. Bit 16 (ADR-066) means this phone speaks shared sync format 1 (section 12.4): the partner sends Shared chat messages only on a session where it was announced, and the bit belongs to that session. Bit 17 (ADR-068) means this phone speaks attachments (chat types 8 to 10 and the transfer channel); bit 18 (ADR-070) means it speaks stickers (chat type 11); bit 19 (ADR-071) means it speaks history checks (chat type 12, section 16.1); bit 20 (ADR-072) means it speaks partner-assisted restore (chat type 13, section 16.2). All other bits are reserved: they are sent as 0 and ignored on receipt. The partner's bits order the next call's video codecs (CALL_QUALITY.md section 4.2); an older build sends 0, which counts as software.
 - **Media (3):** flags byte; bit 0 is microphone on, bit 1 is camera on.
 - **Ping (4) / Pong (5):** 64-bit token.
 - **Hangup (6).**
@@ -446,6 +449,7 @@ Plaintexts are padded to the buckets 256, 1,024, 4,096 or 10,240 bytes (u16 leng
 | 10 | DisappearTimer | seconds (u32, 0 off, at most 28 days), time (i64): the chat's default timer for new messages; the latest time wins |
 | 11 | Sticker | id (16), sent time (i64), flags (bit 0 capture-protected, bit 1 sensitive; sensitive requires capture-protected), reply flag (u8), [reply id (16)], disappear seconds (u32, at most 28 days), format (u8: 1 static, 2 animated), size (u32: static 1 to 300 KiB, animated 1 to 1.5 MiB), content hash (32: SHA-256 of the canonical WebP bytes, the sticker's identity), transfer key (32), width (u16, 1 to 512), height (u16, 1 to 512), frames (u16: static exactly 1, animated 1 to 120), duration (u32 ms: static 0, animated 1 to 6,000), tag count (u8, at most 3), tags (u8 length, 1 to 32 bytes of UTF-8 without control characters, each). No pack reference is sent (ADR-070). |
 | 12 | History | payload (u16 length, 1 to 8,000 bytes): one history check message (section 16.1). Sent and accepted only on a session where the partner announced Caps feature bit 19 (ADR-071); received on any other session it is dropped. |
+| 13 | Restore | payload (u16 length, 1 to 9,000 bytes): one restore message (section 16.2). Sent and accepted only on a session where the partner announced Caps feature bit 20 (ADR-072); received on any other session it is dropped. |
 
 Type 11 is sent only on a session where the partner announced both Caps feature bit 17 and bit 18 (STICKERS, ADR-070), and waits like an offer until the bits arrive. It needs no protocol minor change: a partner without bit 18 is never sent one. Types 8 to 10 are sent only on a session where the partner announced Caps feature bit 17 (ATTACHMENTS, ADR-068). Until the partner's feature bits for the session arrive, offers are passed over and sent again once the bits arrive; a ViewOnceOpened notice holds the changes queued behind it until then; the timer waits. To a partner known to lack the bit, offers and the timer wait for a later session and a ViewOnceOpened notice is passed over (that partner cannot have sent a view-once item), so the changes behind it go on.
 
@@ -510,7 +514,7 @@ Reaction (type, optional position hint, timestamp), TextBubble (short text up to
 - Major version change breaks compatibility; the app refuses to connect and tells both partners to update.
 - Minor version adds optional types; capabilities exchange gates their use. Chat is used only with a partner whose authenticated handshake minor is at least 1.
 - Minor 1 (M5) adds RoomHello (section 2.3) and the chat channel content of section 6.1. A minor-0 build ignores RoomHello, so the newer phone's quiet session simply ends unanswered.
-- Within a minor, new chat types arrive behind Caps feature bits instead of a minor bump: type 7 behind bit 16, types 8 to 10 behind bit 17, type 11 behind bit 18, type 12 behind bit 19. A phone never sends a type the partner's bits for that session do not announce. Closed enumerations inside a type (the attachment kind, the sticker format) are not versioned: a new value needs a new bit.
+- Within a minor, new chat types arrive behind Caps feature bits instead of a minor bump: type 7 behind bit 16, types 8 to 10 behind bit 17, type 11 behind bit 18, type 12 behind bit 19, type 13 behind bit 20. A phone never sends a type the partner's bits for that session do not announce. Closed enumerations inside a type (the attachment kind, the sticker format) are not versioned: a new value needs a new bit.
 - A compatibility test suite replays recorded frames from version 1 against every future build.
 
 ## 11. Fuzzing and Validation Requirements
@@ -637,6 +641,7 @@ Presence adds optional, individually gated fields: time zone identifier, local s
 - **RestorePage:** category, cursor, items (messages newest first), per-item hash; **RestoreAck** with the last committed cursor.
 - **RestoreAttachment:** uses the transfer channel frames with a restore context so attachments resume and verify by hash.
 - **RestoreComplete:** both sides record the audit line and destroy the token.
+- **As built for messages (M6B part 2a, ADR-072):** section 16.2 replaces RestoreInvite, RestoreRequest, RestoreApprove, RestoreDeny, RestorePage, RestoreAck and RestoreComplete for messages. The invitation is a restore code (section 2.5). The approval is the source's device credential prompt plus the safety words of the pairing it starts. Pages carry no per-item hash: they ride in the chat ratchet, which authenticates every message. RestoreAttachment and the other categories come with later parts.
 - **BuddyBackupPut / BuddyBackupGet / BuddyBackupInfo / BuddyBackupDelete:** opaque blobs with version, size, and authenticated header; the holder cannot read content.
 
 ### 16.1 History Checks: Implementation and Wire Format (M6B, ADR-071)
@@ -680,6 +685,78 @@ All integers are big-endian. Pairing times (`since`) are i64 milliseconds, 0 to 
 - A check is best effort. Out of turn, past a bound, past its waiting bounds, or when chat reports that frames of the session may have been lost, it stops, and its remaining messages are dropped until the next session; the chat session goes on.
 - A malformed payload ends the chat session as a security failure: it was authenticated by the ratchet, so only a broken or hostile partner sends one.
 - New types or flags need a new Caps bit, because an older partner refuses them as malformed.
+
+### 16.2 Partner-Assisted Restore: Implementation and Wire Format (M6B part 2a, ADR-072)
+
+Restore messages ride in the chat ratchet as chat message type 13 (section 6.2), on a strict port. They are never sent outside it. The code is core:protocol `RestoreCodec` and core:history `RestoreEngine`.
+
+**Roles.** The pairing coordinator records the roles; they are pairing-scoped settings, deleted by any unpairing:
+- the **source** is the phone that kept the history. It made the restore code and swapped the lost identity for the new one after the linger (ADR-072 item 4);
+- the **requester** is the new phone that joined with the restore code.
+
+A phone acts on a restore message only when its stored role names the current Verified partner.
+
+**Flow.**
+A link is bound to the Verified partner it was opened with. Once the partner's identity changes (a restore's swap), restore messages on that link are neither sent nor answered (ADR-072 amendment item 15).
+
+1. **Rounds (source).** 5 seconds after the session's chat is ready, so chat's own outbox goes first, the source starts a round from its stored cursor:
+   - when nothing restorable is left below the cursor, it sends only Done;
+   - otherwise it sends Plan, with the number of messages it sends in all and the next page's sequence number, then pages newest first, at most 4 unacknowledged.
+   While storage is locked it tries again every 30 seconds, at most 10 times. When no Ack has arrived for 60 seconds, it starts a new round from the cursor, at most 20 times a session. Sequence numbers only grow within a session.
+2. **Pages.** Each page holds whole messages, each older than the one before it, filled up to 9,000 bytes or 400 messages.
+3. **Import (requester).** The requester takes pages only after a Plan and only in sequence order:
+   - a page of an earlier round is ignored;
+   - after a gap, or a page it could not store, it waits for the next round's Plan.
+   It drops any item whose identifier time or creation time is not before its own pairing time: restored history predates the restore. It imports each page in one transaction:
+   - a message whose identifier it already holds is kept as it is;
+   - only new rows are counted.
+   It then sends Ack with the page's sequence number and its oldest identifier.
+4. **Ack (source).** An Ack of an earlier round's page is ignored. Any other Ack must match the oldest unacknowledged page, or this session's restore stops. The source then stores the page's oldest identifier as its cursor and adds the page to its sent count, in one transaction. A session that ends mid-restore resumes from the cursor in the next session; pages sent again import nothing twice.
+5. **Done.** When no message is left below the cursor and every page was acknowledged, the source sends Done with its sent count. The requester ends its restore state, adds the local line "History restored" and answers Done. On that answer the source ends its own state, adds the same line, and moves chat's "changes sent" mark back to the swap time, so an edit, deletion or reaction that overtook its message is sent again.
+6. **Cancel.** Either phone can send Cancel. Either way, both phones end the restore state and add the local line "Restore cancelled". What was imported stays. A Cancel that cannot be sent at once is stored and sent first in the next session.
+7. **A message this phone has no role for** (a stale restore):
+   - Page and Ack are answered with one Cancel per session, so the other phone ends its stale state;
+   - Done is answered with Done once per session, because the answer to an earlier Done was lost;
+   - Plan and Cancel are ignored.
+
+**What is sent** (ADR-072 item 9): messages of the current pairing epoch that are text, not deleted, not view-once, not disappearing, with no attachment, and incoming or acknowledged by the partner (Delivered or Read). Nothing else is sent:
+- System lines;
+- stickers;
+- messages of an earlier pairing.
+
+**Transformation.** The source turns each message around for the requester:
+- a message the source received (written by the requester) becomes the requester's own, Read when the source had read it (at or before its read position), Delivered otherwise;
+- a message the source wrote becomes the requester's incoming, read when the requester had read it (the source's copy is Read).
+
+The requester keeps no edit time on its own restored messages, so chat never sends their edits again.
+
+All integers are big-endian. A message is at most 9,000 bytes, and nothing may follow it.
+
+| Type | Name | Fields |
+|------|------|--------|
+| 1 | Plan | messages (u32, at most 2^31 - 1), next page's seq (u32) |
+| 2 | Page | seq (u32), item count (u16, 1 to 400), items newest first with distinct identifiers: identifier (16), flags (u8: bit 0 the requester wrote it, bit 1 read, bit 2 edited, bit 3 capture-protected, bit 4 reply; other bits zero), kind (u8: 1 text; others refused), created (i64 ms, 0 to 2^48 - 1), [edited (i64 ms, same range) when bit 2], [reply identifier (16) when bit 4], body (u16 length, 1 to 8,192 bytes of UTF-8) |
+| 3 | Ack | seq (u32), oldest identifier of that page (16) |
+| 4 | Done | messages (u32, at most 2^31 - 1) |
+| 5 | Cancel | (no fields) |
+
+**Bounds per session** (`RestoreLimits`):
+- received: at most 4 pages and 64 other messages waiting to be handled. A page past its bound is dropped and the requester waits for the next round; past the other bound this session's restore stops and the next session resumes from the cursor;
+- a chat resync (a frame chat could not open, or a new ratchet's first contact, which chat signals before that frame's own restore message) does not stop the restore: the requester takes no page until the source's next round. A source that resyncs starts that round at once; otherwise its Ack watch does;
+- sent: at most 4 pages unacknowledged, and at most 21 rounds in a row without an Ack (each Ack resets the count). A page that could not be sent keeps its sequence number and goes next;
+- the source reads at most 200 rows for one page;
+- a busy chat link is waited out 8 times with growing pauses, then left to the Ack watch; a closed one ends the session's restore.
+
+**Calls (CALL_QUALITY.md principle 1, rule 16).** While a call is active the source sends no pages; Plan, Ack, Done and Cancel are a few bytes and still pass. The Ack watch counts no rounds during the pause, and the pages resume when the call ends.
+
+**Failures.**
+- A malformed payload ends the chat session as a security failure: it was authenticated by the ratchet, so only a broken or hostile partner sends one.
+- A failed import sends no Ack, so the page comes again in the source's next round.
+- A Done that reaches the source while its storage is locked is not answered; the requester's Done comes again with the next round or session.
+- When the restore ends, finished or cancelled, chat is asked to send the changes made since the swap at once.
+- New kinds or flags need a new Caps bit.
+
+**Shared hold.** Both phones set the shared hold when the restore starts (ADR-072 item 10). While it is set, shared sync (section 12.4) stops at its start with PEER_STATE_DIVERGED: nothing is sent and anything received is dropped.
 
 ## 17. Companion Link and Mailbox Kinds
 

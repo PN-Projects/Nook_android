@@ -39,7 +39,8 @@ enum class PartnerSummary { None, Unverified, Verified }
 /**
  * Settings, M3 scope: the partner section with "Remove partner" (ADR-045 item 4), confirmed in a danger-styled
  * secure dialog that offers removing with or without blocking (ADR-047 item 7). [revokePartner] takes the block
- * choice and returns true when the partner was removed.
+ * choice and returns true when the partner was removed. [helpRestore] (ADR-072 item 2), offered with a verified
+ * partner after a warning: it asks for the device credential and makes a restore code; true when the code is out.
  */
 @Composable
 fun SettingsScreen(
@@ -49,9 +50,12 @@ fun SettingsScreen(
     updates: UpdateSettings,
     privacy: PrivacySettings,
     onBack: () -> Unit,
+    helpRestore: (suspend () -> Boolean)? = null,
 ) {
     BackHandler(onBack = onBack)
     var confirming by remember { mutableStateOf(false) }
+    var restoring by remember { mutableStateOf(false) }
+    var restoreFailed by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -105,6 +109,30 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+                if (partner == PartnerSummary.Verified && helpRestore != null) {
+                    Spacer(Modifier.height(Nook.spacing.md))
+                    Text(
+                        text = stringResource(R.string.settings_restore_help_hint),
+                        style = Nook.type.body,
+                        color = Nook.colors.textSecondary,
+                    )
+                    Spacer(Modifier.height(Nook.spacing.xs))
+                    NookQuietButton(
+                        text = stringResource(R.string.settings_restore_help),
+                        onClick = { restoring = true },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (restoreFailed) {
+                    Spacer(Modifier.height(Nook.spacing.sm))
+                    Text(
+                        text = stringResource(R.string.settings_restore_failed),
+                        style = Nook.type.body,
+                        color = Nook.colors.textPrimary,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
                 if (failed) {
                     Spacer(Modifier.height(Nook.spacing.sm))
                     Text(
@@ -125,6 +153,25 @@ fun SettingsScreen(
             Spacer(Modifier.height(Nook.spacing.xl))
             NookQuietButton(text = stringResource(R.string.settings_back), onClick = onBack)
         }
+    }
+    if (restoring && helpRestore != null) {
+        NookConfirmDialog(
+            title = stringResource(R.string.settings_restore_title),
+            body = stringResource(R.string.settings_restore_body),
+            confirmText = stringResource(R.string.settings_restore_confirm),
+            dismissText = stringResource(R.string.settings_restore_keep),
+            onConfirm = {
+                restoring = false
+                busy = true
+                restoreFailed = false
+                scope.launch {
+                    restoreFailed = !helpRestore()
+                    busy = false
+                }
+            },
+            onDismiss = { restoring = false },
+            danger = true,
+        )
     }
     if (confirming) {
         val remove: (Boolean) -> Unit = { block ->

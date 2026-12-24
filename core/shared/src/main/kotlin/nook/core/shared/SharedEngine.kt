@@ -27,6 +27,7 @@ import nook.core.protocol.shared.SharedCodec
 import nook.core.protocol.shared.SharedMessage
 import nook.core.protocol.shared.SummaryEntry
 import nook.core.protocol.shared.WireOp
+import nook.core.storage.db.RestoreKeys
 import nook.core.storage.db.SharedAuthor
 import nook.core.storage.db.SharedItemEntity
 import nook.core.storage.db.SharedOpEntity
@@ -62,6 +63,9 @@ interface SharedLink {
      * first identifier after [after]. Never blocks.
      */
     fun outboxChanged(after: String) {}
+
+    /** Chat sends what waits now (a restore rewound its changes, ADR-072 amendment item 17). Never blocks. */
+    fun flushNow() {}
 }
 
 /** What feature:chat hands to shared sync and history checks. Calls never block and never throw. */
@@ -490,6 +494,13 @@ class SharedEngine(
             }
         }
         val link = current.link
+        // After a partner-assisted restore shared sync is held on both phones until shared restore exists (ADR-072
+        // item 10): the restored phone's new counters would collide with its old operations, and its rank may differ.
+        // Halted, the run sends nothing and drops what arrives, so nothing is lost or corrupted meanwhile.
+        when (val held = store.transaction { tx -> tx.setting(RestoreKeys.SHARED_HOLD) != null }) {
+            is Outcome.Failure -> return halt(current, held.error.code)
+            is Outcome.Success -> if (held.value) return halt(current, ErrorCode.PEER_STATE_DIVERGED)
+        }
         // The rank is the pairing's (identity order): stored once, and it can never change within one pairing. A
         // restart never stores it: a rank wiped by a pairing reset under this session stays wiped (security review M2).
         val stored = store.transaction { tx ->

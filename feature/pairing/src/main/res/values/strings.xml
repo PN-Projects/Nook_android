@@ -5,8 +5,14 @@
     <string name="pair_home_body">Nook connects exactly two phones. One of you makes an invitation, the other opens it. You will both need Nook open at the same time to finish.</string>
     <string name="pair_home_invite">Invite my partner</string>
     <string name="pair_home_join">I have an invitation</string>
+    <string name="pair_home_restore_hint">Restoring after a lost phone or a reinstall? Ask your partner for a restore code: Settings, \"Help your partner restore\" on their phone.</string>
 
     <string name="pair_invite_title">Your invitation</string>
+    <string name="pair_restore_invite_title">Restore code for your partner\'s new phone</string>
+    <string name="pair_restore_invite_body">On the new phone, choose \"I have an invitation\" and enter this code. It works once, for the next %1$s.</string>
+    <string name="pair_restore_warning">This will give the new phone a full copy of your private history.</string>
+    <string name="pair_restore_video">Compare the safety words on a live video call, so you both see each other.</string>
+    <string name="pair_restore_joining_title">Restoring from your partner</string>
     <string name="pair_invite_body">Send this to your partner through any messenger you already use. It works once, for the next %1$s.</string>
     <string name="pair_invite_keep_open">Keep Nook open on this screen until your partner joins. If Nook locks, the invitation waits and continues when you unlock.</string>
     <string name="pair_invite_qr_hint">If your partner can see this screen, they can photograph the code and pick the photo in Nook.</string>

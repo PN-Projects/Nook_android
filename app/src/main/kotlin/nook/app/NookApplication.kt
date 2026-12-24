@@ -8,14 +8,23 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import nook.app.network.AndroidNetworkMonitor
 import nook.core.designsystem.secure.ScreenCapture
 import nook.core.designsystem.secure.SecureWindow
+import nook.core.history.RestoreEngine
 import nook.core.signaling.SignalingRuntime
 import nook.feature.call.CallCoordinator
 import nook.feature.call.CallLifecycle
+import nook.feature.call.CallPresence
 import nook.feature.call.companion.CompanionLink
 import nook.feature.call.companion.CompanionSettings
+import nook.feature.call.presence
 import nook.feature.lock.AppLockController
 import nook.feature.lock.AppLockLifecycle
 import javax.inject.Inject
@@ -34,6 +43,9 @@ class NookApplication : Application() {
 
     @Inject
     lateinit var companionSettings: CompanionSettings
+
+    @Inject
+    lateinit var restoreEngine: RestoreEngine
 
     override fun attachBaseContext(base: Context) {
         // F9: logging and Netty's leak detector off before content providers or any Netty class can load, so no
@@ -61,6 +73,12 @@ class NookApplication : Application() {
         // ADR-061: room signaling listens only while Nook is in the foreground (or a call is active), and an active
         // call runs in a foreground service with a neutral notification.
         CallLifecycle.install(this, callCoordinator)
+        // CALL_QUALITY.md principle 1 (CLAUDE.md rule 16): a restore sends no pages while a call is active, so bulk
+        // history never competes with call audio on the shared connection.
+        CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+            callCoordinator.view.map { it.presence() == CallPresence.InCall }.distinctUntilChanged()
+                .collect(restoreEngine::pause)
+        }
         // ADR-067: the Companion Link, when the person turned it on, runs while Nook is closed.
         CompanionLink.install(this, companionSettings)
     }

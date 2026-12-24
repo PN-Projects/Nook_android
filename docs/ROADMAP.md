@@ -183,8 +183,27 @@ Status, part 1 (2026-12-24, ADR-071): history mirror checks are built and tested
   - instrumented: the history DAO and the schema 7 migration.
 - Emulator E2E, debug 61/61 and release 61/61.
 
+Status, part 2a (2026-12-24, ADR-072): partner-assisted restore of text messages is built and tested on emulators.
+- A Verified partner makes a restore code (`NOOKR1:`) after a device credential prompt. The new phone joins with it, and both compare safety words. After the linger, one transaction blocks the old identity and keeps the history, the pairing time and the vault, with a permanent chat line.
+- `core:history` `RestoreEngine` sends text messages newest first in acknowledged pages inside the chat ratchet (chat type 13, capability bit 20). The phones resume from a stored cursor, import idempotently, and finish or cancel with a Done or Cancel handshake.
+- Shared collections are held on both phones until part 2c.
+- After the security and protocol reviews (ADR-072 amendment):
+  - chat counts restored messages as this pairing's;
+  - the code's kind is bound into the handshake;
+  - sessions, listening and the mailbox keyed to the lost phone end at the swap;
+  - stalls are retried in rounds;
+  - a Cancel is never lost.
+- Tests:
+  - the codec: golden, property, refusal and fuzz cases;
+  - the handshake: a relabelled code fails;
+  - the engine: 14 cases, including loss, a stall within a session, restarts, cancel while apart, stale state, an old-identity link and future items;
+  - the pairing coordinator: 6 restore cases;
+  - chat: deletions of restored messages in both directions;
+  - the shared hold;
+  - instrumented on SQLite: the restore DAO, the swap and the pairing rule.
+
 Still open:
-- partner-assisted restore, buddy backup, encrypted export and import, and the disclosure screens;
+- the restore of attachments and stickers (part 2b) and of shared collections, sealed items and the call log (part 2c); the restore scope choice and security delay; buddy backup, encrypted export and import, and the disclosure screens;
 - a "delete for both" whose notice was lost is not repaired by the checks (ADR-071, needs owner sign-off);
 - two physical phones.
 

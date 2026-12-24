@@ -8,6 +8,7 @@ import nook.core.protocol.chat.ChatEnvelope
 import nook.core.protocol.chat.ChatFrame
 import nook.core.protocol.chat.ChatFrames
 import nook.core.protocol.history.HistoryCodec
+import nook.core.protocol.history.RestoreCodec
 import nook.core.protocol.mailbox.MailboxCodec
 import nook.core.protocol.pairing.Invitation
 import nook.core.protocol.pairing.InvitationCodec
@@ -165,6 +166,11 @@ class ProtocolFuzzTest {
     @Test
     fun `history parser survives mutation`() {
         fuzz("history", HistoryGenerators.seeds(seed, 32)) { input -> HistoryCodec.decode(input) }
+    }
+
+    @Test
+    fun `restore parser survives mutation`() {
+        fuzz("restore", RestoreGenerators.seeds(seed, 32)) { input -> RestoreCodec.decode(input) }
     }
 
     @Test

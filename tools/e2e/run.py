@@ -555,6 +555,9 @@ class Run:
         paused = self._watch_wait(b, "Play", 10) and self._watch_wait(a, "Play", 5)
         self.r.check("A's pause pauses both", paused)
         pa, pb = self._watch_position(a), self._watch_position(b)
+        for d, position in ((a, pa), (b, pb)):
+            if position is None:
+                self.r.note(f"{d.serial} shows no position: {[t for t in d.texts() if t][:12]}")
         self.r.check("both stop at the same second while streaming", pa is not None and pa == pb, f"A={pa} B={pb}")
         self._watch_press(a, "Forward 10 seconds", lambda: (self._watch_position(a) or 0) - (pa or 0) >= 5)
         time.sleep(4)

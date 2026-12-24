@@ -9,11 +9,18 @@ All notable changes, one section per milestone (docs/ROADMAP.md). Generated code
 - **Seeking works like a local file.** Your partner's phone asks for exactly the parts it needs, the part being watched first, and drops what a seek made unnecessary.
 - **Gentle on the call.** While a call runs, the film is sent no faster than it needs, your call video drops to a lighter quality step, and your voices keep their full share.
 - **Honest about slow links.** If the connection is slower than the film needs, your partner sees a note that it may pause to load, and that playing your own copies avoids it.
+- **Leaves room for everything else** (ADR-080). Without a call, the film is still sent only as fast as the connection carries it without queuing, so the watch controls and the connection's own checks never wait behind it. On a very slow connection the film waits rather than the session dropping.
+- **Rides out short outages** (ADR-081). If the connection drops for a moment and recovers, the film plays on and the phones line up again; the session no longer ends while the connection is being restored. A slow or unsteady phone is followed closely instead of drifting seconds apart.
 
 ### Security and privacy
 - The film travels end to end encrypted on its own channel of your session, only when both phones support Stream mode. Nothing of it is written to your partner's storage.
 - A sender that breaks the rules (a part out of place, a refusal that cannot be true) ends the watch session. A file that changes on the sending phone stops the stream.
+- A partner that falls silent still ends the session: within 3 minutes on one connection and 8 minutes across reconnects, however the connection behaves, so repeated outages cannot keep a film (or its in-memory parts) alive. Hardened after security and protocol reviews and re-reviews.
 
+### Not yet measured
+- Pacing, outage handling and the in-sync indicator were tested on two emulators only (their connection carries about 1 Mbit/s). On freshly booted emulators everything passed and "Both in sync" showed throughout; on emulators slowed by long uptime, the film's one-way queuing biased the clock estimate (about 350 ms), so the indicator showed only part of the time, though both phones stopped on the same second. Real phones and networks still need measuring.
+
+## M7 — Watch Together, Sync Mode (2026-12-24)
 
 ### Added
 - **Watch a film together** (FR-WATCH-1, ADR-075). Choose "Watch together" in the conversation's menu and pick a video on your phone. Your partner gets an invitation in the conversation with its name, length and size, and picks their own copy of the same file. Nook checks that both copies are the same file, then counts down 3, 2, 1 and starts on both phones at once. No video is sent: each phone plays its own copy.

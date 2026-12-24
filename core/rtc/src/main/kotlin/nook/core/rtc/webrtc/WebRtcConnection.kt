@@ -36,7 +36,6 @@ import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RTCStatsReport
 import org.webrtc.RtpCapabilities
-import org.webrtc.RtpParameters
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
@@ -117,21 +116,8 @@ internal class WebRtcConnection private constructor(
 
     @Volatile private var everConnected = false
 
-    /** The congestion estimate was seeded for this call (CALL_QUALITY.md section 5); once only. */
+    /** The start estimate was seeded, or given up on, for this connection (ADR-078); on the session's thread. */
     private var estimateSeeded = false
-
-    /**
-     * Which camera captures: set when the camera opens and by the camera thread after a switch. It picks the
-     * encoder's degradation policy ([degradation]).
-     */
-    @Volatile private var frontCamera = true
-
-    /**
-     * Serializes each read-modify-write of the video sender's parameters (the session thread's [applyQuality] and the
-     * camera thread's switch callback), and the peer connection's disposal, so a late camera callback never touches
-     * a disposed sender.
-     */
-    private val senderLock = Any()
 
     /** Extra remote tracks beyond one audio and one video: never played (security review L1). */
     private val ignoredRemote = ArrayList<MediaStreamTrack>()
@@ -302,7 +288,6 @@ internal class WebRtcConnection private constructor(
         val enumerator = Camera2Enumerator(context)
         val names = enumerator.deviceNames
         val name = names.firstOrNull(enumerator::isFrontFacing) ?: names.firstOrNull() ?: return false
-        frontCamera = enumerator.isFrontFacing(name)
         val camera = enumerator.createCapturer(name, null) ?: return false
         val helper = SurfaceTextureHelper.create(CAPTURE_THREAD, egl.eglBaseContext) ?: run {
             camera.dispose()
@@ -481,40 +466,7 @@ internal class WebRtcConnection private constructor(
     }
 
     override fun switchCamera() {
-        if (!closed && capturing) capturer?.switchCamera(switched)
-    }
-
-    /** On the camera thread: the policy follows the camera now capturing (CALL_QUALITY.md section 4.3). */
-    private val switched = object : CameraVideoCapturer.CameraSwitchHandler {
-        override fun onCameraSwitchDone(isFrontCamera: Boolean) {
-            frontCamera = isFrontCamera
-            synchronized(senderLock) {
-                val sender = videoSender
-                if (closed || sender == null) return
-                runCatching {
-                    val parameters = sender.parameters
-                    parameters.degradationPreference = degradation()
-                    sender.setParameters(parameters)
-                }
-            }
-        }
-
-        override fun onCameraSwitchError(error: String?) = Unit
-    }
-
-    /**
-     * CALL_QUALITY.md section 4.3, "degradation policy by content", with the camera as the cue: the front camera
-     * films a face, where detail matters more than the last few frames per second, so the encoder lowers the frame
-     * rate a little before the resolution (BALANCED); the back camera films the room, a walk or a dance, where motion
-     * matters, so the frame rate is kept and the resolution gives way first (MAINTAIN_FRAMERATE). The mapping is the
-     * one the W3C "MediaStreamTrack Content Hints" draft gives for its "detail"/"motion" hints. The adaptation's
-     * own rung (resolution, frame rate, bitrate) still bounds both; this only steers the encoder's own adaptation
-     * under CPU or quality pressure inside that rung.
-     */
-    private fun degradation(): RtpParameters.DegradationPreference = if (frontCamera) {
-        RtpParameters.DegradationPreference.BALANCED
-    } else {
-        RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+        if (!closed && capturing) capturer?.switchCamera(null)
     }
 
     override fun setSpeakerphone(enabled: Boolean) {
@@ -528,9 +480,7 @@ internal class WebRtcConnection private constructor(
      */
     override fun applyQuality(target: QualityTarget): Boolean {
         if (closed) return false
-        val video = videoSender?.let { sender ->
-            synchronized(senderLock) { runCatching { applyVideo(sender, target) }.getOrDefault(false) }
-        }
+        val video = videoSender?.let { sender -> runCatching { applyVideo(sender, target) }.getOrDefault(false) }
         val audio = audioSender?.let { sender ->
             runCatching {
                 val parameters = sender.parameters
@@ -543,17 +493,20 @@ internal class WebRtcConnection private constructor(
     }
 
     /**
-     * CALL_QUALITY.md section 5: "quality starts high instead of ramping from zero". The library's send-side estimate
-     * otherwise starts low and climbs over several seconds, so a call opens blurred. Once per call, the estimate starts
-     * at the bottom of the rung the adaptation chose for these conditions plus the voice, never above what it allows
-     * (low-data mode or a cellular preset start lower). The library's congestion control (transport-wide feedback,
-     * Google Congestion Control) then confirms that rate by probing or lowers it within a few round trips; voice is
-     * protected by its own fixed reservation. Calls without video keep the library's default.
+     * CALL_QUALITY.md section 5, ADR-078: once per connection and only before the transport first connects, the send
+     * estimate starts at the target's [QualityTarget.startEstimateBps]; the library's congestion control then lowers
+     * it within a few round trips if the path carries less. Never afterwards: then it would reset the settled
+     * estimate (protocol review 5). A refusal keeps the library's default start, which weakens nothing.
      */
     private fun seedEstimate(target: QualityTarget) {
-        if (estimateSeeded || videoSender == null || target.videoStep == VideoStep.Paused) return
+        if (estimateSeeded) return
+        if (everConnected) {
+            estimateSeeded = true
+            return
+        }
+        val start = target.startEstimateBps ?: return
+        if (videoSender == null) return
         estimateSeeded = true
-        val start = target.videoStep.minBps + target.audioBps
         runCatching { peer.setBitrate(null, start, null) }
     }
 
@@ -567,7 +520,6 @@ internal class WebRtcConnection private constructor(
             if (capturing) capturer?.changeCaptureFormat(width, height, CAPTURE_FPS)
         }
         val parameters = sender.parameters
-        parameters.degradationPreference = degradation()
         parameters.encodings.forEach { encoding ->
             encoding.active = step != VideoStep.Paused
             if (step != VideoStep.Paused) {
@@ -624,7 +576,7 @@ internal class WebRtcConnection private constructor(
         }
         channels.clear()
         ignoredRemote.clear()
-        quietly { synchronized(senderLock) { peer.dispose() } }
+        quietly { peer.dispose() }
         // After the peer connection: the cryptors were enabled until no frame could pass (never disabled), and the
         // key provider holding the frame keys goes with them, before the factory and its threads.
         quietly { protection?.close() }

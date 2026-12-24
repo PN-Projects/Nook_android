@@ -118,6 +118,11 @@ data class QualityTarget(
      * headroom the estimate could never prove the next rung (protocol review H3, ADR-063).
      */
     val videoMaxBps: Int = videoStep.maxBps,
+    /**
+     * Where the library's send-side estimate should start, before the transport first connects (CALL_QUALITY.md
+     * section 5, ADR-078): enough that this rung fits the video budget at once; null to keep the library's default.
+     */
+    val startEstimateBps: Int? = null,
 )
 
 /** Everything besides the network that bounds quality: the person's choices and the phone's state. */

@@ -89,6 +89,18 @@ interface ChatDao {
     )
     fun undelivered(afterId: String, limit: Int): List<MessageEntity>
 
+    /**
+     * How many own messages the partner has not stored (ADR-084, the delivery hold's probe): a count on the state
+     * index, so no message body is read while the lock screen shows. O(log n + k) for k undelivered.
+     */
+    @Query(
+        """
+        SELECT COUNT(*) FROM message INDEXED BY index_message_state_direction_id
+        WHERE state IN ('Queued', 'Sending', 'Sent') AND direction = 'Outgoing' AND deleted = 0
+        """,
+    )
+    fun undeliveredCount(): Int
+
     /** "Waiting for partner" count (UX_SPEC.md section 3.6): O(q + log n). */
     @Query(
         """

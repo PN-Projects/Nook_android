@@ -26,6 +26,13 @@
     -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!--
+      Security (ADR-084): the delivery hold's service, at most two minutes after Nook leaves the screen with something
+      still on its way. Normal protection level; it grants no data access, only the right to run such a service.
+      FOREGROUND_SERVICE and WAKE_LOCK come with the call feature's manifest.
+    -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+
     <application
         android:name=".NookApplication"
         android:allowAudioPlaybackCapture="false"
@@ -56,6 +63,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!--
+          Security (ADR-084): not exported, so only Nook's own intents reach it. Holds no key and no session; it keeps
+          the process alive while a delivery hold lasts, bounded by the hold's grace.
+        -->
+        <service
+            android:name=".DeliveryService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- Security (CLAUDE.md rule 1): EmojiCompat's default config downloads a font through a font provider. -->
         <provider

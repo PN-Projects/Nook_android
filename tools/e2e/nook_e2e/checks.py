@@ -30,6 +30,8 @@ EXPECTED_PERMISSIONS = {
     # Companion Link (M5B, ADR-067): its foreground service type, and the full-screen "Incoming call" notification.
     "android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING",
     "android.permission.USE_FULL_SCREEN_INTENT",
+    # Delivery hold (ADR-084): its foreground service type, for at most two minutes after Nook leaves the screen.
+    "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
 }
 IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 HEX_TOKEN = re.compile(r"(?<![\w:.])[0-9a-f:]{2,39}(?![\w:.])", re.IGNORECASE)

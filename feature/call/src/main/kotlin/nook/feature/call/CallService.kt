@@ -17,9 +17,6 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.DefaultLifecycleObserver
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.ProcessLifecycleOwner
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -190,19 +187,12 @@ class CallService : Service() {
 }
 
 /**
- * Connects the room connection to the process (ADR-061): it tells the connection whether Nook is in the foreground,
- * which decides when room signaling listens, and keeps [CallService] running exactly while a call is active.
+ * Keeps [CallService] running exactly while a call is active (ADR-061). Whether Nook is in the foreground reaches the
+ * connection through [CallCoordinator.setForeground], called by the app in a fixed order with the app lock (ADR-084).
  */
 object CallLifecycle {
     fun install(context: Context, coordinator: CallCoordinator) {
         val app = context.applicationContext
-        ProcessLifecycleOwner.get().lifecycle.addObserver(
-            object : DefaultLifecycleObserver {
-                override fun onStart(owner: LifecycleOwner) = coordinator.setForeground(true)
-
-                override fun onStop(owner: LifecycleOwner) = coordinator.setForeground(false)
-            },
-        )
         // Main thread: starting and stopping a service is cheap and must not race with itself.
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
             coordinator.view.map { it.state.isActive() }.distinctUntilChanged().collect { active ->

@@ -47,3 +47,6 @@ android.permission.POST_NOTIFICATIONS
 # notification. Both normal protection; USE_FULL_SCREEN_INTENT is special app access the person can revoke.
 android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING
 android.permission.USE_FULL_SCREEN_INTENT
+# Delivery hold (ADR-084): a foreground service of type dataSync for at most two minutes after Nook leaves the screen
+# with something still on its way. Normal protection; it grants no data access.
+android.permission.FOREGROUND_SERVICE_DATA_SYNC

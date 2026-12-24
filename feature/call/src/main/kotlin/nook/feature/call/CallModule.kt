@@ -18,6 +18,7 @@ import nook.core.common.log.LogEvent
 import nook.core.common.log.LogTag
 import nook.core.common.log.NookLogger
 import nook.core.common.log.debug
+import nook.core.common.platform.DeliveryHold
 import nook.core.common.platform.DispatcherProvider
 import nook.core.common.platform.NookClock
 import nook.core.common.platform.SecureRandomSource
@@ -136,6 +137,7 @@ object CallModule {
         logger: NookLogger,
         sharing: SharingSettings,
         mailbox: Mailbox,
+        delivery: DeliveryHold,
     ): CallCoordinator {
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
         return CallCoordinator(
@@ -161,6 +163,7 @@ object CallModule {
             logger = logger,
             presenceShared = sharing.shared(SharedItem.Presence),
             mailbox = mailbox,
+            delivery = delivery,
         ).also { it.start() }
     }
 

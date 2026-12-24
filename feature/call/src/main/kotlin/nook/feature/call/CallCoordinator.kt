@@ -30,6 +30,7 @@ import nook.core.common.log.LogField
 import nook.core.common.log.LogTag
 import nook.core.common.log.NookLogger
 import nook.core.common.log.debug
+import nook.core.common.platform.DeliveryHold
 import nook.core.common.platform.NookClock
 import nook.core.common.platform.SecureRandomSource
 import nook.core.common.result.Outcome
@@ -137,6 +138,8 @@ class CallCoordinator(
     private val presenceShared: StateFlow<Boolean>,
     /** The asynchronous mailbox (ADR-067): seeded by every confirmed session, invites a closed partner app. */
     private val mailbox: Mailbox? = null,
+    /** ADR-084: keeps a session that is up while something is on its way after Nook leaves the screen. */
+    private val delivery: DeliveryHold? = null,
 ) : QualityControls, ChatTransport, TransferTransport, WatchTransport {
     /** The signaling stack of one listening period; everything here is zeroed or closed by [close]. */
     private class Listening(
@@ -165,7 +168,12 @@ class CallCoordinator(
 
     private val mutex = Mutex()
     private val port = RelayPort()
-    private val foreground = MutableStateFlow(false)
+    /**
+     * Nook's place on screen and what a delivery hold keeps, written as one value (ADR-084, protocol review M1): the
+     * room connection never sees "not in front" before "held", or the reverse, so a hold never loses the session it
+     * was meant to keep and a return never tears down a live one.
+     */
+    private val presence = MutableStateFlow(Presence(front = false, held = false))
 
     private val chatOpen = MutableStateFlow(false)
     private val watching = MutableStateFlow(false)
@@ -177,8 +185,6 @@ class CallCoordinator(
     }
     private val picking = pickerHold.picking
 
-    /** Nook is in front, or a picker it opened is (a short, bounded hold: the person is still in Nook's flow). */
-    private val present = combine(foreground, picking) { front, pick -> front || pick }
     private val listeningState = MutableStateFlow(false)
     private val diagnosticsState = MutableStateFlow(CallDiagnostics())
     private val pendingRing = MutableStateFlow<PendingRing?>(null)
@@ -227,16 +233,40 @@ class CallCoordinator(
     val view: StateFlow<CallView> = manager.view
     val diagnostics: StateFlow<CallDiagnostics> = diagnosticsState.asStateFlow()
 
+    /**
+     * Whether Nook keeps its room, and whether that shows (one value from one combine, so the two never disagree):
+     * - kept: Nook in front, a picker it opened in front (ADR-077), or a delivery hold keeping the session that is up
+     *   (ADR-084). A hold never starts a session: with no link it adds nothing, and a link that drops is not rebuilt.
+     * - visible: the partner may see Nook open (presence shared, the chat or a film open, a picker, or the hold).
+     */
+    private fun stay(wish: Flow<Boolean>): Flow<Stay> =
+        combine(presence, picking, manager.link, wish) { place, pick, link, wanted ->
+            val held = place.held && link != null
+            Stay(kept = place.front || pick || held, visible = wanted || pick || held)
+        }.distinctUntilChanged()
+
     /** Starts following storage, trust, foreground and the call. Call once. */
     fun start() {
         manager.start()
+        val wish = combine(presenceShared, chatOpen, watching) { shared, open, watch -> shared || open || watch }
+        val stays = stay(wish)
+        val kept = stays.map { it.kept }.distinctUntilChanged()
+        // The hold's end while away lets go of the session; a newer hold already running keeps it.
+        delivery?.let { hold ->
+            scope.launch {
+                hold.holding.collect { holding ->
+                    if (!holding) presence.update { place -> if (hold.holding.value) place else place.copy(held = false) }
+                }
+            }
+        }
         scope.launch {
-            combine(session.isUnlocked, trust.status, present, manager.view) { unlocked, status, front, call ->
+            combine(session.isUnlocked, session.contentShown, trust.status, kept, manager.view) {
+                    unlocked, shown, status, front, call ->
                 val verified = (status as? PartnerStatus.Paired)?.verified == true
                 // The partner's identity is part of the policy: a restore swaps it while it stays Verified (ADR-072
                 // amendment item 15), and nothing keyed to the old identity may outlive that.
                 val partner = (status as? PartnerStatus.Paired)?.identityHash?.takeIf { verified }
-                RoomPolicy.wanted(unlocked, verified, front, call.state.isActive()) to partner
+                RoomPolicy.wanted(unlocked, verified, front, call.state.isActive(), shown) to partner
             }.distinctUntilChanged().collect { (wanted, partner) -> apply(wanted, partner) }
         }
         scope.launch { manager.view.collect(::record) }
@@ -262,10 +292,8 @@ class CallCoordinator(
             // The chat counts as closed while the picker covers it; the pick itself is the wish to talk.
             // A picker only keeps a session already wished for (security review M1): it never starts one, so with
             // presence off, opening it from anywhere but an open chat or watch session shows nothing to the partner.
-            val wish = combine(presenceShared, chatOpen, watching) { shared, open, watch -> shared || open || watch }
-            val visible = combine(wish, picking) { wanted, pick -> wanted || pick }
-            combine(listeningState, present, callActive, visible) { listen, front, call, show ->
-                listen && front && !call && show
+            combine(listeningState, stays, callActive) { listen, stay, call ->
+                listen && stay.kept && !call && stay.visible
             }
                 .distinctUntilChanged()
                 .collectLatest { wanted -> if (wanted) keepQuietSession() else manager.leaveRoom() }
@@ -291,7 +319,10 @@ class CallCoordinator(
 
     /** Whether Nook is visible (from the process lifecycle in the app module). */
     fun setForeground(visible: Boolean) {
-        foreground.value = visible
+        // ADR-084: the app lock starts any delivery hold just before this, synchronously. Only a session wished for at
+        // the moment Nook left (presence shared, or the chat or a film open now or within the last seconds) is kept.
+        val held = !visible && delivery?.holding?.value == true && wished()
+        presence.value = Presence(front = visible, held = held)
     }
 
     fun call() = manager.call()
@@ -327,11 +358,20 @@ class CallCoordinator(
     override fun abortChat(epoch: Int, security: Boolean) = manager.abortChat(epoch, security)
 
     override fun setChatOpen(open: Boolean) {
+        if (!open && chatOpen.value) wishEndedAt = clock.bootElapsedMillis()
         chatOpen.value = open
     }
 
+    /** Boot-elapsed time the chat or a film last left the screen: the screen leaves a moment before the process. */
+    @Volatile
+    private var wishEndedAt = Long.MIN_VALUE / 2
+
+    private fun wished(): Boolean = presenceShared.value || chatOpen.value || watching.value ||
+        clock.bootElapsedMillis() - wishEndedAt <= RECENT_WISH_MILLIS
+
     override fun setWatching(active: Boolean) {
         val was = watching.value
+        if (was && !active) wishEndedAt = clock.bootElapsedMillis()
         watching.value = active
         pickerHold.watchingChanged(was, active)
     }
@@ -717,6 +757,9 @@ class CallCoordinator(
     private companion object {
         const val RELAY_CAPACITY = 64
         const val RECENT_CALLS = 20
+
+        /** The chat or a film that left the screen this recently still counts as the wish to talk (ADR-084). */
+        const val RECENT_WISH_MILLIS = 3_000L
         val QUIET_START = 5.seconds
 
         /**
@@ -749,9 +792,20 @@ class CallCoordinator(
 internal object RoomPolicy {
     data class Wanted(val listen: Boolean, val endCall: Boolean)
 
-    fun wanted(unlocked: Boolean, verified: Boolean, foreground: Boolean, callActive: Boolean): Wanted = Wanted(
+    /**
+     * [shown]: content may show (StorageSession.contentShown). False while a delivery hold keeps storage open behind
+     * the lock screen (ADR-084): the screen locked, so a call ends then too, as ADR-061 requires (security review
+     * H-N1); the hold keeps only delivery, never a microphone or camera.
+     */
+    fun wanted(
+        unlocked: Boolean,
+        verified: Boolean,
+        foreground: Boolean,
+        callActive: Boolean,
+        shown: Boolean = unlocked,
+    ): Wanted = Wanted(
         listen = unlocked && verified && (foreground || callActive),
-        endCall = callActive && (!unlocked || !verified),
+        endCall = callActive && (!unlocked || !verified || !shown),
     )
 
     /**
@@ -804,3 +858,9 @@ internal object QuietBackoff {
 internal fun closeEach(steps: List<() -> Unit>) {
     steps.forEach { step -> runCatching(step) }
 }
+
+/** Nook's place on screen, and whether a delivery hold keeps the session it left (ADR-084). */
+private data class Presence(val front: Boolean, val held: Boolean)
+
+/** Whether Nook keeps its room, and whether the partner may see it open. */
+private data class Stay(val kept: Boolean, val visible: Boolean)

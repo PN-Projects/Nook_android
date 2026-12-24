@@ -49,6 +49,9 @@ interface ChatTx {
     /** Outgoing messages the partner has not stored, after [afterId] in identifier order. O(limit + log n). */
     fun undelivered(afterId: String, limit: Int): List<MessageEntity>
 
+    /** How many own messages the partner has not stored; reads no bodies (ADR-084). O(log n + k). */
+    fun undeliveredCount(): Int
+
     fun requeueSending()
 
     fun markSent(id: String, at: Long)
@@ -200,6 +203,8 @@ private class RoomChatTx(database: NookDatabase) : ChatTx {
 
     override fun undelivered(afterId: String, limit: Int) = chat.undelivered(afterId, limit)
 
+    override fun undeliveredCount() = chat.undeliveredCount()
+
     override fun requeueSending() {
         chat.requeueSending()
     }
@@ -260,6 +265,7 @@ private class RoomTransferTx(private val dao: TransferDao) : TransferTx {
     override fun find(id: String): AttachmentEntity? = dao.find(id)
 
     override fun waitingIncoming(limit: Int) = dao.waitingIncoming(limit)
+
 
     override fun waitingRestored(limit: Int) = dao.waitingRestored(limit)
 

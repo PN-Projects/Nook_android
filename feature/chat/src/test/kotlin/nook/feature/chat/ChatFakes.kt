@@ -126,6 +126,8 @@ class MemoryChatStore : ChatStore {
         override fun undelivered(afterId: String, limit: Int): List<MessageEntity> = messages.tailMap(afterId, false)
             .values.filter { it.direction == Direction.Outgoing && it.state in UNDELIVERED && !it.deleted }.take(limit)
 
+        override fun undeliveredCount(): Int = undelivered("", Int.MAX_VALUE).size
+
         override fun requeueSending() {
             messages.replaceAll { _, m ->
                 if (m.state == MessageState.Sending) m.copy(state = MessageState.Queued) else m
@@ -262,6 +264,7 @@ class MemoryChatStore : ChatStore {
         }
 
         override fun find(id: String): AttachmentEntity? = attachments[id]
+
 
         override fun waitingIncoming(limit: Int): List<AttachmentEntity> = attachments.values
             .filter { it.transferState in ACTIVE && it.source == AttachmentSource.Received && it.accepted }

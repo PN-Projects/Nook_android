@@ -243,6 +243,33 @@ class StorageSession(
     /** True while unlocked. Observed by the lock screen and by features that must hide content when locked. */
     val isUnlocked: StateFlow<Boolean> = stateFlow.asStateFlow()
 
+    private val shownFlow = MutableStateFlow(false)
+
+    @Volatile
+    private var veiled = false
+
+    /**
+     * True while content may be shown: storage is open and the screen is not locked over a delivery hold (ADR-084).
+     * Every flow that hands decrypted content to the UI or a memory cache follows this, not [isUnlocked], so nothing
+     * decrypted stays in the heap behind the lock screen (INTIMATE_MEDIA_PROTECTION.md row 7). Engines that only move
+     * sealed bytes or store what arrives may keep working on [isUnlocked].
+     */
+    val contentShown: StateFlow<Boolean> = shownFlow.asStateFlow()
+
+    /** ADR-084: the screen locked while storage stays open for a delivery hold; [contentShown] goes false. */
+    @Synchronized
+    fun veil(on: Boolean) {
+        veiled = on
+        shownFlow.value = stateFlow.value && !on
+    }
+
+    @Synchronized
+    private fun publish(unlocked: Boolean) {
+        if (!unlocked) veiled = false
+        stateFlow.value = unlocked
+        shownFlow.value = unlocked && !veiled
+    }
+
     /**
      * A new, empty file with a random name in the private no-backup temporary directory, for a video or voice
      * recording that is stripped into the vault straight after and then shredded (FR-MEDIA-1). Every start shreds
@@ -280,7 +307,7 @@ class StorageSession(
                 else -> withContext(dispatchers.io) { openStorage() }.map { opened ->
                     open = opened
                     accepting = true
-                    stateFlow.value = true
+                    publish(true)
                 }
             }
         }
@@ -379,7 +406,7 @@ class StorageSession(
     private suspend fun lockLocked(): Boolean {
         val current = open ?: return false
         accepting = false
-        stateFlow.value = false
+        publish(false)
         try {
             withTimeoutOrNull(lockGrace) { leases.first { it == 0 } }
         } finally {

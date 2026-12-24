@@ -47,6 +47,7 @@ import nook.core.storage.db.StickerEntity
 import nook.core.storage.db.StickerSource
 import nook.core.storage.db.TransferState
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -174,6 +175,16 @@ class TransferEngine(
 
         /** Items that cannot start in this session (no space, storage trouble): bounded by [MAX_SKIPPED]. */
         val skipped = HashSet<String>()
+
+        /**
+         * Items that stalled, resting before they are asked for again (ADR-084): a stall is usually the path, not the
+         * item, so it is retried with exponential back-off instead of waiting for the next session. Bounded by
+         * [MAX_SKIPPED]; past [MAX_RESTS] rounds an item is skipped for the session as before.
+         */
+        val resting = HashMap<String, Rest>()
+
+        /** Ticks seen by this session: the clock resting items wait on. */
+        var ticks = 0L
         var malformed = 0
         var halted = false
         var pumpQueued = false
@@ -194,6 +205,8 @@ class TransferEngine(
         val epoch: Int get() = link.epoch
         val allowed: Boolean get() = !halted && ProtocolFeatures.has(features, ProtocolFeatures.ATTACHMENTS)
     }
+
+    private class Rest(val rounds: Int, val until: Long)
 
     private enum class Begin { Started, Finished, Skip }
 
@@ -229,6 +242,20 @@ class TransferEngine(
 
     /** The item being sent now, in chunks the partner acknowledged. */
     val outgoing: StateFlow<TransferProgress?> = outgoingState.asStateFlow()
+
+    private val activityCount = AtomicLong()
+
+    @Volatile
+    private var finishingNow = false
+
+    /**
+     * Changes with every chunk sealed for sending, received or acknowledged (ADR-084, the delivery hold's progress):
+     * finer than [outgoing], which moves only on an Ack every 16 chunks (protocol review M3).
+     */
+    val activity: Long get() = activityCount.get()
+
+    /** A received file is being completed into the vault: local work bounded by its size, no partner stretches it. */
+    val finishing: Boolean get() = finishingNow
 
     fun start() {
         check(!started) { "Invariant: started once" }
@@ -313,7 +340,8 @@ class TransferEngine(
                 val looks = input !is Input.Frame && input !is Input.Pump && input !is Input.Tick
                 if (current.receiving == null && (ended || looks)) startNext(current)
                 resendDone(current)
-                if (current.receiving != null || current.sending != null) scheduleTick(current)
+                val moving = current.receiving != null || current.sending != null
+                if (moving || current.resting.values.any { it.until > current.ticks }) scheduleTick(current)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -373,7 +401,8 @@ class TransferEngine(
     private suspend fun yieldToLive(current: Session) {
         val receiving = current.receiving?.takeIf { it.restore } ?: return
         val live = store.transaction { it.transfers.waitingIncoming(1) }
-        if ((live as? Outcome.Success)?.value?.any { it.id !in current.skipped } == true) {
+        // Only a live item that can start now: one resting after a stall does not stop the restored item (review M4).
+        if ((live as? Outcome.Success)?.value?.any { ready(current, it.id) } == true) {
             stopReceiving(current, receiving, skip = false)
         }
     }
@@ -476,10 +505,17 @@ class TransferEngine(
      */
     private suspend fun nextCandidate(current: Session): AttachmentEntity? {
         val live = store.transaction { it.transfers.waitingIncoming(CANDIDATES) }
-        (live as? Outcome.Success)?.value?.firstOrNull { it.id !in current.skipped }?.let { return it }
+        (live as? Outcome.Success)?.value?.firstOrNull { ready(current, it.id) }?.let { return it }
         if (callNow) return null
         val restored = store.transaction { it.transfers.waitingRestored(CANDIDATES) }
-        return (restored as? Outcome.Success)?.value?.firstOrNull { it.id !in current.skipped }
+        return (restored as? Outcome.Success)?.value?.firstOrNull { ready(current, it.id) }
+    }
+
+    /** Neither skipped for this session nor resting after a stall. O(1). */
+    private fun ready(current: Session, id: String): Boolean {
+        if (id in current.skipped) return false
+        val rest = current.resting[id] ?: return true
+        return rest.until <= current.ticks
     }
 
     private suspend fun begin(current: Session, row: AttachmentEntity): Begin {
@@ -526,6 +562,9 @@ class TransferEngine(
             return Begin.Finished
         }
         receiving.resync = true
+        // Back from a rest (ADR-084): this Request is the round's only one, so the item stays within the sender's
+        // budget of Requests without progress (1 + MAX_ASKS + MAX_RESTS <= MAX_REPEATS; protocol review H3).
+        if (row.id in current.resting) receiving.asks = MAX_ASKS
         if (control(current, TransferMessage.Request(id, receiving.next)) != ChatSend.Sent) {
             stopReceiving(current, receiving)
             return Begin.Skip
@@ -634,6 +673,7 @@ class TransferEngine(
         }
         receiving.next++
         receiving.unacked++
+        activityCount.incrementAndGet()
         incomingState.value = TransferProgress(chunk.id.text, receiving.next, receiving.total)
         if (chunk.last) return finish(current, receiving)
         if (receiving.unacked >= ACK_EVERY) {
@@ -652,13 +692,19 @@ class TransferEngine(
 
     /** Decrypts into the vault while hashing; only a matching hash completes the item (PROTOCOL.md section 7). */
     private suspend fun finish(current: Session, receiving: Receiving) {
-        val stored = files.complete(
-            receiving.attachmentId,
-            receiving.partial,
-            receiving.size,
-            receiving.id.bytes,
-            receiving.key,
-        )
+        finishingNow = true
+        val stored = try {
+            files.complete(
+                receiving.attachmentId,
+                receiving.partial,
+                receiving.size,
+                receiving.id.bytes,
+                receiving.key,
+            )
+        } finally {
+            finishingNow = false
+            activityCount.incrementAndGet()
+        }
         val file = when (stored) {
             is Outcome.Success -> stored.value
             is Outcome.Failure -> return when {
@@ -689,6 +735,8 @@ class TransferEngine(
         files.shredPartial(receiving.partial)
         receiving.key.close()
         current.receiving = null
+        // Finished: its rest rounds no longer count against the 64 resting slots (protocol review L3).
+        current.resting.remove(receiving.attachmentId)
         incomingState.value = null
         if (kept) control(current, TransferMessage.Done(receiving.id))
     }
@@ -838,6 +886,7 @@ class TransferEngine(
         // Corrupt chunks and hash mismatches count with malformed messages (protocol L5).
         if (reason == AbortReason.Corrupt && ++current.malformed >= MAX_MALFORMED) halt(current)
         store.transaction { it.transfers.fail(receiving.attachmentId, abortCode(reason), false) }
+        current.resting.remove(receiving.attachmentId)
         files.shredPartial(receiving.partial)
         receiving.key.close()
         current.receiving = null
@@ -874,15 +923,24 @@ class TransferEngine(
         return paused
     }
 
-    /** Stalls: an item that stopped arriving is asked for again, a while later given up for this session. */
+    /**
+     * Stalls: an item that stopped arriving is asked for again, then rests with back-off and is tried again in this
+     * session ([rest]); after [MAX_RESTS] rounds it is given up for this session.
+     */
     private suspend fun onTick(current: Session) {
+        current.ticks++
+        // A rest ends on this tick: its item may start again. At most MAX_SKIPPED rests to look at: O(64).
+        if (current.resting.values.any { it.until == current.ticks }) {
+            // A live item back from its rest goes before a restored one that runs meanwhile (protocol review L1).
+            if (current.receiving == null) startNext(current) else yieldToLive(current)
+        }
         current.receiving?.let { receiving ->
             // During a call the channel is paced below the media (rule 16): a slow item is not a stalled one.
             val idle = if (current.link.call) RECEIVE_IDLE_TICKS * CALL_PATIENCE else RECEIVE_IDLE_TICKS
             // An Ack that found no room is owed: tried again on every check, since no chunk may come to carry it.
             if (receiving.unacked >= ACK_EVERY) ack(current, receiving)
             if (++receiving.idleTicks < idle) return@let
-            if (receiving.asks >= MAX_ASKS) return@let stopReceiving(current, receiving)
+            if (receiving.asks >= MAX_ASKS) return@let rest(current, receiving)
             receiving.resync = true
             when (control(current, TransferMessage.Request(receiving.id, receiving.next), patient = false)) {
                 ChatSend.Sent -> {
@@ -904,6 +962,23 @@ class TransferEngine(
                 stopSending(current, sending, null)
             }
         }
+    }
+
+    /**
+     * A stalled item rests for 1, 2, 4, ... ticks (at most [MAX_REST_TICKS]) and is then asked for again from its
+     * first missing chunk; its partial file is kept. Past [MAX_RESTS] rounds, or with [MAX_SKIPPED] items resting
+     * already, it is skipped for this session. O(1).
+     */
+    private fun rest(current: Session, receiving: Receiving) {
+        val id = receiving.attachmentId
+        val rounds = (current.resting[id]?.rounds ?: 0) + 1
+        if (rounds > MAX_RESTS || (id !in current.resting && current.resting.size >= MAX_SKIPPED)) {
+            current.resting.remove(id)
+            return stopReceiving(current, receiving)
+        }
+        val wait = (1L shl (rounds - 1)).coerceAtMost(MAX_REST_TICKS)
+        current.resting[id] = Rest(rounds, current.ticks + wait)
+        stopReceiving(current, receiving, skip = false)
     }
 
     private fun scheduleTick(current: Session) {
@@ -930,6 +1005,14 @@ class TransferEngine(
                 control(current, TransferMessage.Abort(request.id, AbortReason.Unavailable))
                 return
             }
+        }
+        // A Request from further than any Ack went is new ground too: chunks that arrived without an Ack (fewer than
+        // 16 before a stall) are held by the partner. It resets the count like an Ack past the furthest, within the
+        // file, so a rest round after partial progress is served (protocol review L2); each reset needs strictly
+        // more of the file, so reads stay bounded by its size.
+        if (request.firstChunk > counted.highest && request.firstChunk <= ready.total) {
+            counted.highest = request.firstChunk
+            counted.served = 1
         }
         try {
             serve(current, request, ready)
@@ -1176,7 +1259,11 @@ class TransferEngine(
         val chunk = (sealed as? Outcome.Success)?.value?.let { TransferMessage.Chunk(sending.id, index, last, it) }
         val encoded = chunk?.let { (TransferCodec.encode(it) as? Outcome.Success)?.value }
         // Never a silent stall (protocol L3): an item that cannot be sealed fails on both phones.
-        if (encoded == null) stopSending(current, sending, ErrorCode.PLATFORM_INTERNAL)
+        if (encoded == null) {
+            stopSending(current, sending, ErrorCode.PLATFORM_INTERNAL)
+        } else {
+            activityCount.incrementAndGet()
+        }
         return encoded
     }
 
@@ -1220,6 +1307,7 @@ class TransferEngine(
         if (!sending.restore) {
             store.transaction { it.transfers.progress(sending.attachmentId, sending.acked * TransferCodec.CHUNK_SIZE) }
         }
+        activityCount.incrementAndGet()
         outgoingState.value = TransferProgress(ack.id.text, sending.acked, sending.total)
         pump(current)
     }
@@ -1423,6 +1511,15 @@ class TransferEngine(
         private const val RECEIVE_IDLE_TICKS = 3
         private const val SEND_IDLE_TICKS = 6
         private const val MAX_ASKS = 3
+
+        /** Rounds of rest a stalled item gets in one session (ADR-084), and the longest rest, in ticks. */
+        private const val MAX_RESTS = 4
+        private const val MAX_REST_TICKS = 8L
+
+        init {
+            // Every Request of an item's rounds is served: the first, its asks, and one per rest (review H3).
+            check(1 + MAX_ASKS + MAX_RESTS <= MAX_REPEATS) { "Invariant: rests fit the sender's Request budget" }
+        }
         private const val MAX_REPEATS = 8
         private const val MAX_REQUEST_IDS = 64
         private const val CALL_PATIENCE = 3

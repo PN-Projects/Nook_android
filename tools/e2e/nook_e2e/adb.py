@@ -138,6 +138,11 @@ class Device:
         self.tap_node(self.wait(text=text, desc=text, contains=contains, timeout=timeout))
         time.sleep(0.8)
 
+    def tap_desc(self, label: str, timeout: float = 60) -> None:
+        """Taps the icon button labelled [label] only, never a text that reads the same (a partner's status)."""
+        self.tap_node(self.wait(desc=label, timeout=timeout))
+        time.sleep(0.8)
+
     def scroll_to_text(self, text: str, contains: bool = False, swipes: int = 8, down: bool = True,
                        last: bool = False) -> ET.Element | None:
         """Scrolls a vertical list (down: towards its end) until [text] is on screen; None if it never appears.

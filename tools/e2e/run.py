@@ -229,15 +229,16 @@ class Run:
                          self.wait_text(d, "Post-quantum encrypted", 30) is not None)
         self.a11y(a, "call")
         self._quality(a, b)
-        # Sealed Media messages on the control channel: B sees A's camera and microphone state.
-        a.tap_text("Camera off")
+        # Sealed Media messages on the control channel: B sees A's camera and microphone state. The call bar's buttons
+        # by their labels only: the partner's tile shows "Camera off" as text while its video is paused (step 7).
+        a.tap_desc("Camera off")
         self.r.check("B sees A's camera turned off", self.wait_text(b, "Camera off", 15) is not None)
-        a.tap_text("Mute")
+        a.tap_desc("Mute")
         self.r.check("B sees A muted", self.wait_text(b, "Muted", 15) is not None)
         # The person's choices outlive the call (security review M3): put A back as it was, or the next scenario's
         # call has A sending nothing and the partner can never prove a decrypted frame.
-        a.tap_text("Unmute")
-        a.tap_text("Camera on")
+        a.tap_desc("Unmute")
+        a.tap_desc("Camera on")
         time.sleep(1)
         a.tap_text("End")
         self.r.check("A's hang-up ends B's call", self.wait_text(b, "Call ended.", 20) is not None)
@@ -431,13 +432,17 @@ class Run:
         the phones report being in sync; a pause and a seek on one phone reach the other; leaving ends both."""
         a, b = self.a, self.b
         film = self._watch_film()
-        if not self.r.check("a test film is generated with ffmpeg", film is not None, "ffmpeg not found"):
+        found = film is not None
+        if not self.r.check("a test film is generated with ffmpeg", found, "" if found else "ffmpeg not found"):
             return
         for d in (a, b):
             d.adb("push", film, f"/sdcard/Download/{WATCH_FILM}", timeout=120)
         for d in (a, b):
             self.app.to_chat(d)
-            self.wait_text(d, "Here now", 120)
+        # Watch Together rides the quiet session: both must see each other here first.
+        for d in (a, b):
+            if not self.r.check(f"{d.serial} sees the partner here", self.wait_text(d, "Here now", 120) is not None):
+                return
         a.tap_text(flows.CHAT_MORE)
         a.tap_text("Watch together")
         if not self.r.check("A picks the film in the system picker", self._pick_film(a)):

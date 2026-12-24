@@ -29,6 +29,14 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
+    <!--
+      Ringing and alerts while Nook is closed (ADR-083). Normal protection: vibration for a ringing call (with the
+      ringtone, both following the phone's ringer mode), and starting the Companion Link again after a reboot or an
+      update when the person turned it on.
+    -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
     <!-- Phones without a camera can still install Nook and make voice calls. -->
     <uses-feature
         android:name="android.hardware.camera.any"
@@ -54,5 +62,17 @@
             android:name="nook.feature.call.companion.CompanionService"
             android:exported="false"
             android:foregroundServiceType="remoteMessaging" />
+        <!--
+          Security: not exported. The system still delivers its own protected broadcasts to it, and no other app can
+          reach it; it only starts the link the person turned on (ADR-083, security review L1).
+        -->
+        <receiver
+            android:name="nook.feature.call.companion.CompanionBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

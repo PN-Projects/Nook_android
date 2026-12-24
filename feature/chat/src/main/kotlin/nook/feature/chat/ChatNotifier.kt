@@ -7,14 +7,18 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import nook.core.common.result.Outcome
 import nook.core.storage.db.ChatSettingKeys
+import nook.core.storage.notice.NoticeMirror
 
 /**
  * The chat notification (FR-CHAT-9): always the same words, "New message", never a name, never content, never a
@@ -22,7 +26,21 @@ import nook.core.storage.db.ChatSettingKeys
  * off. One notification is replaced, never stacked.
  */
 class ChatNotifier(private val context: Context, private val store: ChatStore) {
-    private val hiddenState = MutableStateFlow(false)
+    /**
+     * The choice to hide notifications, mirrored outside the encrypted database (ADR-083): a closed, locked Nook must
+     * honour it for the Companion Link's alert before anything can be decrypted. One flag with no content; the phone
+     * wipe deletes every preference file. Until a first unlock has written it, the alert counts as hidden (fail closed,
+     * security review H1): an install that never read its choice must not announce anything.
+     */
+    private val mirror = NoticeMirror(context)
+    private val hiddenState = MutableStateFlow(mirror.known() && mirror.hidden())
+
+    /** Orders [load] and [setHidden], so the stored choice and its mirror never disagree (security review L8). */
+    private val choice = Mutex()
+
+    /** Boot-elapsed time of the last Waiting notice posted (null before any). */
+    @Volatile
+    private var lastWaitingAt: Long? = null
 
     /** The chat screen is showing (then nothing is posted, and opening it clears the notification). */
     @Volatile var chatVisible: Boolean = false
@@ -31,14 +49,38 @@ class ChatNotifier(private val context: Context, private val store: ChatStore) {
     val hidden: StateFlow<Boolean> = hiddenState.asStateFlow()
 
     /** Reads the stored choice (after unlock). */
-    suspend fun load() {
-        (store.transaction { it.setting(HIDDEN) } as? Outcome.Success)?.value?.let { hiddenState.value = it == ON }
+    suspend fun load() = choice.withLock {
+        val stored = store.transaction { it.setting(HIDDEN) } as? Outcome.Success ?: return@withLock
+        remember(stored.value == ON)
     }
 
-    suspend fun setHidden(hidden: Boolean) {
-        hiddenState.value = hidden
-        store.transaction { it.putSetting(HIDDEN, if (hidden) ON else OFF) }
-        if (hidden) clear()
+    /**
+     * Hiding takes effect everywhere first, before the database write; showing again only after that write succeeds,
+     * so a failed write never leaves the closed-app alert more permissive than the stored choice.
+     */
+    suspend fun setHidden(hidden: Boolean) = choice.withLock {
+        if (hidden) {
+            remember(true)
+            clear()
+        }
+        val saved = store.transaction { it.putSetting(HIDDEN, if (hidden) ON else OFF) }
+        if (!hidden && saved is Outcome.Success) remember(false)
+    }
+
+    /**
+     * The partner's phone says something waits (ADR-083, from the Companion Link while Nook may be closed and locked):
+     * the same neutral notification as a stored message, under the same rules, and only once this install has read
+     * the person's choice at least once.
+     */
+    fun onWaiting() {
+        if (!mirror.known() || mirror.hidden()) return
+        // The sender spaces its alerts; this phone does too, so a modified partner build cannot make it chime again
+        // after every dismissal (security review L6, round 2).
+        val now = SystemClock.elapsedRealtime()
+        val last = lastWaitingAt
+        if (last != null && now - last < WAITING_GAP_MILLIS) return
+        lastWaitingAt = now
+        onIncoming(1)
     }
 
     fun onIncoming(count: Int) {
@@ -67,6 +109,11 @@ class ChatNotifier(private val context: Context, private val store: ChatStore) {
         } catch (_: SecurityException) {
             // Nothing was posted, which is all a revoked permission asks for.
         }
+    }
+
+    private fun remember(hidden: Boolean) {
+        hiddenState.value = hidden
+        mirror.remember(hidden)
     }
 
     fun clear() {
@@ -100,5 +147,6 @@ class ChatNotifier(private val context: Context, private val store: ChatStore) {
         const val HIDDEN = ChatSettingKeys.NOTIFICATIONS_HIDDEN
         const val ON = "1"
         const val OFF = "0"
+        const val WAITING_GAP_MILLIS = 60_000L
     }
 }

@@ -76,6 +76,12 @@ sealed interface MailboxMessage {
     /** "Thinking of you": no content at all. */
     data class Nudge(override val sentAt: Long) : MailboxMessage
 
+    /**
+     * Something new waits in Nook (ADR-083): the sender stored a message while the two phones had no session. No
+     * content, no count, no kind of message: the receiver only shows its neutral "New message" notification.
+     */
+    data class Waiting(override val sentAt: Long) : MailboxMessage
+
     /** The caller gave up the call [nonce] invited to: the partner's closed Nook stops ringing for it. */
     class Cancel(override val sentAt: Long, nonce: ByteArray) : MailboxMessage {
         val nonce: ByteArray = nonce.copyOf()
@@ -114,8 +120,8 @@ sealed interface MailboxMessage {
  * AEAD nonce, the ciphertext of the padded message and the tag), signature (64 bytes, Ed25519).
  *
  * Message (exactly [PLAINTEXT_SIZE] bytes, one size bucket): kind (u8, nonzero), sent at (i64), body length (u16),
- * body, then zeros. Hello's and Cancel's body is the 16-byte nonce and Nudge's is empty; another kind's body is at most
- * [MAX_BODY] bytes.
+ * body, then zeros. Hello's and Cancel's body is the 16-byte nonce, Nudge's and Waiting's are empty; another kind's
+ * is at most [MAX_BODY] bytes.
  */
 object MailboxCodec {
     const val VERSION = 1
@@ -139,9 +145,10 @@ object MailboxCodec {
     const val HELLO = 1
     const val NUDGE = 2
     const val CANCEL = 11
+    const val WAITING = 12
 
     /** Kinds with a defined body. */
-    val DEFINED = setOf(HELLO, NUDGE, CANCEL)
+    val DEFINED = setOf(HELLO, NUDGE, CANCEL, WAITING)
 
     /** Pulse, CheckIn, TalkRequest, Location, SosAlert, SafeWalkAlert, SmallChat, SealedReveal: later milestones. */
     val RESERVED = 3..10
@@ -166,6 +173,7 @@ object MailboxCodec {
             is MailboxMessage.Hello -> HELLO to message.nonce
             is MailboxMessage.Nudge -> NUDGE to ByteArray(0)
             is MailboxMessage.Cancel -> CANCEL to message.nonce
+            is MailboxMessage.Waiting -> WAITING to ByteArray(0)
             is MailboxMessage.Reserved -> message.kind to ByteArray(0)
         }
         val writer = WireWriter(PLAINTEXT_SIZE).u8(kind).i64(message.sentAt).u16(body.size).bytes(body)
@@ -193,6 +201,10 @@ object MailboxCodec {
                 CANCEL -> {
                     if (length != NONCE_SIZE) throw fieldError()
                     MailboxMessage.Cancel(sentAt, reader.fixed(NONCE_SIZE))
+                }
+                WAITING -> {
+                    if (length != 0) throw fieldError()
+                    MailboxMessage.Waiting(sentAt)
                 }
                 0 -> throw fieldError()
                 else -> {

@@ -447,6 +447,11 @@ class PeerSessionManager(
      */
     private val announcedFeatures: Long = localFeatures,
     /**
+     * Feature bits that describe a choice of the person's at session start rather than code (ProtocolFeatures.ALERTS),
+     * read once per Caps. Only announced: this phone never accepts more because of them.
+     */
+    private val statusFeatures: () -> Long = { 0L },
+    /**
      * ADR-067: takes each confirmed session's mailbox seed and owns it from then on (closes it). Called on the loop:
      * must not block. The default drops it.
      */
@@ -2405,7 +2410,8 @@ class PeerSessionManager(
 
     /** Video codec bits (0 to 15) and protocol feature bits (16 and up) in one field. */
     private fun sendCaps(current: Attempt) {
-        val features = CodecFeatures.encode(engine.videoCodecSupport()) or announcedFeatures
+        val features = CodecFeatures.encode(engine.videoCodecSupport()) or announcedFeatures or
+            (statusFeatures() and ProtocolFeatures.ALERTS)
         sendControl(current, ControlMessage.Caps(Capabilities(appVersionCode, ProtocolVersion.MINOR, features)))
     }
 

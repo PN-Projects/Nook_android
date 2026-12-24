@@ -137,6 +137,8 @@ class CallCoordinator(
     private val presenceShared: StateFlow<Boolean>,
     /** The asynchronous mailbox (ADR-067): seeded by every confirmed session, invites a closed partner app. */
     private val mailbox: Mailbox? = null,
+    /** Whether this phone's Companion Link is on now: announced in each session as ProtocolFeatures.ALERTS. */
+    private val alertsOn: () -> Boolean = { false },
 ) : QualityControls, ChatTransport, TransferTransport, WatchTransport {
     /** The signaling stack of one listening period; everything here is zeroed or closed by [close]. */
     private class Listening(
@@ -219,6 +221,7 @@ class CallCoordinator(
         localFeatures = ProtocolFeatures.SHARED_SYNC or ProtocolFeatures.ATTACHMENTS or ProtocolFeatures.STICKERS or
             ProtocolFeatures.HISTORY or ProtocolFeatures.RESTORE or ProtocolFeatures.RESTORE_MEDIA or
             ProtocolFeatures.WATCH or ProtocolFeatures.WATCH_STREAM,
+        statusFeatures = { if (alertsOn()) ProtocolFeatures.ALERTS else 0L },
         mailboxSeeds = ::adoptMailboxSeed,
         placedCalls = ::invite,
         cancelledInvitations = ::cancelInvitation,
@@ -680,6 +683,13 @@ class CallCoordinator(
     }
 
     private class PendingRing(val nonce: SessionNonce, val sentAt: Long, val untilMillis: Long)
+
+    /**
+     * Whether a mailbox Waiting may show its notice (ADR-083, security review L3): the same trust rule as a ring, so
+     * a partner that is gone or no longer verified cannot alert. Unknown while storage is locked: the frame was
+     * already authenticated against the pairing's mailbox keys, which a new pairing replaces.
+     */
+    fun mayAlertFromMailbox(): Boolean = mayReachByMailbox(trust.status.value)
 
     /** The mailbox serves only a verified partner; [PartnerStatus.Unknown] (storage locked) is decided later. */
     private fun mayReachByMailbox(status: PartnerStatus): Boolean =

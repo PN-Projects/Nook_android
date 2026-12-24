@@ -42,6 +42,13 @@ object ProtocolFeatures {
     /** Watch Together in Stream mode: the stream channel and a Stream Propose (PROTOCOL.md section 8, ADR-076). */
     const val WATCH_STREAM = 1L shl 23
 
+    /**
+     * A choice, not an implementation: this phone's Companion Link is on now, so a mailbox Waiting reaches a
+     * notification (PROTOCOL.md section 17.1, ADR-083). Announced per session; a partner sends Waiting only to a phone
+     * whose last session announced it, so alerts never go out with nobody listening.
+     */
+    const val ALERTS = 1L shl 24
+
     fun has(features: Long, feature: Long): Boolean = features and feature == feature
 }
 

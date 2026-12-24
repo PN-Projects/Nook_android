@@ -128,6 +128,12 @@ class ChatEngine(
      * then (ADR-070), so a disappearing sticker really disappears.
      */
     private val releaseStickers: suspend (List<ByteArray>) -> Unit = {},
+    /** A new message was stored while there is no link: the partner's closed Nook can be told (ADR-083). */
+    private val onQueuedApart: () -> Unit = {},
+    /** Called when the link becomes ready: the spell apart is over (ADR-083). */
+    private val onTogether: () -> Unit = {},
+    /** The partner's features arrived: whether its Companion Link is on (ProtocolFeatures.ALERTS, ADR-083). */
+    private val onPartnerAlerts: (Boolean) -> Unit = {},
 ) {
     private sealed interface Input {
         class Link(val link: ChatLink?) : Input
@@ -578,14 +584,14 @@ class ChatEngine(
             is Outcome.Success -> if (result.value) {
                 current.restarts++
                 current.wantRestart = false
-                current.ready = true
+                markReady(current)
                 current.sentUpTo = "" // Everything undelivered goes again under the new session.
                 resyncPorts(current)
                 // The first message establishes the session on the partner's phone even with an empty outbox.
                 transmit(current, ChatMessage.Typing(false))
                 flush()
             } else if (!current.ready) {
-                current.ready = true
+                markReady(current)
                 flush()
             }
         }
@@ -605,7 +611,7 @@ class ChatEngine(
             return
         }
         if (current.bundlesReceived == 1 && current.hasSession && !current.ready) {
-            current.ready = true
+            markReady(current)
             flush()
         }
     }
@@ -740,7 +746,7 @@ class ChatEngine(
         }
         current.authFailuresInRow = 0
         if (!current.ready) {
-            current.ready = true
+            markReady(current)
             flush()
         }
         val fresh = startOver(current, received.firstContact)
@@ -1135,7 +1141,7 @@ class ChatEngine(
             is Outcome.Success -> stored.value
         }
         row.disappearDeadline?.let(::armSweep)
-        requestFlush()
+        storedNew()
         return Outcome.Success(row.id)
     }
 
@@ -1203,7 +1209,7 @@ class ChatEngine(
             is Outcome.Success -> stored.value
         }
         row.disappearDeadline?.let(::armSweep)
-        requestFlush()
+        storedNew()
         return Outcome.Success(row.id)
     }
 
@@ -1235,7 +1241,7 @@ class ChatEngine(
             is Outcome.Success -> stored.value ?: return failure(ErrorCode.STORAGE_NOT_FOUND)
         }
         row.disappearDeadline?.let(::armSweep)
-        requestFlush()
+        storedNew()
         return Outcome.Success(row.id)
     }
 
@@ -1399,6 +1405,10 @@ class ChatEngine(
      */
     private fun onFeatures(features: PartnerFeatures?) {
         partnerFeatures = features
+        features?.let {
+            val on = ProtocolFeatures.has(it.features, ProtocolFeatures.ALERTS)
+            guardedCallback { onPartnerAlerts(on) }
+        }
         val current = state ?: return
         val announced = attachmentsAnnounced(current) ?: return
         val rewind = current.heldOffersFrom.takeIf { announced }
@@ -1502,6 +1512,35 @@ class ChatEngine(
     /** Sending runs after the command has answered, so the screen never waits for a whole flush (protocol L5). */
     private fun requestFlush() {
         if (state?.ready == true) scope.launch { inputs.send(Input.Flush) }
+    }
+
+    /**
+     * A new message of this person's is stored: it goes over the link now, or, with no link, the partner's closed Nook
+     * is told that something waits (ADR-083; content-free, coalesced by the alert policy).
+     */
+    private fun storedNew() {
+        when {
+            state?.ready == true -> requestFlush()
+            // A link that is not ready yet (a handshake under way, a partner that never gets ready) still alerts: the
+            // message may wait for a later meeting. Never while the partner's identity changed (security alert).
+            !alertState.value -> guardedCallback(onQueuedApart)
+        }
+    }
+
+    /** The partner is ready on this link: messages flow directly, so a spell apart is over (ADR-083). */
+    private fun markReady(current: LinkState) {
+        current.ready = true
+        guardedCallback(onTogether)
+    }
+
+    /** The alert policy's failures never reach the engine's loop (protocol review, Lows). */
+    @Suppress("TooGenericExceptionCaught")
+    private fun guardedCallback(callback: () -> Unit) {
+        try {
+            callback()
+        } catch (_: RuntimeException) {
+            // An alert not sent is the only consequence: the message itself is stored and waits for the session.
+        }
     }
 
     // ---- Sending ---------------------------------------------------------------------------------------------------

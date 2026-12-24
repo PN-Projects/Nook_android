@@ -5,6 +5,9 @@ package nook.core.storage.db
  * the pairing-scoped ones in the same transaction that removes the partner (PairingDao.revoke).
  */
 object ChatSettingKeys {
+    /** Whether the partner's last session announced its Companion Link on ("1"), so Waiting alerts reach someone. */
+    const val PARTNER_ALERTS = "chat.partnerAlerts"
+
     /** The newest incoming message this person has seen. */
     const val READ_MARKER = "chat.readMarker"
 
@@ -52,5 +55,7 @@ object ChatSettingKeys {
         DISAPPEAR_SENT_AT,
         // Message ids of one pairing: never sent to the next partner (protocol re-review M4).
         TRANSFER_DONE_OWED,
+        // What one partner's phone said about its alerts never carries over to the next (ADR-083, review L1).
+        PARTNER_ALERTS,
     )
 }

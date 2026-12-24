@@ -2,6 +2,18 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Calls Ring and Messages Alert While Nook Is Closed (2026-12-25)
+
+### Added
+- **Calls ring the phone** (ADR-083). An incoming call plays your ringtone and vibrates, following the phone's silent, vibrate and Do Not Disturb settings. A Silence button on the call notification quiets this phone while the call keeps waiting.
+- **A notification when your partner writes while Nook is closed.** When your partner sends something while your phones are apart, your phone shows a plain "New message" notification, without a name, text or count. Open Nook to read it.
+- **Ringing and alerts survive a restart.** With "Ring when Nook is closed" on, the connection that listens for calls comes back after a reboot, an app update, or Android closing it, where Android allows.
+- **A one-time card in the conversation** offers to turn this on and says what it costs: battery, an encrypted connection to public brokers that see your network address and timing, and a receiving key that stays readable while Nook is locked.
+
+### Not yet
+- The notification does not bring the message itself: it arrives when both phones next have Nook open together.
+- Ringing and alerts were checked on emulators only; behaviour under phone makers' battery managers needs real phones.
+
 ## M6B — Encrypted Backup and Archive (2026-12-25)
 
 ### Added
@@ -20,6 +32,7 @@ All notable changes, one section per milestone (docs/ROADMAP.md). Generated code
 
 ### Not yet
 - The sticker library and packs, shared lists and plans, the call log and settings are not in the archive yet; scheduled saving to a folder is not built. Times on real phones are not measured.
+
 
 ## Call quality — Video Calls Start at Their Quality on Wi-Fi (2026-12-24)
 

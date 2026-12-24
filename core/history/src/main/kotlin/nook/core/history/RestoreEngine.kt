@@ -3,13 +3,18 @@ package nook.core.history
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import nook.core.common.error.ErrorCode
 import nook.core.common.log.LogEvent
 import nook.core.common.log.LogTag
 import nook.core.common.log.NookLogger
@@ -18,15 +23,19 @@ import nook.core.common.platform.DispatcherProvider
 import nook.core.common.platform.NookClock
 import nook.core.common.platform.SecureRandomSource
 import nook.core.common.result.Outcome
+import nook.core.crypto.SecretBytes
+import nook.core.crypto.restore.RestoreTransferKeys
 import nook.core.protocol.chat.MessageId
 import nook.core.protocol.history.RestoreCodec
 import nook.core.protocol.history.RestoreItem
-import nook.core.protocol.history.RestoreKind
 import nook.core.protocol.history.RestoreMessage
+import nook.core.protocol.shared.ProtocolFeatures
 import nook.core.shared.LinkSend
 import nook.core.shared.SharedLink
 import nook.core.shared.SharedSyncPort
 import nook.core.storage.StorageSession
+import nook.core.storage.db.AttachmentEntity
+import nook.core.storage.db.AttachmentSource
 import nook.core.storage.db.ChatSettingKeys
 import nook.core.storage.db.Direction
 import nook.core.storage.db.MessageEntity
@@ -38,6 +47,7 @@ import nook.core.storage.db.RestoreKeys
 import nook.core.storage.db.RestoreRow
 import nook.core.storage.db.SettingEntity
 import nook.core.storage.db.SystemLines
+import nook.core.storage.db.TransferState
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -48,16 +58,34 @@ interface RestoreSyncPort : SharedSyncPort
 sealed interface RestoreStatus {
     data object None : RestoreStatus
 
-    /** Source: giving the history to the partner's new phone. */
-    data class Giving(val sent: Long, val total: Long) : RestoreStatus
+    /**
+     * Source: giving the history to the partner's new phone; while [servingUntil] is set it may also fetch restored
+     * photos and files from this phone, which the person can stop (protocol review M7).
+     */
+    data class Giving(val sent: Long, val total: Long, val servingUntil: Long? = null) : RestoreStatus
 
     /** Requester: receiving the history from the partner's phone. */
     data class Receiving(val received: Long, val total: Long) : RestoreStatus
+
+    /** Source: the partner's new phone may still fetch restored photos and files until [until] (ADR-073 item 6). */
+    data class Serving(val until: Long) : RestoreStatus
+
+    /**
+     * Requester: [waiting] restored photos, videos, voice notes, files and stickers are still to fetch, [unaccepted]
+     * of them until the person chooses (ADR-073 item 4); [bytes] is the size the source described.
+     */
+    data class MediaWaiting(val waiting: Long, val unaccepted: Long, val bytes: Long) : RestoreStatus
 }
 
 /** Where restore state and messages are read and written. STORAGE_LOCKED while locked; a throwing block rolls back. */
 interface RestoreStore {
     suspend fun <T> transaction(block: (RestoreDao) -> T): Outcome<T>
+
+    /** Seals a restore secret under the vault key, bound to [partner] (ADR-073 item 2); null while locked. */
+    suspend fun sealSecret(partner: String, secret: ByteArray): ByteArray? = null
+
+    /** The secret [sealSecret] sealed for [partner]; null while locked or on any change (fails closed). */
+    suspend fun openSecret(partner: String, sealed: ByteArray): SecretBytes? = null
 }
 
 /** The encrypted database (SQLCipher through Room): one Room transaction per call, on the IO dispatcher. */
@@ -71,6 +99,14 @@ class RoomRestoreStore(
             database.runInTransaction<T> { block(database.restoreDao()) }
         }
     }
+
+    override suspend fun sealSecret(partner: String, secret: ByteArray): ByteArray? =
+        session.withStorage { it.vault.sealRestoreSecret(partner, secret) }.flatten()
+
+    override suspend fun openSecret(partner: String, sealed: ByteArray): SecretBytes? =
+        session.withStorage { it.vault.openRestoreSecret(partner, sealed) }.flatten()
+
+    private fun <T> Outcome<Outcome<T>>.flatten(): T? = ((this as? Outcome.Success)?.value as? Outcome.Success)?.value
 }
 
 /**
@@ -93,8 +129,8 @@ class RoomRestoreStore(
  * of each row on the requester, O(k + s + log n) for k rows sent and s rows skipped. Memory: at most
  * [RestoreLimits.WINDOW] pages in flight.
  */
-// The engine is the one place restore lives: its protocol steps belong together.
-@Suppress("TooManyFunctions")
+// The engine is the one place restore lives: its protocol steps, both roles on one single-writer loop, belong together.
+@Suppress("TooManyFunctions", "LargeClass")
 class RestoreEngine(
     private val store: RestoreStore,
     private val random: SecureRandomSource,
@@ -102,7 +138,7 @@ class RestoreEngine(
     private val scope: CoroutineScope,
     private val logger: NookLogger? = null,
     private val startDelayMillis: Long = RestoreLimits.START_DELAY_MILLIS,
-) : RestoreSyncPort {
+) : RestoreSyncPort, RestoreMediaGrant {
     private sealed interface Event {
         class Up(val link: SharedLink) : Event
 
@@ -117,6 +153,15 @@ class RestoreEngine(
 
         /** Chat says restore messages of this session may have been lost (protocol R1). */
         class Resync(val epoch: Int) : Event
+
+        /** Requester: whether MediaDone is due (ADR-073 item 6), at open and then every minute while files wait. */
+        class MediaCheck(val epoch: Int) : Event
+
+        /** Requester: the person chose to restore every photo and file (ADR-073 item 4). */
+        data object AcceptMedia : Event
+
+        /** Source: the person stopped serving restored files before the grant ran out (ADR-073 item 6). */
+        data object StopServing : Event
 
         /**
          * A call started or ended: pages wait while one is active (CALL_QUALITY.md principle 1, rule 16). Carries no
@@ -160,6 +205,14 @@ class RestoreEngine(
 
         /** A Done already answered a Done this phone had no restore for (the answer to an earlier one was lost). */
         var doneAnswered = false
+
+        /** The partner announced restored media (Caps bit 21, ADR-073): pages may carry attachments and stickers. */
+        val media = ProtocolFeatures.has(link.partnerFeatures, ProtocolFeatures.RESTORE_MEDIA)
+
+        /** Source: MediaPlan went this session. Requester: the MediaDone check runs, and MediaDone went. */
+        var mediaPlanned = false
+        var mediaCheck: Job? = null
+        var mediaDoneSent = false
     }
 
     private val events = Channel<Event>(RestoreLimits.INBOX + RestoreLimits.WINDOW + EVENT_SLACK)
@@ -177,6 +230,33 @@ class RestoreEngine(
 
     /** Source: how many messages this restore sends, counted once per restore (an O(n) count), for progress. */
     private var givingTotal: Long? = null
+
+    /** Source: whether [givingTotal] counts attachments and stickers, as the partner's restore does. */
+    private var givingMedia = false
+
+    private val grants = RestoreGrants(store, random, clock)
+    private val mediaChangedFlow =
+        MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /**
+     * Restored files were imported, accepted or given up, or the grant serving them ended: the transfer engine looks
+     * for work, shreds what was given up and stops a stream whose grant ended (ADR-073 items 3 and 6). Conflated: one
+     * signal stands for any number of changes.
+     */
+    val mediaChanged: SharedFlow<Unit> = mediaChangedFlow.asSharedFlow()
+
+    private val givenUpFlow =
+        MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** Restored files were given up: the transfer engine shreds their partial files. Conflated. */
+    val mediaGivenUp: SharedFlow<Unit> = givenUpFlow.asSharedFlow()
+
+    /**
+     * "Stop" was pressed while storage was locked: nothing is served meanwhile, and the grant ends as soon as storage
+     * opens (security re-review L-E, protocol re-review 3: fail closed). Read by the transfer engine's loop too.
+     */
+    @Volatile
+    private var stopOwed = false
 
     @Volatile
     private var alive = true
@@ -206,9 +286,7 @@ class RestoreEngine(
     }
 
     /** Either side ends the restore (ADR-072 item 11); what was imported stays. Never dropped: it waits for room. */
-    fun cancel() {
-        scope.launch { events.send(Event.Cancel) }
-    }
+    fun cancel() = post(Event.Cancel)
 
     /**
      * Pauses the pages while a call is active, so a restore never competes with call audio (CALL_QUALITY.md
@@ -218,6 +296,25 @@ class RestoreEngine(
         pauseWanted.set(paused)
         if (events.trySend(Event.PauseChanged).isFailure) scope.launch { events.send(Event.PauseChanged) }
     }
+
+    /**
+     * Requester: the person chose "Restore photos and files" (ADR-073 item 4): every restored item is accepted and
+     * fetched, newest first, as the transfer engine finds time. Never dropped.
+     */
+    fun acceptAllMedia() = post(Event.AcceptMedia)
+
+    /** Source: stop serving restored files now (ADR-073 item 6); the new phone shows what it did not fetch. */
+    fun stopServing() = post(Event.StopServing)
+
+    /** Never dropped, and a burst of taps launches nothing while the inbox has room (protocol review L9). */
+    private fun post(event: Event) {
+        if (events.trySend(event).isFailure) scope.launch { events.send(event) }
+    }
+
+    override suspend fun serve(messageId: String): RestoreAnswer =
+        if (stopOwed) RestoreAnswer.Refused else grants.serve(messageId)
+
+    override val generation: Long get() = grants.generation
 
     private suspend fun safely(block: suspend () -> Unit) {
         try {
@@ -271,6 +368,11 @@ class RestoreEngine(
     // ---- Actor ------------------------------------------------------------------------------------------------------
 
     private suspend fun handle(event: Event) {
+        // Any event after a Stop that storage refused tries the Stop again first; Refresh follows every unlock.
+        if (stopOwed && transaction(grants::end) != null) {
+            stopOwed = false
+            mediaChangedFlow.tryEmit(Unit)
+        }
         when (event) {
             is Event.Up -> {
                 session?.let(::close)
@@ -298,9 +400,95 @@ class RestoreEngine(
                 current(event.epoch)?.let { onInbound(it, event.payload) }
             }
             is Event.Resync -> current(event.epoch)?.let { onResync(it) }
+            is Event.MediaCheck -> current(event.epoch)?.let { checkMediaDone(it) }
+            Event.AcceptMedia -> acceptMedia()
+            Event.StopServing -> {
+                stopOwed = transaction(grants::end) == null
+                // Not committed: a file being served stops anyway, and no Request is served until it is.
+                if (stopOwed) grants.interrupt()
+                // The transfer engine stops a file being served now, not at its end (security review M2).
+                mediaChangedFlow.tryEmit(Unit)
+                publish()
+            }
             Event.PauseChanged -> onPause(pauseWanted.get())
             Event.Cancel -> cancelLocal(send = true)
             Event.Refresh -> publish()
+        }
+    }
+
+    private suspend fun acceptMedia() {
+        val accepted = transaction { it.acceptRestored() } ?: return
+        if (accepted > 0) mediaChangedFlow.tryEmit(Unit)
+        publish()
+    }
+
+    /**
+     * Requester: once no restored file waits (fetched, failed or given up), MediaDone tells the source its grant can
+     * end (ADR-073 item 6). Checked at open and every [RestoreLimits.MEDIA_CHECK_MILLIS]; an unsent one goes next time.
+     */
+    private suspend fun checkMediaDone(current: Session) {
+        // Storage refused the read: looked at again in a minute, so neither MediaDone nor the horizon is lost.
+        val due = transaction(::mediaDue) ?: return armMediaCheck(current)
+        // Fetched and failed files change the banner's counts: it follows them at each check.
+        publish()
+        if (due.gaveUp) {
+            // The transfer engine stops and shreds what it held of the given-up files.
+            mediaChangedFlow.tryEmit(Unit)
+            givenUpFlow.tryEmit(Unit)
+        }
+        when {
+            !due.pending -> current.mediaCheck?.cancel()
+            // Pages still bring files, or files still wait: looked at again in a minute (the horizon too).
+            due.waiting -> armMediaCheck(current)
+            // Only to a partner that announced restored media this session (PROTOCOL.md section 10; review M2).
+            !current.media || current.mediaDoneSent -> current.mediaCheck?.cancel()
+            else -> sendMediaDone(current, due.items)
+        }
+    }
+
+    /** What the MediaDone check found, with what nobody chose given up past the horizon. */
+    private class MediaDue(val pending: Boolean, val waiting: Boolean, val items: Long, val gaveUp: Boolean)
+
+    private fun mediaDue(dao: RestoreDao): MediaDue {
+        val pending = dao.setting(RestoreKeys.MEDIA_PENDING) != null
+        val until = dao.setting(RestoreKeys.REQUESTER_MEDIA_UNTIL)?.toLongOrNull()
+        // Past the source's grant nothing more arrives: every restored file still waiting is given up, and says so.
+        val gaveUp = pending && until != null && until <= clock.nowEpochMillis() &&
+            dao.giveUpRestored(ErrorCode.MEDIA_FILE_UNAVAILABLE.stableId) > 0
+        // MediaDone waits for the text restore (its pages still bring files) and for every file to settle.
+        val waiting = dao.setting(RestoreKeys.REQUESTER) != null || dao.restoredWaiting() > 0
+        val items = dao.setting(RestoreKeys.REQUESTER_MEDIA_ITEMS)?.toLongOrNull() ?: 0L
+        return MediaDue(pending, waiting, items, gaveUp)
+    }
+
+    /**
+     * Once a session, in up to [RestoreLimits.MEDIA_DONE_SESSIONS] sessions: a MediaDone handed to a link that then
+     * drops is lost, and it is idempotent at the source (protocol review M3).
+     */
+    private suspend fun sendMediaDone(current: Session, items: Long) {
+        if (!send(current, RestoreMessage.MediaDone(items.coerceIn(0, RestoreCodec.MAX_COUNT)))) {
+            armMediaCheck(current)
+            return
+        }
+        current.mediaDoneSent = true
+        current.mediaCheck?.cancel()
+        transaction { dao ->
+            val sent = (dao.setting(RestoreKeys.MEDIA_DONE_SENT)?.toIntOrNull() ?: 0) + 1
+            if (sent >= RestoreLimits.MEDIA_DONE_SESSIONS) {
+                dao.deleteSettings(RestoreKeys.REQUESTER_MEDIA)
+            } else {
+                dao.putSetting(SettingEntity(RestoreKeys.MEDIA_DONE_SENT, sent.toString()))
+            }
+        }
+        publish()
+    }
+
+    private fun armMediaCheck(current: Session) {
+        current.mediaCheck?.cancel()
+        val epoch = current.link.epoch
+        current.mediaCheck = scope.launch {
+            delay(RestoreLimits.MEDIA_CHECK_MILLIS)
+            events.send(Event.MediaCheck(epoch))
         }
     }
 
@@ -328,6 +516,7 @@ class RestoreEngine(
     private fun close(ended: Session) {
         ended.opener?.cancel()
         ended.watch?.cancel()
+        ended.mediaCheck?.cancel()
     }
 
     private fun current(epoch: Int): Session? =
@@ -364,7 +553,10 @@ class RestoreEngine(
         if (owed && send(current, RestoreMessage.Cancel)) {
             transaction { it.deleteSettings(listOf(RestoreKeys.CANCEL_OWED)) }
         }
+        // A grant past its time ends here, whatever else this session does (ADR-073 item 6).
+        transaction { grants.expire(it, current.partner) }
         if (role == Role.Source) startRound(current)
+        checkMediaDone(current)
     }
 
     private suspend fun onInbound(current: Session, payload: ByteArray) {
@@ -394,6 +586,34 @@ class RestoreEngine(
                 }
             }
             RestoreMessage.Cancel -> if (role != Role.None) cancelLocal(send = false)
+            // Both only from a partner that announced restored media this session (protocol review M2).
+            is RestoreMessage.MediaPlan -> if (role == Role.Requester && current.media) onMediaPlan(message)
+            // The new phone holds or gave up every restored file: the grant serving it ends, whatever the role now.
+            is RestoreMessage.MediaDone -> if (current.media) {
+                transaction { dao -> if (dao.setting(RestoreKeys.MEDIA_PARTNER) == current.partner) grants.end(dao) }
+                mediaChangedFlow.tryEmit(Unit)
+                publish()
+            }
+        }
+    }
+
+    /** Requester: the source described its restored files; MediaDone is owed once none of them waits. */
+    private suspend fun onMediaPlan(plan: RestoreMessage.MediaPlan) {
+        transaction { dao ->
+            dao.putSetting(SettingEntity(RestoreKeys.REQUESTER_MEDIA_ITEMS, plan.items.toString()))
+            dao.putSetting(SettingEntity(RestoreKeys.REQUESTER_MEDIA_BYTES, plan.bytes.toString()))
+            markMediaPending(dao)
+        }
+        publish()
+    }
+
+    /** Restored files may come: MediaDone is owed, and the horizon starts if it has not. */
+    private fun markMediaPending(dao: RestoreDao) {
+        dao.putSetting(SettingEntity(RestoreKeys.MEDIA_PENDING, "1"))
+        // The source's grant runs from the swap, which was before now: this horizon is never earlier than its end.
+        if (dao.setting(RestoreKeys.REQUESTER_MEDIA_UNTIL) == null) {
+            val until = clock.nowEpochMillis() + RestoreLimits.MEDIA_GRANT_MILLIS
+            dao.putSetting(SettingEntity(RestoreKeys.REQUESTER_MEDIA_UNTIL, until.toString()))
         }
     }
 
@@ -413,19 +633,64 @@ class RestoreEngine(
     private suspend fun startRound(current: Session) {
         current.unacked.clear()
         current.exhausted = false
-        val before = transaction { it.setting(RestoreKeys.SOURCE_CURSOR) ?: RESTORE_NEWEST } ?: return
-        current.before = before
         watch(current)
-        val remaining = transaction { it.restorable(before, 1).isNotEmpty() } ?: return
+        val stored = transaction { it.setting(RestoreKeys.SOURCE_CURSOR) ?: RESTORE_NEWEST } ?: return
+        val before = cursorFor(stored, current.media)
+        current.before = before
+        val remaining = transaction { it.restorable(before, 1, current.media).isNotEmpty() } ?: return
         if (!remaining) {
             current.exhausted = true
             sendDone(current)
             return
         }
-        val total = givingTotal ?: transaction { it.restorableCount() }?.also { givingTotal = it } ?: return
+        // Restored media needs the grant its keys derive from (ADR-073 item 2), and only while pages remain, so a
+        // grant that ended is never opened again by a round with nothing left (protocol review M1). The watch tries
+        // again if storage is locked.
+        if (current.media && !current.mediaPlanned && !planMedia(current)) return
+        if (givingMedia != current.media) givingTotal = null
+        givingMedia = current.media
+        val total = givingTotal ?: transaction { it.restorableCount(current.media) }?.also { givingTotal = it }
+            ?: return
         val plan = RestoreMessage.Plan(total.coerceAtMost(RestoreCodec.MAX_COUNT), current.nextSeq)
         if (!send(current, plan)) return
         pump(current)
+    }
+
+    /**
+     * Once a session: with restored files to offer, the grant they derive from is opened and MediaPlan describes them
+     * (ADR-073 items 2 and 3). A history without any opens no grant and sends nothing. False when it must wait (locked
+     * storage, a busy link): the round then waits for the watch.
+     */
+    private suspend fun planMedia(current: Session): Boolean {
+        val partner = current.partner ?: return false
+        val totals = transaction { it.restorableMedia(true) } ?: return false
+        if (totals.items > 0) {
+            when (grants.ensure(partner)) {
+                GrantOpen.Later -> return false
+                // Stopped or done for this restore: the items still go, without keys, as files no longer served.
+                GrantOpen.Ended -> return true.also { current.mediaPlanned = true }
+                GrantOpen.Live -> Unit
+            }
+            val mediaPlan = RestoreMessage.MediaPlan(
+                totals.items.coerceIn(0, RestoreCodec.MAX_COUNT),
+                totals.bytes.coerceIn(0, RestoreCodec.MAX_BYTES),
+            )
+            if (!send(current, mediaPlan)) return false
+        }
+        current.mediaPlanned = true
+        return true
+    }
+
+    /**
+     * Where a round starts. A cursor stored by a text-only round (an older partner, or a build before restored media)
+     * skipped every attachment above it: a media round starts again from the newest, and the requester takes only
+     * what it does not hold. A media round's cursor is tagged so.
+     */
+    private fun cursorFor(stored: String, media: Boolean): String = when {
+        stored == RESTORE_NEWEST -> RESTORE_NEWEST
+        stored.startsWith(MEDIA_CURSOR) -> stored.removePrefix(MEDIA_CURSOR)
+        media -> RESTORE_NEWEST
+        else -> stored
     }
 
     /** Arms the Ack watch for the progress made so far. */
@@ -461,7 +726,7 @@ class RestoreEngine(
         while (mayPage(current)) {
             val before = current.before ?: return
             val marker = transaction(::readMarker) ?: return
-            val rows = transaction { it.restorable(before, RestoreLimits.READ_ROWS) } ?: return
+            val rows = transaction { it.restorable(before, RestoreLimits.READ_ROWS, current.media) } ?: return
             if (rows.isEmpty()) current.exhausted = true else if (!sendPage(current, rows, marker)) return
         }
         if (current.exhausted && current.unacked.isEmpty()) sendDone(current)
@@ -486,7 +751,19 @@ class RestoreEngine(
 
     /** Sends the next page cut from [rows] and moves past it. False when the send failed (the watch starts over). */
     private suspend fun sendPage(current: Session, rows: List<RestoreRow>, marker: String): Boolean {
-        val items = pageOf(rows, marker)
+        // The restore secret is open only while this page's keys are derived (ADR-073 item 2).
+        val partner = current.partner?.takeIf { current.media }
+        val secret = partner?.let { grants.secret(it) }
+        // A grant that lives but whose secret did not open (storage just locked) must not send held files keyless:
+        // the requester would mark them lost for good (protocol review M9). The watch sends the page again.
+        if (partner != null && secret == null && transaction { grants.until(it, partner) != null } != false) {
+            return false
+        }
+        val items = try {
+            pageOf(rows, marker, secret)
+        } finally {
+            secret?.close()
+        }
         val from = current.before
         // Rows too large for any page (never written by Nook) are passed over, not sent.
         current.before = items.lastOrNull()?.id?.text ?: rows.last().id
@@ -502,12 +779,18 @@ class RestoreEngine(
         return true
     }
 
-    /** Fills one page up to [RestoreCodec.MAX_MESSAGE], newest first, from [rows] (already newest first). */
-    private fun pageOf(rows: List<RestoreRow>, marker: String): List<RestoreItem> {
+    /**
+     * Fills one page up to [RestoreCodec.MAX_MESSAGE], newest first, from [rows] (already newest first). An item whose
+     * file this phone holds carries its transfer key: a live offer's own key, else one derived from [secret].
+     */
+    private fun pageOf(rows: List<RestoreRow>, marker: String, secret: SecretBytes?): List<RestoreItem> {
         val items = ArrayList<RestoreItem>()
         var size = RestoreCodec.PAGE_OVERHEAD
         for (row in rows) {
-            val item = itemOf(row, marker)
+            var derived: ByteArray? = null
+            val item = RestoreItems.item(row, marker) { keyOf(it, secret).also { key -> derived = key } }
+            // The item holds its own copy: the scratch one is wiped at once (security review L3).
+            derived?.fill(0)
             if (item != null) {
                 val itemSize = RestoreCodec.itemSize(item)
                 if (size + itemSize > RestoreCodec.MAX_MESSAGE || items.size == RestoreCodec.MAX_PAGE_ITEMS) break
@@ -519,28 +802,17 @@ class RestoreEngine(
     }
 
     /**
-     * One row as the requester will hold it (ADR-072 item 8): the direction turns around, and read state is
-     * conservative. Null for a row no page can carry.
+     * The transfer key a restored item carries (ADR-073 item 2), or null when this phone cannot serve its file: an own
+     * item still offered live keeps that offer's key, so either fetch works; a held one gets its derived key. A scratch
+     * copy, which the caller wipes.
      */
-    private fun itemOf(row: RestoreRow, marker: String): RestoreItem? {
+    private fun keyOf(row: RestoreRow, secret: SecretBytes?): ByteArray? {
+        row.liveKey?.let { return it.copyOf() }
+        val held = if (row.kind == MessageKind.Sticker) row.stickerHeld else row.attachmentHeld
+        if (!held || secret == null) return null
         val id = MessageId.parse(row.id) ?: return null
-        val bodySize = row.body.toByteArray(Charsets.UTF_8).size
-        if (bodySize !in 1..RestoreCodec.MAX_BODY_BYTES) return null
-        val requesterWrote = row.direction == Direction.Incoming
-        val read = if (requesterWrote) row.id <= marker else row.state == MessageState.Read
-        // A row edited before edit times were kept still shows as edited, at its creation time.
-        val editedAt = if (row.edited) row.editedAt ?: row.createdAt else null
-        return RestoreItem(
-            id = id,
-            mine = requesterWrote,
-            read = read,
-            kind = RestoreKind.Text,
-            createdAt = row.createdAt.coerceIn(0, RestoreCodec.MAX_TIME),
-            editedAt = editedAt?.coerceIn(0, RestoreCodec.MAX_TIME),
-            captureProtected = row.captureProtected,
-            replyTo = row.replyTo?.let(MessageId::parse),
-            body = row.body,
-        )
+        val derived = RestoreTransferKeys.derive(secret, id.bytes) as? Outcome.Success ?: return null
+        return derived.value.use { key -> key.read { it.copyOf() } }
     }
 
     private suspend fun onAck(current: Session, ack: RestoreMessage.Ack) {
@@ -554,7 +826,8 @@ class RestoreEngine(
         }
         current.unacked.removeFirst()
         val stored = transaction { dao ->
-            dao.putSetting(SettingEntity(RestoreKeys.SOURCE_CURSOR, head.oldest))
+            val cursor = if (current.media) MEDIA_CURSOR + head.oldest else head.oldest
+            dao.putSetting(SettingEntity(RestoreKeys.SOURCE_CURSOR, cursor))
             val sent = (dao.setting(RestoreKeys.SOURCE_SENT)?.toLongOrNull() ?: 0L) + head.count
             dao.putSetting(SettingEntity(RestoreKeys.SOURCE_SENT, sent.toString()))
         }
@@ -614,56 +887,65 @@ class RestoreEngine(
             current.awaitingPlan = true
             return
         }
-        val imported = transaction { dao ->
-            val now = clock.nowEpochMillis()
-            // Restored history predates this pairing: anything else is not history and is not taken (security M2).
-            val pairedAt = dao.partnerPairedAt() ?: return@transaction null
-            val rows = page.items.filter { it.id.timeMillis < pairedAt && it.createdAt < pairedAt }
-                .map { entityOf(it, now) }
-            // A page sent again after an interruption imports nothing twice and counts only what is new.
-            val inserted = dao.importMessages(rows).count { it != -1L }
-            val done = (dao.setting(RestoreKeys.REQUESTER_DONE)?.toLongOrNull() ?: 0L) + inserted
-            dao.putSetting(SettingEntity(RestoreKeys.REQUESTER_DONE, done.toString()))
-        }
+        val imported = transaction { dao -> import(dao, current, page) }
         if (imported == null) {
             // Nothing was stored: no Ack, so the source sends this page again in its next round.
             current.awaitingPlan = true
             return
         }
         current.expected++
+        if (imported) mediaChangedFlow.tryEmit(Unit)
         publish()
         send(current, RestoreMessage.Ack(page.seq, page.items.last().id))
     }
 
     /**
-     * A restored message as this phone holds it. Own messages keep no edit time, so chat never sends their edits
-     * again; the partner's keep theirs, so a stale edit stays ignored.
+     * Imports one page in the caller's transaction; true when restored files were added. A page sent again after an
+     * interruption imports nothing twice and counts only what is new: an item's attachment and sticker rows come only
+     * with its newly inserted message, so a message this phone already held keeps its own.
      */
-    private fun entityOf(item: RestoreItem, now: Long): MessageEntity {
-        val state = if (item.mine && item.read) MessageState.Read else MessageState.Delivered
-        return MessageEntity(
-            id = item.id.text,
-            direction = if (item.mine) Direction.Outgoing else Direction.Incoming,
-            kind = MessageKind.Text,
-            body = item.body,
-            replyTo = item.replyTo?.text,
-            state = state,
+    private fun import(dao: RestoreDao, current: Session, page: RestoreMessage.Page): Boolean? {
+        val now = clock.nowEpochMillis()
+        // Restored history predates this pairing: anything else is not history and is not taken (security M2).
+        val pairedAt = dao.partnerPairedAt() ?: return null
+        // A source that never offered restored media sends none; any it sends anyway is not taken.
+        val items = page.items.filter { it.id.timeMillis < pairedAt && it.createdAt < pairedAt }
+            .filter { current.media || !it.kind.media }
+        val messages = items.map { RestoreItems.message(it, now) }
+        val ids = dao.importMessages(messages)
+        val freshIndexes = items.indices.filter { index -> ids.getOrNull(index)?.let { it != -1L } == true }
+        val fresh = freshIndexes.map(items::get)
+        val files = freshIndexes.mapNotNull { index ->
+            RestoreItems.attachment(items[index])?.let { settledIfHeld(dao, it, messages[index].direction) }
+        }
+        if (files.isNotEmpty()) dao.importAttachments(files)
+        // Files to fetch mark the media phase even if the MediaPlan was lost: the banner, the horizon and MediaDone
+        // follow from what was stored, not from one message (protocol re-review 1).
+        if (files.any { it.transferState == TransferState.Pending }) markMediaPending(dao)
+        for (item in fresh) {
+            val sticker = RestoreItems.sticker(item, now) ?: continue
+            // Sensitivity is sticky: a sticker already in the library becomes sensitive, never less so.
+            if (dao.offerSticker(sticker) == -1L && sticker.sensitive) dao.markStickerSensitive(sticker.hash)
+        }
+        val done = (dao.setting(RestoreKeys.REQUESTER_DONE)?.toLongOrNull() ?: 0L) + fresh.size
+        dao.putSetting(SettingEntity(RestoreKeys.REQUESTER_DONE, done.toString()))
+        return files.isNotEmpty()
+    }
+
+    /**
+     * A restored sticker whose file the library holds already is complete at once, as a live one is (hash first,
+     * ADR-070): nothing to fetch, no key kept, no choice to ask for (protocol review L3). O(log n).
+     */
+    private fun settledIfHeld(dao: RestoreDao, row: AttachmentEntity, direction: Direction): AttachmentEntity {
+        if (row.kind != MessageKind.Sticker || !dao.stickerHeld(row.contentHash)) return row
+        row.transferKey?.fill(0)
+        return row.copy(
+            transferState = TransferState.Complete,
+            bytesTransferred = row.byteSize,
+            transferKey = null,
             failureCode = null,
-            createdAt = item.createdAt,
-            sentAt = if (item.mine) item.createdAt else null,
-            deliveredAt = if (item.mine) item.createdAt else now,
-            readAt = if (!item.mine && item.read) now else null,
-            disappearAfterSeconds = null,
-            disappearDeadline = null,
-            viewOnce = false,
-            viewOnceConsumed = false,
-            edited = item.editedAt != null,
-            deleted = false,
-            attachmentId = null,
-            retryCount = 0,
-            nextAttemptAt = null,
-            captureProtected = item.captureProtected,
-            editedAt = if (item.mine) null else item.editedAt,
+            accepted = true,
+            source = if (direction == Direction.Outgoing) AttachmentSource.Sent else AttachmentSource.Received,
         )
     }
 
@@ -675,6 +957,8 @@ class RestoreEngine(
         if (finished == null) return
         publish()
         send(current, RestoreMessage.Done(done.messages))
+        // Restored files may all be fetched already: MediaDone is checked now the text restore is done.
+        checkMediaDone(current)
     }
 
     // ---- Both -------------------------------------------------------------------------------------------------------
@@ -695,7 +979,13 @@ class RestoreEngine(
             if (had) {
                 // A deletion may have overtaken its message's page: it is sent again, so a cancel loses none.
                 resendChangesSinceSwap(dao)
+                // A cancelled restore serves and owes no files: the grant and its keys end with it (ADR-073 item 6),
+                // ended for this swap before the swap time goes with the session (security re-review L-A).
+                grants.end(dao)
                 dao.deleteSettings(RestoreKeys.SESSION)
+                dao.deleteSettings(RestoreKeys.REQUESTER_MEDIA)
+                // ...and this phone fetches none of them: their keys go, and partial files are shred (protocol M6).
+                dao.giveUpRestored(ErrorCode.MEDIA_FILE_UNAVAILABLE.stableId)
                 dao.insertMessage(systemLine(SystemLines.RESTORE_CANCELLED))
                 if (send && linked == null) dao.putSetting(SettingEntity(RestoreKeys.CANCEL_OWED, "1"))
             }
@@ -703,9 +993,12 @@ class RestoreEngine(
         }
         if (ended?.first != true) return
         givingTotal = null
+        mediaChangedFlow.tryEmit(Unit)
+        givenUpFlow.tryEmit(Unit)
         publish()
         val linked = ended.second ?: return
         linked.watch?.cancel()
+        linked.mediaCheck?.cancel()
         linked.link.flushNow()
         if (send && !send(linked, RestoreMessage.Cancel)) {
             transaction { it.putSetting(SettingEntity(RestoreKeys.CANCEL_OWED, "1")) }
@@ -718,18 +1011,35 @@ class RestoreEngine(
             val partner = dao.verifiedPartner()
             when {
                 partner == null -> RestoreStatus.None
-                dao.setting(RestoreKeys.SOURCE) == partner -> RestoreStatus.Giving(
-                    sent = dao.setting(RestoreKeys.SOURCE_SENT)?.toLongOrNull() ?: 0L,
-                    total = givingTotal ?: dao.restorableCount().also { givingTotal = it },
-                )
+                dao.setting(RestoreKeys.SOURCE) == partner -> {
+                    val total = givingTotal ?: dao.restorableCount(givingMedia).also { givingTotal = it }
+                    // A media round starts again from the newest, so its count may pass the total.
+                    val sent = dao.setting(RestoreKeys.SOURCE_SENT)?.toLongOrNull() ?: 0L
+                    RestoreStatus.Giving(sent.coerceAtMost(total), total, grants.until(dao, partner))
+                }
                 dao.setting(RestoreKeys.REQUESTER) == partner -> RestoreStatus.Receiving(
                     received = dao.setting(RestoreKeys.REQUESTER_DONE)?.toLongOrNull() ?: 0L,
                     total = dao.setting(RestoreKeys.REQUESTER_TOTAL)?.toLongOrNull() ?: 0L,
                 )
-                else -> RestoreStatus.None
+                else -> mediaStatus(dao, partner)
             }
         } ?: return
         statusState.value = next
+    }
+
+    /**
+     * Outside a text restore: the restored files this phone may fetch, or the grant it serves. Waiting files come
+     * first: the person acts on them, while a grant only runs out.
+     */
+    private fun mediaStatus(dao: RestoreDao, partner: String): RestoreStatus {
+        if (dao.setting(RestoreKeys.MEDIA_PENDING) != null) {
+            val waiting = dao.restoredWaiting()
+            if (waiting > 0) {
+                val unaccepted = dao.restoredUnaccepted()
+                return RestoreStatus.MediaWaiting(waiting, unaccepted.items, unaccepted.bytes)
+            }
+        }
+        return grants.until(dao, partner)?.let(RestoreStatus::Serving) ?: RestoreStatus.None
     }
 
     /** A permanent local line: an own, delivered row, so it never becomes the read position sent to the partner. */
@@ -784,6 +1094,9 @@ class RestoreEngine(
         /** MessageId's random part. */
         const val ID_RANDOM_BYTES = 10
 
+        /** A cursor stored by a round that carried attachments and stickers (ADR-073 item 7). */
+        const val MEDIA_CURSOR = "m:"
+
         /** Up, Down, Open, Timeout, Resync, Pause, Cancel and Refresh beyond the inbound bounds: a few a session. */
         const val EVENT_SLACK = 32
 
@@ -816,4 +1129,16 @@ object RestoreLimits {
 
     const val SEND_ATTEMPTS = 8
     const val BUSY_WAIT_MILLIS = 250L
+
+    /**
+     * The source serves restored files for this long after the swap (ADR-073 item 6): long enough to fetch a large
+     * history over days of short sessions, short enough that a forgotten grant does not linger.
+     */
+    const val MEDIA_GRANT_MILLIS = 14L * 24 * 60 * 60 * 1000
+
+    /** The requester looks this often for whether every restored file is fetched or given up, so MediaDone can go. */
+    const val MEDIA_CHECK_MILLIS = 60_000L
+
+    /** Sessions in which MediaDone is sent, in case one is lost with its link (protocol review M3). */
+    const val MEDIA_DONE_SESSIONS = 3
 }

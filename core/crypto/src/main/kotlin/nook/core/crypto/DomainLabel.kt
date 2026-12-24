@@ -17,6 +17,9 @@ enum class DomainLabel(val value: String) {
     // A received item's transfer key while its sealed chunks sit in a partial file (ADR-069 point 9).
     VaultTransferKey("nook/v1/vault/transfer-key"),
 
+    /** The source's restore secret at rest, bound to the partner it serves (ADR-073 item 2). */
+    VaultRestoreSecret("nook/v1/vault/restore-media"),
+
     // Signaling and pairing (PROTOCOL.md sections 2.6 to 2.8, ADR-039 to ADR-042).
     SignalingSenderTag("nook/v1/signaling/sender-tag"),
     SignalingSeal("nook/v1/signaling/seal"),
@@ -84,6 +87,9 @@ enum class DomainLabel(val value: String) {
 
     // Attachment transfer chunks (ADR-068, PROTOCOL.md section 7).
     TransferChunk("nook/v1/transfer/chunk"),
+
+    /** One restored item's transfer key, derived from the restore secret (ADR-073 item 2). */
+    RestoreTransferKey("nook/v1/restore/transfer-key"),
     ;
 
     val bytes: ByteArray get() = value.toByteArray(Charsets.UTF_8)

@@ -44,7 +44,7 @@ interface ChatDao {
             a.thumbnail AS att_thumbnail, a.accepted AS att_accepted, a.failure_code AS att_failure,
             a.mime_type AS att_type, a.display_name AS att_name, a.vault_file_name AS att_file,
             a.wrapped_file_key AS att_key, a.duration_ms AS att_duration, a.content_hash AS att_hash,
-            s.animated AS sticker_animated, s.sensitive AS sticker_sensitive,
+            a.source AS att_source, s.animated AS sticker_animated, s.sensitive AS sticker_sensitive,
             s.vault_file_name IS NOT NULL AS sticker_ready
         FROM message m
         LEFT JOIN reaction rm ON rm.message_id = m.id AND rm.author = 'Me'
@@ -304,6 +304,11 @@ interface RatchetDao {
     fun clear()
 }
 
+/** A restored row's source once its file is held: by its message's direction (ADR-073 item 3); others keep theirs. */
+private const val SETTLED_SOURCE = "CASE WHEN source = 'Restored' THEN (SELECT CASE m.direction " +
+    "WHEN 'Outgoing' THEN 'Sent' ELSE 'Received' END FROM message m WHERE m.id = attachment.message_id) " +
+    "ELSE source END"
+
 /**
  * Attachment offers and transfers (M6, ADR-068): blocking, for the chat and transfer engines' single writers, inside
  * their transactions. Transfer state only moves forward: each update names the states it may leave.
@@ -334,11 +339,44 @@ interface TransferDao {
     )
     fun waitingIncoming(limit: Int): List<AttachmentEntity>
 
+    /**
+     * Accepted restored items still to fetch (ADR-073 item 7), newest first, after any live item: a backward range on
+     * the restored index (schema 8), O(log n + limit). Accepted restored rows are only ever Pending or Transferring
+     * (fetched rows settle, failed ones are unaccepted); the state test is a guard.
+     */
+    @Query(
+        """
+        SELECT * FROM attachment INDEXED BY index_attachment_restored
+        WHERE source = 'Restored' AND accepted = 1 AND transfer_state IN ('Pending', 'Transferring')
+        ORDER BY created_at DESC, id DESC
+        LIMIT :limit
+        """,
+    )
+    fun waitingRestored(limit: Int): List<AttachmentEntity>
+
+    /**
+     * Restored items given up while their partial file existed (ADR-073: Cancel, or past the horizon): the transfer
+     * engine shreds each file and then clears its name. At most [limit]; O(log n + p) on the partial-file index, for
+     * the p items that have a partial file (only those in transfer, plus the given-up ones not shredded yet).
+     */
+    @Query(
+        """
+        SELECT * FROM attachment INDEXED BY index_attachment_partial
+        WHERE partial_file_name IS NOT NULL AND source = 'Restored' AND accepted = 0 AND transfer_state = 'Failed'
+        LIMIT :limit
+        """,
+    )
+    fun abandonedPartials(limit: Int): List<AttachmentEntity>
+
+    /** The partial file of failed item [id] was shredded. */
+    @Query("UPDATE attachment SET partial_file_name = NULL WHERE id = :id AND transfer_state = 'Failed'")
+    fun clearPartial(id: String): Int
+
     /** The person accepted an offer (or it was accepted automatically). */
     @Query(
         """
         UPDATE attachment SET accepted = 1, failure_code = NULL
-        WHERE id = :id AND source = 'Received' AND transfer_state IN ('Pending', 'Transferring')
+        WHERE id = :id AND source IN ('Received', 'Restored') AND transfer_state IN ('Pending', 'Transferring')
         """,
     )
     fun accept(id: String): Int
@@ -351,7 +389,7 @@ interface TransferDao {
         """
         UPDATE attachment SET partial_file_name = :name, transfer_key = :sealedKey, transfer_state = 'Transferring',
             failure_code = NULL
-        WHERE id = :id AND source = 'Received' AND transfer_state IN ('Pending', 'Transferring')
+        WHERE id = :id AND source IN ('Received', 'Restored') AND transfer_state IN ('Pending', 'Transferring')
         """,
     )
     fun startIncoming(id: String, name: String, sealedKey: ByteArray): Int
@@ -374,13 +412,14 @@ interface TransferDao {
     /**
      * A received file is in the vault: the transfer key and the partial file's name are dropped in the same statement
      * (the caller shreds the partial file after this commits; a crash in between leaves an orphan the sweeper takes).
+     * A restored item becomes Sent or Received by its message's direction (ADR-073 item 3).
      */
     @Query(
         """
         UPDATE attachment SET vault_file_name = :fileName, wrapped_file_key = :wrappedFileKey, transfer_key = NULL,
             partial_file_name = NULL, transfer_state = 'Complete', bytes_transferred = byte_size, failure_code = NULL,
-            saved_to_vault = 1
-        WHERE id = :id AND source = 'Received' AND transfer_state IN ('Pending', 'Transferring')
+            saved_to_vault = 1, source = $SETTLED_SOURCE
+        WHERE id = :id AND source IN ('Received', 'Restored') AND transfer_state IN ('Pending', 'Transferring')
         """,
     )
     fun completeIncoming(id: String, fileName: String, wrappedFileKey: ByteArray): Int
@@ -392,8 +431,9 @@ interface TransferDao {
     @Query(
         """
         UPDATE attachment SET transfer_key = NULL, partial_file_name = NULL, transfer_state = 'Complete',
-            bytes_transferred = byte_size, failure_code = NULL
-        WHERE id = :id AND source = 'Received' AND kind = 'Sticker' AND transfer_state IN ('Pending', 'Transferring')
+            bytes_transferred = byte_size, failure_code = NULL, source = $SETTLED_SOURCE
+        WHERE id = :id AND source IN ('Received', 'Restored') AND kind = 'Sticker'
+            AND transfer_state IN ('Pending', 'Transferring')
         """,
     )
     fun completeSticker(id: String): Int

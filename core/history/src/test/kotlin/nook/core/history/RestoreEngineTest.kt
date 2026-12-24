@@ -227,8 +227,9 @@ class RestoreEngineTest {
             phones.source.history(20)
             phones.source.dao.settings[RestoreKeys.SOURCE_SWAPPED_AT] = "100"
             phones.source.dao.settings[ChatSettingKeys.CHANGES_SENT_AT] = "500"
-            if (cancel) phones.source.engine.cancel()
             phones.wire.connect()
+            // Queued after the link, as a tap on "Cancel restore" while both phones are connected.
+            if (cancel) phones.source.engine.cancel()
             settle()
             val ended = if (cancel) SystemLines.RESTORE_CANCELLED else SystemLines.RESTORE_DONE
             assertEquals(listOf("fixture.line", ended), phones.source.lines())

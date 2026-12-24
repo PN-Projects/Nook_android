@@ -111,6 +111,14 @@ interface TransferTx {
 
     fun waitingIncoming(limit: Int): List<AttachmentEntity>
 
+    /** Restored items the person chose to fetch, newest first (ADR-073 item 7). */
+    fun waitingRestored(limit: Int): List<AttachmentEntity>
+
+    /** Restored items given up while their partial file existed: shredded, then [clearPartial]. */
+    fun abandonedPartials(limit: Int): List<AttachmentEntity>
+
+    fun clearPartial(id: String): Boolean
+
     fun accept(id: String): Boolean
 
     /** Binds the partial file and stores [sealedKey] in place of the plain transfer key (ADR-069 point 9). */
@@ -249,6 +257,12 @@ private class RoomTransferTx(private val dao: TransferDao) : TransferTx {
     override fun find(id: String): AttachmentEntity? = dao.find(id)
 
     override fun waitingIncoming(limit: Int) = dao.waitingIncoming(limit)
+
+    override fun waitingRestored(limit: Int) = dao.waitingRestored(limit)
+
+    override fun abandonedPartials(limit: Int) = dao.abandonedPartials(limit)
+
+    override fun clearPartial(id: String) = dao.clearPartial(id) > 0
 
     override fun accept(id: String) = dao.accept(id) > 0
 

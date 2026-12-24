@@ -56,8 +56,16 @@ Interrupted restores resume from the last committed page; the new phone never sh
 - **The new phone.** It must have no partner at all. Its import only adds messages it does not already hold, so an install that kept older messages is merged, never replaced.
 - **Rohan's phone.** It keeps Asha's old identity paired and working until the safety words matched and the 60-second linger ended; only then does one transaction swap the identities. The chat line is stored as a stable code and shown in each reader's language.
 - **The transfer** is text messages of the current pairing, newest first, in pages inside the chat ratchet. There are no per-item hashes: the ratchet authenticates every message.
-- **Not built yet:** the scope choice (step 5; the scope is "text messages"), the security delay (step 6), and the restore of attachments, stickers, shared collections, sealed items and the call log. These come in later parts. Shared collections are held (not synced) on both phones after a restore until then, so nothing is lost.
+- **Not built yet:** the scope choice (step 5; the scope is "messages, photos, files and stickers"), the security delay (step 6), and the restore of shared collections, sealed items and the call log. These come in later parts. Shared collections are held (not synced) on both phones after a restore until then, so nothing is lost.
 PROTOCOL.md section 16.2 has the wire format.
+
+**As built for attachments and stickers (M6B part 2b, ADR-073).** Step 7's attachments, with these differences from the text above:
+- **Order.** The messages come first, as pages. Each photo, video, voice note, file and sticker message arrives with a description of its file and, when Rohan's phone holds that file, a key made for that file alone. The files themselves come afterwards, newest first, and never during a call.
+- **Asha chooses.** Nothing is fetched until Asha taps "Restore" on an item or "Restore photos and files" on the banner, which shows how many there are and how much space they need (FR-MEDIA-6 holds for restored media too).
+- **What cannot come.** A file Rohan's phone never fetched, or deleted, shows "Not on your partner's phone any more" at once.
+- **Rohan's phone serves the files for at most 14 days.** It serves them only to Asha's new phone, never changes its own copies, and shows "Your partner's new phone can fetch your photos and files" with a "Stop" button. The grant also ends when Asha's phone has everything, when either phone cancels, or when the phones unpair.
+- **Hashes.** Every fetched file is checked against the hash in its description before it is kept, exactly as a live offer is (PROTOCOL.md section 7).
+PROTOCOL.md section 16.3 has the wire format.
 
 ## 4. Security of Restore (threat handling)
 

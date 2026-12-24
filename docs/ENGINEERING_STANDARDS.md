@@ -46,6 +46,7 @@ A task is done only when all of these hold:
 | Vault listing | Keyset paging with thumbnails only | Page cost independent of vault size |
 | Expiry sweeper | Ordered index scan in bounded batches | O(k + log n) |
 | Crypto per message | One AEAD operation, no per-message key derivation beyond ratchet step (signaling frames excepted: two HKDFs per frame for unlinkability, rate-limited, ADR-039 item 11) | O(message size) |
+| Restored file key (ADR-073) | One HKDF per restored item in a page, and one per Request served (with a vault open of the sealed secret); Requests per item are limited, and all of it only while the visible, stoppable grant lives | O(1) per item |
 | Mailbox frame (ADR-067) | Tag lookup (at most two HKDFs), one Ed25519 verification, then the ratchet step; a day's first frame derives its seed (at most 32 HKDFs); a gap above 64 indices is crossed only within a per-minute budget | O(1) per frame, at most 2,048 HKDFs for a budgeted fast-forward |
 
 Additional rules:

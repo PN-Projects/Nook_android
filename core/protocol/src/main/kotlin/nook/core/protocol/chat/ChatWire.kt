@@ -811,7 +811,8 @@ object ChatCodec {
      * length, at most 300 KiB; an animated one 1 to 120 frames lasting 1 ms to 6 s, at most 1.5 MiB.
      */
     @Suppress("LongParameterList") // One parameter per wire field.
-    private fun stickerShape(animated: Boolean, size: Int, width: Int, height: Int, frames: Int, duration: Int) {
+    /** Shared with restore items (ADR-073), so a restored sticker meets exactly the live rules. */
+    internal fun stickerShape(animated: Boolean, size: Int, width: Int, height: Int, frames: Int, duration: Int) {
         field(width in 1..MAX_STICKER_SIDE && height in 1..MAX_STICKER_SIDE)
         if (animated) {
             field(frames in 1..MAX_STICKER_FRAMES && duration in 1..MAX_STICKER_MILLIS)
@@ -845,7 +846,7 @@ object ChatCodec {
     }
 
     /** A lower-case media type with exactly one slash, from a closed alphabet (it is shown and used for playback). */
-    private fun mediaType(text: String): ByteArray {
+    internal fun mediaType(text: String): ByteArray {
         field(
             text.length in MIN_MEDIA_TYPE_BYTES..MAX_MEDIA_TYPE_BYTES && text.count { it == '/' } == 1 &&
                 !text.startsWith('/') && !text.endsWith('/') && text.all { it in MEDIA_TYPE_ALPHABET },
@@ -854,7 +855,7 @@ object ChatCodec {
     }
 
     /** Files carry a display name without path separators or control characters; other kinds carry none. */
-    private fun fileName(text: String, kind: AttachmentKind): ByteArray {
+    internal fun fileName(text: String, kind: AttachmentKind): ByteArray {
         field(kind == AttachmentKind.File || text.isEmpty())
         field(text.none { it == '/' || it == '\\' || it.isISOControl() })
         return utf8(text, 0, MAX_NAME_BYTES)

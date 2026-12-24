@@ -120,6 +120,14 @@ class UnlockedVault internal constructor(private val vault: AttachmentVault, pri
     fun openTransferKey(attachmentId: String, sealed: ByteArray): Outcome<SecretBytes> =
         vault.openTransferKey(key, attachmentId, sealed)
 
+    /** [AttachmentVault.sealRestoreSecret] under this session's vault key. */
+    fun sealRestoreSecret(partner: String, secret: ByteArray): Outcome<ByteArray> =
+        vault.sealRestoreSecret(key, partner, secret)
+
+    /** [AttachmentVault.openRestoreSecret] under this session's vault key. */
+    fun openRestoreSecret(partner: String, sealed: ByteArray): Outcome<SecretBytes> =
+        vault.openRestoreSecret(key, partner, sealed)
+
     /** Open handles right now (diagnostics and tests). */
     val openHandles: Int get() = handles.size
 

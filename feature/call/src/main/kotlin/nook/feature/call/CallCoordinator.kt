@@ -198,10 +198,10 @@ class CallCoordinator(
         appVersionCode = appVersionCode,
         logger = logger,
         device = device?.state ?: MutableStateFlow(DeviceState()),
-        // Shared sync (ADR-066), attachments (ADR-068), stickers (ADR-070), history checks (ADR-071) and restore
-        // (ADR-072): all ride the session's own channels.
+        // Shared sync (ADR-066), attachments (ADR-068), stickers (ADR-070), history checks (ADR-071), restore
+        // (ADR-072) and restored media (ADR-073): all ride the session's own channels.
         localFeatures = ProtocolFeatures.SHARED_SYNC or ProtocolFeatures.ATTACHMENTS or ProtocolFeatures.STICKERS or
-            ProtocolFeatures.HISTORY or ProtocolFeatures.RESTORE,
+            ProtocolFeatures.HISTORY or ProtocolFeatures.RESTORE or ProtocolFeatures.RESTORE_MEDIA,
         mailboxSeeds = ::adoptMailboxSeed,
         placedCalls = ::invite,
         cancelledInvitations = ::cancelInvitation,

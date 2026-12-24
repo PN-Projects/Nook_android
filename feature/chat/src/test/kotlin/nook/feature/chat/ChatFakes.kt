@@ -268,12 +268,31 @@ class MemoryChatStore : ChatStore {
             .sortedWith(compareBy<AttachmentEntity> { ORDER.indexOf(it.kind) }.thenBy { it.createdAt }.thenBy { it.id })
             .take(limit)
 
+        override fun waitingRestored(limit: Int): List<AttachmentEntity> = attachments.values
+            .filter { it.transferState in ACTIVE && it.source == AttachmentSource.Restored && it.accepted }
+            .sortedWith(compareByDescending<AttachmentEntity> { it.createdAt }.thenByDescending { it.id })
+            .take(limit)
+
+        override fun abandonedPartials(limit: Int): List<AttachmentEntity> = attachments.values
+            .filter {
+                it.source == AttachmentSource.Restored && !it.accepted && it.transferState == TransferState.Failed &&
+                    it.partialFileName != null
+            }
+            .take(limit)
+
+        // As the DAO: only a Failed row, which change() (active rows only) would never reach.
+        override fun clearPartial(id: String): Boolean {
+            val row = attachments[id]?.takeIf { it.transferState == TransferState.Failed } ?: return false
+            attachments[id] = row.copy(partialFileName = null)
+            return true
+        }
+
         override fun accept(id: String): Boolean = change(id) {
-            it.takeIf { it.source == AttachmentSource.Received }?.copy(accepted = true, failureCode = null)
+            it.takeIf { it.source in FETCHED }?.copy(accepted = true, failureCode = null)
         }
 
         override fun startIncoming(id: String, partialName: String, sealedKey: ByteArray): Boolean = change(id) {
-            it.takeIf { it.source == AttachmentSource.Received }?.copy(
+            it.takeIf { it.source in FETCHED }?.copy(
                 partialFileName = partialName,
                 transferKey = sealedKey.copyOf(),
                 transferState = TransferState.Transferring,
@@ -290,7 +309,8 @@ class MemoryChatStore : ChatStore {
         }
 
         override fun completeIncoming(id: String, fileName: String, wrappedFileKey: ByteArray): Boolean = change(id) {
-            it.takeIf { it.source == AttachmentSource.Received }?.copy(
+            it.takeIf { it.source in FETCHED }?.copy(
+                source = settled(it),
                 vaultFileName = fileName,
                 wrappedFileKey = wrappedFileKey,
                 transferKey = null,
@@ -303,7 +323,8 @@ class MemoryChatStore : ChatStore {
         }
 
         override fun completeSticker(id: String): Boolean = change(id) {
-            it.takeIf { it.source == AttachmentSource.Received && it.kind == MessageKind.Sticker }?.copy(
+            it.takeIf { it.source in FETCHED && it.kind == MessageKind.Sticker }?.copy(
+                source = settled(it),
                 transferKey = null,
                 partialFileName = null,
                 transferState = TransferState.Complete,
@@ -330,6 +351,13 @@ class MemoryChatStore : ChatStore {
                 accepted = false,
                 thumbnail = if (dropThumbnail) null else it.thumbnail,
             )
+        }
+
+        /** As TransferDao's SETTLED_SOURCE: a fetched restored row becomes Sent or Received by its message. */
+        private fun settled(row: AttachmentEntity): AttachmentSource = when {
+            row.source != AttachmentSource.Restored -> row.source
+            messages[row.messageId]?.direction == Direction.Outgoing -> AttachmentSource.Sent
+            else -> AttachmentSource.Received
         }
 
         /** Only rows still Pending or Transferring change. */
@@ -423,6 +451,7 @@ class MemoryChatStore : ChatStore {
 
         val UNDELIVERED = setOf(MessageState.Queued, MessageState.Sending, MessageState.Sent)
         val ACTIVE = setOf(TransferState.Pending, TransferState.Transferring)
+        val FETCHED = setOf(AttachmentSource.Received, AttachmentSource.Restored)
         val ORDER = listOf(
             MessageKind.Sticker,
             MessageKind.VoiceNote,

@@ -71,6 +71,21 @@ class VaultAndKeysTest {
     }
 
     @Test
+    fun `a restore secret opens only for the partner it was sealed for, unchanged`() {
+        val vault = vault()
+        val secret = ByteArray(32) { it.toByte() }
+        val sealed = vault.sealRestoreSecret(vaultKey, "partner-a", secret).value()
+        vault.openRestoreSecret(vaultKey, "partner-a", sealed).value().use { opened ->
+            assertArrayEquals(secret, opened.read { it.copyOf() })
+        }
+        assertTrue(vault.openRestoreSecret(vaultKey, "partner-b", sealed) is Outcome.Failure)
+        val flipped = sealed.copyOf().also { it[it.size / 2] = (it[it.size / 2].toInt() xor 1).toByte() }
+        assertTrue(vault.openRestoreSecret(vaultKey, "partner-a", flipped) is Outcome.Failure)
+        val otherKey = SecretBytes.random(32, random)
+        assertTrue(vault.openRestoreSecret(otherKey, "partner-a", sealed) is Outcome.Failure)
+    }
+
+    @Test
     fun `file keys are bound to their attachment and to the vault key`() {
         val vault = vault()
         val stored = vault.write(vaultKey, "att-1", ByteArrayInputStream(ByteArray(10)), 100).value()

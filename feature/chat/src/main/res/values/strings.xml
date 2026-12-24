@@ -47,6 +47,12 @@
     <string name="media_paused_note">Media downloads are paused</string>
     <string name="media_download">Download</string>
     <string name="media_decline">Decline</string>
+    <string name="media_restore">Restore</string>
+    <string name="media_restore_skip">Skip</string>
+    <string name="media_restore_note">From before your new phone. It comes from your partner\'s phone when you choose.</string>
+    <string name="media_restore_unavailable">Not on your partner\'s phone any more.</string>
+    <string name="media_restore_skipped">Not restored.</string>
+    <string name="media_restore_failed">Could not restore this. Your partner\'s phone may have stopped sharing it.</string>
     <string name="media_sending">Sending, %1$d%%</string>
     <string name="media_receiving">Receiving, %1$d%%</string>
     <string name="media_cancel">Cancel</string>
@@ -122,6 +128,7 @@
     <string name="chat_sticker_sensitive">Sensitive sticker. Tap to view.</string>
     <string name="chat_sticker_arriving">Sticker arriving…</string>
     <string name="chat_sticker_failed">This sticker didn\'t arrive.</string>
+    <string name="chat_sticker_restore">Restore sticker</string>
     <string name="chat_save_to_pack">Save to pack</string>
     <string name="chat_make_sticker">Make sticker</string>
 </resources>

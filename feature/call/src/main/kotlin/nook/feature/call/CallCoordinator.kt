@@ -168,6 +168,7 @@ class CallCoordinator(
 
     private val mutex = Mutex()
     private val port = RelayPort()
+
     /**
      * Nook's place on screen and what a delivery hold keeps, written as one value (ADR-084, protocol review M1): the
      * room connection never sees "not in front" before "held", or the reverse, so a hold never loses the session it
@@ -213,6 +214,7 @@ class CallCoordinator(
         engine = engine,
         callsAllowed = { trust.check(PartnerCapability.Calls) },
         identity = ::peerIdentity,
+        mayRing = { session.contentShown.value },
         iceConfig = settings::iceConfig,
         clock = clock,
         random = random,
@@ -245,6 +247,10 @@ class CallCoordinator(
             Stay(kept = place.front || pick || held, visible = wanted || pick || held)
         }.distinctUntilChanged()
 
+    /** The hold ended: the session it kept is let go, unless a newer hold already runs. */
+    private fun letGo(place: Presence, hold: DeliveryHold): Presence =
+        if (hold.holding.value) place else place.copy(held = false)
+
     /** Starts following storage, trust, foreground and the call. Call once. */
     fun start() {
         manager.start()
@@ -255,7 +261,7 @@ class CallCoordinator(
         delivery?.let { hold ->
             scope.launch {
                 hold.holding.collect { holding ->
-                    if (!holding) presence.update { place -> if (hold.holding.value) place else place.copy(held = false) }
+                    if (!holding) presence.update { place -> letGo(place, hold) }
                 }
             }
         }
@@ -271,8 +277,10 @@ class CallCoordinator(
         }
         scope.launch { manager.view.collect(::record) }
         scope.launch {
-            combine(session.isUnlocked, trust.status, pendingRing) { unlocked, status, ring ->
-                ring.takeIf { unlocked && (status as? PartnerStatus.Paired)?.verified == true }
+            // Content shown, not just storage open: a mailbox invitation that arrives during a delivery hold waits for
+            // the unlock as it would with storage locked, never rings into a call the policy ends (round 3, M1).
+            combine(session.contentShown, trust.status, pendingRing) { shown, status, ring ->
+                ring.takeIf { shown && (status as? PartnerStatus.Paired)?.verified == true }
             }.collect { ring ->
                 if (ring == null) return@collect
                 pendingRing.compareAndSet(ring, null)
@@ -321,8 +329,13 @@ class CallCoordinator(
     fun setForeground(visible: Boolean) {
         // ADR-084: the app lock starts any delivery hold just before this, synchronously. Only a session wished for at
         // the moment Nook left (presence shared, or the chat or a film open now or within the last seconds) is kept.
-        val held = !visible && delivery?.holding?.value == true && wished()
+        val hold = delivery
+        val held = !visible && hold != null && hold.holding.value && wished()
         presence.value = Presence(front = visible, held = held)
+        // The hold may have ended between the read and the write; its end collector then saw nothing to let go of
+        // (protocol review round 3, M1). Checked again after the write, so a held flag never outlives its hold.
+        if (hold == null || !held) return
+        if (!hold.holding.value) presence.update { place -> place.copy(held = false) }
     }
 
     fun call() = manager.call()

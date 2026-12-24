@@ -265,7 +265,6 @@ class MemoryChatStore : ChatStore {
 
         override fun find(id: String): AttachmentEntity? = attachments[id]
 
-
         override fun waitingIncoming(limit: Int): List<AttachmentEntity> = attachments.values
             .filter { it.transferState in ACTIVE && it.source == AttachmentSource.Received && it.accepted }
             .sortedWith(compareBy<AttachmentEntity> { ORDER.indexOf(it.kind) }.thenBy { it.createdAt }.thenBy { it.id })

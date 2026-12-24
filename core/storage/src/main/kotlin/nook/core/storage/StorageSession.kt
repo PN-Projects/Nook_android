@@ -244,6 +244,14 @@ class StorageSession(
     val isUnlocked: StateFlow<Boolean> = stateFlow.asStateFlow()
 
     private val shownFlow = MutableStateFlow(false)
+    private val heldFlow = MutableStateFlow(false)
+
+    /**
+     * True from the moment storage opened until its database is closed and its keys dropped (ADR-084). [isUnlocked]
+     * goes false first, at the start of a lock; this goes false only after open work drained and the close ran, so a
+     * wake lock held until then never lets a sleeping phone keep keys (security review round 3, L1).
+     */
+    val keysHeld: StateFlow<Boolean> = heldFlow.asStateFlow()
 
     @Volatile
     private var veiled = false
@@ -277,7 +285,8 @@ class StorageSession(
      * [suffix] is a short lower-case extension such as "mp4".
      */
     fun newTemporaryFile(suffix: String): Outcome<File> {
-        if (open == null) return failure(ErrorCode.STORAGE_LOCKED)
+        // Behind the lock screen of a delivery hold no new plaintext file starts (protocol review round 3, M4).
+        if (open == null || veiled) return failure(ErrorCode.STORAGE_LOCKED)
         if (!TEMP_SUFFIX.matches(suffix)) return failure(ErrorCode.PROTOCOL_INVALID_FIELD)
         return try {
             layout.temporaryDirectory.mkdirs()
@@ -306,6 +315,7 @@ class StorageSession(
                 open != null -> Outcome.Unit
                 else -> withContext(dispatchers.io) { openStorage() }.map { opened ->
                     open = opened
+                    heldFlow.value = true
                     accepting = true
                     publish(true)
                 }
@@ -321,6 +331,15 @@ class StorageSession(
      */
     suspend fun lock() = withContext(NonCancellable) {
         if (transitions.withLock { lockLocked() }) shredTemporary()
+    }
+
+    /**
+     * The lock screen covers a delivery hold (ADR-084): plaintext temporary files (a recording cut short by leaving)
+     * are shredded now, as a lock would, instead of when the hold ends (protocol review round 3, M4). Nothing that a
+     * hold keeps working on uses them: transfers write sealed bytes only.
+     */
+    suspend fun shredWhileVeiled() {
+        if (veiled) shredTemporary()
     }
 
     private suspend fun shredTemporary() {
@@ -412,6 +431,7 @@ class StorageSession(
         } finally {
             open = null
             withContext(dispatchers.io) { closeQuietly(current) }
+            heldFlow.value = false
         }
         return true
     }

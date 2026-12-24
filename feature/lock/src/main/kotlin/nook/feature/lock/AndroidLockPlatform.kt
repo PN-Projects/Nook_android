@@ -25,6 +25,8 @@ class StorageSessionLockable(private val session: StorageSession) : LockableStor
 
     override fun veil(on: Boolean) = session.veil(on)
 
+    override suspend fun shredWhileVeiled() = session.shredWhileVeiled()
+
     override suspend fun afterFirstUnlock() {
         // A sweep failure is retried at the next process start; it never blocks opening the app.
         session.sweepOnStart()

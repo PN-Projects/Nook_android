@@ -8,6 +8,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -19,8 +20,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 data class Delivery(val owed: Boolean, val progress: Long)
 
 /**
- * Reads [Delivery] (ADR-084). Bound by the chat feature: indexed reads, O(log n), never a scan. Nothing owed when
- * storage is locked or the phones have no link.
+ * Reads [Delivery] (ADR-084). Bound by the chat feature: one indexed count, O(log n + k), never a scan. Nothing owed
+ * when storage is locked or the phones have no link.
  */
 fun interface DeliveryProbe {
     suspend fun check(): Delivery
@@ -38,10 +39,11 @@ fun interface DeliveryProbe {
  * - [GRACE_MILLIS] from its start, measured on the boot-elapsed clock as well as by the timer;
  * - the keep-alive service not confirming ([promoted]) within [PROMOTE_MILLIS] of delivery being found: without it
  *   Android may freeze the process, and no timer would then run to end the hold;
- * - the screen turning off before that confirmation ([screenOff]);
+ * - the screen turning off before that confirmation ([screenOff]); a hold never starts with the screen off;
  * - [returned] (Nook is on screen again) or [end] (an explicit lock, a refused service).
  *
- * O(1) memory: one job and three flags. At most GRACE / PROBE probes per hold. Thread-safe.
+ * O(1) memory: one job and three flags. At most GRACE / PROBE probes per hold. Thread-safe. The bound assumes each
+ * probe returns: it is one indexed COUNT, which the timer cannot interrupt mid-query (security review round 3, L5).
  */
 @Suppress("TooManyFunctions") // Small lifecycle entry points, each one line of state.
 class DeliveryHold(
@@ -50,6 +52,12 @@ class DeliveryHold(
     private val scope: CoroutineScope,
     /** Storage is open now: a hold never starts while it is locked. */
     private val unlocked: () -> Boolean,
+    /**
+     * The screen is on now. Leaving with the screen already off (the power button pressed inside Nook, whose screen-off
+     * usually arrives before the app's stop) starts no hold: a sleeping phone runs no timer (security review round 3,
+     * M2).
+     */
+    private val interactive: () -> Boolean = { true },
 ) {
     private val holdingState = MutableStateFlow(false)
     private val deliveringState = MutableStateFlow(false)
@@ -67,14 +75,20 @@ class DeliveryHold(
     /** Nook left the screen. Idempotent: a running hold keeps its own deadline. */
     @Synchronized
     fun left() {
-        if (holdingState.value || !unlocked()) return
+        if (holdingState.value || !unlocked() || !interactive()) return
         promotedNow = false
         holdingState.value = true
         val started = clock.bootElapsedMillis()
         // Lazy, so the job is assigned before it can finish and compare itself with [job].
         val launched = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-            withTimeoutOrNull(GRACE_MILLIS) { awaitSettled(started) }
-            release(coroutineContext[Job])
+            // This hold's own job: the timeout below runs its block under a child job of its own.
+            val own = coroutineContext[Job]
+            // Released on every path, an Error from the probe included (security review round 3, L3).
+            try {
+                withTimeoutOrNull(GRACE_MILLIS) { awaitSettled(started, own) }
+            } finally {
+                release(own)
+            }
         }
         job = launched
         launched.start()
@@ -100,7 +114,7 @@ class DeliveryHold(
         if (!promotedNow) stop()
     }
 
-    private suspend fun awaitSettled(started: Long) {
+    private suspend fun awaitSettled(started: Long, own: Job?) {
         var quietSince: Long? = null
         var foundAt: Long? = null
         var lastProgress: Long? = null
@@ -115,7 +129,7 @@ class DeliveryHold(
                 delivery.owed -> {
                     if (foundAt == null) {
                         // A stop that raced the probe already ended this hold: never mark it delivering afterwards.
-                        if (!markDelivering(currentCoroutineContext()[Job])) return
+                        if (!markDelivering(own)) return
                         foundAt = now
                     }
                     quietSince = null
@@ -145,7 +159,9 @@ class DeliveryHold(
     private suspend fun checked(): Delivery = try {
         probe.check()
     } catch (cancelled: CancellationException) {
-        throw cancelled
+        // A cancellation that is not this hold's own (an inner timeout, a cancelled deferred) counts as a failed
+        // probe, never as the hold ending without its release (protocol review round 3, M2).
+        if (currentCoroutineContext().isActive) NOTHING else throw cancelled
     } catch (_: Exception) {
         NOTHING
     }

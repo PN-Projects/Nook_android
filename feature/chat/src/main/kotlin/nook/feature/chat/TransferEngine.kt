@@ -110,10 +110,18 @@ class TransferEngine(
         class Command(val command: TransferCommand, val reply: CompletableDeferred<Outcome<Unit>>) : Input
     }
 
-    /** Requests served for one item since its Acks last reached [highest], the furthest any Ack went. */
+    /**
+     * Requests served for one item since its Acks last reached [highest], the furthest any Ack went. [sentFurthest]:
+     * one past the furthest chunk this phone sealed for it in this session; progress the partner claims beyond it was
+     * never sent, so it buys no new reads (protocol review round 3, M3).
+     */
     private class RequestCount {
         var served = 0
         var highest = 0L
+        var sentFurthest = 0L
+
+        /** Chunks sealed for this item in this session, at most SEAL_COPIES copies plus MAX_REPEATS windows. */
+        var sealed = 0L
     }
 
     private class Receiving(
@@ -930,11 +938,13 @@ class TransferEngine(
     private suspend fun onTick(current: Session) {
         current.ticks++
         // A rest ends on this tick: its item may start again. At most MAX_SKIPPED rests to look at: O(64).
+        val before = current.receiving
         if (current.resting.values.any { it.until == current.ticks }) {
             // A live item back from its rest goes before a restored one that runs meanwhile (protocol review L1).
-            if (current.receiving == null) startNext(current) else yieldToLive(current)
+            if (before == null) startNext(current) else yieldToLive(current)
         }
-        current.receiving?.let { receiving ->
+        // An item begun on this tick counts its idle checks from the next one (protocol review round 3, L1).
+        current.receiving?.takeIf { it === before }?.let { receiving ->
             // During a call the channel is paced below the media (rule 16): a slow item is not a stalled one.
             val idle = if (current.link.call) RECEIVE_IDLE_TICKS * CALL_PATIENCE else RECEIVE_IDLE_TICKS
             // An Ack that found no room is owed: tried again on every check, since no chunk may come to carry it.
@@ -1007,10 +1017,11 @@ class TransferEngine(
             }
         }
         // A Request from further than any Ack went is new ground too: chunks that arrived without an Ack (fewer than
-        // 16 before a stall) are held by the partner. It resets the count like an Ack past the furthest, within the
-        // file, so a rest round after partial progress is served (protocol review L2); each reset needs strictly
-        // more of the file, so reads stay bounded by its size.
-        if (request.firstChunk > counted.highest && request.firstChunk <= ready.total) {
+        // 16 before a stall) are held by the partner. It resets the count like an Ack past the furthest, so a rest
+        // round after partial progress is served (protocol review L2), but only up to what this phone really sealed
+        // in this session (round 3, M3). Each reset needs strictly more chunks actually delivered, so the reads per
+        // item and session stay within MAX_REPEATS windows past what was sent, O(size) in all.
+        if (request.firstChunk > counted.highest && request.firstChunk <= minOf(ready.total, counted.sentFurthest)) {
             counted.highest = request.firstChunk
             counted.served = 1
         }
@@ -1238,6 +1249,13 @@ class TransferEngine(
 
     private suspend fun seal(current: Session, sending: Sending): ByteArray? {
         val index = sending.next
+        val counted = current.requests[sending.id]
+        // Whatever Requests and Acks claim, one item never costs more than a few copies of itself per session: past
+        // the budget it waits for the next session (protocol review round 3, M3). O(1).
+        if (counted != null && counted.sealed >= SEAL_COPIES * sending.total + MAX_REPEATS * WINDOW) {
+            stopSending(current, sending, null)
+            return null
+        }
         val last = index == sending.total - 1
         val read = sending.source.read(index * TransferCodec.CHUNK_SIZE, TransferCodec.chunkLength(sending.size, index))
         val plain = when (read) {
@@ -1263,6 +1281,10 @@ class TransferEngine(
             stopSending(current, sending, ErrorCode.PLATFORM_INTERNAL)
         } else {
             activityCount.incrementAndGet()
+            counted?.let {
+                it.sealed++
+                it.sentFurthest = maxOf(it.sentFurthest, index + 1)
+            }
         }
         return encoded
     }
@@ -1299,7 +1321,8 @@ class TransferEngine(
         sending.idleTicks = 0
         // Only new ground resets the count: Request(0), Ack(1) over and over cannot buy more reads (round 3, L3).
         current.requests[ack.id]?.let { counted ->
-            if (ack.nextChunk > counted.highest) {
+            // Only chunks this phone sealed in this session count as new ground (round 3, M3).
+            if (ack.nextChunk > counted.highest && ack.nextChunk <= counted.sentFurthest) {
                 counted.highest = ack.nextChunk
                 counted.served = 0
             }
@@ -1521,6 +1544,9 @@ class TransferEngine(
             check(1 + MAX_ASKS + MAX_RESTS <= MAX_REPEATS) { "Invariant: rests fit the sender's Request budget" }
         }
         private const val MAX_REPEATS = 8
+
+        /** Whole copies of an item one session may seal, on top of [MAX_REPEATS] windows for retries. */
+        private const val SEAL_COPIES = 4
         private const val MAX_REQUEST_IDS = 64
         private const val CALL_PATIENCE = 3
         private const val DONE_SESSIONS = 4

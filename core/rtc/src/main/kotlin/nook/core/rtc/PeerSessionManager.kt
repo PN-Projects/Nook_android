@@ -432,6 +432,12 @@ class PeerSessionManager(
     private val engine: RtcEngine,
     private val callsAllowed: suspend () -> Outcome<Unit>,
     private val identity: suspend () -> Outcome<PeerIdentity>,
+    /**
+     * Whether a ring could be shown now (ADR-084). False while a delivery hold keeps storage open behind the lock
+     * screen: a Hello then waits, as it does with storage locked, and rings once Nook is unlocked again, instead of
+     * ringing a call the policy would end at once (security review round 3, M1). Never ends anything already running.
+     */
+    private val mayRing: () -> Boolean = { true },
     private val iceConfig: suspend () -> Outcome<IceConfig>,
     private val clock: NookClock,
     private val random: SecureRandomSource,
@@ -1580,7 +1586,7 @@ class PeerSessionManager(
         val ringing = incomingNonce
         val replaces = ringing != null && mailboxRingSentAt?.let { older -> sentAt > older } == true
         if (ringing != null && !replaces) return
-        if (nonce in endedNonces || callsAllowed() is Outcome.Failure) return
+        if (nonce in endedNonces || !mayRing() || callsAllowed() is Outcome.Failure) return
         // Replaced without showing "not ringing" in between, so the notification for the newer one stays (M2).
         if (replaces) remember(ringing)
         if (current != null) hangUp(current, CallEnd.None)
@@ -1671,7 +1677,7 @@ class PeerSessionManager(
     private suspend fun ringFor(nonce: SessionNonce, duration: Duration = timeouts.ring) {
         if (nonce in endedNonces) return
         // Only a partner the trust policy allows to call can make this phone ring (unverified: never).
-        if (callsAllowed() is Outcome.Failure) return
+        if (!mayRing() || callsAllowed() is Outcome.Failure) return
         incomingNonce = nonce
         mailboxRingSentAt = null
         ring?.cancel()

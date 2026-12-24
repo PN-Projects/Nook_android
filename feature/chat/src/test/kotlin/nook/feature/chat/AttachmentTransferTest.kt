@@ -604,6 +604,30 @@ class AttachmentTransferTest {
         assertArrayEquals("finished in the last rest round", file, world.b.fileOf(id))
     }
 
+    /** Protocol review round 3, M3: a ladder of Requests never costs more than a few copies of the file. */
+    @Test
+    fun aLadderOfRequestsCostsAtMostAFewCopiesOfTheFile() = runTest {
+        val world = connected()
+        world.b.autoAccept()
+        var chunks = 0
+        world.pipe.offerer.tapTransfer = { payload ->
+            if (payload[0] == CHUNK) chunks++
+            payload.takeUnless { it[0] == CHUNK }
+        }
+        val (id, _) = world.a.send(bytes(HUNDRED_CHUNKS))
+        settle()
+        val target = checkNotNull(MessageId.parse(id))
+        val total = (HUNDRED_CHUNKS / TransferCodec.CHUNK_SIZE + 1).toLong()
+        for (first in 1 until total) {
+            world.pipe.offerer.injectTransfer(
+                (TransferCodec.encode(TransferMessage.Request(target, first)) as Outcome.Success).value
+            )
+            runCurrent()
+        }
+        settle()
+        assertTrue("sealed $chunks chunks", chunks <= LADDER_BOUND_COPIES * total + SENDER_BUDGET * WINDOW)
+    }
+
     @Test
     fun pausingStopsARunningTransferAndResumingFinishesIt() = runTest {
         val world = connected()
@@ -694,5 +718,7 @@ class AttachmentTransferTest {
 
         /** The sender's Requests served per item without progress (TransferEngine.MAX_REPEATS). */
         const val SENDER_BUDGET = 8
+        const val LADDER_BOUND_COPIES = 4
+        const val WINDOW = 64
     }
 }

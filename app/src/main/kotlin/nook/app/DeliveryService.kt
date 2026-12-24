@@ -49,11 +49,16 @@ class DeliveryService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var watch: Job? = null
+
+    /** The newest start: only it may stop the service (stopSelfResult), whichever hold's watch ends last. */
+    @Volatile
+    private var latestStart = 0
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStart = startId
         // A service started for the foreground must promote itself even when the hold has ended meanwhile, or Android
         // ends the app; it then stops at once. Nothing else ever stops it before this point (no stopService).
         if (!promote()) {
@@ -63,7 +68,9 @@ class DeliveryService : Service() {
             return START_NOT_STICKY
         }
         if (!hold.delivering.value) {
-            stop(startId)
+            // An earlier hold's close tail still running keeps its wake lock and stops the service itself, under the
+            // newest start (protocol review round 3, L3).
+            if (watch?.isActive != true) stop(startId)
             return START_NOT_STICKY
         }
         // Without a held wake lock the hold's bound would not be real time: fail closed (security review L4).
@@ -76,10 +83,10 @@ class DeliveryService : Service() {
         watch?.cancel()
         watch = scope.launch {
             hold.delivering.first { !it }
-            // Awake until storage has closed, so keys never wait out a sleeping phone after the hold (security review
-            // M1); bounded, since a timed lock delay may rightly keep storage open longer.
-            withTimeoutOrNull(CLOSE_TAIL_MILLIS) { session.isUnlocked.first { !it } }
-            stop(startId)
+            // Awake until storage has closed and dropped its keys, so keys never wait out a sleeping phone after the
+            // hold (security review M1, round 3 L1); bounded, since a timed lock delay may rightly keep storage open.
+            withTimeoutOrNull(CLOSE_TAIL_MILLIS) { session.keysHeld.first { !it } }
+            stop(latestStart)
         }
         return START_NOT_STICKY
     }
@@ -140,7 +147,7 @@ class DeliveryService : Service() {
             NotificationChannel(
                 CHANNEL_ID,
                 getString(R.string.delivery_channel_name),
-                NotificationManager.IMPORTANCE_MIN
+                NotificationManager.IMPORTANCE_LOW
             )
                 .apply {
                     // Privacy: nothing on the lock screen, no badge, no sound.

@@ -216,4 +216,47 @@ class DeliveryHoldTest {
         assertFalse(hold.delivering.value)
         assertFalse(hold.holding.value)
     }
+
+    /** Security review round 3, M2: the power button pressed inside Nook turns the screen off before Nook leaves. */
+    @Test
+    fun `no hold starts while the screen is off`() = runTest {
+        var probes = 0
+        val hold = DeliveryHold(
+            probe = {
+                probes++
+                Delivery(owed = true, progress = probes.toLong())
+            },
+            clock = testClock(),
+            scope = backgroundScope,
+            unlocked = { true },
+            interactive = { false },
+        )
+        hold.left()
+        runCurrent()
+        assertFalse(hold.holding.value)
+        assertEquals(0, probes)
+    }
+
+    /** Protocol review round 3, M2: a cancellation that is not the hold's own never leaves it held. */
+    @Test
+    fun `a probe that throws a foreign cancellation ends the hold`() = runTest {
+        val hold = DeliveryHold(
+            probe = { throw kotlinx.coroutines.CancellationException("foreign") },
+            clock = testClock(),
+            scope = backgroundScope,
+            unlocked = { true },
+        )
+        hold.left()
+        runCurrent()
+        assertFalse(hold.holding.value)
+        assertFalse(hold.delivering.value)
+    }
+
+    private fun TestScope.testClock() = object : NookClock {
+        override fun nowEpochMillis(): Long = testScheduler.currentTime
+
+        override fun monotonicNanos(): Long = testScheduler.currentTime * NANOS
+
+        override fun bootElapsedMillis(): Long = testScheduler.currentTime
+    }
 }

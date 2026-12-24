@@ -33,6 +33,9 @@ interface LockableStorage {
     /** ADR-084: content flows go empty while storage stays open behind the lock screen (or show again). */
     fun veil(on: Boolean)
 
+    /** ADR-084: behind the lock screen of a hold, plaintext temporary files are shredded at once. */
+    suspend fun shredWhileVeiled() = Unit
+
     /** Runs once per process after the first unlock (startup sweeper, FR-MEDIA-18). Failures do not block unlock. */
     suspend fun afterFirstUnlock()
 
@@ -136,6 +139,10 @@ class AppLockController(
     fun processStarted() {
         // Synchronous part: hide content now if the delay has passed; keys are zeroed in order just below.
         if (mutableState.value == LockState.Unlocked && delayElapsed()) mutableState.value = LockState.Locked
+        // Back in Nook: the hold ends here, synchronously, so a queued foreground step can never end a hold that a
+        // quick leave started after it (protocol review round 3, L2). A lock that already hid content then closes
+        // storage below, as without a hold.
+        delivery?.returned()
         scope.launch(start = CoroutineStart.UNDISPATCHED) { transitions.withLock { onForegroundLocked() } }
     }
 
@@ -228,8 +235,6 @@ class AppLockController(
 
     private suspend fun onForegroundLocked() {
         cancelPendingLock()
-        // Back in Nook: the hold ends (a lock that already hid content now closes storage, as without a hold).
-        delivery?.returned()
         val expired = delayElapsed()
         backgroundedAt = null
         // One trip only: whichever way the person came back, the next departure locks as chosen.
@@ -282,6 +287,7 @@ class AppLockController(
         if (holdStorage && hold != null && hold.holding.value) {
             // Content leaves memory now; only keys and the session wait for the delivery (ADR-084).
             storage.veil(true)
+            storage.shredWhileVeiled()
             closeAfterHold(hold)
             return
         }

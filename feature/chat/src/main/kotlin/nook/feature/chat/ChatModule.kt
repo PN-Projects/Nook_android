@@ -80,10 +80,10 @@ object ChatModule {
 
     /**
      * ADR-084: what is on its way while the phones are linked: own messages the partner has not stored, own files it
-     * has not finished fetching, and accepted files still arriving. Three indexed reads in one transaction: O(log n)
-     * each, plus O(p log p) for the few waiting incoming files. Progress is what moves: the chunks of the files in
+     * has not finished fetching, and accepted files still arriving. One indexed COUNT, O(log n + k) for k
+     * undelivered, plus the transfer engine's in-memory state. Progress is what moves: the chunks of the files in
      * flight and the outbox's size, so a hold whose delivery stands still ends (DeliveryHold.STALL_MILLIS). A locked
-     * store or no link answers nothing owed.
+     * store or no link answers nothing owed. A restore stream served or fetched counts as moving like any file.
      */
     @Provides
     fun deliveryProbe(transport: ChatTransport, store: ChatStore, transfers: TransferEngine): DeliveryProbe {

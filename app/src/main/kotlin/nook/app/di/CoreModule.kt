@@ -1,6 +1,7 @@
 package nook.app.di
 
 import android.content.Context
+import android.os.PowerManager
 import android.os.SystemClock
 import dagger.Binds
 import dagger.Module
@@ -94,6 +95,7 @@ object CoreProviders {
     @Provides
     @Singleton
     fun deliveryHold(
+        @ApplicationContext context: Context,
         probe: dagger.Lazy<DeliveryProbe>,
         session: StorageSession,
         clock: NookClock,
@@ -103,6 +105,8 @@ object CoreProviders {
         clock = clock,
         scope = CoroutineScope(SupervisorJob() + dispatchers.default),
         unlocked = { session.isUnlocked.value },
+        // Unknown counts as off: no hold (fail closed).
+        interactive = { context.getSystemService(PowerManager::class.java)?.isInteractive == true },
     )
 
     /**

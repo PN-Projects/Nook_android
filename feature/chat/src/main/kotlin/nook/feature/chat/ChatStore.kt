@@ -266,7 +266,6 @@ private class RoomTransferTx(private val dao: TransferDao) : TransferTx {
 
     override fun waitingIncoming(limit: Int) = dao.waitingIncoming(limit)
 
-
     override fun waitingRestored(limit: Int) = dao.waitingRestored(limit)
 
     override fun abandonedPartials(limit: Int) = dao.abandonedPartials(limit)

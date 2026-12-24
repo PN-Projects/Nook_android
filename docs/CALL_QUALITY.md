@@ -74,6 +74,7 @@ Implementation (ADR-063, ADR-062): Nook offers VP9 (when both phones run it in h
 - Low-latency rate control with tight bitrate adherence, no B-frames, short group of pictures, key frames only on request or on recovery, no periodic key frame storms.
 - Temporal layers (scalability) when the codec offers them so frame-rate drops are instant and smooth.
 - Degradation policy by content: for faces and static scenes prefer keeping resolution and lower frame rate slightly; for motion (cooking, walking, dancing) prefer keeping frame rate; a manual switch overrides.
+  As built (ADR-078): the camera is the cue: the front camera uses the library's balanced policy, the back camera keeps the frame rate. Content detection and the manual switch are not built; temporal layers are not enabled (unmeasured on hardware encoders).
 - Resolution and frame-rate ladder with bitrate bands:
 
 | Step | Resolution and fps | Typical bitrate |
@@ -99,6 +100,7 @@ As built (M8, ADR-076): the cap applies while this phone serves a film (not yet 
 ## 5. Network Behavior
 
 - Use the library's transport-wide congestion control with a start bitrate estimate from the pre-call probe, so quality starts high instead of ramping from zero.
+  As built (ADR-078): the estimate is seeded once per video call at the bottom of the rung the adaptation chose plus the voice, not from a probe. Not yet measured on real phones.
 - Pre-call and in-call **Connection Probe**: a short burst on the data channel estimates available bandwidth and round-trip time to pick the starting profile.
 - Loss recovery: retransmission requests for video, audio redundancy, forward error correction for video when loss exceeds 2 percent and the library build supports it.
 - Prefer direct paths, IPv6 where both have it, UDP relay first and TLS on port 443 as the fallback relay transport for restrictive networks.

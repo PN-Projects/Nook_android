@@ -1711,6 +1711,22 @@ Residual risk (flagged): if the person leaves the picker for the home screen or 
 
 Alternatives rejected: keeping the immediate lock (Watch Together's Sync mode could then never be started on the default setting); an in-app file browser (needs storage permission, which Nook never asks for, ADR-075).
 
+## ADR-078 — Call video: a start estimate from the chosen rung, and the encoder's degradation policy chosen by camera
+
+Status: Accepted (2026-12-24). Implements CALL_QUALITY.md section 5 ("a start bitrate estimate ... so quality starts high instead of ramping from zero") and section 4.3 ("degradation policy by content").
+
+Context: two settings of the media library were left at their defaults. (1) The send-side congestion estimate starts low and climbs over several seconds, so every video call opens blurred even on a fast link. (2) The encoder's own adaptation under CPU or quality pressure (inside the rung the adaptation controller sets) follows the library's default degradation preference, which is not chosen for faces.
+
+Decision:
+1. **Start estimate.** Once per call, when the first quality target with video is applied, the peer connection's bitrate estimate starts at the bottom of that rung plus the voice's reservation (`PeerConnection.setBitrate(min = null, current = rung minimum + audio, max = null)`). The rung already reflects the preset, network kind, low-data mode, heat and Stream mode, so the seed is never above what they allow: a cellular or Data saver call seeds lower. The library's transport-wide congestion control (Google Congestion Control) then confirms the rate by probing or lowers it within a few round trips. Audio-only calls keep the library's default.
+2. **Degradation policy by camera.** The front camera films a face, so the encoder lowers the frame rate a little before the resolution (`BALANCED`); the back camera films a room or motion, so the frame rate is kept and resolution gives way first (`MAINTAIN_FRAMERATE`). This is the mapping the W3C "MediaStreamTrack Content Hints" draft gives for its "detail" and "motion" hints. The policy is set with every video target and again on the camera thread when a camera switch completes; one lock serializes every read-modify-write of the sender's parameters and the peer connection's disposal, so a late camera callback never touches a disposed sender.
+
+Not done, and why: temporal scalability (section 4.3) is not enabled. Android hardware VP8 encoders often lack temporal layers and the library would fall back to software, which costs battery and heat; it needs measurement on real phones first. Content detection (beyond the camera cue) and the manual override are P1.
+
+Consequences and known limits:
+- Rule 16: neither change is measured against the CALL_QUALITY.md targets on real phones. The emulator lab cannot show the start-up gain (its "room to send" stays 0.05 to 0.3 Mbps, CPU-bound), so it was used only to check for harm: calls connect, video renders after a switch, and audio is unchanged. Time to sharp video and quality under CPU pressure must be measured with the Quality Lab on two real phones before the claim "starts sharp" is made anywhere.
+- A seed above what the path carries costs a few hundred milliseconds of loss at call start until the congestion control backs off; the seed is the rung's minimum, not its maximum, to keep that small. Audio has its own reservation and FEC.
+
 ## ADR-079 — Watch Together drift seeks aim ahead, back off, and do not count as stalls (M7)
 
 Status: Accepted (2026-12-24). Amends ADR-075 (drift correction) and ARCHITECTURE.md section 6.3. Not security-relevant.

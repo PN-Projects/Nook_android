@@ -39,6 +39,9 @@ object ProtocolFeatures {
     /** Watch Together, Sync mode: control message Watch (PROTOCOL.md section 5.1, ADR-075). */
     const val WATCH = 1L shl 22
 
+    /** Watch Together in Stream mode: the stream channel and a Stream Propose (PROTOCOL.md section 8, ADR-076). */
+    const val WATCH_STREAM = 1L shl 23
+
     fun has(features: Long, feature: Long): Boolean = features and feature == feature
 }
 

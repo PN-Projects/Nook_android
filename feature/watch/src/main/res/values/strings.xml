@@ -6,6 +6,14 @@
     <string name="watch_invited_body">Your partner wants to watch %1$s together. Pick your copy of the same file.</string>
     <string name="watch_invited_details">%1$s · %2$s</string>
     <string name="watch_choose_copy">Choose my copy</string>
+    <string name="watch_invited_stream_body">Your partner wants to watch %1$s together, streamed from their phone. Nothing is saved on yours.</string>
+    <string name="watch_join">Watch</string>
+    <string name="watch_mode_title">How do you want to watch?</string>
+    <string name="watch_mode_body">Stream it from your phone, and only you need the file. Or, if you both have the same file, each phone plays its own copy, which works better on slow connections.</string>
+    <string name="watch_mode_stream">Stream from my phone</string>
+    <string name="watch_mode_sync">We both have it</string>
+    <string name="watch_inviting_stream">Waiting for your partner to join %1$s…</string>
+    <string name="watch_too_slow">Your connection is slower than this film needs, so it may pause to load. If you both have the file, playing your own copies avoids this.</string>
     <string name="watch_not_now">Not now</string>
     <string name="watch_checking">Checking the file…</string>
     <string name="watch_return">Back to the film</string>

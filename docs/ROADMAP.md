@@ -225,6 +225,8 @@ Status (2026-12-24, ADR-075): Sync mode is built and tested in a deterministic t
 Deliverables: Range Server on host; custom data source on guest; block cache with interval set; request prioritization and cancellation; pacing and bandwidth cap; spill file with ephemeral key; end-of-file-first access pattern support; link-too-slow detection and messaging; host revoke handling.
 Acceptance: a 2-hour 1080p film streams across two networks with a forced 20-second drop and automatic recovery; seeking storms stay responsive; memory under target; call audio remains clear during streaming.
 
+Status (2026-12-24, ADR-076): Stream mode is built and tested in JVM tests over an in-memory pipe (exact bytes, seek storms with bounded queues and cache, pacing, cancellation floods, link loss and timeouts, a replaced file, corruption) and on emulators. Not yet measured: the two-hour film across two networks, memory over two hours and call audio while streaming, which need two real phones. Not built: the spill file (memory-only by choice), rolling block checks and host-only control.
+
 ## M9 — Overlays and Couple Features
 
 Deliverables: reactions tray and animations; on-screen text bubbles; partner camera bubble; haptics; rate limiting and flood tests; scrubber partner marker; polish of countdown and sync chips.

@@ -94,6 +94,8 @@ Implementation note (ADR-063): while a higher step is allowed, the encoder limit
 ### 4.4 Multiple simultaneous streams
 When a movie plays alongside a call, the call video is capped at step 4 by default on the host during Stream mode (adjustable), because the movie consumes most uplink; the call audio is never reduced.
 
+As built (M8, ADR-076): the cap applies while this phone serves a film (not yet adjustable). The film's bytes are paced at twice its average bitrate by the host and held under 12 Mbit/s by core:rtc during a call. Not yet measured on real phones.
+
 ## 5. Network Behavior
 
 - Use the library's transport-wide congestion control with a start bitrate estimate from the pre-call probe, so quality starts high instead of ramping from zero.

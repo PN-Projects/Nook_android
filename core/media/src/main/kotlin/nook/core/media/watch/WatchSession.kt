@@ -7,14 +7,23 @@ import nook.core.protocol.watch.WatchCodec
 import nook.core.protocol.watch.WatchId
 import nook.core.protocol.watch.WatchMessage
 
-/** A file one phone picked: what the partner's copy must match (PROTOCOL.md section 8.1). */
-class WatchFile(val name: String, val size: Long, fingerprint: ByteArray, val durationMillis: Long) {
+/**
+ * A file one phone picked: what the partner's copy must match (PROTOCOL.md section 8.1). With [stream] (Stream mode,
+ * ADR-076) only the proposer has it, and the partner plays it over the stream channel.
+ */
+class WatchFile(
+    val name: String,
+    val size: Long,
+    fingerprint: ByteArray,
+    val durationMillis: Long,
+    val stream: Boolean = false,
+) {
     val fingerprint: ByteArray = fingerprint.copyOf()
 
     fun matches(size: Long, fingerprint: ByteArray): Boolean =
         size == this.size && fingerprint.contentEquals(this.fingerprint)
 
-    override fun toString(): String = "WatchFile(size=$size, name=redacted)"
+    override fun toString(): String = "WatchFile(size=$size, stream=$stream, name=redacted)"
 }
 
 /** The proposer leads the shared timeline; the other phone follows it and corrects its own drift (ADR-075). */
@@ -164,6 +173,10 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
     val active: Boolean
         get() = phase !is WatchPhase.Idle && phase !is WatchPhase.Ended
 
+    /** The current session's identifier, which binds its stream messages (ADR-076); null when there is none. */
+    val sessionId: WatchId?
+        get() = id
+
     /**
      * Whether the person chose to be in this session (they proposed it or accepted), so it may keep a quiet session
      * up as an open chat would (ADR-075 item 1). Never for an invitation alone: the partner must not be able to make
@@ -186,7 +199,7 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
         deadline = nowNanos + INVITE_TIMEOUT_NANOS
         return listOf(
             WatchEffect.Send(
-                WatchMessage.Propose(proposal, file.size, file.fingerprint, file.durationMillis, file.name)
+                WatchMessage.Propose(proposal, file.size, file.fingerprint, file.durationMillis, file.name, file.stream)
             ),
         )
     }
@@ -542,7 +555,7 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
         id = message.id
         role = WatchRole.Follower
         lastHeard = nowNanos
-        val offered = WatchFile(message.name, message.size, message.fingerprint, message.durationMillis)
+        val offered = WatchFile(message.name, message.size, message.fingerprint, message.durationMillis, message.stream)
         file = offered
         phase = WatchPhase.Invited(offered)
         deadline = nowNanos + INVITE_TIMEOUT_NANOS

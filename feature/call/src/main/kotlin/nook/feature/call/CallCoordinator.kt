@@ -56,6 +56,7 @@ import nook.core.rtc.PeerState
 import nook.core.rtc.RoomView
 import nook.core.rtc.RtcEngine
 import nook.core.rtc.SignalingPort
+import nook.core.rtc.StreamInbound
 import nook.core.rtc.TransferInbound
 import nook.core.rtc.TransferTransport
 import nook.core.rtc.WatchInbound
@@ -213,10 +214,11 @@ class CallCoordinator(
         logger = logger,
         device = device?.state ?: MutableStateFlow(DeviceState()),
         // Shared sync (ADR-066), attachments (ADR-068), stickers (ADR-070), history checks (ADR-071), restore
-        // (ADR-072), restored media (ADR-073) and Watch Together (ADR-075): all ride the session's own channels.
+        // (ADR-072), restored media (ADR-073) and Watch Together in both modes (ADR-075, ADR-076): all ride the
+        // session's own channels.
         localFeatures = ProtocolFeatures.SHARED_SYNC or ProtocolFeatures.ATTACHMENTS or ProtocolFeatures.STICKERS or
             ProtocolFeatures.HISTORY or ProtocolFeatures.RESTORE or ProtocolFeatures.RESTORE_MEDIA or
-            ProtocolFeatures.WATCH,
+            ProtocolFeatures.WATCH or ProtocolFeatures.WATCH_STREAM,
         mailboxSeeds = ::adoptMailboxSeed,
         placedCalls = ::invite,
         cancelledInvitations = ::cancelInvitation,
@@ -311,6 +313,12 @@ class CallCoordinator(
     override val watchInbound: Flow<WatchInbound> get() = manager.watchInbound
 
     override suspend fun sendWatch(epoch: Int, payload: ByteArray): ChatSend = manager.sendWatch(epoch, payload)
+
+    override val streamInbound: Flow<StreamInbound> get() = manager.streamInbound
+
+    override suspend fun sendStream(epoch: Int, payload: ByteArray): ChatSend = manager.sendStream(epoch, payload)
+
+    override fun setStreaming(active: Boolean) = manager.setStreaming(active)
 
     override fun abortChat(epoch: Int, security: Boolean) = manager.abortChat(epoch, security)
 

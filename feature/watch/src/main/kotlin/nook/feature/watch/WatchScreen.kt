@@ -56,8 +56,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
@@ -130,7 +132,7 @@ fun WatchScreen(viewModel: WatchViewModel, overlay: @Composable BoxScope.() -> U
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         when (val phase = ui.phase) {
             is WatchPhase.Inviting -> Waiting(
-                text = stringResource(R.string.watch_inviting, ui.title),
+                text = stringResource(if (ui.streamed) R.string.watch_inviting_stream else R.string.watch_inviting, ui.title),
                 action = stringResource(R.string.watch_cancel),
                 onAction = coordinator::leave,
             )
@@ -310,6 +312,26 @@ private fun Player(coordinator: WatchCoordinator, ui: WatchUi, onLeave: () -> Un
         }
 
         StatusCenter(ui, Modifier.align(Alignment.Center))
+
+        // Stream mode, as the guest: the link is slower than the film (ARCHITECTURE.md section 6.2).
+        AnimatedVisibility(
+            ui.tooSlow,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 64.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.watch_too_slow),
+                style = Nook.type.caption,
+                color = Color.White,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .padding(horizontal = Nook.spacing.lg)
+                    .background(Color.Black.copy(alpha = SCRIM), Nook.shapes.card)
+                    .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.sm)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
 
         if (locked) {
             AnimatedVisibility(

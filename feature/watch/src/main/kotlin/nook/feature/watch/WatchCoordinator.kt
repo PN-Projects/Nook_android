@@ -26,6 +26,9 @@ import nook.core.common.platform.PickerTrips
 import nook.core.common.platform.SecureRandomSource
 import nook.core.common.result.Outcome
 import nook.core.media.watch.PlayerSnapshot
+import nook.core.media.watch.StreamClient
+import nook.core.media.watch.StreamHost
+import nook.core.media.watch.StreamVerdict
 import nook.core.media.watch.WatchEffect
 import nook.core.media.watch.WatchEnd
 import nook.core.media.watch.WatchFile
@@ -34,10 +37,13 @@ import nook.core.media.watch.WatchRole
 import nook.core.media.watch.WatchSession
 import nook.core.media.watch.WatchWait
 import nook.core.protocol.shared.ProtocolFeatures
+import nook.core.protocol.watch.StreamCodec
+import nook.core.protocol.watch.StreamMessage
 import nook.core.protocol.watch.WatchCodec
 import nook.core.protocol.watch.WatchId
 import nook.core.protocol.watch.WatchMessage
 import nook.core.rtc.ChatSend
+import nook.core.rtc.StreamInbound
 import nook.core.rtc.WatchInbound
 import nook.core.rtc.WatchTransport
 import javax.inject.Inject
@@ -68,13 +74,20 @@ data class WatchUi(
     val partnerGapMillis: Long? = null,
     /** This phone has a player open (the full-screen player belongs on screen). */
     val playerOpen: Boolean = false,
+    /** The partner's phone can receive a film streamed from this one (Stream mode, ADR-076). */
+    val canStream: Boolean = false,
+    /** This session streams the film from the proposer's phone. */
+    val streamed: Boolean = false,
+    /** Stream mode, as the guest: the link carries less than the film needs, so it may pause to load. */
+    val tooSlow: Boolean = false,
 ) {
     // The title is the partner's file name: never in a log line or crash text (security review L10).
     override fun toString(): String = "WatchUi(phase=$phase, role=$role, playerOpen=$playerOpen)"
 }
 
 /**
- * Watch Together in Sync mode for the whole app (ADR-075): one [WatchSession] fed by the session's control channel,
+ * Watch Together for the whole app, in Sync mode (ADR-075) and Stream mode (ADR-076): one [WatchSession] fed by the
+ * session's control channel,
  * a tick and the local player, whose effects it carries out. Everything runs on the main thread, where the player
  * lives; the work per event is O(1) and fingerprinting runs on the IO dispatcher. Outgoing messages keep their order
  * through one bounded queue. A malformed watch message from the partner ends the watch session (fail closed).
@@ -97,7 +110,26 @@ class WatchCoordinator @Inject constructor(
     private val state = MutableStateFlow(WatchUi())
     val ui: StateFlow<WatchUi> = state.asStateFlow()
 
+    // Read by the stream threads too.
+    @Volatile
     private var epoch: Int? = null
+    private var partnerStreams = false
+
+    /** Stream mode, as the host: serves the guest's ranges from this phone's file. */
+    @Volatile
+    private var streamHost: StreamHost? = null
+    private var hostPump: Job? = null
+
+    /** Stream mode, as the guest: the player's reads become range requests. */
+    @Volatile
+    private var streamClient: StreamClient? = null
+
+    /** The guest's requests and the host's refusals, in order (the host's chunks go through [hostPump]). */
+    private val streamOut = Channel<StreamMessage>(STREAM_OUTBOX_CAPACITY)
+
+    /** The host told this guest its file is gone: its End follows, so the player's failure is not this phone's. */
+    @Volatile
+    private var hostLost = false
     private var localUri: Uri? = null
     private var title = ""
     private var player: WatchPlayer? = null
@@ -136,28 +168,47 @@ class WatchCoordinator @Inject constructor(
         scope.launch {
             combine(transport.link, transport.partnerFeatures) { link, features ->
                 val watch = features != null && ProtocolFeatures.has(features.features, ProtocolFeatures.WATCH)
-                link?.epoch?.takeIf { watch && features.epoch == it }
-            }.distinctUntilChanged().collect(::onEpoch)
+                val streams = features != null && ProtocolFeatures.has(features.features, ProtocolFeatures.WATCH_STREAM)
+                link?.epoch?.takeIf { watch && features.epoch == it }?.let { it to streams }
+            }.distinctUntilChanged().collect { current ->
+                partnerStreams = current?.second == true
+                onEpoch(current?.first)
+            }
         }
+        scope.launch(dispatchers.io) { transport.streamInbound.collect(::onStream) }
+        scope.launch(dispatchers.io) { for (message in streamOut) sendStream(message) }
         scope.launch { transport.watchInbound.collect { guarded { onInbound(it) } } }
         scope.launch { for (message in outbox) guarded { send(message) } }
     }
 
     // ---- From the screens -----------------------------------------------------------------------------------------
 
-    /** Propose [uri], the person's copy, to the partner. */
-    fun propose(uri: Uri) = pick(uri) { file ->
+    /**
+     * Propose [uri], the person's copy, to the partner: in Sync mode, or in Stream mode ([stream]) when the partner's
+     * phone supports it, where only this phone needs the file.
+     */
+    fun propose(uri: Uri, stream: Boolean = false) = pick(uri) { file ->
         if (session.active) {
             notice = WatchNotice.PartnerInvitedFirst
             return@pick
         }
         adopt(file)
-        run(session.propose(WatchFile(file.name, file.size, file.fingerprint, file.durationMillis), now()))
+        val streamed = stream && partnerStreams
+        run(session.propose(WatchFile(file.name, file.size, file.fingerprint, file.durationMillis, streamed), now()))
+    }
+
+    /** Answer the partner's Stream mode invitation: nothing to pick, the film comes from their phone. */
+    fun acceptStream() = guarded {
+        val invited = session.phase as? WatchPhase.Invited ?: return@guarded
+        if (!invited.file.stream || epoch == null) return@guarded
+        localUri = null
+        run(session.accept(invited.file.size, invited.file.fingerprint, now()))
     }
 
     /** Answer the partner's invitation with [uri], this person's copy. */
     fun accept(uri: Uri) = pick(uri) { file ->
-        if (session.phase !is WatchPhase.Invited) return@pick
+        val invited = session.phase as? WatchPhase.Invited ?: return@pick
+        if (invited.file.stream) return@pick
         adopt(file)
         run(session.accept(file.size, file.fingerprint, clock.monotonicNanos()))
     }
@@ -222,7 +273,11 @@ class WatchCoordinator @Inject constructor(
 
     override fun onPlayerEnded() = guarded { run(session.finished()) }
 
-    override fun onPlayerFailed() = guarded { run(session.leave(lost = true)) }
+    override fun onPlayerFailed() = guarded {
+        // A streamed film whose host lost its file: the host's End says so, and that is what the person sees.
+        if (streamClient != null && hostLost) return@guarded
+        run(session.leave(lost = true))
+    }
 
     // ---- Internals ------------------------------------------------------------------------------------------------
 
@@ -259,8 +314,13 @@ class WatchCoordinator @Inject constructor(
     private fun onEpoch(current: Int?) = guarded {
         val previous = epoch
         epoch = current
-        if (previous != null && current != previous) run(session.linkLost(now()))
+        if (previous != null && current != previous) {
+            streamClient?.linkLost()
+            streamHost?.reset()
+            run(session.linkLost(now()))
+        }
         if (current != null && current != previous) {
+            streamClient?.linkBack()
             pendingFarewell?.let { farewell ->
                 pendingFarewell = null
                 outbox.trySend(farewell)
@@ -320,6 +380,7 @@ class WatchCoordinator @Inject constructor(
 
     private fun closeQuietly() {
         runCatching { player?.release() }
+        runCatching { stopStream() }
         player = null
         localUri = null
         ticker?.cancel()
@@ -337,6 +398,7 @@ class WatchCoordinator @Inject constructor(
                 while (isActive && session.active) {
                     delay(TICK_MILLIS)
                     guarded {
+                        streamClient?.tick(now())
                         session.tick(snapshot(), now()).forEach(::apply)
                         holdWhileUnseen()
                         if (!session.active) transport.setWatching(false)
@@ -362,9 +424,95 @@ class WatchCoordinator @Inject constructor(
     }
 
     private fun open() {
-        val uri = localUri ?: return run(session.leave(lost = true))
+        val file = session.file ?: return run(session.leave(lost = true))
+        val id = session.sessionId ?: return run(session.leave(lost = true))
         player?.release()
-        player = WatchPlayer(context, uri, this, clock::monotonicNanos)
+        stopStream()
+        if (file.stream && session.role == WatchRole.Follower) {
+            val client = StreamClient(id, file.size, file.durationMillis, clock::monotonicNanos, { message ->
+                streamOut.trySend(message).isSuccess
+            })
+            hostLost = false
+            streamClient = client
+            player = WatchPlayer(context, WatchMedia.Stream(client), this, clock::monotonicNanos)
+            return
+        }
+        val uri = localUri ?: return run(session.leave(lost = true))
+        if (file.stream && !startHost(uri, file, id)) return run(session.leave(lost = true))
+        player = WatchPlayer(context, WatchMedia.Local(uri), this, clock::monotonicNanos)
+    }
+
+    /** Stream mode, as the host: serve [file] to the partner for session [id]. False when it cannot be opened. */
+    private fun startHost(uri: Uri, file: WatchFile, id: WatchId): Boolean {
+        val source = ContentStreamSource.open(context, uri) ?: return false
+        val host = StreamHost(id, source, file.size, StreamHost.rateFor(file.size, file.durationMillis))
+        streamHost = host
+        transport.setStreaming(true)
+        hostPump = scope.launch(dispatchers.io) { serve(host) }
+        return true
+    }
+
+    private fun stopStream() {
+        hostPump?.cancel()
+        hostPump = null
+        streamHost?.close()
+        streamHost = null
+        streamClient?.close()
+        streamClient = null
+        hostLost = false
+        transport.setStreaming(false)
+    }
+
+    /**
+     * The host's sending loop (IO dispatcher): one chunk at a time, as the pacing allows; a busy channel is waited
+     * out. A file that cannot be read any more ends the session as this phone's file lost.
+     */
+    private suspend fun serve(host: StreamHost) {
+        while (streamHost === host) {
+            val message = host.next(now())
+            if (message == null) {
+                if (host.lost) break
+                val wait = host.waitNanos(now())
+                delay(wait?.let { (it / NANOS_PER_MILLI).coerceIn(1, IDLE_SERVE_MILLIS) } ?: IDLE_SERVE_MILLIS)
+                continue
+            }
+            sendStream(message)
+        }
+        if (host.lost) withContext(dispatchers.main) { guarded { if (streamHost === host) run(session.leave(true)) } }
+    }
+
+    /** A stream message from the partner (IO dispatcher): to this phone's host or guest, whichever runs. */
+    private suspend fun onStream(inbound: StreamInbound) {
+        if (inbound.epoch != epoch) return
+        val message = when (val decoded = StreamCodec.decode(inbound.plaintext)) {
+            is Outcome.Success -> decoded.value
+            // Authenticated yet malformed: a broken or hostile sender. The watch session ends here.
+            is Outcome.Failure -> return withContext(dispatchers.main) { guarded { run(session.fail()) } }
+        }
+        streamHost?.let { host ->
+            host.receive(message).forEach { streamOut.trySend(it) }
+            return
+        }
+        val client = streamClient ?: return
+        when (client.receive(message)) {
+            StreamVerdict.Fine -> Unit
+            StreamVerdict.HostLost -> hostLost = true
+            StreamVerdict.Broken -> withContext(dispatchers.main) {
+                guarded { if (streamClient === client) run(session.fail()) }
+            }
+        }
+    }
+
+    /** Sends [message] on the stream channel, waiting out a busy channel; dropped when the link is gone. */
+    private suspend fun sendStream(message: StreamMessage) {
+        val bytes = (StreamCodec.encode(message) as? Outcome.Success)?.value ?: return
+        while (true) {
+            val target = epoch ?: return
+            when (transport.sendStream(target, bytes)) {
+                ChatSend.Sent, ChatSend.Closed -> return
+                ChatSend.Busy -> delay(STREAM_BUSY_RETRY_MILLIS)
+            }
+        }
     }
 
     /**
@@ -380,6 +528,7 @@ class WatchCoordinator @Inject constructor(
 
     private fun close() {
         player?.release()
+        stopStream()
         player = null
         localUri = null
         ticker?.cancel()
@@ -433,6 +582,9 @@ class WatchCoordinator @Inject constructor(
             partnerPositionMillis = partnerNow,
             partnerGapMillis = gap,
             playerOpen = player != null,
+            canStream = partnerStreams && epoch != null,
+            streamed = file?.stream == true,
+            tooSlow = streamClient?.tooSlow == true,
         )
     }
 
@@ -445,6 +597,9 @@ class WatchCoordinator @Inject constructor(
         const val NANOS_PER_SECOND = 1_000_000_000.0
         const val INBOUND_PER_SECOND = 40.0
         const val INBOUND_BURST = 80
+        const val STREAM_OUTBOX_CAPACITY = 64
+        const val STREAM_BUSY_RETRY_MILLIS = 5L
+        const val IDLE_SERVE_MILLIS = 20L
     }
 }
 

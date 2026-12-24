@@ -409,6 +409,7 @@ Carried inside control type 7, so they ride the control channel's sealing, count
 | 8 | End | id 8, reason u8 (1 Left, 2 Finished, 3 FileLost) |
 | 9 | ClockPing | token i64, t0 i64 |
 | 10 | ClockPong | token i64, t0 i64 (echoed), t1 i64 (ping received), t2 i64 (pong sent) |
+| 11 | Propose, Stream mode (M8, ADR-076) | as type 1; only the proposer has the file, and the partner reads it over the stream channel (section 8). Sent only when both phones announced Caps bit 23 |
 
 Rules (core:protocol `WatchCodec`, core:media `WatchSession`):
 - **Sync mode only in M7.** The proposer leads the shared timeline; the other phone follows. Accept is sent only when this phone's own copy has the same size and fingerprint; otherwise Decline DifferentFile.
@@ -528,6 +529,17 @@ Rules:
 - Host enforces a maximum concurrent requests and a bitrate cap from settings; when throttled it replies with an advisory so the guest slows read-ahead rather than retrying aggressively.
 - Guest verifies the total length announced in WatchPropose against any range response; a mismatch aborts playback with a clear error.
 - The file's fingerprint (see below) is exchanged in WatchPropose; in Stream mode the guest does not verify the whole file, but verifies a rolling hash of selected blocks on the host's request to detect a file replaced mid-session.
+
+As implemented (M8, ADR-076, core:protocol `StreamCodec`), every message is bound to the watch session's 8-byte id, all integers big-endian:
+
+| Type | Message | Body after the type byte and the session id |
+|---|---|---|
+| 1 | Request (guest to host) | number u32, offset i64 (0 to 2^40 − 1), length u32 (1 to 262,144), priority u8 (0 urgent, 1 normal, 2 background) |
+| 2 | Cancel (guest to host) | number u32 |
+| 3 | Data (host to guest) | number u32, offset within the range u32 (under 262,144), last u8 (0 or 1), then 1 to 16,000 bytes to the end; the offset plus the bytes stay within 262,144 |
+| 4 | Refused (host to guest) | number u32, reason u8 (1 out of bounds, 2 unavailable, 3 throttled) |
+
+Decoding is total: unknown types, out-of-range fields and trailing bytes are refused. The stream channel is ordered and reliable (ADR-076 item 1), so a range's chunks arrive in order; each must continue its range exactly. Stream mode is proposed with a Propose under type 11 (section 5.1) and gated by Caps bit 23. Not implemented: the rolling block check named above (ADR-076 known limits).
 
 ### 8.1 File Fingerprint
 

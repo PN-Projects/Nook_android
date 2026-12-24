@@ -14,9 +14,12 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.ContentDataSource
 import androidx.media3.datasource.DataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import nook.core.media.watch.StreamClient
 import nook.core.media.watch.WatchEffect
 import kotlin.math.abs
 
@@ -34,9 +37,16 @@ internal interface WatchPlayerEvents {
     fun onPlayerFailed()
 }
 
+/** What the player reads: this phone's own copy, or the partner's film over the stream channel (ADR-076). */
+internal sealed interface WatchMedia {
+    data class Local(val uri: Uri) : WatchMedia
+
+    class Stream(val client: StreamClient) : WatchMedia
+}
+
 /**
- * The local copy's player (ADR-075): an ExoPlayer that only ever reads the picked content:// URI (no HTTP or other
- * network data source is built, so nothing can leave the phone from here). It executes the session's effects at their
+ * The film's player (ADR-075, ADR-076): an ExoPlayer that only ever reads the picked content:// URI, or in Stream mode
+ * only the stream client (no HTTP or other network data source is built, so nothing can leave the phone from here). It executes the session's effects at their
  * instants on this phone's monotonic clock (System.nanoTime, as the session layer uses) and reports readiness and
  * stalls. Audio focus is not requested: a focus loss would pause one phone alone and break the shared timeline, and
  * the call's own audio keeps its communication mode. Main thread only; [release] on every exit path.
@@ -44,15 +54,19 @@ internal interface WatchPlayerEvents {
 @OptIn(UnstableApi::class)
 internal class WatchPlayer(
     context: Context,
-    uri: Uri,
+    media: WatchMedia,
     private val events: WatchPlayerEvents,
     /** The session layer's monotonic clock (NookClock.monotonicNanos). */
     private val nanos: () -> Long,
 ) {
     private val handler = Handler(Looper.getMainLooper())
-    private val contentOnly = DataSource.Factory { ContentDataSource(context) }
+    private val onlySource = when (media) {
+        is WatchMedia.Local -> DataSource.Factory { ContentDataSource(context) }
+        is WatchMedia.Stream -> DataSource.Factory { StreamDataSource(media.client) }
+    }
     val exo: ExoPlayer = ExoPlayer.Builder(context)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(contentOnly))
+        .setMediaSourceFactory(DefaultMediaSourceFactory(onlySource))
+        .apply { if (media is WatchMedia.Stream) setLoadControl(streamLoadControl()) }
         .setAudioAttributes(
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
             false,
@@ -114,7 +128,14 @@ internal class WatchPlayer(
         exo.addListener(listener)
         // Exact seeks: both phones must land on the same frame, not the nearest key frame.
         exo.setSeekParameters(SeekParameters.EXACT)
-        exo.setMediaItem(MediaItem.fromUri(uri))
+        exo.setMediaItem(
+            MediaItem.fromUri(
+                when (media) {
+                    is WatchMedia.Local -> media.uri
+                    is WatchMedia.Stream -> StreamDataSource.FILM
+                },
+            ),
+        )
         exo.playWhenReady = false
         exo.prepare()
     }
@@ -218,6 +239,19 @@ internal class WatchPlayer(
 
     companion object {
         const val SKIP_MILLIS = 10_000L
+
+        /**
+         * Stream mode keeps 30 to 60 seconds ahead (ARCHITECTURE.md section 6.2): loading pauses when a minute is
+         * held, so the stream rests between bursts instead of competing with the call all the time.
+         */
+        private fun streamLoadControl(): LoadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(STREAM_MIN_BUFFER_MILLIS, STREAM_MAX_BUFFER_MILLIS, START_BUFFER_MILLIS, RESUME_MILLIS)
+            .build()
+
+        private const val STREAM_MIN_BUFFER_MILLIS = 30_000
+        private const val STREAM_MAX_BUFFER_MILLIS = 60_000
+        private const val START_BUFFER_MILLIS = 2_500
+        private const val RESUME_MILLIS = 5_000
         private const val STALL_MILLIS = 900L
         private const val SEEK_GRACE_MILLIS = 3_000L
         private const val CONTINUE_MILLIS = 80L

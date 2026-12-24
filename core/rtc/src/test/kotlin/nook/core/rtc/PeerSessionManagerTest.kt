@@ -598,6 +598,52 @@ class PeerSessionManagerTest {
     }
 
     @Test
+    fun streamPayloadsFlowBetweenPhonesThatBothAnnouncedStreamMode() = runTest {
+        val both = ProtocolFeatures.WATCH or ProtocolFeatures.WATCH_STREAM
+        val world = world(aFeatures = both, bFeatures = both)
+        val toB = mutableListOf<StreamInbound>()
+        backgroundScope.launch { world.b.manager.streamInbound.collect { toB += it } }
+        openRoom(world)
+        val epoch = world.a.epoch()
+        val largest = ByteArray(WatchTransport.STREAM_PAYLOAD_MAX) { it.toByte() }
+        assertEquals(ChatSend.Sent, world.a.manager.sendStream(epoch, byteArrayOf(4, 2)))
+        assertEquals(ChatSend.Sent, world.a.manager.sendStream(epoch, largest))
+        runCurrent()
+        assertEquals(listOf(listOf<Byte>(4, 2), largest.toList()), toB.map { it.plaintext.toList() })
+        assertEquals("payloads are redacted", "StreamInbound(${world.b.epoch()}, size=2)", toB.first().toString())
+        assertEquals(ChatSend.Closed, world.a.manager.sendStream(epoch, ByteArray(0)))
+        assertEquals(ChatSend.Closed, world.a.manager.sendStream(epoch, ByteArray(WatchTransport.STREAM_PAYLOAD_MAX + 1)))
+        assertEquals(ChatSend.Closed, world.a.manager.sendStream(epoch + 1, byteArrayOf(1)))
+        world.both.forEach { assertNotNull("the session stays up", it.manager.link.value) }
+    }
+
+    @Test
+    fun streamIsNeverSentToAPartnerThatDidNotAnnounceStreamMode() = runTest {
+        val world = world(
+            aFeatures = ProtocolFeatures.WATCH or ProtocolFeatures.WATCH_STREAM,
+            bFeatures = ProtocolFeatures.WATCH,
+        )
+        openRoom(world)
+        assertEquals(ChatSend.Closed, world.a.manager.sendStream(world.a.epoch(), byteArrayOf(1)))
+        assertEquals(ChatSend.Closed, world.b.manager.sendStream(world.b.epoch(), byteArrayOf(1)))
+        world.both.forEach { assertNotNull("the session stays up", it.manager.link.value) }
+    }
+
+    @Test
+    fun servingAStreamCapsTheCallVideo() = runTest {
+        val world = world()
+        connect(world, world.a, world.b)
+        world.a.manager.setStreaming(true)
+        settle()
+        val capped = checkNotNull(world.a.connection.quality).videoStep
+        // CALL_QUALITY.md section 4.4: the host's call video stays at step 4 or below while the film streams.
+        assertTrue("$capped", capped.ordinal >= VideoStep.Sd.ordinal)
+        world.a.manager.setStreaming(false)
+        settle()
+        assertConnected(world)
+    }
+
+    @Test
     fun mediaControlsReachTheEngineAndThePartner() = runTest {
         val world = world()
         connect(world, world.a, world.b)

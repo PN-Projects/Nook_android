@@ -14,6 +14,8 @@ data class QualityChoices(
     val audio: AudioProfile = AudioProfile.SpeechStandard,
     /** Low-data mode (FR-CALL-2) is the Data saver preset for video; audio is untouched. */
     val lowData: Boolean = false,
+    /** This phone serves a film in Stream mode (CALL_QUALITY.md section 4.4, ADR-076). */
+    val streaming: Boolean = false,
 )
 
 /** The live Quality Lab view (CALL_QUALITY.md section 6): on this phone only, never sent, never stored. */
@@ -104,6 +106,7 @@ class CallQuality(choices: QualityChoices, device: DeviceState, start: VideoStep
         batteryLow = device.batteryLow,
         hardwareVideo = hardwareVideo(),
         lowData = choices.lowData,
+        streaming = choices.streaming,
     )
 
     private fun changed(target: QualityTarget): QualityTarget? =

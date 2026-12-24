@@ -2,7 +2,18 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
-## M7 — Watch Together, Sync Mode (2026-12-24)
+## M8 — Watch Together, Stream Mode (2026-12-24)
+
+### Added
+- **Watch a film only one of you has** (FR-WATCH-2, ADR-076). Pick a video, then choose "Stream from my phone". Your partner taps Watch on the invitation, and the film plays on both phones in step, with the same controls as before. Nothing is saved on your partner's phone: the part of the film being watched is held in memory and wiped when you stop.
+- **Seeking works like a local file.** Your partner's phone asks for exactly the parts it needs, the part being watched first, and drops what a seek made unnecessary.
+- **Gentle on the call.** While a call runs, the film is sent no faster than it needs, your call video drops to a lighter quality step, and your voices keep their full share.
+- **Honest about slow links.** If the connection is slower than the film needs, your partner sees a note that it may pause to load, and that playing your own copies avoids it.
+
+### Security and privacy
+- The film travels end to end encrypted on its own channel of your session, only when both phones support Stream mode. Nothing of it is written to your partner's storage.
+- A sender that breaks the rules (a part out of place, a refusal that cannot be true) ends the watch session. A file that changes on the sending phone stops the stream.
+
 
 ### Added
 - **Watch a film together** (FR-WATCH-1, ADR-075). Choose "Watch together" in the conversation's menu and pick a video on your phone. Your partner gets an invitation in the conversation with its name, length and size, and picks their own copy of the same file. Nook checks that both copies are the same file, then counts down 3, 2, 1 and starts on both phones at once. No video is sent: each phone plays its own copy.

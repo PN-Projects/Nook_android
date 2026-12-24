@@ -28,6 +28,7 @@ import nook.core.protocol.signaling.SignalingBodies
 import nook.core.protocol.signaling.SignalingEnvelope
 import nook.core.protocol.signaling.SignalingHeader
 import nook.core.protocol.transfer.TransferCodec
+import nook.core.protocol.watch.StreamCodec
 import nook.core.protocol.watch.WatchCodec
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -179,6 +180,11 @@ class ProtocolFuzzTest {
         fuzz("watch", WatchGenerators.seeds(seed, 32)) { input -> WatchCodec.decode(input) }
         val padded = WatchGenerators.seeds(seed, 16).map { (WatchCodec.padding.pad(it) as Outcome.Success).value }
         fuzz("watch-padded", padded) { input -> WatchCodec.decodePadded(input) }
+    }
+
+    @Test
+    fun `stream parser survives mutation`() {
+        fuzz("stream", StreamGenerators.seeds(seed, 32)) { input -> StreamCodec.decode(input) }
     }
 
     @Test

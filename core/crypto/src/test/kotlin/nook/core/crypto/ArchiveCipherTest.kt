@@ -1,8 +1,5 @@
 package nook.core.crypto
 
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.IOException
 import nook.core.common.error.ErrorCode
 import nook.core.common.result.Outcome
 import nook.core.crypto.archive.ArchiveCipher
@@ -14,6 +11,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 
 /** The encrypted archive container (ADR-082 items 1 and 2). */
 class ArchiveCipherTest {
@@ -26,7 +26,10 @@ class ArchiveCipherTest {
     private fun key(text: String, header: ArchiveHeader): SecretBytes =
         ArchiveCipher.passphrase(text).value().use { ArchiveCipher.deriveKey(it, header).value() }
 
-    /** Computed independently by tools/vectors/archive_m6b.py (argon2-cffi and `cryptography`, not BouncyCastle/Tink). */
+    /**
+     * Computed independently by tools/vectors/archive_m6b.py (argon2-cffi and `cryptography`, not BouncyCastle or
+     * Tink).
+     */
     @Test
     fun `the header, key and a body match the independent vectors`() {
         val header = ArchiveHeader.withSalt(salt)
@@ -95,8 +98,14 @@ class ArchiveCipherTest {
         )
         cases.forEach { assertEquals(ErrorCode.STORAGE_ARCHIVE_INVALID, ArchiveHeader.parse(it).code()) }
         // A newer version is not garbage: the screen asks for an update.
-        assertEquals(ErrorCode.STORAGE_ARCHIVE_UNSUPPORTED, ArchiveHeader.parse(good.copyOf().also { it[9] = 2 }).code())
-        assertEquals(ErrorCode.STORAGE_ARCHIVE_INVALID, ArchiveHeader.read(ByteArrayInputStream(good.copyOf(20))).code())
+        assertEquals(
+            ErrorCode.STORAGE_ARCHIVE_UNSUPPORTED,
+            ArchiveHeader.parse(good.copyOf().also { it[9] = 2 }).code()
+        )
+        assertEquals(
+            ErrorCode.STORAGE_ARCHIVE_INVALID,
+            ArchiveHeader.read(ByteArrayInputStream(good.copyOf(20))).code()
+        )
 
         // Fuzz: random headers never throw.
         val random = java.util.Random(11)
@@ -106,7 +115,8 @@ class ArchiveCipherTest {
             when (val parsed = ArchiveHeader.parse(bytes)) {
                 is Outcome.Success -> assertTrue(parsed.value.params.isAtLeastConservative)
                 is Outcome.Failure -> assertTrue(
-                    parsed.error.code in setOf(ErrorCode.STORAGE_ARCHIVE_INVALID, ErrorCode.STORAGE_ARCHIVE_UNSUPPORTED),
+                    parsed.error.code in
+                        setOf(ErrorCode.STORAGE_ARCHIVE_INVALID, ErrorCode.STORAGE_ARCHIVE_UNSUPPORTED),
                 )
             }
         }
@@ -123,7 +133,8 @@ class ArchiveCipherTest {
     }
 
     private companion object {
-        const val HEADER = "4e4f4f4b41524348000101000100000304000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+        const val HEADER = "4e4f4f4b41524348000101000100000304" +
+            "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
         const val KEY = "2a8fe5e552f65c28a48a9dc3937195d3dabb6eb0b0ec10e8c30a0e3547710514"
         const val FILE = HEADER + "28404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5fa0a1a2a3a4a5a6" +
             "d77859512f498ec1e6f93a97ac9762c15058cf536ba0a1c5e8f1d77551720f353be593"

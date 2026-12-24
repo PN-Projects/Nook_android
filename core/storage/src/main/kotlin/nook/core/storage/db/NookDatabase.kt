@@ -62,7 +62,7 @@ abstract class NookDatabase : RoomDatabase() {
     abstract fun archiveDao(): ArchiveDao
 
     companion object {
-        const val VERSION = 8
+        const val VERSION = 9
         const val FILE_NAME = "nook.db"
 
         /** Every migration, in order. Destructive fallback is forbidden (DATA_MODEL.md section 4). */
@@ -74,6 +74,7 @@ abstract class NookDatabase : RoomDatabase() {
             Migration5To6,
             Migration6To7,
             Migration7To8,
+            Migration8To9,
         )
 
         /**
@@ -146,6 +147,22 @@ private const val ATTACHMENT_SCHEMA = 5
 private const val STICKER_SCHEMA = 6
 private const val HISTORY_SCHEMA = 7
 private const val RESTORE_SCHEMA = 8
+private const val ARCHIVE_SCHEMA = 9
+
+/**
+ * M6B export and import (ADR-082): the archived flag and the index the chat window and the earlier history seek.
+ * Adds a column and an index; a row is archived exactly when its epoch is the archive's (none exist before 9).
+ */
+object Migration8To9 : androidx.room.migration.Migration(RESTORE_SCHEMA, ARCHIVE_SCHEMA) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `message` ADD COLUMN `archived` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("UPDATE `message` SET `archived` = 1 WHERE `pairing_epoch` = $ARCHIVE_EPOCH")
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_message_archived_created_id` ON `message` " +
+                "(`archived`, `created_at`, `id`)",
+        )
+    }
+}
 
 /** M6B part 2b (ADR-073): the restored-items index. Adds an index only; no row changes. */
 object Migration7To8 : androidx.room.migration.Migration(HISTORY_SCHEMA, RESTORE_SCHEMA) {

@@ -1,13 +1,13 @@
 package nook.core.history.archive
 
+import nook.core.common.error.ErrorCode
+import nook.core.common.result.Outcome
+import nook.core.crypto.primitive.StreamingFileCipher
 import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
-import nook.core.common.error.ErrorCode
-import nook.core.common.result.Outcome
-import nook.core.crypto.primitive.StreamingFileCipher
 
 /** A typed stop inside the archive readers; converted to an Outcome at their boundary. No stack trace. */
 internal class ArchiveStop(val code: ErrorCode) : IOException(null, null) {
@@ -27,7 +27,7 @@ internal class RecordWriter(private val out: OutputStream) {
             if (!fits(record, payload)) throw ArchiveStop(ErrorCode.STORAGE_CORRUPT)
             val length = payload.size
             out.write(ArchiveCodec.type(record))
-            out.write(byteArrayOf((length ushr 24).toByte(), (length ushr 16).toByte(), (length ushr 8).toByte(), length.toByte()))
+            out.write(ByteArray(Int.SIZE_BYTES) { (length ushr ((Int.SIZE_BYTES - 1 - it) * Byte.SIZE_BITS)).toByte() })
             out.write(payload)
         } finally {
             payload.fill(0)
@@ -40,9 +40,11 @@ internal class RecordWriter(private val out: OutputStream) {
             fits(record, payload).also { payload.fill(0) }
         }
 
-        private fun fits(record: ArchiveRecord, payload: ByteArray): Boolean =
-            payload.size <= ArchiveLimits.MAX_RECORD_BYTES &&
-                (record is ArchiveRecord.Chunk || ArchiveCodec.decode(ArchiveCodec.type(record), payload) is Outcome.Success)
+        private fun fits(record: ArchiveRecord, payload: ByteArray): Boolean {
+            if (payload.size > ArchiveLimits.MAX_RECORD_BYTES) return false
+            if (record is ArchiveRecord.Chunk) return true
+            return ArchiveCodec.decode(ArchiveCodec.type(record), payload) is Outcome.Success
+        }
     }
 }
 
@@ -136,7 +138,11 @@ internal class ArchiveWalker(input: InputStream) {
 
     suspend fun walk(visitor: ArchiveVisitor): ArchiveRecord.End {
         manifest = take() as? ArchiveRecord.Manifest ?: invalid()
-        if (manifest.contentVersion != ArchiveLimits.CONTENT_VERSION) throw ArchiveStop(ErrorCode.STORAGE_ARCHIVE_UNSUPPORTED)
+        if (manifest.contentVersion != ArchiveLimits.CONTENT_VERSION) {
+            throw ArchiveStop(
+                ErrorCode.STORAGE_ARCHIVE_UNSUPPORTED
+            )
+        }
         var lastId: String? = null
         var lastWatch: String? = null
         while (true) {

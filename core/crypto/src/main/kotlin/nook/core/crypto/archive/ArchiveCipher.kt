@@ -1,9 +1,5 @@
 package nook.core.crypto.archive
 
-import java.io.IOException
-import java.io.InputStream
-import java.io.OutputStream
-import java.text.Normalizer
 import nook.core.common.error.ErrorCode
 import nook.core.common.platform.SecureRandomSource
 import nook.core.common.result.Outcome
@@ -12,6 +8,10 @@ import nook.core.crypto.DomainLabel
 import nook.core.crypto.SecretBytes
 import nook.core.crypto.primitive.Argon2id
 import nook.core.crypto.primitive.StreamingFileCipher
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.text.Normalizer
 
 /**
  * The plaintext header of an encrypted archive (ADR-082 item 1), exactly [SIZE] bytes:
@@ -84,7 +84,8 @@ class ArchiveHeader private constructor(val params: Argon2id.Params, private val
             if (memory > Argon2id.MAX_MEMORY_KIB || passes > MAX_PASSES || lanes !in 1..MAX_LANES) return invalid()
             val params = Argon2id.Params(memory.toInt(), passes.toInt(), lanes.toInt())
             val conservative = Argon2id.Params.Conservative
-            if (!params.isWithinBounds || !params.isAtLeastConservative || params.parallelism < conservative.parallelism) {
+            val weak = !params.isAtLeastConservative || params.parallelism < conservative.parallelism
+            if (!params.isWithinBounds || weak) {
                 return invalid()
             }
             return Outcome.Success(ArchiveHeader(params, bytes.copyOfRange(at, SIZE)))
@@ -162,7 +163,9 @@ object ArchiveCipher {
         associatedData = DomainLabel.ArchiveKey.associatedData(header.encoded),
     )
 
-    /** Writes [header] to [target], then returns the stream the records are written to. Closing it finishes the file. */
+    /**
+     * Writes [header] to [target], then returns the stream the records are written to. Closing it finishes the file.
+     */
     fun encrypting(key: SecretBytes, header: ArchiveHeader, target: OutputStream): Outcome<OutputStream> {
         try {
             target.write(header.encoded)

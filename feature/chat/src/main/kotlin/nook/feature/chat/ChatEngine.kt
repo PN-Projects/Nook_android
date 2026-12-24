@@ -1010,16 +1010,16 @@ class ChatEngine(
     )
 
     /**
-     * The partner may change only messages of this pairing: never a previous partner's (security review H1). Restored
-     * messages count, though their times predate the restore pairing (ADR-072 amendment item 13).
-     */
-    /**
-     * A reply target only when it is a message of this pairing (ADR-082 security review H1): never a message brought back
-     * from an archive or an earlier partner's, whose identifier would tell the partner when it was written.
+     * A reply target only when it is a message of this pairing (ADR-082 security review H1): never a message brought
+     * back from an archive or an earlier partner's, whose identifier would tell the partner when it was written.
      */
     private fun replyOf(tx: ChatTx, target: String?, since: Long): String? =
         target?.let(MessageId::parse)?.takeIf { ofThisPairing(tx, it, since) }?.text
 
+    /**
+     * The partner may change only messages of this pairing: never a previous partner's (security review H1). Restored
+     * messages count, though their times predate the restore pairing (ADR-072 amendment item 13).
+     */
     private fun ofThisPairing(
         tx: ChatTx,
         target: MessageId,

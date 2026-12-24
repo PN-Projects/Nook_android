@@ -47,21 +47,22 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import java.text.DateFormat
-import java.text.NumberFormat
-import java.time.LocalDate
-import java.util.Date
 import kotlinx.coroutines.launch
 import nook.core.common.error.ErrorCode
 import nook.core.crypto.archive.ArchiveCipher
 import nook.core.designsystem.component.NookPrimaryButton
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.component.NookSecretTextField
+import nook.core.designsystem.secure.ProtectFromCapture
 import nook.core.designsystem.theme.Nook
 import nook.core.history.archive.ArchiveKind
 import nook.core.history.archive.ArchiveProgress
 import nook.core.history.archive.EarlierMessage
 import nook.core.media.reauthenticate
+import java.text.DateFormat
+import java.text.NumberFormat
+import java.time.LocalDate
+import java.util.Date
 
 /** What the passphrase card is asking for. */
 private sealed interface Asking {
@@ -91,7 +92,9 @@ fun ArchiveScreen(viewModel: ArchiveViewModel, onBack: () -> Unit) {
         return
     }
     BackHandler(onBack = onBack)
-    KeepScreenOnWhile(state is ArchiveState.Exporting || state is ArchiveState.Checking || state is ArchiveState.Importing)
+    KeepScreenOnWhile(
+        state is ArchiveState.Exporting || state is ArchiveState.Checking || state is ArchiveState.Importing
+    )
 
     val create = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ARCHIVE_TYPE)) { uri ->
         if (uri == null) viewModel.clearPassphrase() else viewModel.export(context.contentResolver, uri)
@@ -181,8 +184,11 @@ private fun Status(state: ArchiveState, viewModel: ArchiveViewModel) {
     when (state) {
         ArchiveState.Idle -> Unit
         is ArchiveState.Exporting -> Working(
-            if (state.progress == null) stringResource(R.string.archive_deriving)
-            else stringResource(R.string.archive_exporting, percent(state.progress)),
+            if (state.progress == null) {
+                stringResource(R.string.archive_deriving)
+            } else {
+                stringResource(R.string.archive_exporting, percent(state.progress))
+            },
             state.progress,
         )
         is ArchiveState.Exported -> Finished(
@@ -198,8 +204,11 @@ private fun Status(state: ArchiveState, viewModel: ArchiveViewModel) {
             onDone = viewModel::reset,
         )
         is ArchiveState.Checking -> Working(
-            if (state.progress == null) stringResource(R.string.archive_checking_start)
-            else stringResource(R.string.archive_checking, percent(state.progress)),
+            if (state.progress == null) {
+                stringResource(R.string.archive_checking_start)
+            } else {
+                stringResource(R.string.archive_checking, percent(state.progress))
+            },
             state.progress,
         )
         is ArchiveState.Ready -> Card {
@@ -223,8 +232,16 @@ private fun Status(state: ArchiveState, viewModel: ArchiveViewModel) {
                 ),
             )
             Spacer(Modifier.height(Nook.spacing.md))
-            NookPrimaryButton(stringResource(R.string.archive_apply), onClick = viewModel::apply, modifier = Modifier.fillMaxWidth())
-            NookQuietButton(stringResource(R.string.archive_cancel), onClick = viewModel::reset, modifier = Modifier.fillMaxWidth())
+            NookPrimaryButton(
+                stringResource(R.string.archive_apply),
+                onClick = viewModel::apply,
+                modifier = Modifier.fillMaxWidth()
+            )
+            NookQuietButton(
+                stringResource(R.string.archive_cancel),
+                onClick = viewModel::reset,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
         is ArchiveState.Importing -> Working(
             stringResource(R.string.archive_importing, percent(state.progress)),
@@ -306,7 +323,11 @@ private fun PassphraseCard(confirm: Boolean, onCancel: () -> Unit, onAccepted: (
             second.clearText()
         }
     }
-    Title(stringResource(if (confirm) R.string.archive_passphrase_title_export else R.string.archive_passphrase_title_import))
+    Title(
+        stringResource(
+            if (confirm) R.string.archive_passphrase_title_export else R.string.archive_passphrase_title_import
+        )
+    )
     if (confirm) Body(stringResource(R.string.archive_passphrase_body_export))
     Spacer(Modifier.height(Nook.spacing.sm))
     NookSecretTextField(
@@ -368,6 +389,9 @@ private fun submit(
 @Composable
 private fun EarlierHistoryScreen(viewModel: ArchiveViewModel, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
+    // Imported messages may carry their sender's capture protection; the whole view is protected rather than
+    // tracking which rows are on screen (ADR-059, security re-review H-1).
+    ProtectFromCapture()
     val messages = remember { mutableStateListOf<EarlierMessage>() }
     var more by remember { mutableStateOf(true) }
     var loading by remember { mutableStateOf(false) }
@@ -376,7 +400,7 @@ private fun EarlierHistoryScreen(viewModel: ArchiveViewModel, onBack: () -> Unit
         if (!loading && more) {
             loading = true
             scope.launch {
-                val page = viewModel.earlierPage(messages.lastOrNull()?.id, EARLIER_PAGE).orEmpty()
+                val page = viewModel.earlierPage(messages.lastOrNull(), EARLIER_PAGE).orEmpty()
                 messages += page
                 more = page.size == EARLIER_PAGE
                 loading = false
@@ -400,7 +424,11 @@ private fun EarlierHistoryScreen(viewModel: ArchiveViewModel, onBack: () -> Unit
                         color = Nook.colors.textPrimary,
                         modifier = Modifier.semantics { heading() },
                     )
-                    Body(stringResource(if (messages.isEmpty() && !more) R.string.earlier_empty else R.string.earlier_hint))
+                    Body(
+                        stringResource(
+                            if (messages.isEmpty() && !more) R.string.earlier_empty else R.string.earlier_hint
+                        )
+                    )
                     if (more && messages.isNotEmpty()) {
                         NookQuietButton(stringResource(R.string.earlier_more), onClick = load, enabled = !loading)
                     }
@@ -424,11 +452,17 @@ private fun Bubble(message: EarlierMessage) {
         },
     )
     val time = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(message.createdAt))
-    Box(Modifier.fillMaxWidth(), contentAlignment = if (message.outgoing) Alignment.CenterEnd else Alignment.CenterStart) {
+    Box(
+        Modifier.fillMaxWidth(),
+        contentAlignment = if (message.outgoing) Alignment.CenterEnd else Alignment.CenterStart
+    ) {
         Column(
             Modifier
                 .widthIn(max = BUBBLE_MAX_WIDTH)
-                .background(if (message.outgoing) Nook.colors.bubbleMine else Nook.colors.bubblePartner, Nook.shapes.card)
+                .background(
+                    if (message.outgoing) Nook.colors.bubbleMine else Nook.colors.bubblePartner,
+                    Nook.shapes.card
+                )
                 .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.sm),
         ) {
             Text(text, style = Nook.type.body, color = Nook.colors.textPrimary)

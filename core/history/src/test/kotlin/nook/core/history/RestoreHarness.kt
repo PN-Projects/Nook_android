@@ -205,7 +205,9 @@ class FakeRestoreDao : RestoreDao {
     }.size
 
     override fun dropArchived(ids: List<String>): Int =
-        ids.count { id -> messages[id]?.takeIf { it.pairingEpoch == ARCHIVE_EPOCH }?.let { messages.remove(id) } != null }
+        ids.count { id ->
+            messages[id]?.takeIf { it.pairingEpoch == ARCHIVE_EPOCH }?.let { messages.remove(id) } != null
+        }
 
     override fun importMessages(rows: List<MessageEntity>): List<Long> = rows.map { row ->
         if (row.id in messages) {

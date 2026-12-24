@@ -1,6 +1,5 @@
 package nook.core.history.archive
 
-import java.io.InputStream
 import kotlinx.coroutines.withContext
 import nook.core.common.error.ErrorCode
 import nook.core.common.platform.DispatcherProvider
@@ -8,6 +7,7 @@ import nook.core.common.platform.NookClock
 import nook.core.common.result.Outcome
 import nook.core.common.result.failure
 import nook.core.crypto.identity.IdentityFingerprint
+import nook.core.stickers.webp.WebPContainer
 import nook.core.storage.StorageSession
 import nook.core.storage.db.ArchiveDao
 import nook.core.storage.db.AttachmentEntity
@@ -22,6 +22,8 @@ import nook.core.storage.db.StickerEntity
 import nook.core.storage.db.StickerSource
 import nook.core.storage.db.TransferState
 import nook.core.storage.db.WatchProgressEntity
+import java.io.ByteArrayInputStream
+import java.io.InputStream
 
 /**
  * [ArchiveStore] over the encrypted database and the vault (ADR-082). Each call is one Room transaction on the IO
@@ -88,13 +90,17 @@ class RoomArchiveStore(
         }
     }
 
-    override suspend fun writeFile(item: ArchiveItem, source: InputStream): Outcome<ArchiveWrittenFile> {
+    override suspend fun writeFile(item: ArchiveItem, source: InputStream): Outcome<ArchiveWrittenFile?> {
         val attachment = item.attachment ?: return failure(ErrorCode.STORAGE_ARCHIVE_INVALID)
         val fileId = ArchiveRows.fileId(attachment)
         return flat {
             session.withStorage { storage ->
                 withContext(dispatchers.io) {
-                    when (val written = storage.vault.write(fileId, source, attachment.byteSize)) {
+                    val isSticker = attachment.kind == ArchiveKind.Sticker
+                    val sticker = if (isSticker) stickerBytes(attachment, source) else null
+                    if (isSticker && sticker == null) return@withContext Outcome.Success(null)
+                    val input = sticker?.let(::ByteArrayInputStream) ?: source
+                    val outcome = when (val written = storage.vault.write(fileId, input, attachment.byteSize)) {
                         is Outcome.Failure -> written
                         is Outcome.Success -> with(written.value) {
                             // The walker checked the hash already; the vault's own count is checked once more.
@@ -106,9 +112,31 @@ class RoomArchiveStore(
                             }
                         }
                     }
+                    sticker?.fill(0)
+                    outcome
                 }
             }
         }
+    }
+
+    /**
+     * A sticker's bytes, read whole (at most 1.5 MiB: the decoder's sticker bound) and inspected as the live chat does
+     * (TransferEngine.stickerInfo): null unless they are a WebP of exactly the recorded shape. The caller zeroes them.
+     */
+    private fun stickerBytes(attachment: ArchiveRecord.Attachment, source: InputStream): ByteArray? {
+        val bytes = ByteArray(attachment.byteSize.toInt())
+        var filled = 0
+        while (filled < bytes.size) {
+            val n = source.read(bytes, filled, bytes.size - filled)
+            if (n < 0) break
+            filled += n
+        }
+        val info = (WebPContainer.inspect(bytes) as? Outcome.Success)?.value
+        val matches = info != null && filled == bytes.size && info.width == attachment.width &&
+            info.height == attachment.height && info.animated == attachment.animated &&
+            info.durationMs.toLong() == (attachment.durationMs ?: 0L) && info.frames == attachment.frames
+        if (!matches) bytes.fill(0)
+        return bytes.takeIf { matches }
     }
 
     /**
@@ -118,44 +146,62 @@ class RoomArchiveStore(
      */
     override suspend fun importRows(rows: List<ArchiveImportRow>): Outcome<ArchiveImported> = write { dao ->
         val now = clock.nowEpochMillis()
-        val results = dao.insertMessages(rows.map { ArchiveRows.messageEntity(it.item.message, now) })
+        // Imported rows sort before the current pairing's, so its own cursors meet them only past its first message.
+        val ceiling = dao.pairedAt()?.let { minOf(now, it - 1) } ?: now
+        val results = dao.insertMessages(rows.map { ArchiveRows.messageEntity(it.item.message, ceiling) })
         val added = rows.filterIndexed { index, _ -> results[index] != -1L }
         val withAttachment = added.mapNotNull { row -> ArchiveRows.attachmentEntity(row)?.let { row to it } }
         val attached = dao.insertAttachments(withAttachment.map { it.second })
-        val orphaned = withAttachment.filterIndexed { index, _ -> attached[index] == -1L }.map { it.first.item.message.id }.toSet()
+        val orphaned = withAttachment.filterIndexed { index, _ -> attached[index] == -1L }.map {
+            it.first.item.message.id
+        }.toSet()
         // A media message whose file was not written (not importable as media) is taken back too.
         val fileless = added.filter { row ->
             row.item.attachment != null && row.item.attachment.kind != ArchiveKind.Sticker && row.file == null
         }.map { it.item.message.id }
-        val dropped = orphaned + fileless
+        val unused = mutableListOf<ArchiveWrittenFile>()
+        // A sticker whose file no row of the library holds or brings is taken back too (protocol re-review L-5).
+        val stickerless = added.filter { it.item.message.id !in orphaned }.filterNot { row ->
+            sticker(dao, row, now, unused)
+        }.map { it.item.message.id }
+        val dropped = orphaned + fileless + stickerless
         if (dropped.isNotEmpty()) dao.dropUnattached(dropped.toList())
         val inserted = added.filter { it.item.message.id !in dropped }
         dao.markArchived(inserted.map { it.item.message.id })
-        dao.insertReactions(inserted.flatMap { row -> row.item.reactions.map { ArchiveRows.reactionEntity(row.item, it, now) } })
-        val unused = inserted.mapNotNull { row -> sticker(dao, row, now) }
+        val reactions = inserted.flatMap { row ->
+            row.item.reactions.map { ArchiveRows.reactionEntity(row.item, it, now) }
+        }
+        dao.insertReactions(reactions)
         ArchiveImported(inserted.map { it.item.message.id }.toSet(), unused)
     }
 
     /**
-     * A sticker's library row: created with the written file, or given it, or left as it is (held already). Returns the
-     * written file when the row already held one, for the caller to shred.
+     * A sticker's library row: created with the written file, or given it, or left as it is (held already). A written
+     * file the row already held goes to [unused], for the caller to shred. False when nothing would hold the sticker's
+     * file (no library row and no file brought): its message is taken back. True for every other kind.
      */
-    private fun sticker(dao: ArchiveDao, row: ArchiveImportRow, now: Long): ArchiveWrittenFile? {
-        val attachment = row.item.attachment?.takeIf { it.kind == ArchiveKind.Sticker } ?: return null
+    private fun sticker(
+        dao: ArchiveDao,
+        row: ArchiveImportRow,
+        now: Long,
+        unused: MutableList<ArchiveWrittenFile>,
+    ): Boolean {
+        val attachment = row.item.attachment?.takeIf { it.kind == ArchiveKind.Sticker } ?: return true
         val file = row.file
-        val existing = dao.sticker(attachment.contentHash)
-        val unused = when {
-            existing == null -> {
-                dao.insertSticker(ArchiveRows.stickerEntity(attachment, file, now))
-                null
-            }
-            file == null -> null
-            dao.attachStickerFile(attachment.contentHash, file.fileId, file.fileName, file.wrappedKey, file.byteSize.toInt()) == 1 -> null
-            else -> file
+        val hash = attachment.contentHash
+        val existing = dao.sticker(hash)
+        when {
+            existing == null && file == null -> return false
+            existing == null -> dao.insertSticker(ArchiveRows.stickerEntity(attachment, file, now))
+            file != null && !attach(dao, hash, file) -> unused += file
         }
-        if (attachment.sensitive) dao.markStickerSensitive(attachment.contentHash)
-        return unused
+        if (attachment.sensitive) dao.markStickerSensitive(hash)
+        return true
     }
+
+    /** Gives a fileless library row the written file; false when the row already held one. */
+    private fun attach(dao: ArchiveDao, hash: ByteArray, file: ArchiveWrittenFile): Boolean =
+        dao.attachStickerFile(hash, file.fileId, file.fileName, file.wrappedKey, file.byteSize.toInt()) == 1
 
     override suspend fun discard(file: ArchiveWrittenFile) {
         session.withStorage { storage -> withContext(dispatchers.io) { storage.vault.shred(file.fileName) } }
@@ -209,13 +255,18 @@ internal object ArchiveRows {
 
     fun reaction(row: ReactionEntity) = ArchiveRecord.Reaction(row.author == Author.Me, row.emoji, row.time)
 
-    fun mediaItem(message: MessageEntity, reactions: List<ArchiveRecord.Reaction>, row: AttachmentEntity): ArchiveExportItem? {
+    fun mediaItem(
+        message: MessageEntity,
+        reactions: List<ArchiveRecord.Reaction>,
+        row: AttachmentEntity,
+    ): ArchiveExportItem? {
         val name = row.vaultFileName ?: return null
         val key = row.wrappedFileKey ?: return null
         val attachment = ArchiveRecord.Attachment(
             id = row.id, kind = kind(row.kind), displayName = row.displayName, byteSize = row.byteSize,
             mimeType = row.mimeType, contentHash = row.contentHash, thumbnail = row.thumbnail, width = row.width,
-            height = row.height, durationMs = row.durationMs, createdAt = row.createdAt, savedToVault = row.savedToVault,
+            height = row.height, durationMs = row.durationMs, createdAt = row.createdAt,
+            savedToVault = row.savedToVault,
         )
         return ArchiveExportItem(message(message), reactions, attachment, ArchiveFileRef(row.id, name, key))
     }
@@ -239,7 +290,12 @@ internal object ArchiveRows {
     }
 
     fun watch(row: WatchProgressEntity) = ArchiveRecord.Watch(
-        row.fingerprint, row.displayName, row.lastPositionMs, row.durationMs, row.lastWatchedAt, row.audioLanguage,
+        row.fingerprint,
+        row.displayName,
+        row.lastPositionMs,
+        row.durationMs,
+        row.lastWatchedAt,
+        row.audioLanguage,
         row.subtitleLanguage,
     )
 
@@ -280,7 +336,10 @@ internal object ArchiveRows {
     )
 
     fun reactionEntity(item: ArchiveItem, record: ArchiveRecord.Reaction, now: Long) = ReactionEntity(
-        item.message.id, if (record.mine) Author.Me else Author.Partner, record.emoji, record.time.coerceAtMost(now),
+        item.message.id,
+        if (record.mine) Author.Me else Author.Partner,
+        record.emoji,
+        record.time.coerceAtMost(now),
     )
 
     /** The attachment row; a sticker's file lives in the library, so its row holds none. */
@@ -331,8 +390,13 @@ internal object ArchiveRows {
     )
 
     fun watchEntity(record: ArchiveRecord.Watch) = WatchProgressEntity(
-        record.fingerprint, record.displayName, record.lastPositionMs, record.durationMs, record.lastWatchedAt,
-        record.audioLanguage, record.subtitleLanguage,
+        record.fingerprint,
+        record.displayName,
+        record.lastPositionMs,
+        record.durationMs,
+        record.lastWatchedAt,
+        record.audioLanguage,
+        record.subtitleLanguage,
     )
 
     fun kind(kind: MessageKind): ArchiveKind = when (kind) {
@@ -373,11 +437,17 @@ class EarlierHistory(private val session: StorageSession, private val dispatcher
     }
 
     /** Newest first, before [before] (exclusive; null for the newest), at most [limit]. */
-    suspend fun page(before: String?, limit: Int): Outcome<List<EarlierMessage>> = session.withStorage { storage ->
+    suspend fun page(
+        before: EarlierMessage?,
+        limit: Int
+    ): Outcome<List<EarlierMessage>> = session.withStorage { storage ->
         withContext(dispatchers.io) {
-            storage.database.archiveDao().earlierPage(before ?: NEWEST, limit).map {
-                EarlierMessage(it.id, it.direction == Direction.Outgoing, ArchiveRows.kind(it.kind), it.body, it.createdAt, it.edited)
-            }
+            storage.database.archiveDao()
+                .earlierPage(before?.createdAt ?: Long.MAX_VALUE, before?.id ?: NEWEST, limit)
+                .map {
+                    val outgoing = it.direction == Direction.Outgoing
+                    EarlierMessage(it.id, outgoing, ArchiveRows.kind(it.kind), it.body, it.createdAt, it.edited)
+                }
         }
     }
 

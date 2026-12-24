@@ -22,6 +22,7 @@ import nook.app.network.AndroidNetworkMonitor
 import nook.core.designsystem.secure.ScreenCapture
 import nook.core.designsystem.secure.SecureWindow
 import nook.core.history.RestoreEngine
+import nook.core.history.archive.ArchiveStaging
 import nook.core.signaling.SignalingRuntime
 import nook.feature.call.CallCoordinator
 import nook.feature.call.CallLifecycle
@@ -54,6 +55,9 @@ class NookApplication : Application() {
 
     @Inject
     lateinit var transferEngine: TransferEngine
+
+    @Inject
+    lateinit var archiveStaging: ArchiveStaging
 
     override fun attachBaseContext(base: Context) {
         // F9: logging and Netty's leak detector off before content providers or any Netty class can load, so no
@@ -108,6 +112,8 @@ class NookApplication : Application() {
                     transferEngine.callActive(inCall)
                 }
         }
+        // ADR-082: an archive copy staged by a process that died mid-import is deleted at every start.
+        background.launch(Dispatchers.IO) { archiveStaging.delete() }
         background.launch { restoreEngine.mediaChanged.collect { transferEngine.wake() } }
         background.launch { restoreEngine.mediaGivenUp.collect { transferEngine.sweepAbandoned() } }
         // ADR-067: the Companion Link, when the person turned it on, runs while Nook is closed.

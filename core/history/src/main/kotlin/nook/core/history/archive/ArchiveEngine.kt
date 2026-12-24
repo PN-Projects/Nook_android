@@ -1,11 +1,5 @@
 package nook.core.history.archive
 
-import java.io.Closeable
-import java.io.FilterInputStream
-import java.io.IOException
-import java.io.InputStream
-import java.io.OutputStream
-import java.security.MessageDigest
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -20,6 +14,12 @@ import nook.core.crypto.SecretBytes
 import nook.core.crypto.archive.ArchiveCipher
 import nook.core.crypto.archive.ArchiveHeader
 import nook.core.crypto.primitive.StreamingFileCipher
+import java.io.Closeable
+import java.io.FilterInputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.MessageDigest
 
 /** Progress of an export or an import pass: [done] of [total] units (bytes), [total] null when unknown. */
 data class ArchiveProgress(val done: Long, val total: Long?)
@@ -75,88 +75,127 @@ class ArchiveExporter(
         totals: ArchiveTotals,
         progress: (ArchiveProgress) -> Unit,
     ): ArchiveExportResult {
-        val total = totals.messages + totals.fileBytes
-        var done = 0L
-        var omitted = 0L
         writer.write(ArchiveRecord.Manifest(ArchiveLimits.CONTENT_VERSION, clock.nowEpochMillis(), identity.exporter))
-        var counts = ArchiveRecord.End(0, 0, 0, 0, 0)
-        val buffer = ByteArray(ArchiveLimits.CHUNK_BYTES)
+        val run = Run(writer, totals.messages + totals.fileBytes, progress)
         try {
-            var after = ""
-            while (true) {
+            run.messages()
+        } finally {
+            run.buffer.fill(0)
+        }
+        run.watch()
+        writer.write(run.counts)
+        return ArchiveExportResult(run.counts, run.omitted)
+    }
+
+    /** One export's progress and counts. */
+    private inner class Run(
+        private val writer: RecordWriter,
+        private val total: Long,
+        private val progress: (ArchiveProgress) -> Unit,
+    ) {
+        val buffer = ByteArray(ArchiveLimits.CHUNK_BYTES)
+        var counts = ArchiveRecord.End(0, 0, 0, 0, 0)
+            private set
+        var omitted = 0L
+            private set
+        private var done = 0L
+
+        /** Pages end on the rows read, not the rows kept, so a page of unexportable rows never ends the export. */
+        suspend fun messages() {
+            var after: String? = ""
+            while (after != null) {
                 val page = store.exportPage(after, ArchiveLimits.PAGE_ROWS).orStop()
                 omitted += page.scanned - page.items.size
-                for (item in page.items) {
-                    currentCoroutineContext().ensureActive()
-                    val reactions = item.reactions.filter(RecordWriter::fits)
-                    val attachment = item.attachment
-                    val file = item.file
-                    val whole = RecordWriter.fits(item.message) && (attachment == null || RecordWriter.fits(attachment))
-                    if (!whole || (attachment != null) != (file != null)) {
-                        omitted++
-                        continue
-                    }
-                    omitted += item.reactions.size - reactions.size
-                    writer.write(item.message)
-                    reactions.forEach(writer::write)
-                    if (attachment != null && file != null) {
-                        writer.write(attachment)
-                        writeFile(writer, buffer, attachment, file) { done += it; progress(ArchiveProgress(done, total)) }
-                    }
-                    counts = counts.copy(
-                        messages = counts.messages + 1,
-                        reactions = counts.reactions + reactions.size,
-                        attachments = counts.attachments + if (attachment != null) 1 else 0,
-                        fileBytes = counts.fileBytes + (attachment?.byteSize ?: 0),
-                    )
-                    done++
-                    progress(ArchiveProgress(done, total))
-                }
-                after = page.last ?: break
-                if (page.scanned < ArchiveLimits.PAGE_ROWS) break
+                page.items.forEach { item(it) }
+                after = page.last.takeIf { page.scanned >= ArchiveLimits.PAGE_ROWS }
             }
-        } finally {
-            buffer.fill(0)
         }
-        var lastWatch = ""
-        while (true) {
-            val page = store.watchPage(lastWatch, ArchiveLimits.PAGE_ROWS).orStop()
-            val fitting = page.filter(RecordWriter::fits)
-            omitted += page.size - fitting.size
-            fitting.forEach(writer::write)
-            counts = counts.copy(watch = counts.watch + fitting.size)
-            if (page.size < ArchiveLimits.PAGE_ROWS) break
-            lastWatch = page.last().fingerprint
+
+        private suspend fun item(item: ArchiveExportItem) {
+            currentCoroutineContext().ensureActive()
+            val reactions = item.reactions.filter(RecordWriter::fits)
+            val attachment = item.attachment
+            val file = item.file
+            val whole = RecordWriter.fits(item.message) && (attachment == null || RecordWriter.fits(attachment))
+            if (!whole || (attachment != null) != (file != null)) {
+                omitted++
+                return
+            }
+            // The file opens before its message is written: one the vault no longer has is left out and counted
+            // (protocol re-review M-2). A file that fails part way still stops the export, as it is half written.
+            val input = file?.let { opened(it) }
+            if (file != null && input == null) {
+                omitted++
+                return
+            }
+            omitted += item.reactions.size - reactions.size
+            input.use {
+                writer.write(item.message)
+                reactions.forEach(writer::write)
+                if (attachment != null && it != null) {
+                    writer.write(attachment)
+                    writeFile(writer, buffer, attachment, it) { n -> advance(n) }
+                }
+            }
+            counts = counts.copy(
+                messages = counts.messages + 1,
+                reactions = counts.reactions + reactions.size,
+                attachments = counts.attachments + if (attachment != null) 1 else 0,
+                fileBytes = counts.fileBytes + (attachment?.byteSize ?: 0),
+            )
+            advance(1)
         }
-        writer.write(counts)
-        return ArchiveExportResult(counts, omitted)
+
+        suspend fun watch() {
+            var after: String? = ""
+            while (after != null) {
+                val page = store.watchPage(after, ArchiveLimits.PAGE_ROWS).orStop()
+                val fitting = page.filter(RecordWriter::fits)
+                omitted += page.size - fitting.size
+                fitting.forEach(writer::write)
+                counts = counts.copy(watch = counts.watch + fitting.size)
+                after = page.lastOrNull()?.fingerprint?.takeIf { page.size >= ArchiveLimits.PAGE_ROWS }
+            }
+        }
+
+        private fun advance(units: Long) {
+            done += units
+            progress(ArchiveProgress(done, total))
+        }
+    }
+
+    /** The vault file, or null when the vault no longer has it; any other failure stops the export. */
+    private suspend fun opened(file: ArchiveFileRef): InputStream? = when (val opened = store.openFile(file)) {
+        is Outcome.Success -> opened.value
+        is Outcome.Failure -> {
+            if (opened.error.code != ErrorCode.STORAGE_NOT_FOUND) throw ArchiveStop(opened.error.code)
+            null
+        }
     }
 
     private suspend fun writeFile(
         writer: RecordWriter,
         buffer: ByteArray,
         attachment: ArchiveRecord.Attachment,
-        file: ArchiveFileRef,
+        input: InputStream,
         advanced: (Long) -> Unit,
     ) {
         val digest = MessageDigest.getInstance("SHA-256")
         var written = 0L
-        store.openFile(file).orStop().use { input ->
-            while (true) {
-                val n = readChunk(input, buffer)
-                if (n <= 0) break
-                written += n
-                if (written > attachment.byteSize) throw ArchiveStop(ErrorCode.STORAGE_CORRUPT)
-                digest.update(buffer, 0, n)
-                val chunk = buffer.copyOf(n)
-                try {
-                    writer.write(ArchiveRecord.Chunk(chunk))
-                } finally {
-                    chunk.fill(0)
-                }
-                advanced(n.toLong())
-                currentCoroutineContext().ensureActive()
+        while (true) {
+            val n = readChunk(input, buffer)
+            if (n <= 0) break
+            written += n
+            if (written > attachment.byteSize) throw ArchiveStop(ErrorCode.STORAGE_CORRUPT)
+            digest.update(buffer, 0, n)
+            val chunk = buffer.copyOf(n)
+            try {
+                writer.write(ArchiveRecord.Chunk(chunk))
+            } finally {
+                chunk.fill(0)
             }
+            advanced(n.toLong())
+            currentCoroutineContext().ensureActive()
         }
         // The vault authenticated every segment to its end above; a size or hash that differs is a damaged row.
         if (written != attachment.byteSize || !MessageDigest.isEqual(digest.digest(), attachment.contentHash)) {
@@ -231,11 +270,38 @@ class ArchiveImporter(private val store: ArchiveStore, private val clock: NookCl
         val budget = store.freeBytes() - FREE_MARGIN_BYTES
         if (budget <= 0 || (length != null && length > budget)) return failure(ErrorCode.STORAGE_FULL)
         staging.delete()
-        val outcome = opened(open) { raw ->
+        var kept = false
+        try {
+            return checked(
+                passphrase,
+                length,
+                open,
+                staging,
+                budget,
+                identity,
+                progress
+            ).also { kept = it is Outcome.Success }
+        } finally {
+            // Whatever ends pass one without an archive (a failure, cancellation) leaves no staged copy behind.
+            if (!kept) staging.delete()
+        }
+    }
+
+    private suspend fun checked(
+        passphrase: SecretBytes,
+        length: Long?,
+        open: () -> InputStream,
+        staging: ArchiveStaging,
+        budget: Long,
+        identity: ArchiveIdentity,
+        progress: (ArchiveProgress) -> Unit,
+    ): Outcome<CheckedArchive> {
+        return opened(open) { raw ->
             staging.create().use { copy ->
                 val counting = Counting(Tee(raw, copy, budget), length, progress)
                 val header = ArchiveHeader.read(counting).orStop()
                 val key = ArchiveCipher.deriveKey(passphrase, header).orStop()
+                var kept = false
                 try {
                     val walker = ArchiveWalker(ArchiveCipher.decrypting(key, header, counting).orStop())
                     val end = walker.walk(Draining)
@@ -245,15 +311,13 @@ class ArchiveImporter(private val store: ArchiveStore, private val clock: NookCl
                         throw ArchiveStop(ErrorCode.STORAGE_ARCHIVE_FOREIGN)
                     }
                     val summary = ArchiveSummary(walker.manifest.exportedAt, end, exporter.isNotEmpty())
-                    CheckedArchive(summary, header, key, staging)
-                } catch (failure: Throwable) {
-                    key.close()
-                    throw failure
+                    CheckedArchive(summary, header, key, staging).also { kept = true }
+                } finally {
+                    // Only a returned archive keeps the key; it zeroes it on close.
+                    if (!kept) key.close()
                 }
             }
         }
-        if (outcome is Outcome.Failure) staging.delete()
-        return outcome
     }
 
     suspend fun apply(archive: CheckedArchive, progress: (ArchiveProgress) -> Unit = {}): Outcome<ArchiveReport> {
@@ -317,33 +381,51 @@ class ArchiveImporter(private val store: ArchiveStore, private val clock: NookCl
         override suspend fun item(item: ArchiveItem, file: InputStream?) {
             currentCoroutineContext().ensureActive()
             val attachment = item.attachment
-            val future = (TimeSortableId.parse(item.message.id) as? Outcome.Success)?.value?.epochMillis
-                ?.let { it > now + FUTURE_SKEW_MILLIS } != false
-            if (future || (attachment != null && attachment.id in pendingAttachments)) {
+            if (future(item.message.id) || (attachment != null && attachment.id in pendingAttachments)) {
                 skipped++
                 return
             }
             val sticker = attachment?.takeIf { it.kind == ArchiveKind.Sticker }?.let { hex(it.contentHash) }
-            val presence = if (sticker != null && sticker in pendingStickers) {
-                if (store.presence(item).orStop() == ArchivePresence.Present) ArchivePresence.Present else ArchivePresence.FileHeld
-            } else {
-                store.presence(item).orStop()
-            }
-            val written = when {
-                presence == ArchivePresence.Present -> {
-                    skipped++
-                    return
-                }
-                presence == ArchivePresence.Absent && file != null -> store.writeFile(item, file).orStop()
-                else -> null
-            }
-            val size = ROW_OVERHEAD + (item.message.body?.length ?: 0) * UTF8_MAX + (attachment?.thumbnail?.size ?: 0)
+            // A full batch commits before this item's file is written, so a written file is always in [rows].
+            val size = rowBytes(item)
             if (rows.isNotEmpty() && bytes + size > ArchiveLimits.BATCH_BYTES) flush()
+            val presence = presence(item, sticker)
+            if (presence == ArchivePresence.Present) {
+                skipped++
+                return
+            }
+            val source = file.takeIf { presence == ArchivePresence.Absent }
+            val written = source?.let { store.writeFile(item, it).orStop() }
+            if (source != null && written == null) {
+                skipped++
+                return
+            }
             rows += ArchiveImportRow(item, written)
             attachment?.let { pendingAttachments += it.id }
             sticker?.let { pendingStickers += it }
             bytes += size
             if (rows.size >= ArchiveLimits.PAGE_ROWS) flush()
+        }
+
+        /** An upper bound on the bytes a row adds to its transaction. */
+        private fun rowBytes(item: ArchiveItem): Long {
+            val body = (item.message.body?.length ?: 0).toLong() * UTF8_MAX
+            return ROW_OVERHEAD + body + (item.attachment?.thumbnail?.size ?: 0)
+        }
+
+        /** Dated more than a day ahead, or not a readable identifier (the walker already refuses those). */
+        private fun future(id: String): Boolean =
+            (TimeSortableId.parse(id) as? Outcome.Success)?.value?.epochMillis
+                ?.let { it > now + FUTURE_SKEW_MILLIS } != false
+
+        /** A sticker whose file an earlier row of this batch writes is held, unless its message is here already. */
+        private suspend fun presence(item: ArchiveItem, sticker: String?): ArchivePresence {
+            val found = store.presence(item).orStop()
+            return if (sticker != null && sticker in pendingStickers && found == ArchivePresence.Absent) {
+                ArchivePresence.FileHeld
+            } else {
+                found
+            }
         }
 
         override suspend fun watch(record: ArchiveRecord.Watch) {
@@ -366,9 +448,11 @@ class ArchiveImporter(private val store: ArchiveStore, private val clock: NookCl
         private suspend fun flush() {
             if (rows.isEmpty()) return
             val batch = rows.toList()
-            val result = store.importRows(batch).orStop()
-            // Committed: from here nothing of this batch may be shredded as uncommitted.
-            rows.clear()
+            // Not cancellable: a transaction that commits must also clear [rows], or the cleanup would shred files
+            // that committed rows hold.
+            val result = withContext(NonCancellable) {
+                store.importRows(batch).also { if (it is Outcome.Success) rows.clear() }
+            }.orStop()
             pendingStickers.clear()
             pendingAttachments.clear()
             bytes = 0
@@ -388,7 +472,11 @@ class ArchiveImporter(private val store: ArchiveStore, private val clock: NookCl
     }
 
     /** Copies every byte read from [input] to [copy] (pass one's staging), at most [budget] bytes (STORAGE_FULL). */
-    private class Tee(input: InputStream, private val copy: OutputStream, private val budget: Long) : FilterInputStream(input) {
+    private class Tee(
+        input: InputStream,
+        private val copy: OutputStream,
+        private val budget: Long
+    ) : FilterInputStream(input) {
         private var copied = 0L
 
         override fun read(): Int = super.read().also {
@@ -435,7 +523,9 @@ class ArchiveImporter(private val store: ArchiveStore, private val clock: NookCl
 
         override fun read(): Int = super.read().also { if (it >= 0) advance(1) }
 
-        override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { if (it > 0) advance(it.toLong()) }
+        override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also {
+            if (it > 0) advance(it.toLong())
+        }
 
         override fun skip(n: Long): Long = super.skip(n).also { advance(it) }
 
@@ -459,7 +549,10 @@ class ArchiveImporter(private val store: ArchiveStore, private val clock: NookCl
     }
 }
 
-internal fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+/** Lowercase hex, as identity hashes are stored (Identity.toHex). */
+internal fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it.toInt() and BYTE_MASK) }
+
+private const val BYTE_MASK = 0xFF
 
 private fun <T> Outcome<T>.orStop(): T = when (this) {
     is Outcome.Success -> value

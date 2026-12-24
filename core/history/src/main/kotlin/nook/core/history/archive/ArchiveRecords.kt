@@ -1,11 +1,11 @@
 package nook.core.history.archive
 
-import java.io.ByteArrayOutputStream
 import nook.core.common.error.ErrorCode
 import nook.core.common.id.TimeSortableId
 import nook.core.common.result.Outcome
 import nook.core.common.result.failure
 import nook.core.protocol.chat.ChatCodec
+import java.io.ByteArrayOutputStream
 
 /** Bounds of the archive's records (ADR-082 item 3), each checked before anything is allocated from a length. */
 object ArchiveLimits {
@@ -18,15 +18,15 @@ object ArchiveLimits {
     const val CHUNK_BYTES = 64 * 1024
     const val MAX_FILE_BYTES = ChatCodec.MAX_ATTACHMENT_BYTES
     const val MAX_BODY_BYTES = ChatCodec.MAX_TEXT_BYTES
+
     /** ChatCodec's reaction bound (protocol review H1). */
     const val MAX_EMOJI_BYTES = 32
     const val MAX_NAME_BYTES = 1024
     const val MAX_MIME_BYTES = 255
     const val MAX_THUMBNAIL_BYTES = 64 * 1024
 
-    /** The sticker library's thumbnail bound (StickerLimits), and the wire's u16 side (protocol review M5). */
+    /** The sticker library's thumbnail bound (StickerLimits). */
     const val MAX_STICKER_THUMBNAIL_BYTES = 16 * 1024
-    const val MAX_SIDE = 0xFFFF
     const val MAX_FINGERPRINT_BYTES = 128
     const val MAX_LANGUAGE_BYTES = 35
     const val HASH_BYTES = 32
@@ -90,6 +90,7 @@ sealed interface ArchiveRecord {
      * bytes. A sticker also carries [animated], [frames] and [sensitive] (its library row); other kinds carry false,
      * null and false.
      */
+    @Suppress("LongParameterList") // One field per wire field, in wire order.
     class Attachment(
         val id: String,
         val kind: ArchiveKind,
@@ -231,14 +232,26 @@ internal object ArchiveCodec {
         val record = when (type) {
             RecordType.MANIFEST -> manifest(reader)
             RecordType.MESSAGE -> message(reader)
-            RecordType.REACTION -> ArchiveRecord.Reaction(reader.bool(), reader.text(1, ArchiveLimits.MAX_EMOJI_BYTES), reader.i64())
+            RecordType.REACTION -> ArchiveRecord.Reaction(
+                reader.bool(),
+                reader.text(1, ArchiveLimits.MAX_EMOJI_BYTES),
+                reader.i64()
+            )
             RecordType.ATTACHMENT -> attachment(reader)
             RecordType.CHUNK -> chunk(payload)
             RecordType.WATCH -> watch(reader)
-            RecordType.END -> ArchiveRecord.End(reader.count(), reader.count(), reader.count(), reader.count(), reader.count())
+            RecordType.END -> ArchiveRecord.End(
+                reader.count(),
+                reader.count(),
+                reader.count(),
+                reader.count(),
+                reader.count()
+            )
             else -> throw Fields.Invalid()
         }
-        if (type != RecordType.CHUNK) reader.expectEnd()
+        // A later content version may add Manifest fields: its version alone is read, so it reports UNSUPPORTED.
+        val later = record is ArchiveRecord.Manifest && record.contentVersion != ArchiveLimits.CONTENT_VERSION
+        if (type != RecordType.CHUNK && !later) reader.expectEnd()
         Outcome.Success(record)
     } catch (_: Fields.Invalid) {
         failure(ErrorCode.STORAGE_ARCHIVE_INVALID)
@@ -246,6 +259,7 @@ internal object ArchiveCodec {
 
     private fun manifest(r: Fields.Reader): ArchiveRecord.Manifest {
         val version = r.u16()
+        if (version != ArchiveLimits.CONTENT_VERSION) return ArchiveRecord.Manifest(version, 0, ByteArray(0))
         val at = r.i64()
         val exporter = r.bytes(0, ArchiveLimits.HASH_BYTES)
         if (exporter.isNotEmpty() && exporter.size != ArchiveLimits.HASH_BYTES) throw Fields.Invalid()
@@ -277,13 +291,34 @@ internal object ArchiveCodec {
         )
     }
 
+    /**
+     * ChatCodec's sticker shape: a canvas within 512 px; a still is one frame of no length; an animation 1 to 120
+     * frames.
+     */
+    @Suppress("LongParameterList") // One parameter per field checked.
+    private fun stickerShaped(
+        animated: Boolean,
+        size: Long,
+        width: Int?,
+        height: Int?,
+        frames: Int?,
+        duration: Long?
+    ): Boolean {
+        val side = 1..ChatCodec.MAX_STICKER_SIDE
+        if (width !in side || height !in side || frames == null) return false
+        return if (animated) {
+            frames in 1..ChatCodec.MAX_STICKER_FRAMES && (duration ?: 0L) in 1..ChatCodec.MAX_STICKER_MILLIS &&
+                size in 1..ChatCodec.MAX_STICKER_BYTES
+        } else {
+            frames == 1 && (duration == null || duration == 0L) && size in 1..ChatCodec.MAX_STATIC_STICKER_BYTES
+        }
+    }
+
     private fun attachment(r: Fields.Reader): ArchiveRecord.Attachment {
         val id = r.attachmentId()
         val kind = r.kind()
-        if (kind == ArchiveKind.Text) throw Fields.Invalid()
         val name = r.optText(0, ArchiveLimits.MAX_NAME_BYTES)
         val size = r.i64()
-        if (size !in 1..ArchiveLimits.MAX_FILE_BYTES) throw Fields.Invalid()
         val mime = r.text(1, ArchiveLimits.MAX_MIME_BYTES)
         val hash = r.bytes(ArchiveLimits.HASH_BYTES, ArchiveLimits.HASH_BYTES)
         val thumbnail = r.optBytes(ArchiveLimits.MAX_THUMBNAIL_BYTES)
@@ -294,19 +329,22 @@ internal object ArchiveCodec {
         val saved = r.bool()
         val sticker = r.u8()
         val frames = r.optInt()
-        if (sticker and STICKER_FLAGS.inv() != 0) throw Fields.Invalid()
-        // A sticker needs its size and frame count for the library row; other kinds never carry sticker fields.
+        // A sticker meets exactly the live chat's sticker rules (protocol re-review M-1); other kinds never carry
+        // sticker fields.
         val shaped = if (kind == ArchiveKind.Sticker) {
-            width != null && height != null && frames != null && size <= Int.MAX_VALUE &&
-                width <= ArchiveLimits.MAX_SIDE && height <= ArchiveLimits.MAX_SIDE && frames <= ArchiveLimits.MAX_SIDE &&
+            stickerShaped(sticker and STICKER_ANIMATED != 0, size, width, height, frames, duration) &&
                 (thumbnail?.size ?: 0) <= ArchiveLimits.MAX_STICKER_THUMBNAIL_BYTES
         } else {
             sticker == 0 && frames == null
         }
-        if (!shaped) throw Fields.Invalid()
+        val flagsKnown = sticker and STICKER_FLAGS.inv() == 0
+        val known = kind != ArchiveKind.Text && size in 1..ArchiveLimits.MAX_FILE_BYTES && flagsKnown
+        if (!known || !shaped) throw Fields.Invalid()
         return ArchiveRecord.Attachment(
             id, kind, name, size, mime, hash, thumbnail, width, height, duration, createdAt, saved,
-            animated = sticker and STICKER_ANIMATED != 0, frames = frames, sensitive = sticker and STICKER_SENSITIVE != 0,
+            animated = sticker and STICKER_ANIMATED != 0,
+            frames = frames,
+            sensitive = sticker and STICKER_SENSITIVE != 0,
         )
     }
 
@@ -328,8 +366,10 @@ internal object ArchiveCodec {
         subtitleLanguage = r.optText(1, ArchiveLimits.MAX_LANGUAGE_BYTES),
     )
 
-    private fun Fields.Reader.kind(): ArchiveKind = u8().let { code -> ArchiveKind.entries.firstOrNull { it.code == code } }
-        ?: throw Fields.Invalid()
+    private fun Fields.Reader.kind(): ArchiveKind {
+        val code = u8()
+        return ArchiveKind.entries.firstOrNull { it.code == code } ?: throw Fields.Invalid()
+    }
 
     /** A message identifier in its one canonical spelling, so string order and equality are identity (review M6). */
     private fun Fields.Reader.id(): String = text(ArchiveLimits.ID_CHARS, ArchiveLimits.ID_CHARS).also {
@@ -342,7 +382,8 @@ internal object ArchiveCodec {
     }
 
     private fun canonicalId(text: String): Boolean =
-        text.length == ArchiveLimits.ID_CHARS && (TimeSortableId.parse(text) as? Outcome.Success)?.value?.toString() == text
+        text.length == ArchiveLimits.ID_CHARS &&
+            (TimeSortableId.parse(text) as? Outcome.Success)?.value?.toString() == text
 
     private fun Fields.Reader.optId(): String? = if (bool()) id() else null
 
@@ -363,9 +404,13 @@ internal object Fields {
         private val out = ByteArrayOutputStream()
 
         fun u8(value: Int) = out.write(value and BYTE_MASK)
-        fun u16(value: Int) = repeat(2) { u8(value ushr ((1 - it) * BYTE_BITS)) }
-        fun u32(value: Long) = repeat(4) { u8((value ushr ((3 - it) * BYTE_BITS)).toInt()) }
-        fun i64(value: Long) = repeat(Long.SIZE_BYTES) { u8((value ushr ((Long.SIZE_BYTES - 1 - it) * BYTE_BITS)).toInt()) }
+        fun u16(value: Int) = repeat(Short.SIZE_BYTES) { u8(value ushr ((Short.SIZE_BYTES - 1 - it) * BYTE_BITS)) }
+        fun u32(
+            value: Long
+        ) = repeat(Int.SIZE_BYTES) { u8((value ushr ((Int.SIZE_BYTES - 1 - it) * BYTE_BITS)).toInt()) }
+        fun i64(
+            value: Long
+        ) = repeat(Long.SIZE_BYTES) { u8((value ushr ((Long.SIZE_BYTES - 1 - it) * BYTE_BITS)).toInt()) }
         fun raw(value: ByteArray) = out.write(value)
 
         fun bytes(value: ByteArray) {
@@ -374,9 +419,24 @@ internal object Fields {
         }
 
         fun text(value: String) = bytes(value.toByteArray(Charsets.UTF_8))
-        fun optText(value: String?) = if (value == null) u8(0) else { u8(1); text(value) }
-        fun optBytes(value: ByteArray?) = if (value == null) u8(0) else { u8(1); bytes(value) }
-        fun optI64(value: Long?) = if (value == null) u8(0) else { u8(1); i64(value) }
+        fun optText(value: String?) = if (value == null) {
+            u8(0)
+        } else {
+            u8(1)
+            text(value)
+        }
+        fun optBytes(value: ByteArray?) = if (value == null) {
+            u8(0)
+        } else {
+            u8(1)
+            bytes(value)
+        }
+        fun optI64(value: Long?) = if (value == null) {
+            u8(0)
+        } else {
+            u8(1)
+            i64(value)
+        }
         fun toByteArray(): ByteArray = out.toByteArray()
     }
 
@@ -392,7 +452,7 @@ internal object Fields {
 
         fun u32(): Long {
             var value = 0L
-            repeat(4) { value = (value shl BYTE_BITS) or u8().toLong() }
+            repeat(Int.SIZE_BYTES) { value = (value shl BYTE_BITS) or u8().toLong() }
             return value
         }
 

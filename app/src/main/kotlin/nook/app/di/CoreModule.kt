@@ -36,13 +36,6 @@ import nook.core.history.RestoreMediaGrant
 import nook.core.history.RestoreSyncPort
 import nook.core.history.RoomHistoryStore
 import nook.core.history.RoomRestoreStore
-import nook.core.history.archive.ArchiveExporter
-import nook.core.history.archive.ArchiveImporter
-import nook.core.history.archive.ArchiveStaging
-import nook.core.history.archive.ArchiveStore
-import nook.core.history.archive.FileArchiveStaging
-import nook.core.history.archive.EarlierHistory
-import nook.core.history.archive.RoomArchiveStore
 import nook.core.rtc.IceDefaults
 import nook.core.shared.RoomSharedStore
 import nook.core.shared.SharedEngine
@@ -267,36 +260,6 @@ object CoreProviders {
     /** ADR-073: the transfer engine serves restored files only through the restore engine's grant. */
     @Provides
     fun restoreMediaGrant(engine: RestoreEngine): RestoreMediaGrant = engine
-
-    /** Encrypted archives (ADR-082): files stream through the vault; free space is the no-backup directory's. */
-    @Provides
-    @Singleton
-    fun archiveStore(
-        @ApplicationContext context: Context,
-        session: StorageSession,
-        dispatchers: DispatcherProvider,
-        clock: NookClock,
-    ): ArchiveStore = RoomArchiveStore(session, dispatchers, clock) { context.noBackupFilesDir.usableSpace }
-
-    @Provides
-    fun archiveExporter(store: ArchiveStore, random: SecureRandomSource, clock: NookClock): ArchiveExporter =
-        ArchiveExporter(store, random, clock)
-
-    @Provides
-    fun archiveImporter(store: ArchiveStore, clock: NookClock): ArchiveImporter = ArchiveImporter(store, clock)
-
-    /**
-     * Pass one's staged copy (ADR-082): still encrypted under the archive key, in the never backed up private
-     * directory. A copy left behind by a process death is deleted here, before anything can use it.
-     */
-    @Provides
-    @Singleton
-    fun archiveStaging(@ApplicationContext context: Context): ArchiveStaging =
-        FileArchiveStaging(java.io.File(context.noBackupFilesDir, FileArchiveStaging.NAME)).also { it.delete() }
-
-    @Provides
-    fun earlierHistory(session: StorageSession, dispatchers: DispatcherProvider): EarlierHistory =
-        EarlierHistory(session, dispatchers)
 
     private val SHARED = LogTag.of("Shared")
     private val FAULT = LogEvent.of("shared.fault")

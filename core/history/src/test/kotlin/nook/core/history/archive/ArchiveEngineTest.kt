@@ -1,10 +1,5 @@
 package nook.core.history.archive
 
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.InputStream
-import java.io.OutputStream
-import java.security.MessageDigest
 import kotlinx.coroutines.runBlocking
 import nook.core.common.error.ErrorCode
 import nook.core.common.id.TimeSortableId
@@ -20,6 +15,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.MessageDigest
 
 /** Export, check and apply end to end over an in-memory store (ADR-082 items 2 and 4 to 8). */
 class ArchiveEngineTest {
@@ -64,6 +64,9 @@ class ArchiveEngineTest {
 
         /** Rows the store reads but cannot export (as Room's mapping drops a sticker without its library row). */
         val dropped = mutableSetOf<String>()
+
+        /** Attachments whose bytes the store refuses (a sticker that is not a WebP of its recorded shape). */
+        val unusable = mutableSetOf<String>()
         var writes = 0
         var discarded = 0
 
@@ -80,17 +83,21 @@ class ArchiveEngineTest {
         override suspend fun watchPage(after: String, limit: Int) =
             Outcome.Success(watch.tailMap(after + "\u0000").values.take(limit))
         override suspend fun openFile(file: ArchiveFileRef): Outcome<InputStream> =
-            files[file.fileName]?.let { Outcome.Success(ByteArrayInputStream(it)) } ?: failure(ErrorCode.STORAGE_NOT_FOUND)
+            files[file.fileName]?.let { Outcome.Success(ByteArrayInputStream(it)) }
+                ?: failure(ErrorCode.STORAGE_NOT_FOUND)
         override suspend fun presence(item: ArchiveItem) = Outcome.Success(
             when {
                 item.message.id in items || item.attachment?.id in attachmentIds -> ArchivePresence.Present
-                item.attachment?.let { it.kind == ArchiveKind.Sticker && hex(it.contentHash) in held } == true -> ArchivePresence.FileHeld
+                item.attachment?.let {
+                    it.kind == ArchiveKind.Sticker && hex(it.contentHash) in held
+                } == true -> ArchivePresence.FileHeld
                 else -> ArchivePresence.Absent
             },
         )
-        override suspend fun writeFile(item: ArchiveItem, source: InputStream): Outcome<ArchiveWrittenFile> {
+        override suspend fun writeFile(item: ArchiveItem, source: InputStream): Outcome<ArchiveWrittenFile?> {
             writes++
             val bytes = source.readBytes()
+            if (item.attachment?.id in unusable) return Outcome.Success(null)
             val name = "f$writes"
             files[name] = bytes
             return Outcome.Success(ArchiveWrittenFile(item.attachment!!.id, name, bytes.size.toLong(), ByteArray(4)))
@@ -104,7 +111,8 @@ class ArchiveEngineTest {
             }
             inserted.forEach { row ->
                 val file = row.file?.let { ArchiveFileRef(it.fileId, it.fileName, it.wrappedKey) }
-                items[row.item.message.id] = ArchiveExportItem(row.item.message, row.item.reactions, row.item.attachment, file)
+                items[row.item.message.id] =
+                    ArchiveExportItem(row.item.message, row.item.reactions, row.item.attachment, file)
                 row.item.attachment?.takeIf { it.kind == ArchiveKind.Sticker }?.let {
                     if (!held.add(hex(it.contentHash))) row.file?.let(unused::add)
                 }
@@ -151,16 +159,24 @@ class ArchiveEngineTest {
                     val bytes = ByteArray(200_000 + n) { (it xor n).toByte() }
                     files["p$n"] = bytes
                     val attachmentId = if (n % 100 == 0) hexId(n) else id(n)
-                    val record = ArchiveRecord.Attachment(attachmentId, ArchiveKind.Photo, "p$n.jpg", bytes.size.toLong(),
-                        "image/jpeg", sha(bytes), byteArrayOf(9), 4, 3, null, n.toLong(), false)
-                    ArchiveExportItem(base.copy(kind = ArchiveKind.Photo, body = null, attachmentId = attachmentId),
-                        reactions, record, ArchiveFileRef(attachmentId, "p$n", ByteArray(4)))
+                    val record = ArchiveRecord.Attachment(
+                        attachmentId, ArchiveKind.Photo, "p$n.jpg", bytes.size.toLong(),
+                        "image/jpeg", sha(bytes), byteArrayOf(9), 4, 3, null, n.toLong(), false
+                    )
+                    ArchiveExportItem(
+                        base.copy(kind = ArchiveKind.Photo, body = null, attachmentId = attachmentId),
+                        reactions, record, ArchiveFileRef(attachmentId, "p$n", ByteArray(4))
+                    )
                 }
                 n % 97 == 0 -> {
-                    val record = ArchiveRecord.Attachment(id(n), ArchiveKind.Sticker, null, sticker.size.toLong(),
-                        "image/webp", sha(sticker), null, 512, 512, 0, n.toLong(), false, frames = 1)
-                    ArchiveExportItem(base.copy(kind = ArchiveKind.Sticker, body = null, attachmentId = id(n)), reactions,
-                        record, ArchiveFileRef("sticker-x", "sticker", ByteArray(4)))
+                    val record = ArchiveRecord.Attachment(
+                        id(n), ArchiveKind.Sticker, null, sticker.size.toLong(),
+                        "image/webp", sha(sticker), null, 512, 512, 0, n.toLong(), false, frames = 1
+                    )
+                    ArchiveExportItem(
+                        base.copy(kind = ArchiveKind.Sticker, body = null, attachmentId = id(n)), reactions,
+                        record, ArchiveFileRef("sticker-x", "sticker", ByteArray(4))
+                    )
                 }
                 else -> ArchiveExportItem(base, reactions, null, null)
             }
@@ -194,7 +210,12 @@ class ArchiveEngineTest {
         }
     }
 
-    private fun apply(store: MemoryStore, archive: CheckedArchive) = runBlocking { ArchiveImporter(store, clock).apply(archive) }
+    private fun apply(store: MemoryStore, archive: CheckedArchive) = runBlocking {
+        ArchiveImporter(
+            store,
+            clock
+        ).apply(archive)
+    }
 
     private fun <T> Outcome<T>.value(): T = (this as Outcome.Success).value
     private fun Outcome<*>.code(): ErrorCode = (this as Outcome.Failure).error.code
@@ -279,7 +300,10 @@ class ArchiveEngineTest {
         val file = export(source(120))
         val into = MemoryStore()
         val staging = MemoryStaging()
-        assertEquals(ErrorCode.STORAGE_ARCHIVE_UNREADABLE, check(into, file, "a long enough passphrasE", staging).code())
+        assertEquals(
+            ErrorCode.STORAGE_ARCHIVE_UNREADABLE,
+            check(into, file, "a long enough passphrasE", staging).code()
+        )
         val random = java.util.Random(9)
         repeat(12) {
             val at = ArchiveHeader.SIZE + random.nextInt(file.size - ArchiveHeader.SIZE)
@@ -288,9 +312,15 @@ class ArchiveEngineTest {
         }
         listOf(ArchiveHeader.SIZE - 1, ArchiveHeader.SIZE + 10, file.size / 2, file.size - 1).forEach { size ->
             val code = check(into, file.copyOf(size), staging = staging).code()
-            assertTrue("$size: $code", code == ErrorCode.STORAGE_ARCHIVE_UNREADABLE || code == ErrorCode.STORAGE_ARCHIVE_INVALID)
+            assertTrue(
+                "$size: $code",
+                code == ErrorCode.STORAGE_ARCHIVE_UNREADABLE || code == ErrorCode.STORAGE_ARCHIVE_INVALID
+            )
         }
-        assertEquals(ErrorCode.STORAGE_ARCHIVE_INVALID, check(into, "not an archive at all, just text".toByteArray()).code())
+        assertEquals(
+            ErrorCode.STORAGE_ARCHIVE_INVALID,
+            check(into, "not an archive at all, just text".toByteArray()).code()
+        )
         assertEquals(0, into.writes)
         assertNull(staging.bytes)
         assertTrue(into.items.isEmpty())
@@ -305,7 +335,11 @@ class ArchiveEngineTest {
 
     @Test
     fun `an archive without an exporter is checked but flagged as of unknown origin`() {
-        val file = export(MemoryStore(exporter = ByteArray(0)).apply { items[id(1)] = ArchiveExportItem(text(id(1), 1), emptyList(), null, null) })
+        val file = export(
+            MemoryStore(
+                exporter = ByteArray(0)
+            ).apply { items[id(1)] = ArchiveExportItem(text(id(1), 1), emptyList(), null, null) }
+        )
         check(MemoryStore(), file).value().use { assertFalse(it.summary.exporterKnown) }
     }
 
@@ -366,6 +400,52 @@ class ArchiveEngineTest {
     }
 
     @Test
+    fun `a vault file that is gone leaves its message out of the export, counted`() {
+        val from = source(100).apply { files.remove("p50") }
+        val (result, file) = exportResult(from)
+        assertEquals(99L, result.counts.messages)
+        assertEquals(1L, result.omitted)
+        val into = MemoryStore()
+        check(into, file).value().use { apply(into, it).value() }
+        assertFalse(id(50) in into.items)
+        assertTrue(id(100) in into.items)
+    }
+
+    @Test
+    fun `an attachment whose bytes the store refuses is skipped, with nothing written`() {
+        val file = export(source(100))
+        val into = MemoryStore().apply { unusable += id(97) }
+        val report = check(into, file).value().use { apply(into, it).value() }
+        assertEquals(ArchiveReport(imported = 99, skipped = 1), report)
+        assertFalse(id(97) in into.items)
+        assertEquals(2, into.files.size) // the two photos
+    }
+
+    @Test
+    fun `a check cancelled part way leaves no staged copy`() {
+        val file = export(source(60))
+        val staging = MemoryStaging()
+        val cancelling = object : InputStream() {
+            private val inner = ByteArrayInputStream(file)
+            private var read = 0
+            override fun read(): Int = inner.read()
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (read > file.size / 2) throw kotlinx.coroutines.CancellationException("cancelled")
+                return inner.read(b, off, len).also { if (it > 0) read += it }
+            }
+        }
+        val thrown = runCatching {
+            runBlocking {
+                ArchiveCipher.passphrase(passphrase).value().use {
+                    ArchiveImporter(MemoryStore(), clock).check(it, file.size.toLong(), { cancelling }, staging)
+                }
+            }
+        }.exceptionOrNull()
+        assertTrue("the check did not stop", thrown != null)
+        assertNull(staging.bytes)
+    }
+
+    @Test
     fun `a damaged vault file stops the export`() {
         val from = source(50).apply { files["p50"] = files.getValue("p50").copyOf().also { it[0] = 1 } }
         val outcome = runBlocking {
@@ -379,7 +459,12 @@ class ArchiveEngineTest {
     @Test
     fun `imported rows are clamped to now and keep no edit time`() {
         val record = text(id(1), 1).copy(
-            createdAt = now + 10, sentAt = now + 20, deliveredAt = now + 30, readAt = now + 40, edited = true, editedAt = now + 50,
+            createdAt = now + 10,
+            sentAt = now + 20,
+            deliveredAt = now + 30,
+            readAt = now + 40,
+            edited = true,
+            editedAt = now + 50,
         )
         val row = ArchiveRows.messageEntity(record, now)
         assertEquals(now, row.createdAt)

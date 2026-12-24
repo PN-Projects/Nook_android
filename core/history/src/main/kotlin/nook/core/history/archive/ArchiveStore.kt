@@ -1,7 +1,7 @@
 package nook.core.history.archive
 
-import java.io.InputStream
 import nook.core.common.result.Outcome
+import java.io.InputStream
 
 /** A file in the vault: the identifier its encryption is bound to, its name and its sealed key. */
 class ArchiveFileRef(val fileId: String, val fileName: String, wrappedKey: ByteArray) {
@@ -112,8 +112,11 @@ interface ArchiveStore {
 
     suspend fun presence(item: ArchiveItem): Outcome<ArchivePresence>
 
-    /** Streams [source] into the vault for [item]'s attachment; at most its declared size. */
-    suspend fun writeFile(item: ArchiveItem, source: InputStream): Outcome<ArchiveWrittenFile>
+    /**
+     * Streams [source] into the vault for [item]'s attachment; at most its declared size. Success(null) when the bytes
+     * are not usable as that attachment (a sticker that is not a WebP of its recorded shape): the item is skipped.
+     */
+    suspend fun writeFile(item: ArchiveItem, source: InputStream): Outcome<ArchiveWrittenFile?>
 
     /**
      * Inserts [rows] in one transaction, merge only. A message whose attachment identifier turns out to be taken is not

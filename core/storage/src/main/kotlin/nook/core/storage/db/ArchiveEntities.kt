@@ -100,19 +100,30 @@ interface ArchiveDao {
     fun markStickerSensitive(hash: ByteArray): Int
 
     /** Moves just-inserted messages to the archive epoch (the insert trigger stamped the current one). */
-    @Query("UPDATE message SET pairing_epoch = $ARCHIVE_EPOCH WHERE id IN (:ids)")
+    @Query("UPDATE message SET pairing_epoch = $ARCHIVE_EPOCH, archived = 1 WHERE id IN (:ids)")
     fun markArchived(ids: List<String>): Int
+
+    /** When the current pairing began; null when unpaired. */
+    @Query("SELECT paired_at FROM partner LIMIT 1")
+    fun pairedAt(): Long?
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     fun insertWatch(rows: List<WatchProgressEntity>): List<Long>
 
-    /** The earlier history, newest first before [before] (exclusive). O(k + s + log n), s current messages skipped. */
+    /**
+     * The earlier history, newest first, before the cursor ([beforeCreated], [beforeId]) exclusive: a seek on the
+     * archived half of the chat index, O(k + log n).
+     */
     @Query(
-        "SELECT * FROM message WHERE id < :before AND pairing_epoch = $ARCHIVE_EPOCH AND deleted = 0 " +
-            "ORDER BY id DESC LIMIT :limit",
+        "SELECT * FROM message INDEXED BY index_message_archived_created_id WHERE archived = 1 AND deleted = 0 " +
+            "AND (created_at < :beforeCreated OR (created_at = :beforeCreated AND id < :beforeId)) " +
+            "ORDER BY created_at DESC, id DESC LIMIT :limit",
     )
-    suspend fun earlierPage(before: String, limit: Int): List<MessageEntity>
+    suspend fun earlierPage(beforeCreated: Long, beforeId: String, limit: Int): List<MessageEntity>
 
-    @Query("SELECT COUNT(*) FROM message WHERE pairing_epoch = $ARCHIVE_EPOCH AND deleted = 0")
+    /** O(a) for the a imported rows, on the index alone. */
+    @Query(
+        "SELECT COUNT(*) FROM message INDEXED BY index_message_archived_created_id WHERE archived = 1 AND deleted = 0"
+    )
     suspend fun earlierCount(): Long
 }

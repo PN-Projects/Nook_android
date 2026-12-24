@@ -6,9 +6,6 @@ import android.provider.DocumentsContract
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
-import java.io.FileNotFoundException
-import java.io.IOException
-import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -34,6 +31,10 @@ import nook.core.history.archive.CheckedArchive
 import nook.core.history.archive.EarlierHistory
 import nook.core.history.archive.EarlierMessage
 import nook.core.storage.StorageSession
+import java.io.FileNotFoundException
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicReference
+import javax.inject.Inject
 
 /** Where the archive screen is (ADR-082). */
 sealed interface ArchiveState {
@@ -41,6 +42,7 @@ sealed interface ArchiveState {
 
     /** Deriving the key or writing: [progress] null while the key is derived. */
     data class Exporting(val progress: ArchiveProgress?) : ArchiveState
+
     /** Written; [omitted] rows were left out because the format cannot hold them as stored. */
     data class Exported(val messages: Long, val fileBytes: Long, val omitted: Long) : ArchiveState
 
@@ -59,7 +61,7 @@ sealed interface ArchiveState {
  * two passes. The passphrase is held as zeroable bytes only between its entry and the end of the work, and the
  * checked archive (its key and staged copy) only between the two passes: it is closed on every exit, when the screen
  * goes away, when storage locks, and after [READY_TIMEOUT_MILLIS] unconfirmed (security review M3). Work runs on the
- * IO dispatcher and survives leaving the screen; one job at a time.
+ * IO dispatcher and is cancelled when the screen's view model goes away; one job at a time.
  */
 @HiltViewModel
 class ArchiveViewModel @Inject constructor(
@@ -114,8 +116,13 @@ class ArchiveViewModel @Inject constructor(
             val outcome = try {
                 withContext(dispatchers.io) {
                     secret.use {
-                        opened { resolver.openOutputStream(uri, "wt") }?.use { out ->
-                            exporter.export(it, out) { progress -> stateFlow.value = ArchiveState.Exporting(progress) }
+                        // A provider may commit the document on close, so a close failure is a failed export.
+                        opened {
+                            resolver.openOutputStream(uri, "wt")?.use { out ->
+                                exporter.export(it, out) { progress ->
+                                    stateFlow.value = ArchiveState.Exporting(progress)
+                                }
+                            }
                         } ?: Outcome.Failure(NookError(ErrorCode.STORAGE_IO))
                     }
                 }
@@ -125,7 +132,9 @@ class ArchiveViewModel @Inject constructor(
                 throw cancelled
             }
             stateFlow.value = when (outcome) {
-                is Outcome.Success -> with(outcome.value) { ArchiveState.Exported(counts.messages, counts.fileBytes, omitted) }
+                is Outcome.Success -> with(outcome.value) {
+                    ArchiveState.Exported(counts.messages, counts.fileBytes, omitted)
+                }
                 is Outcome.Failure -> {
                     withContext(dispatchers.io) { deleteQuietly(resolver, uri) }
                     ArchiveState.Failed(outcome.error.code, export = true)
@@ -142,24 +151,30 @@ class ArchiveViewModel @Inject constructor(
         closeChecked()
         stateFlow.value = ArchiveState.Checking(null)
         job = viewModelScope.launch {
-            val length = withContext(dispatchers.io) { sizeOf(resolver, uri) }
-            val outcome = withContext(dispatchers.io) {
-                secret.use {
-                    importer.check(it, length, { open(resolver, uri) }, staging) { p ->
+            // A checked archive that arrives just as the job is cancelled (storage locked, screen gone) is closed
+            // here, so its key is zeroed and its staged copy deleted (security re-review M-2).
+            val arrived = AtomicReference<CheckedArchive?>(null)
+            try {
+                val length = withContext(dispatchers.io) { sizeOf(resolver, uri) }
+                val outcome = withContext(dispatchers.io) {
+                    importer.check(secret, length, { open(resolver, uri) }, staging) { p ->
                         stateFlow.value = ArchiveState.Checking(p)
-                    }
+                    }.also { if (it is Outcome.Success) arrived.set(it.value) }
                 }
-            }
-            stateFlow.value = when (outcome) {
-                is Outcome.Success -> {
-                    checked = outcome.value
-                    expiry = viewModelScope.launch {
-                        delay(READY_TIMEOUT_MILLIS)
-                        if (stateFlow.value is ArchiveState.Ready) reset()
+                stateFlow.value = when (outcome) {
+                    is Outcome.Success -> {
+                        checked = arrived.getAndSet(null)
+                        expiry = viewModelScope.launch {
+                            delay(READY_TIMEOUT_MILLIS)
+                            if (stateFlow.value is ArchiveState.Ready) reset()
+                        }
+                        ArchiveState.Ready(outcome.value.summary)
                     }
-                    ArchiveState.Ready(outcome.value.summary)
+                    is Outcome.Failure -> ArchiveState.Failed(outcome.error.code, export = false)
                 }
-                is Outcome.Failure -> ArchiveState.Failed(outcome.error.code, export = false)
+            } finally {
+                secret.close()
+                arrived.getAndSet(null)?.close()
             }
         }
     }
@@ -168,18 +183,23 @@ class ArchiveViewModel @Inject constructor(
     fun apply() {
         val archive = checked ?: return
         if (busy) return
-        expiry?.cancel()
+        // The job owns the archive from here and closes it once its work has stopped, so a lock or reset never
+        // closes a key still in use (protocol re-review L-2).
+        closeChecked(keep = true)
         stateFlow.value = ArchiveState.Importing(null)
         job = viewModelScope.launch {
-            val outcome = withContext(dispatchers.io) {
-                importer.apply(archive) { p -> stateFlow.value = ArchiveState.Importing(p) }
+            try {
+                val outcome = withContext(dispatchers.io) {
+                    importer.apply(archive) { p -> stateFlow.value = ArchiveState.Importing(p) }
+                }
+                stateFlow.value = when (outcome) {
+                    is Outcome.Success -> ArchiveState.Imported(outcome.value)
+                    is Outcome.Failure -> ArchiveState.Failed(outcome.error.code, export = false)
+                }
+                refreshEarlier()
+            } finally {
+                archive.close()
             }
-            closeChecked()
-            stateFlow.value = when (outcome) {
-                is Outcome.Success -> ArchiveState.Imported(outcome.value)
-                is Outcome.Failure -> ArchiveState.Failed(outcome.error.code, export = false)
-            }
-            refreshEarlier()
         }
     }
 
@@ -191,17 +211,18 @@ class ArchiveViewModel @Inject constructor(
         stateFlow.value = ArchiveState.Idle
     }
 
-    suspend fun earlierPage(before: String?, limit: Int): List<EarlierMessage>? =
+    suspend fun earlierPage(before: EarlierMessage?, limit: Int): List<EarlierMessage>? =
         (earlier.page(before, limit) as? Outcome.Success)?.value
 
     private fun refreshEarlier() {
         viewModelScope.launch { (earlier.count() as? Outcome.Success)?.value?.let { earlierCountFlow.value = it } }
     }
 
-    private fun closeChecked() {
+    /** Drops the checked archive, closing it unless [keep] (its new owner closes it). */
+    private fun closeChecked(keep: Boolean = false) {
         expiry?.cancel()
         expiry = null
-        checked?.close()
+        if (!keep) checked?.close()
         checked = null
     }
 

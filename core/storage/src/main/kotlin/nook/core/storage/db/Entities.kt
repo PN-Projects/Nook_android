@@ -85,6 +85,9 @@ data class PartnerEntity(
         // M5: the newest incoming message and the unread count in O(log n). Without it SQLite scanned the whole
         // history for the newest incoming row (1.7 s at 500,000 messages in the paging fixture).
         Index(value = ["direction", "created_at", "id"], name = "index_message_direction_created_id"),
+        // ADR-082 (schema 9): the chat window and the earlier history each seek their own half of this index, so
+        // neither walks the other's rows: O(window + log n) however large an imported archive is.
+        Index(value = ["archived", "created_at", "id"], name = "index_message_archived_created_id"),
     ],
 )
 data class MessageEntity(
@@ -119,6 +122,11 @@ data class MessageEntity(
      * by code, and advanced by every unpairing. Kept by this phone only and never trusted from the network.
      */
     @ColumnInfo(name = "pairing_epoch", defaultValue = "0") val pairingEpoch: Long = 0,
+    /**
+     * Imported from an encrypted archive (ADR-082): set with [ARCHIVE_EPOCH] by the import only, never by the
+     * network. Indexed first, so the live chat never walks imported rows.
+     */
+    @ColumnInfo(name = "archived", defaultValue = "0") val archived: Boolean = false,
 ) {
     /** Bodies are content; they never appear in string conversion. */
     override fun toString(): String = "MessageEntity($kind, $state)"

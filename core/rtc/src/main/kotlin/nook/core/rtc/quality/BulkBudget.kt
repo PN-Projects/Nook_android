@@ -66,7 +66,8 @@ class BulkBudget(private val profile: Profile = Profile.Call) {
         atMillis = nowMillis
         val lossMissing = loss == null && profile.lossRequired
         if (lossMissing || roundTripMs == null || roundTripMs < 0) {
-            bps = profile.floorBps
+            // Missing data never means sending more: a starved budget stays starved (re-review N2).
+            bps = minOf(bps, profile.floorBps)
             return
         }
         if (!fresh) {
@@ -95,6 +96,17 @@ class BulkBudget(private val profile: Profile = Profile.Call) {
         next = 0
     }
 
+    /**
+     * The path is back after an outage: the backing off during it measured the outage, not the path, so the budget
+     * restarts from the profile's start (protocol re-review 4); LEDBAT backs off again if the new path queues.
+     */
+    fun recovered() {
+        newPath()
+        bps = maxOf(bps, profile.startBps)
+        floorRuns = 0
+        freshAtMillis = null
+    }
+
     /** Halved down to the floor; held there by [STARVE_RUNS] more signals, then the starved rate. */
     private fun backOff() {
         if (bps > profile.floorBps) {
@@ -108,7 +120,7 @@ class BulkBudget(private val profile: Profile = Profile.Call) {
     /** The budget at [nowMillis]: the floor when the statistics stopped. */
     fun bps(nowMillis: Long): Long {
         val at = atMillis ?: return profile.floorBps
-        return if (nowMillis - at > STALE_MILLIS || nowMillis < at) profile.floorBps else bps
+        return if (nowMillis - at > STALE_MILLIS || nowMillis < at) minOf(bps, profile.floorBps) else bps
     }
 
     companion object {

@@ -118,6 +118,36 @@ class WatchPartsTest {
     }
 
     @Test
+    fun `a backoff built before the leader slowed is undone by seeks that end ahead`() {
+        // Protocol re-review 3: three seeks landed behind (backed off to 8 s), then the leader plays at half speed;
+        // decided at heartbeat cadence with arrival jitter.
+        val second = 1_000_000_000L
+        val drift = DriftController()
+        val random = Random(7)
+        var now = 0L
+        var leader = 0L
+        var follower = 1_000L
+        var seeks = 0
+        var worst = 0L
+        while (now < 90 * second) {
+            val step = 2 * second + random.nextLong(-100_000_000L, 100_000_000L)
+            now += step
+            val millis = step / 1_000_000
+            leader += if (seeks >= 3) millis / 2 else millis
+            follower += millis
+            if (now > 40 * second) worst = maxOf(worst, kotlin.math.abs(follower - leader))
+            when (val decision = drift.decide(follower, leader, now)) {
+                is DriftController.Decision.Seek -> {
+                    seeks++
+                    follower = decision.positionMillis - if (seeks <= 3) 800 else 0
+                }
+                else -> Unit
+            }
+        }
+        assertTrue("follows the slow leader again: $worst ms", worst <= 1_500)
+    }
+
+    @Test
     fun `seeks that overshoot and undershoot in turn still back off`() {
         // Protocol review 2: an overshoot must not reset the backoff that undershoots built.
         val second = 1_000_000_000L

@@ -2906,7 +2906,7 @@ class PeerSessionManager(
     private fun setState(state: PeerState) {
         val wasDegraded = linkDegradedState.value
         linkDegradedState.value = state == PeerState.Degraded || state == PeerState.Reconnecting
-        if (wasDegraded && state == PeerState.Connected) attempt?.quietBulk?.newPath()
+        if (wasDegraded && state == PeerState.Connected) attempt?.quietBulk?.recovered()
         if (attempt?.room == true) {
             if (roomState.value.state == state) return
             roomState.value = roomState.value.copy(state = state)

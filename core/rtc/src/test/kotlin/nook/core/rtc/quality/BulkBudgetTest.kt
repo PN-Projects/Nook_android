@@ -153,6 +153,27 @@ class BulkBudgetTest {
     }
 
     @Test
+    fun missingDataNeverRaisesAStarvedBudget() {
+        // Re-review N2: no measurement, or statistics that stopped, must never mean sending more.
+        val budget = BulkBudget(BulkBudget.Profile.Quiet)
+        var now = 0L
+        repeat(20) {
+            now += 1_000
+            budget.onSample(now, loss = null, roundTripMs = 40, fresh = false)
+        }
+        assertEquals(BulkBudget.QUIET_STARVED_BPS, budget.bps(now))
+        now += 1_000
+        budget.onSample(now, loss = null, roundTripMs = null)
+        assertEquals("a missing round trip", BulkBudget.QUIET_STARVED_BPS, budget.bps(now))
+        assertEquals("stopped statistics", BulkBudget.QUIET_STARVED_BPS, budget.bps(now + 10_000))
+        // The path back after an outage: the backing off measured the outage, so the budget restarts.
+        budget.recovered()
+        now += 1_000
+        budget.onSample(now, loss = null, roundTripMs = 40)
+        assertEquals(BulkBudget.QUIET_START_BPS * BulkBudget.QUIET_RAMP_PERCENT / 100, budget.bps(now))
+    }
+
+    @Test
     fun aNewPathForgetsTheOldBaseRoundTrip() {
         // Protocol review 3: after a move to a longer path, its round trip is its base, not a queue.
         val budget = BulkBudget(BulkBudget.Profile.Quiet)

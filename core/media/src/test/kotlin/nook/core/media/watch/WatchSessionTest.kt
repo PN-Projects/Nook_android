@@ -369,8 +369,8 @@ class WatchSessionTest {
     }
 
     @Test
-    fun `a degraded path queues nothing behind the restart`() {
-        // Protocol and security review L2: no heartbeats or pings pile up while ICE restarts.
+    fun `a degraded path sends only slow heartbeats behind the restart`() {
+        // Review L2 and re-review 1: no pings or Ready resends pile up while ICE restarts; heartbeats at half rate.
         val sim = Sim(offsetB = 0, delayAtoB = 30.ms, delayBtoA = 30.ms)
         sim.start()
         sim.runFor(5_000.ms)
@@ -378,11 +378,24 @@ class WatchSessionTest {
         for (phone in listOf(sim.a, sim.b)) sim.degrade(phone, true)
         val before = listOf(sim.a, sim.b).map(sim::sentBy)
         sim.runFor(10_000.ms)
-        assertEquals(before, listOf(sim.a, sim.b).map(sim::sentBy))
+        val during = sim.sentBy(sim.a) - before[0]
+        assertTrue("a heartbeat every 4 s, nothing else: $during", during in 1..3)
         for (phone in listOf(sim.a, sim.b)) sim.degrade(phone, false)
         sim.runFor(1_000.ms)
         assertTrue("speaks again once the path is back", sim.sentBy(sim.a) > before[0])
         assertEquals(WatchPhase.Playing, sim.b.session.phase)
+    }
+
+    @Test
+    fun `a phone that alone sees its path degraded does not lose its partner`() {
+        // Protocol re-review 1: the partner may already be Connected; it must keep hearing heartbeats.
+        val sim = Sim(offsetB = 0, delayAtoB = 30.ms, delayBtoA = 30.ms)
+        sim.start()
+        sim.runFor(5_000.ms)
+        sim.degrade(sim.a, true)
+        sim.runFor(30_000.ms)
+        assertEquals(WatchPhase.Playing, sim.b.session.phase)
+        assertEquals(WatchPhase.Playing, sim.a.session.phase)
     }
 
     @Test

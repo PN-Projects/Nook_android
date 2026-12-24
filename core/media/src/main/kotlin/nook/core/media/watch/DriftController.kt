@@ -14,8 +14,9 @@ import kotlin.math.abs
  * cannot hold the timeline converges by speed instead of seeking in a loop. A seek that landed (once settled, within
  * the seek threshold of the leader) restores the base cooldown. Landing behind is this phone's slow seek and counts
  * toward the doubling; ahead is ambiguous (an overshoot, or a leader that plays slowly) and keeps the cooldown as it
- * is, so a slow leader is followed at the base cooldown while a phone whose seeks overshoot and undershoot in turn
- * still backs off (ADR-081, protocol review 2). O(1), no allocation per call.
+ * is, and two in a row restore the base (a slow leader), so a slow leader is followed at the base cooldown while a
+ * phone whose seeks overshoot and undershoot in turn still backs off (ADR-081, protocol reviews). O(1), no allocation
+ * per call.
  */
 class DriftController(
     private val startMillis: Long = START_MILLIS,
@@ -46,6 +47,9 @@ class DriftController(
 
     private enum class Outcome { Unknown, Landed, Ahead, Behind }
 
+    /** Seeks in a row that ended ahead of the leader. */
+    private var aheadRuns = 0
+
     /** The learned seek latency, in milliseconds of the leader's timeline; 0 until a seek has been measured. */
     var leadMillis: Long = 0
         private set
@@ -64,12 +68,14 @@ class DriftController(
                 drift > seekMillis -> Outcome.Ahead
                 else -> Outcome.Landed
             }
+            aheadRuns = if (outcome == Outcome.Ahead) aheadRuns + 1 else 0
             // Behind after the seek (negative drift): aim further ahead next time; ahead: less. Halved, so one noisy
             // measurement cannot swing it, and bounded.
             leadMillis = (leadMillis - drift / 2).coerceIn(0, MAX_LEAD_MILLIS)
         }
         val size = abs(drift)
-        val cooling = seeked && nowNanos - lastSeekNanos < cooldownNanos
+        // A heartbeat a little early still counts as the next one: the base cooldown equals its cadence.
+        val cooling = seeked && nowNanos - lastSeekNanos < cooldownNanos - COOLDOWN_SLACK_NANOS
         return when {
             size > seekMillis && !cooling -> {
                 // Seeks that miss and follow each other closely back off; a seek that landed, or a quiet spell,
@@ -77,6 +83,7 @@ class DriftController(
                 val recent = seeked && nowNanos - lastSeekNanos < cooldownNanos * REPEAT_FACTOR
                 cooldownNanos = when {
                     !recent -> seekCooldownNanos
+                    outcome == Outcome.Ahead && aheadRuns >= AHEAD_RUNS -> seekCooldownNanos
                     outcome == Outcome.Ahead -> cooldownNanos
                     outcome == Outcome.Landed -> seekCooldownNanos
                     else -> (cooldownNanos * 2).coerceAtMost(maxCooldownNanos)
@@ -107,6 +114,7 @@ class DriftController(
         cooldownNanos = seekCooldownNanos
         measuring = false
         outcome = Outcome.Unknown
+        aheadRuns = 0
     }
 
     companion object {
@@ -118,6 +126,8 @@ class DriftController(
         const val SETTLE_NANOS = 1_000_000_000L
         const val MAX_LEAD_MILLIS = 3_000L
         private const val REPEAT_FACTOR = 4
+        private const val AHEAD_RUNS = 2
+        private const val COOLDOWN_SLACK_NANOS = 250_000_000L
         private const val GAIN_MILLIS = 6_000.0
         private const val MIN_NUDGE = 0.01
         private const val MAX_NUDGE = 0.05

@@ -79,6 +79,7 @@ class PeerSessionManagerTest {
         partnerSeed: Long,
         private val relationshipSeed: Long = RELATIONSHIP_SEED,
         features: Long = 0,
+        announced: Long? = null,
     ) {
         val engine = FakeRtcEngine(network)
         val device = MutableStateFlow(DeviceState(network = NetworkKind.Wifi))
@@ -115,6 +116,7 @@ class PeerSessionManagerTest {
             appVersionCode = 1,
             device = device,
             localFeatures = features,
+            announcedFeatures = announced ?: features,
             mailboxSeeds = { mailboxSeeds += it },
             placedCalls = { placedCalls += it },
             cancelledInvitations = { cancelledInvitations += it },
@@ -135,6 +137,7 @@ class PeerSessionManagerTest {
         bRelationshipSeed: Long = RELATIONSHIP_SEED,
         aFeatures: Long = 0,
         bFeatures: Long = 0,
+        bAnnounced: Long? = null,
     ): World {
         val network = FakeNetwork()
         val (sa, sb) = FakeSignaling.pair()
@@ -150,6 +153,7 @@ class PeerSessionManagerTest {
             partnerSeed = 1,
             relationshipSeed = bRelationshipSeed,
             features = bFeatures,
+            announced = bAnnounced,
         )
         a.manager.start()
         b.manager.start()
@@ -652,6 +656,78 @@ class PeerSessionManagerTest {
         runCurrent()
         assertEquals(listOf<Byte>(7), toA.map { it.plaintext.single() })
         world.both.forEach { assertNotNull("the session stays up", it.manager.link.value) }
+    }
+
+    @Test
+    fun streamFromAPartnerThatNeverAnnouncedStreamModeIsASecurityFailure() = runTest {
+        // Security re-review M3: B implements Stream mode but its Caps leave the bit out; A must not take its frames.
+        val both = ProtocolFeatures.WATCH or ProtocolFeatures.WATCH_STREAM
+        val world = world(aFeatures = both, bFeatures = both, bAnnounced = ProtocolFeatures.WATCH)
+        openRoom(world)
+        assertEquals(ChatSend.Sent, world.b.manager.sendStream(world.b.epoch(), byteArrayOf(1)))
+        settle()
+        assertTrue(world.a.manager.room.value.securityAlert)
+        assertNull(world.a.manager.link.value)
+    }
+
+    @Test
+    fun streamFromAPartnerWhoseLateCapsLackStreamModeIsASecurityFailure() = runTest {
+        // The kept frames are judged when Caps arrives (security re-review L1): without the bit, an attack.
+        val both = ProtocolFeatures.WATCH or ProtocolFeatures.WATCH_STREAM
+        val world = world(aFeatures = both, bFeatures = both, bAnnounced = ProtocolFeatures.WATCH)
+        val held = ArrayList<ByteArray>()
+        var sealed = 0
+        world.network.onFrame = { from, channel, frame ->
+            val sealedControl = channel == SessionChannel.Control && frame[0].toInt() and LOW_NIBBLE == SEALED
+            if (from.engine === world.b.engine && sealedControl && sealed++ > 0) {
+                held += frame
+                null
+            } else {
+                frame
+            }
+        }
+        wantRooms(world.b)
+        world.a.manager.connectRoom()
+        settle()
+        assertEquals(ChatSend.Sent, world.b.manager.sendStream(world.b.epoch(), byteArrayOf(7)))
+        runCurrent()
+        assertFalse("kept while Caps is unknown", world.a.manager.room.value.securityAlert)
+        world.network.onFrame = { _, _, frame -> frame }
+        held.toList().forEach { world.network.inject(world.a.engine, SessionChannel.Control, it) }
+        settle()
+        assertTrue(world.a.manager.room.value.securityAlert)
+    }
+
+    @Test
+    fun tooManyStreamFramesBeforeCapsCloseTheStreamNotTheSession() = runTest {
+        // Protocol re-review M-C: a stream problem never ends the call or the session.
+        val both = ProtocolFeatures.WATCH or ProtocolFeatures.WATCH_STREAM
+        val world = world(aFeatures = both, bFeatures = both)
+        val held = ArrayList<ByteArray>()
+        var sealed = 0
+        world.network.onFrame = { from, channel, frame ->
+            val sealedControl = channel == SessionChannel.Control && frame[0].toInt() and LOW_NIBBLE == SEALED
+            if (from.engine === world.b.engine && sealedControl && sealed++ > 0) {
+                held += frame
+                null
+            } else {
+                frame
+            }
+        }
+        wantRooms(world.b)
+        world.a.manager.connectRoom()
+        settle()
+        repeat(PeerSessionManager.MAX_EARLY_STREAM + 1) {
+            assertEquals(ChatSend.Sent, world.b.manager.sendStream(world.b.epoch(), byteArrayOf(it.toByte())))
+        }
+        runCurrent()
+        world.network.onFrame = { _, _, frame -> frame }
+        held.toList().forEach { world.network.inject(world.a.engine, SessionChannel.Control, it) }
+        settle()
+        assertEquals(world.a.epoch(), world.a.manager.streamClosed.value)
+        assertFalse(world.a.manager.room.value.securityAlert)
+        world.both.forEach { assertNotNull("the session stays up", it.manager.link.value) }
+        assertEquals(ChatSend.Closed, world.a.manager.sendStream(world.a.epoch(), byteArrayOf(1)))
     }
 
     @Test

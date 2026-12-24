@@ -193,7 +193,10 @@ class WatchCoordinator @Inject constructor(
         scope.launch {
             transport.streamClosed.collect { closed ->
                 // The stream cannot go on in this session (closed or overrun): say so rather than buffer forever.
-                guarded { if (closed != null && closed == epoch && session.file?.stream == true) run(session.fail()) }
+                guarded {
+                    if (closed != null && closed == epoch && session.file?.stream == true) run(session.fail())
+                    publish()
+                }
             }
         }
         scope.launch { transport.watchInbound.collect { guarded { onInbound(it) } } }
@@ -212,7 +215,7 @@ class WatchCoordinator @Inject constructor(
             return@pick
         }
         adopt(file)
-        val streamed = stream && partnerStreams
+        val streamed = stream && streamUsable()
         run(session.propose(WatchFile(file.name, file.size, file.fingerprint, file.durationMillis, streamed), now()))
     }
 
@@ -220,6 +223,8 @@ class WatchCoordinator @Inject constructor(
     fun acceptStream() = guarded {
         val invited = session.phase as? WatchPhase.Invited ?: return@guarded
         if (!invited.file.stream || epoch == null) return@guarded
+        // This link's stream already closed: accepting would only wait forever (security re-review M1).
+        if (!streamUsable()) return@guarded run(session.fail())
         localUri = null
         run(session.accept(invited.file.size, invited.file.fingerprint, now()))
     }
@@ -292,7 +297,17 @@ class WatchCoordinator @Inject constructor(
 
     override fun onPlayerEnded() = guarded { run(session.finished()) }
 
-    override fun onPlayerFailed() = guarded { run(session.leave(lost = true)) }
+    override fun onPlayerFailed() = guarded {
+        // The guest's player stops when the host's file went: that is the partner's file, not this phone's (re-review
+        // L-B), whichever thread noticed first.
+        if (streamClient?.hostLost == true) run(session.partnerLost()) else run(session.leave(lost = true))
+    }
+
+    /** Stream mode can run on this link: the partner's phone has it and the stream channel has not closed. */
+    private fun streamUsable(): Boolean {
+        val current = epoch ?: return false
+        return partnerStreams && transport.streamClosed.value != current
+    }
 
     // ---- Internals ------------------------------------------------------------------------------------------------
 
@@ -445,6 +460,8 @@ class WatchCoordinator @Inject constructor(
         val id = session.sessionId ?: return run(session.leave(lost = true))
         player?.release()
         stopStream()
+        // The stream channel of this link closed before the film opened (security re-review M1, re-review M-B).
+        if (file.stream && !streamUsable()) return run(session.fail())
         if (file.stream && session.role == WatchRole.Follower) {
             val client = StreamClient(id, file.size, file.durationMillis, clock::monotonicNanos, { message ->
                 val link = epoch
@@ -468,8 +485,10 @@ class WatchCoordinator @Inject constructor(
                 host.receive(message, onEpoch).forEach { streamOut.trySend(it to onEpoch) }
             }
             earlyRequests.clear()
+            // Set under the same lock onStream checks it under, so no request lands between the replay and this
+            // (protocol re-review M-A).
+            streamHost = host
         }
-        streamHost = host
         transport.setStreaming(true)
         hostPump = scope.launch(dispatchers.io) { serve(host) }
         return true
@@ -510,13 +529,17 @@ class WatchCoordinator @Inject constructor(
     private suspend fun onStream(inbound: StreamInbound) {
         val decoded = StreamCodec.decode(inbound.plaintext)
         inbound.plaintext.fill(0) // Decoded into its own copy (review L1).
-        val host = streamHost
-        if (host == null && decoded is Outcome.Success && decoded.value is StreamMessage.Request) {
-            synchronized(earlyRequests) {
+        // A request before this phone's host started is kept for it; a guest hands requests to its client, which
+        // calls them broken (re-review L-C).
+        val early = streamClient == null && decoded is Outcome.Success && decoded.value is StreamMessage.Request
+        val host = synchronized(earlyRequests) {
+            val current = streamHost
+            if (current == null && early) {
                 if (earlyRequests.size >= StreamHost.MAX_QUEUED) earlyRequests.removeFirst()
-                earlyRequests.addLast(decoded.value to inbound.epoch)
+                earlyRequests.addLast((decoded as Outcome.Success).value to inbound.epoch)
+                return
             }
-            return
+            current
         }
         host?.let { serving ->
             when (decoded) {
@@ -528,13 +551,19 @@ class WatchCoordinator @Inject constructor(
             hostWake.trySend(Unit)
             return
         }
-        if (inbound.epoch != epoch) return
         val message = when (decoded) {
             is Outcome.Success -> decoded.value
-            // Authenticated yet malformed: a broken or hostile sender. The watch session ends here.
-            is Outcome.Failure -> return withContext(dispatchers.main) { guarded { run(session.fail()) } }
+            // Authenticated yet malformed: a broken or hostile sender. The watch session ends here (a link's own).
+            is Outcome.Failure -> {
+                if (inbound.epoch != epoch) return
+                return withContext(dispatchers.main) { guarded { run(session.fail()) } }
+            }
         }
-        val client = streamClient ?: return
+        val client = streamClient
+        if (inbound.epoch != epoch || client == null) {
+            (message as? StreamMessage.Data)?.bytes?.fill(0) // Dropped, and not left behind (security re-review L3).
+            return
+        }
         when (client.receive(message)) {
             StreamVerdict.Fine -> Unit
             // The host's file is gone: the session ends here with that reason (review L4), not after its End.
@@ -647,7 +676,7 @@ class WatchCoordinator @Inject constructor(
             partnerPositionMillis = partnerNow,
             partnerGapMillis = gap,
             playerOpen = player != null,
-            canStream = partnerStreams && epoch != null,
+            canStream = streamUsable(),
             streamed = file?.stream == true,
             tooSlow = streamClient?.tooSlow == true,
         )

@@ -424,7 +424,7 @@ internal class WebRtcConnection private constructor(
         val dataChannel = channels[channel] ?: return false
         val limit = when {
             // A seek's urgent chunk waits behind whatever the stream channel already buffered: keep that short
-            // (protocol review M3), about 0.5 s at the 2 Mbit/s call floor.
+            // (protocol review M3): about a quarter second at 4 Mbit/s, a few seconds at the in-call floor.
             channel == SessionChannel.Stream -> STREAM_BUFFER_LIMIT
             channel.maxFrame > SMALL_LIMIT_FRAME -> BULK_BUFFER_LIMIT
             else -> SMALL_BUFFER_LIMIT

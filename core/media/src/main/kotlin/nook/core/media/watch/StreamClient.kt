@@ -135,9 +135,12 @@ class StreamClient(
 
     /** A message from the host. */
     fun receive(message: StreamMessage): StreamVerdict = lock.withLock {
-        if (closed || message.id != session) return StreamVerdict.Fine
+        if (closed || message.id != session) {
+            (message as? StreamMessage.Data)?.bytes?.fill(0)
+            return StreamVerdict.Fine
+        }
         val verdict = when (message) {
-            is StreamMessage.Data -> onData(message)
+            is StreamMessage.Data -> onData(message).also { message.bytes.fill(0) }
             is StreamMessage.Refused -> onRefused(message)
             // Guest-bound traffic only: a host that asks this phone for ranges is confused or hostile.
             is StreamMessage.Request, is StreamMessage.Cancel -> StreamVerdict.Broken
@@ -193,6 +196,9 @@ class StreamClient(
     val cachedBlocks: Int get() = lock.withLock { cache.size }
 
     val inFlight: Int get() = lock.withLock { inflight.size }
+
+    /** The host said its file can no longer be read. */
+    val hostLost: Boolean get() = lock.withLock { lost }
 
     override fun close() = lock.withLock { wipe() }
 

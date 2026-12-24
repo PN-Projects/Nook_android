@@ -541,6 +541,8 @@ As implemented (M8, ADR-076, core:protocol `StreamCodec`), every message is boun
 
 Decoding is total: unknown types, out-of-range fields and trailing bytes are refused. The stream channel is ordered and reliable (ADR-076 item 1), so a range's chunks arrive in order; each must continue its range exactly. Stream mode is proposed with a Propose under type 11 (section 5.1) and gated by Caps bit 23. Not implemented: the rolling block check named above (ADR-076 known limits).
 
+Session rules (ADR-076): stream frames that arrive before the partner's Caps are kept (at most 32) and judged when Caps arrives; a stream frame from a partner whose Caps lack bit 23 is a security failure. More than 32 kept frames, an inbound overrun, the channel closing or a sealed frame the channel would not take close the stream for that session, never the session. A message queued for one link is never sent on the next: the guest asks again there under new numbers, and the host answers on the link each request came on. The stream channel's send buffer is held to 128 KiB. Background priority is defined but not sent today.
+
 ### 8.1 File Fingerprint
 
 Computed in the background, never blocking playback: size plus hashes of the first, middle and last blocks plus a sampled hash of evenly spaced blocks (fixed count, fixed size) so the cost is constant regardless of file size. Used in Sync mode to verify both phones have the same file, and as the key for resume positions.

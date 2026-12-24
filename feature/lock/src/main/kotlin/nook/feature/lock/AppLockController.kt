@@ -157,6 +157,14 @@ class AppLockController(
         }
     }
 
+    /**
+     * The system prompt's result can no longer arrive (the lock screen resumed with no prompt in front): back to
+     * Locked so Unlock works again. A result that still arrives afterwards is ignored, so nothing opens by it.
+     */
+    suspend fun promptLost() = transitions.withLock {
+        if (mutableState.value == LockState.Authenticating) mutableState.value = LockState.Locked
+    }
+
     /** Immediate lock (panic lock FR-SEC-6, wipe, an explicit "Lock now"). */
     suspend fun lockNow() = transitions.withLock {
         cancelPendingLock()

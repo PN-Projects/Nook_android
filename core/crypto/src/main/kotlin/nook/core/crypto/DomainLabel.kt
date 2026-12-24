@@ -90,6 +90,12 @@ enum class DomainLabel(val value: String) {
 
     /** One restored item's transfer key, derived from the restore secret (ADR-073 item 2). */
     RestoreTransferKey("nook/v1/restore/transfer-key"),
+
+    /** The archive key, Argon2id over the passphrase, bound to the archive header (ADR-082 item 2). */
+    ArchiveKey("nook/v1/archive/key"),
+
+    /** An archive's streaming ciphertext, bound to its header (ADR-082 item 2). */
+    ArchiveContent("nook/v1/archive/content"),
     ;
 
     val bytes: ByteArray get() = value.toByteArray(Charsets.UTF_8)

@@ -93,6 +93,18 @@ enum class ErrorCode(val family: ErrorFamily, val stableId: Int, val retryable: 
     /** Storage was wiped in this process; nothing may reopen or recreate it until the process restarts. */
     STORAGE_WIPED(ErrorFamily.Storage, 4007, retryable = false),
 
+    /** Not a Nook archive, or a version or cost parameters this app does not accept (ADR-082 item 1). */
+    STORAGE_ARCHIVE_INVALID(ErrorFamily.Storage, 4008, retryable = false),
+
+    /** The passphrase is wrong or the archive is damaged; the format cannot tell which (ADR-082 item 2). */
+    STORAGE_ARCHIVE_UNREADABLE(ErrorFamily.Storage, 4009, retryable = false),
+
+    /** The archive was exported by the current partner's phone (ADR-082 item 8). */
+    STORAGE_ARCHIVE_FOREIGN(ErrorFamily.Storage, 4010, retryable = false),
+
+    /** A Nook archive of a newer format version than this app reads: update Nook (protocol review M8). */
+    STORAGE_ARCHIVE_UNSUPPORTED(ErrorFamily.Storage, 4011, retryable = false),
+
     // Protocol (wire format)
     PROTOCOL_MALFORMED(ErrorFamily.Protocol, 5000, retryable = false),
     PROTOCOL_TRUNCATED(ErrorFamily.Protocol, 5001, retryable = false),

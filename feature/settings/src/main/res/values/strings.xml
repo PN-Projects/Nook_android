@@ -42,4 +42,7 @@
     <string name="settings_updates_up_to_date">You have the latest version.</string>
     <string name="settings_updates_available">A new version is ready.</string>
     <string name="settings_updates_failed">Couldn\'t check right now. Try again later.</string>
+    <string name="settings_archive_section">Backup and archive</string>
+    <string name="settings_archive_hint">Save your history to one passphrase-locked file, or bring one back.</string>
+    <string name="settings_archive_open">Open backup and archive</string>
 </resources>

@@ -9,6 +9,7 @@ import nook.core.protocol.history.RestoreCodec
 import nook.core.protocol.history.RestoreMessage
 import nook.core.shared.LinkSend
 import nook.core.shared.SharedLink
+import nook.core.storage.db.ARCHIVE_EPOCH
 import nook.core.storage.db.AttachmentEntity
 import nook.core.storage.db.AttachmentSource
 import nook.core.storage.db.Direction
@@ -202,6 +203,11 @@ class FakeRestoreDao : RestoreDao {
         attachments[it.id] =
             it.copy(transferState = TransferState.Failed, failureCode = code, transferKey = null, accepted = false)
     }.size
+
+    override fun dropArchived(ids: List<String>): Int =
+        ids.count { id ->
+            messages[id]?.takeIf { it.pairingEpoch == ARCHIVE_EPOCH }?.let { messages.remove(id) } != null
+        }
 
     override fun importMessages(rows: List<MessageEntity>): List<Long> = rows.map { row ->
         if (row.id in messages) {

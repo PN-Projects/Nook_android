@@ -29,6 +29,14 @@ interface ChatDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     fun insertIgnoring(message: MessageEntity): Long
 
+    /**
+     * Removes an archive-imported copy of message [id] so the live one takes its place (ADR-082): an imported row never
+     * hides a message of the current pairing. Its attachment row goes with it; the vault sweep shreds the file.
+     * O(log n).
+     */
+    @Query("DELETE FROM message WHERE id = :id AND pairing_epoch = $ARCHIVE_EPOCH")
+    fun dropArchived(id: String): Int
+
     @Query("SELECT * FROM message WHERE id = :id")
     fun find(id: String): MessageEntity?
 
@@ -46,13 +54,14 @@ interface ChatDao {
             a.wrapped_file_key AS att_key, a.duration_ms AS att_duration, a.content_hash AS att_hash,
             a.source AS att_source, s.animated AS sticker_animated, s.sensitive AS sticker_sensitive,
             s.vault_file_name IS NOT NULL AS sticker_ready
-        FROM message m
+        FROM message m INDEXED BY index_message_archived_created_id
         LEFT JOIN reaction rm ON rm.message_id = m.id AND rm.author = 'Me'
         LEFT JOIN reaction rp ON rp.message_id = m.id AND rp.author = 'Partner'
-        LEFT JOIN message r ON r.id = m.reply_to
+        LEFT JOIN message r ON r.id = m.reply_to AND r.pairing_epoch != $ARCHIVE_EPOCH
         LEFT JOIN attachment a ON a.id = m.attachment_id
         LEFT JOIN sticker s ON m.kind = 'Sticker' AND s.hash = a.content_hash
-        WHERE m.created_at > :afterCreated OR (m.created_at = :afterCreated AND m.id >= :afterId)
+        WHERE m.archived = 0
+            AND (m.created_at > :afterCreated OR (m.created_at = :afterCreated AND m.id >= :afterId))
         ORDER BY m.created_at DESC, m.id DESC
         LIMIT :cap
         """,
@@ -60,7 +69,10 @@ interface ChatDao {
     fun window(afterCreated: Long, afterId: String, cap: Int): Flow<List<ChatRow>>
 
     /** The cursor of the message [offset] places from the newest: O(offset + log n), offset bounded by the window. */
-    @Query("SELECT created_at, id FROM message ORDER BY created_at DESC, id DESC LIMIT 1 OFFSET :offset")
+    @Query(
+        "SELECT created_at, id FROM message INDEXED BY index_message_archived_created_id WHERE archived = 0 " +
+            "ORDER BY created_at DESC, id DESC LIMIT 1 OFFSET :offset",
+    )
     suspend fun cursorAt(offset: Int): ChatCursor?
 
     /**
@@ -170,7 +182,7 @@ interface ChatDao {
     @Query(
         """
         SELECT COUNT(*) FROM message
-        WHERE direction = 'Incoming' AND deleted = 0
+        WHERE direction = 'Incoming' AND deleted = 0 AND pairing_epoch != $ARCHIVE_EPOCH
             AND (created_at > :afterCreated OR (created_at = :afterCreated AND id > :afterId))
         """,
     )
@@ -180,7 +192,7 @@ interface ChatDao {
     @Query(
         """
         SELECT id FROM message INDEXED BY index_message_direction_created_id
-        WHERE direction = 'Incoming' AND created_at >= :since
+        WHERE direction = 'Incoming' AND created_at >= :since AND pairing_epoch != $ARCHIVE_EPOCH
         ORDER BY created_at DESC, id DESC LIMIT 1
         """,
     )
@@ -189,7 +201,10 @@ interface ChatDao {
     /**
      * The largest own identifier (identifiers stay increasing across restarts and clock steps). One index seek per
      * message state, O(s log n) for the s states: a single MAX over direction alone scanned every outgoing row (225 ms
-     * at 500,000 messages). Lists every [MessageState]; a new state must be added here.
+     * at 500,000 messages). Lists every [MessageState]; a new state must be added here. Archive-imported rows (ADR-082)
+     * are only ever Delivered or Read and never count: those two branches walk the index down from the top and stop at
+     * the first row of a live pairing, O(a + log n) for the a imported rows above it (usually none, as imports are
+     * older history).
      */
     @Query(
         """
@@ -203,11 +218,13 @@ interface ChatDao {
         SELECT MAX(id) AS top FROM message INDEXED BY index_message_state_direction_id
         WHERE state = 'Sent' AND direction = 'Outgoing'
         UNION ALL
-        SELECT MAX(id) AS top FROM message INDEXED BY index_message_state_direction_id
-        WHERE state = 'Delivered' AND direction = 'Outgoing'
+        SELECT * FROM (SELECT id AS top FROM message INDEXED BY index_message_state_direction_id
+        WHERE state = 'Delivered' AND direction = 'Outgoing' AND pairing_epoch != $ARCHIVE_EPOCH
+        ORDER BY id DESC LIMIT 1)
         UNION ALL
-        SELECT MAX(id) AS top FROM message INDEXED BY index_message_state_direction_id
-        WHERE state = 'Read' AND direction = 'Outgoing'
+        SELECT * FROM (SELECT id AS top FROM message INDEXED BY index_message_state_direction_id
+        WHERE state = 'Read' AND direction = 'Outgoing' AND pairing_epoch != $ARCHIVE_EPOCH
+        ORDER BY id DESC LIMIT 1)
         UNION ALL
         SELECT MAX(id) AS top FROM message INDEXED BY index_message_state_direction_id
         WHERE state = 'Failed' AND direction = 'Outgoing'

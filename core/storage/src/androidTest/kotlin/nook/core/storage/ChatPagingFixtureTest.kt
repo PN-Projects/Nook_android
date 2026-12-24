@@ -79,8 +79,50 @@ class ChatPagingFixtureTest {
         instrumentation.sendStatus(0, results)
     }
 
+    /**
+     * ADR-082: a large imported history (archived rows) beside a fresh pairing of a few live messages. The chat window
+     * and cursor seek the live half of index_message_archived_created_id and the earlier history its archived half, so
+     * none of them walks the other's rows.
+     */
+    @Test
+    fun aLargeImportedHistoryDoesNotSlowTheChat() = runBlocking {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("nook.fixture") == "true")
+        context.deleteDatabase(NAME)
+        context.getDatabasePath(NAME).parentFile?.mkdirs()
+        val db = DatabaseOpener.open(context, key, NAME).also { database = it }
+        val results = Bundle()
+        results.putString("build_ms", elapsed { fill(db, total = IMPORTED, archived = true) }.toString())
+        fill(db, total = LIVE, archived = false, from = IMPORTED)
+        val chat = db.chatDao()
+        val window = timed(results, "imported_window_200_ms", WINDOW_BOUND_MS) {
+            chat.window(Long.MIN_VALUE, "", 200).first()
+        }
+        assertEquals(LIVE, window.size)
+        timed(results, "imported_cursor_at_199_ms", QUERY_BOUND_MS) { chat.cursorAt(199) }
+        val archive = db.archiveDao()
+        val earlier = timed(results, "earlier_page_ms", QUERY_BOUND_MS) {
+            archive.earlierPage(Long.MAX_VALUE, "~", PAGE)
+        }
+        assertEquals(PAGE, earlier.size)
+        // A cursor in the middle of the imported rows: a row-value range seeks it (protocol re-review), so a deep page
+        // costs what the first does.
+        val middle = db.openHelper.readableDatabase.query(
+            "SELECT created_at, id FROM message WHERE archived = 1 ORDER BY created_at, id " +
+                "LIMIT 1 OFFSET ${IMPORTED / 2}",
+        ).use {
+            it.moveToFirst()
+            it.getLong(0) to it.getString(1)
+        }
+        val deep = timed(results, "earlier_deep_page_ms", QUERY_BOUND_MS) {
+            archive.earlierPage(middle.first, middle.second, PAGE)
+        }
+        assertEquals(PAGE, deep.size)
+        timed(results, "newest_outgoing_imported_ms", QUERY_BOUND_MS) { chat.newestOutgoingId() }
+        instrumentation.sendStatus(0, results)
+    }
+
     /** 500,000 rows in batches of 10,000 per transaction: alternating directions, a tail of queued messages. */
-    private fun fill(db: NookDatabase) {
+    private fun fill(db: NookDatabase, total: Int = TOTAL, archived: Boolean = false, from: Int = 0) {
         val writable = db.openHelper.writableDatabase
         val insert = writable.compileStatement(
             "INSERT INTO message (id, direction, kind, body, reply_to, state, failure_code, created_at, sent_at, " +
@@ -89,13 +131,14 @@ class ChatPagingFixtureTest {
                 "VALUES (?, ?, 'Text', ?, NULL, ?, NULL, ?, ?, NULL, NULL, NULL, NULL, 0, 0, 0, 0, NULL, 0, NULL, " +
                 "0, NULL)",
         )
-        var index = 0
-        while (index < TOTAL) {
+        var index = from
+        while (index < from + total) {
             writable.beginTransaction()
             try {
-                repeat(BATCH) {
+                repeat(minOf(BATCH, from + total - index)) {
                     val outgoing = index % 2 == 0
                     val state = when {
+                        archived -> "Read"
                         index >= TOTAL - QUEUED * 2 && outgoing -> "Queued"
                         outgoing -> "Read"
                         else -> "Delivered"
@@ -109,6 +152,10 @@ class ChatPagingFixtureTest {
                     insert.bindLong(6, START_MILLIS + index)
                     insert.executeInsert()
                     index++
+                }
+                if (archived) {
+                    // As the importer marks them (ArchiveDao.markArchived), after the insert trigger's epoch.
+                    writable.execSQL("UPDATE message SET pairing_epoch = -2, archived = 1 WHERE archived = 0")
                 }
                 writable.setTransactionSuccessful()
             } finally {
@@ -134,6 +181,8 @@ class ChatPagingFixtureTest {
 
     private companion object {
         const val NAME = "chat-paging-fixture.db"
+        const val IMPORTED = 300_000
+        const val LIVE = 10
         const val TOTAL = 500_000
         const val BATCH = 10_000
         const val QUEUED = 1_000

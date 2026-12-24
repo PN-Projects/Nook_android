@@ -21,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -38,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import nook.core.designsystem.theme.Nook
 
@@ -72,6 +74,17 @@ fun LockGate(controller: AppLockController, authenticator: BiometricAuthenticato
         if (state == LockState.Locked && !promptedThisVisit) {
             promptedThisVisit = true
             startAuthentication()
+        }
+    }
+    // A prompt whose result can no longer arrive (its activity was recreated or brought back from elsewhere) would
+    // leave the lock in Authenticating with Unlock disabled. Nook resuming means no prompt covers it: once the result
+    // had its moment to land, the lock goes back to Locked. A result after that is ignored, so this fails closed.
+    var resumes by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumes++ }
+    LaunchedEffect(resumes) {
+        if (resumes > 0 && controller.state.value == LockState.Authenticating) {
+            delay(PROMPT_RESULT_GRACE_MILLIS)
+            controller.promptLost()
         }
     }
     LockScreen(state = state, onUnlock = startAuthentication)
@@ -153,6 +166,8 @@ private fun bodyFor(state: LockState): Int = when (state) {
     else -> R.string.lock_body
 }
 
+/** How long a prompt's result may take to arrive after Nook resumes (it normally lands before the resume). */
+private const val PROMPT_RESULT_GRACE_MILLIS = 2_000L
 private val LOCK_MARK_SIZE = 72.dp
 private const val MARK_ALPHA = 0.35f
 private val BODY_MAX_WIDTH = 320.dp

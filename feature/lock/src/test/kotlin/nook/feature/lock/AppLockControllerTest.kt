@@ -357,6 +357,22 @@ class AppLockControllerTest {
     }
 
     @Test
+    fun `a lost prompt returns to Locked and its late result opens nothing`() = runTest {
+        val lock = controller()
+        assertTrue(lock.beginAuthentication())
+        lock.promptLost()
+        assertEquals(LockState.Locked, lock.state.value)
+        lock.onAuthenticationResult(AuthenticationResult.Success)
+        assertEquals("a result after the reset is ignored", LockState.Locked, lock.state.value)
+        assertFalse(storage.open)
+        assertTrue("Unlock works again", lock.beginAuthentication())
+        lock.onAuthenticationResult(AuthenticationResult.Success)
+        assertEquals(LockState.Unlocked, lock.state.value)
+        lock.promptLost()
+        assertEquals("only Authenticating is reset", LockState.Unlocked, lock.state.value)
+    }
+
+    @Test
     fun `stored lock delay parsing is total and defaults to the most private choice`() {
         assertEquals(LockDelay.Immediately, LockDelay.parse(null))
         assertEquals(LockDelay.Immediately, LockDelay.parse("-1"))

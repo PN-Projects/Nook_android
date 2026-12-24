@@ -239,6 +239,7 @@ private const val RESTORE_JOIN = "FROM message m LEFT JOIN attachment a ON a.id 
 
 /** Restore reads and writes; every call runs inside one transaction of the restore store. */
 @Dao
+@Suppress("TooManyFunctions") // One method per restore query; split by phase it would hide the shared transaction.
 interface RestoreDao {
     @Query("SELECT value FROM setting WHERE `key` = :key")
     fun setting(key: String): String?
@@ -348,6 +349,10 @@ interface RestoreDao {
     /** Imports restored messages; one already here (same identifier) is kept as it is, so a page applies once. */
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     fun importMessages(rows: List<MessageEntity>): List<Long>
+
+    /** Removes archive-imported copies of [ids] so restored rows replace them (ADR-082). At most one page of ids. */
+    @Query("DELETE FROM message WHERE id IN (:ids) AND pairing_epoch = $ARCHIVE_EPOCH")
+    fun dropArchived(ids: List<String>): Int
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     fun insertMessage(row: MessageEntity)

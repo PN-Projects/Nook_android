@@ -5,4 +5,9 @@ plugins {
 dependencies {
     // Core modules only (ARCHITECTURE.md section 3): the restore's progress comes from core:history (ADR-072).
     implementation(project(":core:history"))
+    // ADR-082: the archive screen's passphrase bounds, error codes and the device-credential check.
+    implementation(project(":core:crypto"))
+    implementation(project(":core:media"))
+    // The checked archive's key is closed when storage locks (security review M3).
+    implementation(project(":core:storage"))
 }

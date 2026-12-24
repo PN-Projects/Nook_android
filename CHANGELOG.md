@@ -2,6 +2,25 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## M6B — Encrypted Backup and Archive (2026-12-25)
+
+### Added
+- **Save your history to one file** (FR-HIST-8, ADR-082). Settings, Backup and archive saves your messages, reactions, photos, videos, voice notes, files, the stickers you sent or received, and watch progress to a file you choose, locked with a passphrase of at least 12 characters. Use it if both phones could ever be lost.
+- **Bring it back** on any phone with the passphrase. The whole file is checked first and nothing changes until you confirm; nothing already on the phone is replaced, and running it twice adds nothing twice. What comes back appears under Earlier history, apart from your current chat, and its photos and files in the Vault.
+- **What an archive does not keep** is listed on the same screen (FR-HIST-10).
+
+### Fixed
+- **Choosing where to save or open an archive no longer locks Nook** behind the system's file screen.
+- **The lock screen could get stuck** with Unlock greyed out when the system's PIN prompt was interrupted. Nook now notices when it comes back and lets you try again; a late answer from the interrupted prompt opens nothing.
+
+### Security and privacy
+- The passphrase is stretched with Argon2id (64 MiB, 3 passes, 4 lanes, RFC 9106's second recommended setting) and the file is encrypted and authenticated end to end, header included; a wrong passphrase and a damaged file look the same. A file asking for weaker or excessive settings is refused before any work.
+- Saving needs your device credential or fingerprint. The file never holds keys, the chat's ratchet, pairing state, settings, view-once or disappearing messages, deleted messages, a previous partner's messages, or Intimacy Mode. Imported messages are never sent to anyone, and your partner's own archive cannot be imported as yours.
+- An archive is as strong as its passphrase: a guessable one can be guessed offline by anyone who has the file.
+
+### Not yet
+- The sticker library and packs, shared lists and plans, the call log and settings are not in the archive yet; scheduled saving to a folder is not built. Times on real phones are not measured.
+
 ## Call quality — Video Calls Start at Their Quality on Wi-Fi (2026-12-24)
 
 ### Changed

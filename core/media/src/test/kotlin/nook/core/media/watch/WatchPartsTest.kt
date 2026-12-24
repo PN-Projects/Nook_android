@@ -89,6 +89,33 @@ class WatchPartsTest {
     }
 
     @Test
+    fun `seeks that land keep the base cooldown, so a slow leader is followed`() {
+        // ADR-081: the leader plays at half speed. Each seek lands on it, then the gap grows again; the follower must
+        // keep seeking every base cooldown rather than backing off to 16 s and drifting seconds apart.
+        val second = 1_000_000_000L
+        val drift = DriftController()
+        var leader = 0L
+        var follower = 0L
+        var seeks = 0
+        var worst = 0L
+        for (tick in 1..300) {
+            val now = tick * second / 10
+            leader += 50 // half speed
+            follower += 100
+            when (drift.decide(follower, leader, now)) {
+                is DriftController.Decision.Seek -> {
+                    seeks++
+                    follower = leader
+                }
+                else -> Unit
+            }
+            if (tick > 50) worst = maxOf(worst, kotlin.math.abs(follower - leader))
+        }
+        assertTrue("about one seek per base cooldown, not backing off: $seeks", seeks >= 10)
+        assertTrue("never seconds apart: $worst ms", worst <= 1_500)
+    }
+
+    @Test
     fun `fingerprint is stable, size bound, content sensitive and reads a constant amount`() {
         val random = Random(42)
         val data = random.nextBytes(5_000_000)

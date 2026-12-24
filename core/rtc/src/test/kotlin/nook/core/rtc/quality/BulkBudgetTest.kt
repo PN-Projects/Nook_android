@@ -69,4 +69,50 @@ class BulkBudgetTest {
         assertEquals(BulkBudget.MIN_BPS, budget.bps(now + BulkBudget.STALE_MILLIS + 1))
         assertEquals("a clock that went back", BulkBudget.MIN_BPS, budget.bps(now - 1))
     }
+
+    @Test
+    fun aQuietSessionNeedsNoLossFigureAndStartsHigher() {
+        // ADR-080: a quiet session has no media, so no loss is ever reported; that must not pin the film to the floor.
+        val budget = BulkBudget(BulkBudget.Profile.Quiet)
+        assertEquals("before any statistics", BulkBudget.QUIET_FLOOR_BPS, budget.bps(0))
+        budget.onSample(1_000, loss = null, roundTripMs = 40)
+        assertEquals(BulkBudget.QUIET_START_BPS * BulkBudget.QUIET_RAMP_PERCENT / 100, budget.bps(1_000))
+        budget.onSample(2_000, loss = null, roundTripMs = null)
+        assertEquals("no round trip: the floor", BulkBudget.QUIET_FLOOR_BPS, budget.bps(2_000))
+    }
+
+    @Test
+    fun aQuietSessionGrowsOnlyOnFreshRoundTrips() {
+        val budget = BulkBudget(BulkBudget.Profile.Quiet)
+        budget.onSample(1_000, loss = null, roundTripMs = 40)
+        val once = budget.bps(1_000)
+        // The same consent-check answer read again: the budget stays current but does not grow.
+        budget.onSample(2_000, loss = null, roundTripMs = 40, fresh = false)
+        budget.onSample(3_000, loss = null, roundTripMs = 40, fresh = false)
+        assertEquals(once, budget.bps(3_000))
+        budget.onSample(4_000, loss = null, roundTripMs = 40)
+        assertEquals(once * BulkBudget.QUIET_RAMP_PERCENT / 100, budget.bps(4_000))
+    }
+
+    @Test
+    fun aQuietSessionYieldsToQueuingButNotToDistance() {
+        val budget = BulkBudget(BulkBudget.Profile.Quiet)
+        var now = 0L
+        // Between distant continents: a 320 ms base round trip is not congestion and still grows.
+        repeat(5) {
+            now += 1_000
+            budget.onSample(now, loss = null, roundTripMs = 320)
+        }
+        val grown = budget.bps(now)
+        assertTrue(grown > BulkBudget.QUIET_START_BPS)
+        // The film fills a queue: 101 ms above the base halves it, and repeated halving stops at the floor.
+        now += 1_000
+        budget.onSample(now, loss = null, roundTripMs = 320 + BulkBudget.QUIET_QUEUE_TARGET_MS + 1)
+        assertEquals(grown / 2, budget.bps(now))
+        repeat(10) {
+            now += 1_000
+            budget.onSample(now, loss = null, roundTripMs = 2_000)
+        }
+        assertEquals(BulkBudget.QUIET_FLOOR_BPS, budget.bps(now))
+    }
 }

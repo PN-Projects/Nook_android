@@ -69,6 +69,7 @@ import nook.core.rtc.quality.QualityChoices
 import nook.core.rtc.quality.QualityTarget
 import nook.core.rtc.quality.QualityView
 import nook.core.rtc.quality.StatEntry
+import nook.core.rtc.quality.StatsReader
 import nook.core.rtc.quality.VideoCodec
 import nook.core.rtc.quality.VideoPreset
 import nook.core.rtc.session.EstablishedSession
@@ -298,7 +299,16 @@ interface WatchTransport {
     /** This phone serves a film in Stream mode: a call's video is capped (CALL_QUALITY.md section 4.4). */
     fun setStreaming(active: Boolean)
 
+    /**
+     * The session's path is degraded or reconnecting (ICE lost its checks and is restarting), the session unchanged
+     * (ADR-081): a watch session does not take the partner's silence meanwhile as their leaving.
+     */
+    val linkDegraded: StateFlow<Boolean> get() = NEVER_DEGRADED
+
     companion object {
+        /** For transports that cannot tell. */
+        val NEVER_DEGRADED: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
+
         const val PICKER_HOLD_MILLIS = PICKER_TRIP_MILLIS
         const val WATCH_PAYLOAD_MAX = ControlCodec.MAX_WATCH_PAYLOAD
         const val WATCH_INBOUND_CAPACITY = 64
@@ -627,6 +637,14 @@ class PeerSessionManager(
         var quality: CallQuality? = null
         var sampler: Job? = null
 
+        /**
+         * A quiet session streaming a film (ADR-080): its delay-based budget, the statistics reader that feeds it,
+         * and the consent-check count of the last sample (a new count is a fresh round trip). Null when not streaming.
+         */
+        var quietBulk: BulkBudget? = null
+        var quietReader: StatsReader? = null
+        var pairResponses: Long? = null
+
         /** Network-change restarts (handovers) in the current burst, and when the last one began (monotonic ms). */
         var handovers = 0
         var lastHandoverAt: Long? = null
@@ -710,6 +728,7 @@ class PeerSessionManager(
     private val viewState = MutableStateFlow(CallView())
     private val roomState = MutableStateFlow(RoomView())
     private val linkState = MutableStateFlow<ChatLink?>(null)
+    private val linkDegradedState = MutableStateFlow(false)
     private val featuresState = MutableStateFlow<PartnerFeatures?>(null)
     private val chatIn = Channel<ChatInbound>(CHAT_INBOUND_CAPACITY)
     private val chatOut = Channel<Event.ChatOut>(CHAT_OUTBOUND_CAPACITY)
@@ -748,6 +767,9 @@ class PeerSessionManager(
 
     /** The confirmed session chat can use, quiet or call; null when there is none. */
     val link: StateFlow<ChatLink?> = linkState.asStateFlow()
+
+    /** The current session's path is degraded or reconnecting (ADR-081); false with no session. */
+    val linkDegraded: StateFlow<Boolean> = linkDegradedState.asStateFlow()
 
     /** See [ChatTransport.partnerFeatures]. */
     val partnerFeatures: StateFlow<PartnerFeatures?> = featuresState.asStateFlow()
@@ -1121,6 +1143,7 @@ class PeerSessionManager(
             is UserCommand.Streaming -> {
                 streaming = command.on
                 applyChoices()
+                attempt?.let(::quietStreamSampling)
             }
             is UserCommand.Preset -> {
                 viewState.update { it.copy(preset = command.preset) }
@@ -1211,6 +1234,7 @@ class PeerSessionManager(
 
     private fun onQuality(event: Event.Quality) {
         val current = attempt?.takeIf { it.id == event.attempt } ?: return
+        if (current.room) return onQuietQuality(current, event)
         val quality = current.quality ?: return
         // The device state is re-read each second: a dropped (lossy) Device event is never lost for long.
         quality.onDevice(device.value)?.let { target -> applyTarget(current, target) }
@@ -2338,6 +2362,40 @@ class PeerSessionManager(
         log(PeerState.Connected)
         sendCaps(current)
         if (alive(current)) openChat(current)
+        if (alive(current)) quietStreamSampling(current)
+    }
+
+    /**
+     * A confirmed quiet session reads its statistics once a second only while this phone streams a film (ADR-080):
+     * the round trip paces the film below the path's capacity, so the watch messages and ICE consent checks that
+     * share the path are never stuck behind it. Off again when the stream stops, to save the battery.
+     */
+    private fun quietStreamSampling(current: Attempt) {
+        if (!current.room || !current.confirmed) return
+        if (streaming) {
+            if (current.quietBulk == null) {
+                current.quietBulk = BulkBudget(BulkBudget.Profile.Quiet)
+                current.quietReader = StatsReader()
+                current.pairResponses = null
+            }
+            startSampler(current)
+        } else {
+            current.sampler?.cancel()
+            current.sampler = null
+            current.quietBulk = null
+            current.quietReader = null
+            current.pairResponses = null
+        }
+    }
+
+    /** One second's statistics for a streaming quiet session: only the film's budget uses them (ADR-080). */
+    private fun onQuietQuality(current: Attempt, event: Event.Quality) {
+        val bulk = current.quietBulk ?: return
+        val sample = current.quietReader?.read(event.atMillis, event.report) ?: return
+        val responses = sample.pairResponses
+        val fresh = responses == null || responses != current.pairResponses
+        current.pairResponses = responses
+        bulk.onSample(event.atMillis, sample.outgoingLoss, sample.roundTripMs, fresh)
     }
 
     /** Video codec bits (0 to 15) and protocol feature bits (16 and up) in one field. */
@@ -2512,12 +2570,17 @@ class PeerSessionManager(
         val session = current.session ?: return ChatSend.Closed
         val connection = current.connection ?: return ChatSend.Closed
         if (!connection.canSend(SessionChannel.Stream)) return ChatSend.Busy
-        if (!current.room) {
-            val now = clock.monotonicNanos() / NANOS_PER_MILLI
-            val rate = (current.quality?.bulkBudgetBps(now) ?: BulkBudget.MIN_BPS) / BITS_PER_BYTE
-            streamPacer.setRate(rate, maxOf(STREAM_MIN_BURST_BYTES, rate / STREAM_BURSTS_PER_SECOND))
-            if (!streamPacer.take(event.payload.size, clock.bootElapsedMillis())) return ChatSend.Busy
+        // Paced in a call (the voice first) and in a quiet session (ADR-080: the watch messages and ICE consent
+        // checks share the path, and SCTP's loss-based control alone fills a deep queue before it slows).
+        val now = clock.monotonicNanos() / NANOS_PER_MILLI
+        val bps = if (current.room) {
+            current.quietBulk?.bps(now) ?: BulkBudget.Profile.Quiet.floorBps
+        } else {
+            current.quality?.bulkBudgetBps(now) ?: BulkBudget.MIN_BPS
         }
+        val rate = bps / BITS_PER_BYTE
+        streamPacer.setRate(rate, maxOf(STREAM_MIN_BURST_BYTES, rate / STREAM_BURSTS_PER_SECOND))
+        if (!streamPacer.take(event.payload.size, clock.bootElapsedMillis())) return ChatSend.Busy
         val frame = (session.cipher.seal(SessionChannel.Stream, event.payload) as? Outcome.Success)?.value
         if (frame != null && connection.send(SessionChannel.Stream, frame)) return ChatSend.Sent
         closeStream(current)
@@ -2756,7 +2819,10 @@ class PeerSessionManager(
         // An invited call given up before the partner joined: the mailbox stops it ringing there (ADR-067).
         val mayBeInvited = current.invited || current.placed
         if (mayBeInvited && !current.partnerJoined && !partnerEnded) cancelledInvitations(current.nonce)
-        if (linkState.value?.epoch == current.id) linkState.value = null
+        if (linkState.value?.epoch == current.id) {
+            linkState.value = null
+            linkDegradedState.value = false
+        }
         if (featuresState.value?.epoch == current.id) featuresState.value = null
         remember(current.nonce)
         current.aliases.forEach(::remember)
@@ -2830,6 +2896,7 @@ class PeerSessionManager(
     }
 
     private fun setState(state: PeerState) {
+        linkDegradedState.value = state == PeerState.Degraded || state == PeerState.Reconnecting
         if (attempt?.room == true) {
             if (roomState.value.state == state) return
             roomState.value = roomState.value.copy(state = state)

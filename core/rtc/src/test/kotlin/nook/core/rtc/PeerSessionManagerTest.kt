@@ -611,6 +611,8 @@ class PeerSessionManagerTest {
         val epoch = world.a.epoch()
         val largest = ByteArray(WatchTransport.STREAM_PAYLOAD_MAX) { it.toByte() }
         assertEquals(ChatSend.Sent, world.a.manager.sendStream(epoch, byteArrayOf(4, 2)))
+        advanceTimeBy(1.seconds) // The pacing refills (ADR-080).
+        runCurrent()
         assertEquals(ChatSend.Sent, world.a.manager.sendStream(epoch, largest))
         runCurrent()
         assertEquals(listOf(listOf<Byte>(4, 2), largest.toList()), toB.map { it.plaintext.toList() })
@@ -621,6 +623,28 @@ class PeerSessionManagerTest {
             world.a.manager.sendStream(epoch, ByteArray(WatchTransport.STREAM_PAYLOAD_MAX + 1))
         )
         assertEquals(ChatSend.Closed, world.a.manager.sendStream(epoch + 1, byteArrayOf(1)))
+        world.both.forEach { assertNotNull("the session stays up", it.manager.link.value) }
+    }
+
+    @Test
+    fun aQuietSessionPacesTheFilmBelowThePath() = runTest {
+        // ADR-080: without a call, the film is still paced, so the watch messages and ICE consent checks that share
+        // the path are never stuck behind it. Before any statistics, the quiet floor: one full frame a burst.
+        val both = ProtocolFeatures.WATCH or ProtocolFeatures.WATCH_STREAM
+        val world = world(aFeatures = both, bFeatures = both)
+        openRoom(world)
+        world.a.manager.setStreaming(true)
+        runCurrent()
+        val epoch = world.a.epoch()
+        val frame = ByteArray(WatchTransport.STREAM_PAYLOAD_MAX)
+        var sent = 0
+        while (sent < 10 && world.a.manager.sendStream(epoch, frame) == ChatSend.Sent) sent++
+        assertEquals("one full frame, then the pacing holds the rest back", 1, sent)
+        assertEquals(ChatSend.Busy, world.a.manager.sendStream(epoch, frame))
+        assertEquals("the watch pipe is not paced", ChatSend.Sent, world.a.manager.sendWatch(epoch, byteArrayOf(1)))
+        advanceTimeBy(1.seconds)
+        runCurrent()
+        assertEquals(ChatSend.Sent, world.a.manager.sendStream(epoch, frame))
         world.both.forEach { assertNotNull("the session stays up", it.manager.link.value) }
     }
 

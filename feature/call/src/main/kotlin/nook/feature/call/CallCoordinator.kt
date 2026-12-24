@@ -312,6 +312,8 @@ class CallCoordinator(
 
     override val watchInbound: Flow<WatchInbound> get() = manager.watchInbound
 
+    override val linkDegraded: StateFlow<Boolean> get() = manager.linkDegraded
+
     override suspend fun sendWatch(epoch: Int, payload: ByteArray): ChatSend = manager.sendWatch(epoch, payload)
 
     override val streamInbound: Flow<StreamInbound> get() = manager.streamInbound

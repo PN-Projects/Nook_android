@@ -73,6 +73,11 @@ enum class Thermal { Normal, Moderate, Severe }
 data class QualitySample(
     val atMillis: Long,
     val roundTripMs: Int? = null,
+    /**
+     * Consent checks the selected candidate pair has had answered: when it changes, [roundTripMs] is a new
+     * measurement (ADR-080); a quiet session has no other round-trip source.
+     */
+    val pairResponses: Long? = null,
     /** The congestion controller's estimate of what can be sent, in bits per second. */
     val availableOutgoingBps: Int? = null,
     /** Fraction (0..1) of this phone's packets the partner reported lost, audio and video combined. */

@@ -10,8 +10,11 @@ import kotlin.math.abs
  * A seek is not free: an exact seek decodes from the previous key frame, and the leader plays on meanwhile, so a seek
  * aimed at where the leader is now lands behind it. The controller learns that latency (the residual gap measured
  * [settleNanos] after each seek, halved into a bounded estimate) and aims ahead by it. A seek is not repeated within
- * the cooldown, and seeks that keep coming double the cooldown (up to [maxCooldownNanos]), so a phone that cannot
- * hold the timeline converges by speed instead of seeking in a loop. O(1), no allocation per call.
+ * the cooldown, and seeks that miss and keep coming double the cooldown (up to [maxCooldownNanos]), so a phone that
+ * cannot hold the timeline converges by speed instead of seeking in a loop. A seek that landed (once settled, not
+ * behind the leader by more than the seek threshold) keeps the base cooldown: landing behind is this phone's slow
+ * seek, but a gap that opens ahead of the leader afterwards is the leader's doing (a leader that plays slowly), and
+ * the follower keeps up with it (ADR-081). O(1), no allocation per call.
  */
 class DriftController(
     private val startMillis: Long = START_MILLIS,
@@ -37,6 +40,9 @@ class DriftController(
     private var cooldownNanos = seekCooldownNanos
     private var measuring = false
 
+    /** The last seek was measured and did not land more than [seekMillis] behind the leader. */
+    private var landed = false
+
     /** The learned seek latency, in milliseconds of the leader's timeline; 0 until a seek has been measured. */
     var leadMillis: Long = 0
         private set
@@ -50,6 +56,7 @@ class DriftController(
         val seeked = lastSeekNanos != Long.MIN_VALUE
         if (measuring && nowNanos - lastSeekNanos >= settleNanos) {
             measuring = false
+            landed = drift >= -seekMillis
             // Behind after the seek (negative drift): aim further ahead next time; ahead: less. Halved, so one noisy
             // measurement cannot swing it, and bounded.
             leadMillis = (leadMillis - drift / 2).coerceIn(0, MAX_LEAD_MILLIS)
@@ -58,14 +65,17 @@ class DriftController(
         val cooling = seeked && nowNanos - lastSeekNanos < cooldownNanos
         return when {
             size > seekMillis && !cooling -> {
-                // Seeks that follow each other closely back off; a quiet spell restores the base cooldown.
-                cooldownNanos = if (seeked && nowNanos - lastSeekNanos < cooldownNanos * REPEAT_FACTOR) {
+                // Seeks that miss and follow each other closely back off; a seek that landed, or a quiet spell,
+                // restores the base cooldown.
+                val missedAgain = seeked && !landed && nowNanos - lastSeekNanos < cooldownNanos * REPEAT_FACTOR
+                cooldownNanos = if (missedAgain) {
                     (cooldownNanos * 2).coerceAtMost(maxCooldownNanos)
                 } else {
                     seekCooldownNanos
                 }
                 lastSeekNanos = nowNanos
                 measuring = true
+                landed = false
                 correcting = false
                 Decision.Seek((expectedMillis + leadMillis).coerceAtLeast(0))
             }
@@ -88,6 +98,7 @@ class DriftController(
         lastSeekNanos = Long.MIN_VALUE
         cooldownNanos = seekCooldownNanos
         measuring = false
+        landed = false
     }
 
     companion object {

@@ -150,6 +150,9 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
     private var readyPosition = 0L
     private var nextReady = 0L
     private var lastHeard = 0L
+
+    /** The session's path is degraded or reconnecting (ADR-081): the partner's silence means nothing meanwhile. */
+    private var degraded = false
     private var preparingWhenLost = false
 
     /** Unseen until told otherwise (fails closed): the coordinator reports the process lifecycle. */
@@ -380,6 +383,17 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
         return if (wasPlaying) listOf(WatchEffect.Hold) else emptyList()
     }
 
+    /**
+     * The session's path went degraded (ICE lost its checks and restarts) or came back, the session itself unchanged
+     * (ADR-081). Meanwhile each phone plays on its own clock and silence does not end the film; once the path is back,
+     * the partner gets a fresh silence grace and drift correction realigns the phones. A restart that fails ends the
+     * session, and [linkLost] takes over with its own deadline.
+     */
+    fun linkDegraded(isDegraded: Boolean, nowNanos: Long) {
+        if (degraded && !isDegraded) lastHeard = nowNanos
+        degraded = isDegraded
+    }
+
     /** A new connection: realign clocks; the leader tells where it is. Playback resumes by a person's Play. */
     fun linkBack(player: PlayerSnapshot, nowNanos: Long): List<WatchEffect> {
         if (phase != WatchPhase.Waiting(WatchWait.Connection)) return emptyList()
@@ -412,7 +426,7 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
         // The partner speaks at least every heartbeat while connected: silence means it is gone. Preparing has its
         // own deadline (a large file may take a while to open).
         if (phase == WatchPhase.Preparing) return preparingTick(session, nowNanos) + pingIfDue(nowNanos)
-        if (nowNanos - lastHeard > SILENCE_NANOS) return end(EndReason.Left, WatchEnd.ConnectionLost)
+        if (!degraded && nowNanos - lastHeard > SILENCE_NANOS) return end(EndReason.Left, WatchEnd.ConnectionLost)
         // Not between a command and its instant: the player still shows the old position (protocol review H3).
         val heartbeatDue = nowNanos >= appliedAtNanos && nowNanos >= nextHeartbeat
         val beat = if (heartbeatDue) {

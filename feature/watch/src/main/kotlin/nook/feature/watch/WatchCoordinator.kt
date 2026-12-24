@@ -200,6 +200,10 @@ class WatchCoordinator @Inject constructor(
             }
         }
         scope.launch { transport.watchInbound.collect { guarded { onInbound(it) } } }
+        // ADR-081: through an ICE restart the session stays; the partner's silence then means nothing.
+        scope.launch {
+            transport.linkDegraded.collect { degraded -> guarded { session.linkDegraded(degraded, now()) } }
+        }
         scope.launch { for (message in outbox) guarded { send(message) } }
     }
 

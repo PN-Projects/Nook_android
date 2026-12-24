@@ -321,6 +321,32 @@ class WatchSessionTest {
     }
 
     @Test
+    fun `a degraded path does not end the session on silence, and its return gives a fresh grace`() {
+        // ADR-081: ICE takes several seconds to notice an outage and restart; the film must outlive that.
+        val sim = Sim(offsetB = 0, delayAtoB = 30.ms, delayBtoA = 30.ms)
+        sim.start()
+        sim.runFor(5_000.ms)
+        sim.drop = { _, _ -> true }
+        for (phone in listOf(sim.a, sim.b)) sim.degrade(phone, true)
+        sim.runFor(15_000.ms)
+        assertEquals("plays on through the outage", WatchPhase.Playing, sim.b.session.phase)
+        assertEquals(WatchPhase.Playing, sim.a.session.phase)
+        for (phone in listOf(sim.a, sim.b)) sim.degrade(phone, false)
+        sim.runFor(8_000.ms)
+        assertEquals("the grace starts again when the path is back", WatchPhase.Playing, sim.b.session.phase)
+        sim.drop = { _, _ -> false }
+        sim.runFor(15_000.ms)
+        assertEquals("heard again: it goes on", WatchPhase.Playing, sim.b.session.phase)
+        sim.drop = { from, _ -> from === sim.a }
+        sim.runFor(12_000.ms)
+        assertEquals(
+            "silence on a healthy path still ends it",
+            WatchPhase.Ended(WatchEnd.ConnectionLost),
+            sim.b.session.phase,
+        )
+    }
+
+    @Test
     fun `an unanswered invitation expires`() {
         val sim = Sim(offsetB = 0, delayAtoB = 30.ms, delayBtoA = 30.ms)
         sim.drop = { _, _ -> true }
@@ -483,6 +509,8 @@ class WatchSessionTest {
         fun act(phone: Phone, action: WatchSession.(Long) -> List<WatchEffect>) {
             phone.session.action(phone.local(now)).forEach { apply(phone, it) }
         }
+
+        fun degrade(phone: Phone, degraded: Boolean) = phone.session.linkDegraded(degraded, phone.local(now))
 
         fun runFor(nanos: Long) {
             val end = now + nanos

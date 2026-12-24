@@ -51,8 +51,11 @@ class CallDeviceMonitor(private val context: Context) {
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            // Metered Wi-Fi (another phone's hotspot) rides a cellular link: not Wi-Fi for quality (ADR-078).
+            val unmetered = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
             val kind = when {
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> NetworkKind.Wifi
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && unmetered -> NetworkKind.Wifi
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> NetworkKind.Other
                 capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> NetworkKind.Cellular
                 else -> NetworkKind.Other
             }

@@ -98,11 +98,20 @@ class WebRtcEngine(context: Context) : RtcEngine, CallVideo {
     private companion object {
         private val initialized = AtomicBoolean(false)
 
-        /** Once per process, as the library requires. Loads the native library; no field trials. */
+        /**
+         * ADR-078: on a network route change (a handover), the congestion control restarts its estimate from what the
+         * partner recently acknowledged on the old path, not from the call's start estimate, so a Wi-Fi start never
+         * carries over to a slower cellular uplink. The trial is present in the pinned build (its name is in the native
+         * library); it changes rate control only.
+         */
+        private const val FIELD_TRIALS = "WebRTC-Bwe-SafeResetOnRouteChange/Enabled,ack/"
+
+        /** Once per process, as the library requires. Loads the native library with [FIELD_TRIALS]. */
         fun initialize(context: Context) {
             if (initialized.compareAndSet(false, true)) {
                 PeerConnectionFactory.initialize(
                     PeerConnectionFactory.InitializationOptions.builder(context)
+                        .setFieldTrials(FIELD_TRIALS)
                         .setEnableInternalTracer(false)
                         // No library log line reaches logcat: native logs may contain addresses (CLAUDE.md rule 2).
                         .setInjectableLogger({ _, _, _ -> }, Logging.Severity.LS_NONE)

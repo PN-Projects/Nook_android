@@ -59,6 +59,7 @@ abstract class NookDatabase : RoomDatabase() {
     abstract fun stickerDao(): StickerDao
     abstract fun historyDao(): HistoryDao
     abstract fun restoreDao(): RestoreDao
+    abstract fun archiveDao(): ArchiveDao
 
     companion object {
         const val VERSION = 8

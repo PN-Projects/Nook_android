@@ -602,11 +602,16 @@ class Run:
         no readable text from the chat, and B is refused A's archive. Needs a paired, verified pair."""
         a, b = self.a, self.b
         name = f"nook-e2e-archive-{int(time.time())}.nook"
-        a.sh("rm -f /sdcard/Download/nook-e2e-archive-*.nook", check=False)
-        b.sh("rm -f /sdcard/Download/nook-e2e-archive-*.nook", check=False)
+        for d in (a, b):
+            d.sh("rm -f /sdcard/Download/nook-e2e-archive-*.nook /sdcard/Download/nook-archive-*.nook", check=False)
         marker = f"archive line {int(time.time()) % 100000}"
-        self.app.launch(a)
-        self.app.home(a)
+        # The pair is paired already: its quiet chat session is WebRTC, legitimate UDP (as after pairing).
+        for m in self.monitors:
+            m.peer.set()
+        for d in (a, b):
+            self.app.launch(d)
+            self.app.to_chat(d)
+            self.allow_permissions(d)  # Notifications, asked when chat first opens.
         self._send_message(a, marker)
         self.app.to_settings(a)
         button = a.scroll_to_text("Open backup and archive")
@@ -629,6 +634,11 @@ class Run:
         self.r.check("A saves the archive", done is not None, a.texts()[:6].__str__() if done is None else "")
         if done is None:
             return
+        # Some versions of the save screen keep their own suggested name: take whichever archive was just saved.
+        # (Earlier archives were removed above, so the suggested name has no " (1)" and needs no quoting.)
+        newest = a.sh("ls -t /sdcard/Download/ | grep '\\.nook$' | head -1", check=False).strip()
+        if newest:
+            name = newest
         size = a.sh(f"stat -c %s /sdcard/Download/{name}", check=False).strip()
         self.r.check("the archive file exists and is not empty", size.isdigit() and int(size) > 49, size)
         head = a.sh(f"head -c 8 /sdcard/Download/{name}", check=False)
@@ -704,7 +714,12 @@ class Run:
                 if self.wait_text(d, "Downloads", 5) is not None:
                     d.tap_text("Downloads")
                 break
+        # The folder change redraws the screen: find the name field again before typing into it.
+        time.sleep(1.5)
+        field = next((n for n in d.nodes() if n.get("class", "").endswith("EditText")
+                      and n.get("package", "").endswith("documentsui")), field)
         d.tap_node(field)
+        time.sleep(0.5)
         d.key("KEYCODE_MOVE_END")
         for _ in range(48):
             d.key("KEYCODE_DEL")

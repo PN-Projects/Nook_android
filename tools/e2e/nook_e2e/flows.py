@@ -50,6 +50,11 @@ class App:
                 d.key(66)
                 clear = 0
                 time.sleep(2)
+            elif d.find(text="Unlock to continue.", nodes=nodes) is not None:
+                # Nook's own lock screen with no system prompt up (it was dismissed, or the app restarted): ask again.
+                d.tap_text("Unlock")
+                clear = 0
+                time.sleep(1.5)
             elif any(n.get("package") == self.package for n in nodes):
                 clear += 1  # The prompt can appear just after the app's first frame: look twice.
             else:
@@ -93,7 +98,15 @@ class App:
             self.home(d)
         if d.find(desc=SPACE_BACK) is not None:
             d.tap_text(SPACE_BACK)
-        return d.wait(desc=CHAT_MORE, timeout=20) is not None
+        for attempt in range(2):
+            try:
+                d.wait(desc=CHAT_MORE, timeout=20)
+                return True
+            except TimeoutError:
+                if attempt == 1 or d.find(text="Unlock to continue.") is None:
+                    raise
+            self.launch(d)  # The lock came back after launch returned (a slow system prompt): pass it again.
+        return False
 
     def to_settings(self, d: Device) -> None:
         """Settings: the conversation header's overflow, or Our space's header (an unverified pair's home)."""

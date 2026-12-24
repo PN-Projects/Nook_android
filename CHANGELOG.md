@@ -9,6 +9,10 @@ All notable changes, one section per milestone (docs/ROADMAP.md). Generated code
 - **Bring it back** on any phone with the passphrase. The whole file is checked first and nothing changes until you confirm; nothing already on the phone is replaced, and running it twice adds nothing twice. What comes back appears under Earlier history, apart from your current chat, and its photos and files in the Vault.
 - **What an archive does not keep** is listed on the same screen (FR-HIST-10).
 
+### Fixed
+- **Choosing where to save or open an archive no longer locks Nook** behind the system's file screen.
+- **The lock screen could get stuck** with Unlock greyed out when the system's PIN prompt was interrupted. Nook now notices when it comes back and lets you try again; a late answer from the interrupted prompt opens nothing.
+
 ### Security and privacy
 - The passphrase is stretched with Argon2id (64 MiB, 3 passes, 4 lanes, RFC 9106's second recommended setting) and the file is encrypted and authenticated end to end, header included; a wrong passphrase and a damaged file look the same. A file asking for weaker or excessive settings is refused before any work.
 - Saving needs your device credential or fingerprint. The file never holds keys, the chat's ratchet, pairing state, settings, view-once or disappearing messages, deleted messages, a previous partner's messages, or Intimacy Mode. Imported messages are never sent to anyone, and your partner's own archive cannot be imported as yours.

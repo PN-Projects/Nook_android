@@ -97,9 +97,11 @@ fun ArchiveScreen(viewModel: ArchiveViewModel, onBack: () -> Unit) {
     )
 
     val create = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ARCHIVE_TYPE)) { uri ->
+        viewModel.pickerReturned()
         if (uri == null) viewModel.clearPassphrase() else viewModel.export(context.contentResolver, uri)
     }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        viewModel.pickerReturned()
         if (uri != null) asking = Asking.Import(uri)
     }
     Page {
@@ -123,6 +125,7 @@ fun ArchiveScreen(viewModel: ArchiveViewModel, onBack: () -> Unit) {
                     when (current) {
                         Asking.Export -> scope.launch {
                             if (reauthenticate(context, reauthTitle)) {
+                                viewModel.pickerOpening()
                                 create.launch("nook-archive-${LocalDate.now()}.nook")
                             } else {
                                 viewModel.clearPassphrase()
@@ -152,7 +155,10 @@ fun ArchiveScreen(viewModel: ArchiveViewModel, onBack: () -> Unit) {
                 Spacer(Modifier.height(Nook.spacing.md))
                 NookQuietButton(
                     stringResource(R.string.archive_import),
-                    onClick = { open.launch(arrayOf("*/*")) },
+                    onClick = {
+                        viewModel.pickerOpening()
+                        open.launch(arrayOf("*/*"))
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

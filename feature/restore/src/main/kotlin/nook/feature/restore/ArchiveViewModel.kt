@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 import nook.core.common.error.ErrorCode
 import nook.core.common.error.NookError
 import nook.core.common.platform.DispatcherProvider
+import nook.core.common.platform.PickerTrips
 import nook.core.common.result.Outcome
 import nook.core.crypto.SecretBytes
 import nook.core.crypto.archive.ArchiveCipher
@@ -71,6 +72,8 @@ class ArchiveViewModel @Inject constructor(
     private val staging: ArchiveStaging,
     storage: StorageSession,
     private val dispatchers: DispatcherProvider,
+    /** The system save and open screens are one trip within Nook (ADR-077): the lock waits for the person's return. */
+    private val trips: PickerTrips,
 ) : ViewModel() {
     private val stateFlow = MutableStateFlow<ArchiveState>(ArchiveState.Idle)
     val state: StateFlow<ArchiveState> = stateFlow.asStateFlow()
@@ -92,6 +95,12 @@ class ArchiveViewModel @Inject constructor(
 
     /** Until a cancelled job has finished, so its cleanup never races new work on the staged copy. */
     val busy: Boolean get() = job?.isCompleted == false
+
+    /** Call immediately before launching the system save or open screen. */
+    fun pickerOpening() = trips.opening()
+
+    /** Call from the save or open screen's result, whatever it is. */
+    fun pickerReturned() = trips.returned()
 
     /** Accepts [text] as the passphrase; false (and nothing kept) when it is too short or too long. */
     fun setPassphrase(text: CharSequence): Boolean {

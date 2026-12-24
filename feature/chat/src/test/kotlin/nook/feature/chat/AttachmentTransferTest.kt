@@ -619,9 +619,13 @@ class AttachmentTransferTest {
         val target = checkNotNull(MessageId.parse(id))
         val total = (HUNDRED_CHUNKS / TransferCodec.CHUNK_SIZE + 1).toLong()
         for (first in 1 until total) {
-            world.pipe.offerer.injectTransfer(
-                (TransferCodec.encode(TransferMessage.Request(target, first)) as Outcome.Success).value
-            )
+            // Requests for made-up ids in between never push the real item's count out (round 4, M1).
+            val junk = MessageId.of(1, ByteArray(10) { (first % JUNK_IDS).toByte() })
+            for (target2 in listOf(junk, target)) {
+                world.pipe.offerer.injectTransfer(
+                    (TransferCodec.encode(TransferMessage.Request(target2, first)) as Outcome.Success).value
+                )
+            }
             runCurrent()
         }
         settle()
@@ -719,6 +723,7 @@ class AttachmentTransferTest {
         /** The sender's Requests served per item without progress (TransferEngine.MAX_REPEATS). */
         const val SENDER_BUDGET = 8
         const val LADDER_BOUND_COPIES = 4
+        const val JUNK_IDS = 97
         const val WINDOW = 64
     }
 }

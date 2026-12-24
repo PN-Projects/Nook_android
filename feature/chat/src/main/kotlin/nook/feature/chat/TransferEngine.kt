@@ -202,13 +202,12 @@ class TransferEngine(
         var doneResent = false
 
         /**
-         * Requests per item without progress: bounds the reads and seals small messages can cause (security L1). At
-         * most [MAX_REQUEST_IDS] items are counted; the oldest is forgotten first.
+         * Requests per item without progress: bounds the reads and seals small messages can cause (security L1). Only
+         * items this phone really serves are counted, at most [MAX_REQUEST_IDS] per session, and none is ever
+         * forgotten within it: Requests for made-up ids cannot push a real item's count out and reset its budget
+         * (round 4, M1). Past the cap, a new item waits for the next session.
          */
-        val requests = object : LinkedHashMap<MessageId, RequestCount>() {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MessageId, RequestCount>?) =
-                size > MAX_REQUEST_IDS
-        }
+        val requests = HashMap<MessageId, RequestCount>()
 
         val epoch: Int get() = link.epoch
         val allowed: Boolean get() = !halted && ProtocolFeatures.has(features, ProtocolFeatures.ATTACHMENTS)
@@ -1003,9 +1002,9 @@ class TransferEngine(
     // ---- Sending ----------------------------------------------------------------------------------------------------
 
     private suspend fun onRequest(current: Session, request: TransferMessage.Request) {
-        val counted = current.requests.getOrPut(request.id) { RequestCount() }
-        if (counted.served >= MAX_REPEATS) return
-        counted.served++
+        val existing = current.requests[request.id]
+        if (existing != null && existing.served >= MAX_REPEATS) return
+        if (existing == null && current.requests.size >= MAX_REQUEST_IDS) return
         val ready = when (val found = sendable(request)) {
             is Lookup.Ready -> found.sendable
             // Storage locked, or a restored item during a call: no answer, so the partner asks again later and
@@ -1016,6 +1015,8 @@ class TransferEngine(
                 return
             }
         }
+        val counted = existing ?: RequestCount().also { current.requests[request.id] = it }
+        counted.served++
         // A Request from further than any Ack went is new ground too: chunks that arrived without an Ack (fewer than
         // 16 before a stall) are held by the partner. It resets the count like an Ack past the furthest, so a rest
         // round after partial progress is served (protocol review L2), but only up to what this phone really sealed

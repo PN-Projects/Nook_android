@@ -245,6 +245,7 @@ class StorageSession(
 
     private val shownFlow = MutableStateFlow(false)
     private val heldFlow = MutableStateFlow(false)
+    private val inUse: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     /**
      * True from the moment storage opened until its database is closed and its keys dropped (ADR-084). [isUnlocked]
@@ -339,7 +340,22 @@ class StorageSession(
      * hold keeps working on uses them: transfers write sealed bytes only.
      */
     suspend fun shredWhileVeiled() {
-        if (veiled) shredTemporary()
+        if (!veiled) return
+        // A recording being imported into the vault is skipped: its import shreds it as it ends (round 4, M2).
+        withContext(dispatchers.io) {
+            val shredder = Shredder(random)
+            layout.temporaryDirectory.listFiles()?.forEach { child ->
+                when {
+                    child.isDirectory -> shredder.shredTree(child)
+                    child.name !in inUse -> shredder.shredQuietly(child)
+                }
+            }
+        }
+    }
+
+    /** A temporary file read by an import now: [shredWhileVeiled] leaves it to the import. O(1). */
+    fun useTemporary(file: File, using: Boolean) {
+        if (using) inUse += file.name else inUse -= file.name
     }
 
     private suspend fun shredTemporary() {
@@ -430,8 +446,11 @@ class StorageSession(
             withTimeoutOrNull(lockGrace) { leases.first { it == 0 } }
         } finally {
             open = null
-            withContext(dispatchers.io) { closeQuietly(current) }
-            heldFlow.value = false
+            try {
+                withContext(dispatchers.io) { closeQuietly(current) }
+            } finally {
+                heldFlow.value = false
+            }
         }
         return true
     }

@@ -1507,7 +1507,8 @@ class PeerSessionManager(
             // invitation may replace it (protocol review L1).
             current == null -> if (nonce != incomingNonce) ringFor(nonce)
             // The partner is calling: a quiet chat session gives way (it is newer than everything in it) and rings.
-            current.room && !current.owns(nonce) -> {
+            // Not while a ring cannot show (a delivery hold, ADR-084): the session the hold keeps stays (round 4, L1).
+            current.room && !current.owns(nonce) -> if (mayRing()) {
                 hangUp(current, CallEnd.None)
                 ringFor(nonce)
             }

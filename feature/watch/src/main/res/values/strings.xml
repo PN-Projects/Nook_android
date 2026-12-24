@@ -15,6 +15,7 @@
     <string name="watch_notice_unreadable">Nook could not read that file.</string>
     <string name="watch_notice_not_video">That file is empty.</string>
     <string name="watch_notice_too_large">That file is larger than Watch together supports.</string>
+    <string name="watch_notice_no_picker">This phone has no file picker to choose a film with.</string>
     <string name="watch_notice_invited_first">Your partner invited you first. Answer their invitation in the conversation.</string>
     <string name="watch_ok">OK</string>
 

@@ -13,6 +13,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import nook.core.common.platform.DispatcherProvider
 import nook.core.common.platform.NookClock
+import nook.core.common.platform.PICKER_TRIP_MILLIS
 import nook.core.common.platform.PickerTrips
 import nook.core.common.result.Outcome
 
@@ -100,6 +101,10 @@ class AppLockController(
         pickerUntil = null
     }
 
+    override fun screenOff() {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { transitions.withLock { onScreenOffLocked() } }
+    }
+
     private var pendingLock: Job? = null
     private var sweptThisProcess = false
 
@@ -166,6 +171,26 @@ class AppLockController(
             lockLocked()
             return
         }
+        scheduleLock(wait)
+    }
+
+    /**
+     * A trip ends when the screen turns off (security review M-1): the lock timer does not count while the phone
+     * sleeps, so a picker left open on a dark phone would otherwise keep the keys in memory far beyond the bound.
+     * Away from Nook, the chosen delay then applies from the moment Nook left, as though no trip had been announced.
+     */
+    private suspend fun onScreenOffLocked() {
+        if (pickerUntil == null) return
+        pickerUntil = null
+        val since = backgroundedAt ?: return
+        if (mutableState.value != LockState.Unlocked) return
+        cancelPendingLock()
+        val wait = (lockDelay.millis - (clock.bootElapsedMillis() - since)).coerceAtLeast(0)
+        if (wait == 0L) lockLocked() else scheduleLock(wait)
+    }
+
+    /** Caller holds [transitions]. */
+    private fun scheduleLock(wait: Long) {
         pendingLock = scope.launch {
             delay(wait)
             transitions.withLock {
@@ -240,6 +265,3 @@ class AppLockController(
 }
 
 enum class AuthenticationResult { Success, Cancelled, LockedOut, Error }
-
-/** The longest a system picker trip counts as being in Nook (ADR-077). */
-const val PICKER_TRIP_MILLIS = 120_000L

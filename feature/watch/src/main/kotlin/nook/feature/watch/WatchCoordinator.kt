@@ -44,7 +44,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /** Something the person should know, shown once. */
-enum class WatchNotice { PartnerAway, Unreadable, NotAVideo, TooLarge, PartnerInvitedFirst }
+enum class WatchNotice { PartnerAway, Unreadable, NotAVideo, TooLarge, PartnerInvitedFirst, NoPicker }
 
 /** What the watch screens show. Positions are media milliseconds. */
 data class WatchUi(
@@ -184,6 +184,12 @@ class WatchCoordinator @Inject constructor(
 
     fun clearNotice() {
         notice = null
+        publish()
+    }
+
+    /** The phone has no system file picker to choose a film with. */
+    fun noPicker() {
+        notice = WatchNotice.NoPicker
         publish()
     }
 

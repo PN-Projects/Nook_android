@@ -321,8 +321,13 @@ class CallCoordinator(
     }
 
     override fun setWatching(active: Boolean) {
+        // A picker hold kept for a watch session ends with that session (security review L-2).
+        if (watching.value && !active) setPicking(false)
         watching.value = active
     }
+
+    /** The screen turned off: a picker hold ends, as the app lock's trip does (ADR-077, security review M-1). */
+    fun screenOff() = setPicking(false)
 
     override fun setPicking(active: Boolean) {
         pickingTimeout?.cancel()

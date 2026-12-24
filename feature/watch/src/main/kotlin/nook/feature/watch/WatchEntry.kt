@@ -1,9 +1,11 @@
 package nook.feature.watch
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -51,6 +53,8 @@ class WatchViewModel @Inject constructor(internal val coordinator: WatchCoordina
     fun decline() = coordinator.decline()
 
     fun clearNotice() = coordinator.clearNotice()
+
+    fun noPicker() = coordinator.noPicker()
 }
 
 /** Whether the full-screen player belongs on screen. */
@@ -70,9 +74,20 @@ fun rememberWatchStarter(viewModel: WatchViewModel): () -> Unit {
         viewModel.picking(false)
         uri?.let(viewModel::propose)
     }
-    return {
-        viewModel.picking(true)
-        launcher.launch(VIDEO_TYPES)
+    return { launcher.pick(viewModel) }
+}
+
+/**
+ * Announces the trip (ADR-077) and opens the system picker. A phone without one gets a notice and the trip is called
+ * off at once, never a crash (security review L-3).
+ */
+private fun ActivityResultLauncher<Array<String>>.pick(viewModel: WatchViewModel) {
+    viewModel.picking(true)
+    try {
+        launch(VIDEO_TYPES)
+    } catch (_: ActivityNotFoundException) {
+        viewModel.picking(false)
+        viewModel.noPicker()
     }
 }
 
@@ -136,10 +151,7 @@ fun WatchBanner(viewModel: WatchViewModel, modifier: Modifier = Modifier) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Nook.colors.us)
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
-                NookCompactButton(stringResource(R.string.watch_choose_copy), onClick = {
-                    viewModel.picking(true)
-                    picker.launch(VIDEO_TYPES)
-                })
+                NookCompactButton(stringResource(R.string.watch_choose_copy), onClick = { picker.pick(viewModel) })
                 NookQuietButton(stringResource(R.string.watch_not_now), onClick = viewModel::decline)
             }
         }
@@ -152,6 +164,7 @@ internal fun WatchNotice.text(): Int = when (this) {
     WatchNotice.NotAVideo -> R.string.watch_notice_not_video
     WatchNotice.TooLarge -> R.string.watch_notice_too_large
     WatchNotice.PartnerInvitedFirst -> R.string.watch_notice_invited_first
+    WatchNotice.NoPicker -> R.string.watch_notice_no_picker
 }
 
 /** 1:42:05 or 4:05. */

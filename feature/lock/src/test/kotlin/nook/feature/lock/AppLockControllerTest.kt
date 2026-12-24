@@ -6,6 +6,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import nook.core.common.error.ErrorCode
+import nook.core.common.platform.PICKER_TRIP_MILLIS
 import nook.core.common.result.Outcome
 import nook.core.common.result.failure
 import nook.core.testing.FakeClock
@@ -227,6 +228,55 @@ class AppLockControllerTest {
         clock.advanceMillis(PICKER_TRIP_MILLIS + 1)
         lock.processStarted()
         assertEquals(LockState.Locked, lock.state.value)
+        runCurrent()
+        assertFalse("the keys were zeroed", storage.open)
+    }
+
+    @Test
+    fun `the screen turning off ends a picker trip`() = runTest {
+        // Security review M-1: the timer does not count while the phone sleeps, so a dark screen ends the trip.
+        val lock = controller()
+        lock.unlockNow()
+        lock.opening()
+        lock.processStopped()
+        runCurrent()
+        assertEquals(LockState.Unlocked, lock.state.value)
+        lock.screenOff()
+        runCurrent()
+        assertEquals(LockState.Locked, lock.state.value)
+        assertFalse(storage.open)
+    }
+
+    @Test
+    fun `the screen turning off during a trip leaves a timed delay counting from departure`() = runTest {
+        storage.delay = LockDelay.ThirtySeconds.storageValue
+        val lock = controller()
+        lock.unlockNow()
+        lock.opening()
+        lock.processStopped()
+        runCurrent()
+        clock.advanceMillis(10_000)
+        advanceTimeBy(10_000)
+        lock.screenOff()
+        runCurrent()
+        assertEquals(LockState.Unlocked, lock.state.value)
+        clock.advanceMillis(20_000)
+        advanceTimeBy(20_001)
+        assertEquals("thirty seconds after leaving, not after the screen went dark", LockState.Locked, lock.state.value)
+        assertFalse(storage.open)
+    }
+
+    @Test
+    fun `an announcement is bounded from when it was made, not from departure`() = runTest {
+        val lock = controller()
+        lock.unlockNow()
+        lock.opening()
+        clock.advanceMillis(PICKER_TRIP_MILLIS + 1)
+        advanceTimeBy(PICKER_TRIP_MILLIS + 1)
+        lock.processStopped()
+        runCurrent()
+        assertEquals(LockState.Locked, lock.state.value)
+        assertFalse(storage.open)
     }
 
     @Test

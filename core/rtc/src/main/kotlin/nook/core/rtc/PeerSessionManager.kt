@@ -29,6 +29,7 @@ import nook.core.common.log.NoOpLogger
 import nook.core.common.log.NookLogger
 import nook.core.common.log.debug
 import nook.core.common.platform.NookClock
+import nook.core.common.platform.PICKER_TRIP_MILLIS
 import nook.core.common.platform.SecureRandomSource
 import nook.core.common.result.Outcome
 import nook.core.common.result.failure
@@ -271,7 +272,7 @@ interface WatchTransport {
     fun setPicking(active: Boolean)
 
     companion object {
-        const val PICKER_HOLD_MILLIS = 120_000L
+        const val PICKER_HOLD_MILLIS = PICKER_TRIP_MILLIS
         const val WATCH_PAYLOAD_MAX = ControlCodec.MAX_WATCH_PAYLOAD
         const val WATCH_INBOUND_CAPACITY = 64
     }

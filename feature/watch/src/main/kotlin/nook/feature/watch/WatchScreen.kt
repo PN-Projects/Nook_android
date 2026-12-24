@@ -334,51 +334,53 @@ private fun Player(coordinator: WatchCoordinator, ui: WatchUi, onLeave: () -> Un
             // Faded by alpha rather than AnimatedVisibility, whose exiting content takes no touches: a tap on a
             // button as the controls fade still presses it, instead of falling through and bringing them back.
             val shown by animateFloatAsState(if (controls) 1f else 0f, label = "controls")
-            if (controls || shown > 0f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = shown }) {
-                Controls(
-                    ui = ui,
-                    playing = playing,
-                    position = seekPreview ?: position,
-                    buffered = player?.bufferedMillis ?: 0,
-                    picture = picture,
-                    onLeave = onLeave,
-                    onPlay = {
-                        coordinator.togglePlay()
-                        touch()
-                    },
-                    onSkip = { delta ->
-                        coordinator.skip(delta)
-                        touch()
-                    },
-                    onScrub = { target ->
-                        seekPreview = target
-                        touch()
-                    },
-                    onScrubEnd = {
-                        seekPreview?.let(coordinator::seekTo)
-                        seekPreview = null
-                    },
-                    onLock = {
-                        locked = true
-                        touch()
-                    },
-                    onPicture = {
-                        picture = PictureSize.entries[(picture.ordinal + 1) % PictureSize.entries.size]
-                        gesture = null
-                        touch()
-                    },
-                    onTracks = { tracks = true },
-                    onSpeed = { speeds = true },
-                    onRotate = {
-                        landscape = !landscape
-                        context.findActivity()?.requestedOrientation = if (landscape) {
-                            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                        } else {
-                            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                        }
-                        touch()
-                    },
-                )
+            if (controls || shown > 0f) {
+                Box(Modifier.fillMaxSize().graphicsLayer { alpha = shown }) {
+                    Controls(
+                        ui = ui,
+                        playing = playing,
+                        position = seekPreview ?: position,
+                        buffered = player?.bufferedMillis ?: 0,
+                        picture = picture,
+                        onLeave = onLeave,
+                        onPlay = {
+                            coordinator.togglePlay()
+                            touch()
+                        },
+                        onSkip = { delta ->
+                            coordinator.skip(delta)
+                            touch()
+                        },
+                        onScrub = { target ->
+                            seekPreview = target
+                            touch()
+                        },
+                        onScrubEnd = {
+                            seekPreview?.let(coordinator::seekTo)
+                            seekPreview = null
+                        },
+                        onLock = {
+                            locked = true
+                            touch()
+                        },
+                        onPicture = {
+                            picture = PictureSize.entries[(picture.ordinal + 1) % PictureSize.entries.size]
+                            gesture = null
+                            touch()
+                        },
+                        onTracks = { tracks = true },
+                        onSpeed = { speeds = true },
+                        onRotate = {
+                            landscape = !landscape
+                            context.findActivity()?.requestedOrientation = if (landscape) {
+                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                            } else {
+                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                            }
+                            touch()
+                        },
+                    )
+                }
             }
         }
     }

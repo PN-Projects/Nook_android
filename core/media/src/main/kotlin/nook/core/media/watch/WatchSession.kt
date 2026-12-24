@@ -629,7 +629,12 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
         return when (val decision = drift.decide(player.positionMillis, expected, nowNanos)) {
             DriftController.Decision.Hold -> listOf(WatchEffect.Rate(1.0))
             is DriftController.Decision.Nudge -> listOf(WatchEffect.Rate(decision.factor))
-            is DriftController.Decision.Seek -> listOf(WatchEffect.Seek(decision.positionMillis), WatchEffect.Rate(1.0))
+            is DriftController.Decision.Seek -> {
+                // The learned lead never carries a seek past the leader into the film's last seconds: landing at the
+                // end would finish this phone's film before the leader's.
+                val target = decision.positionMillis.coerceAtMost(maxOf(expected, maxPosition() - END_GUARD_MILLIS))
+                listOf(WatchEffect.Seek(target), WatchEffect.Rate(1.0))
+            }
         }
     }
 
@@ -810,6 +815,7 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
     companion object {
         const val NORMAL_SPEED = 1_000
         const val HEARTBEAT_NANOS = 2_000_000_000L
+        private const val END_GUARD_MILLIS = 5_000L
         const val COUNTDOWN_NANOS = 3_000_000_000L
         const val COUNTDOWN_MIN_NANOS = 1_000_000_000L
         const val RESUME_BEAT_NANOS = 1_000_000_000L

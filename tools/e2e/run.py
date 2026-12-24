@@ -163,10 +163,16 @@ class Run:
         self.confirm_both()
         for d in (a, b):
             d.tap_text("Continue")
-            room = d.wait(text="Our room", timeout=20) is not None
-            self.r.check(f"{d.serial} room shows a verified partner",
-                         room and d.find(text="Not verified yet") is None)
-        self.a11y(a, "room")
+            self.allow_permissions(d)  # Notifications, asked when chat first opens (now the home).
+            # ADR-074: a verified pair opens on the conversation; Our space would show the unverified banner.
+            chat = d.wait(desc=flows.CHAT_MORE, timeout=20) is not None
+            self.r.check(f"{d.serial} opens the conversation with a verified partner",
+                         chat and d.find(text="Not verified yet") is None)
+        self.a11y(a, "conversation home")
+        a.tap_text(flows.CHAT_MORE)
+        a.tap_text(flows.SPACE_TITLE)
+        self.r.check("the header's menu opens Our space", a.wait(text=flows.SPACE_TITLE, timeout=10) is not None)
+        self.a11y(a, "our space")
         a.tap_text("Settings")
         self.a11y(a, "settings")
         a.key(4)  # System back: Settings scrolls, so its Back button can be below the fold.
@@ -181,7 +187,7 @@ class Run:
             self._call(a, b)
         finally:
             for d in (a, b):
-                if d.find(text="End") is not None:
+                if d.find(desc="End") is not None:
                     d.tap_text("End")
             time.sleep(4)  # WebRTC's sockets close with the connection; the window covers that, nothing more.
             for m in self.monitors:
@@ -189,9 +195,8 @@ class Run:
 
     def _call(self, a: Device, b: Device) -> None:
         for d in (a, b):
-            if d.find(text="Our room") is None:
-                self.app.home(d)
-        a.tap_text("Call")
+            self.app.to_chat(d)
+        a.tap_text("Video call")
         self.allow_permissions(a)
         ring = self.wait_text(b, "Your partner is calling", 60)
         if not self.r.check("B rings for A's call (signed Hello over the brokers)", ring is not None):
@@ -243,9 +248,7 @@ class Run:
         """M5: messages over a quiet session, without ringing (ADR-064, ADR-065): presence, delivery, Read, a reply."""
         a, b = self.a, self.b
         for d in (a, b):
-            if d.find(text="Our room") is None:
-                self.app.home(d)
-            d.tap_text("Messages")
+            self.app.to_chat(d)
             self.allow_permissions(d)  # Notifications, asked when chat first opens.
         for d in (a, b):
             self.r.check(f"{d.serial} sees the partner here (a quiet session, no ringing)",
@@ -263,8 +266,9 @@ class Run:
         self.r.check("B stores and shows A's message (ratchet over the quiet session)",
                      self.wait_text(b, to_b[1:], 45) is not None)
         # The state is the last part of the message's caption ("10:31 · Read").
+        # The bubble's time and ticks read as one TalkBack phrase ("10:31 AM, Read").
         self.r.check("A sees it Read (B has the chat open, receipts shared)",
-                     self.wait_text(a, "\u00b7 Read", 30) is not None)
+                     self.wait_desc(a, ", Read", 30) is not None)
         self._send_message(b, to_a)
         self.r.check("A shows B's reply", self.wait_text(a, to_a[1:], 45) is not None)
         for d in (a, b):
@@ -280,9 +284,7 @@ class Run:
         a, b = self.a, self.b
         indexed = {d.serial: media_index_count(d) for d in (a, b)}
         for d in (a, b):
-            if d.find(text="Our room") is None:
-                self.app.home(d)
-            d.tap_text("Messages")
+            self.app.to_chat(d)
             self.allow_permissions(d)
             self.wait_text(d, "Here now", 120)
         a.tap_text("Attach")
@@ -334,12 +336,10 @@ class Run:
         a, b = self.a, self.b
         indexed = {d.serial: media_index_count(d) for d in (a, b)}
         for d in (a, b):
-            if d.find(text="Our room") is None:
-                self.app.home(d)
-            d.tap_text("Messages")
+            self.app.to_chat(d)
             self.wait_text(d, "Here now", 120)
         shown = self._sticker_layout(b)
-        a.tap_text("Sticker")
+        a.tap_text("Stickers")
         chip = self.wait_text(a, "Hearts and Kisses", 300)
         if not self.r.check("the starter packs install on first open (FR-STK-10)", chip is not None,
                             "" if chip is not None else f"screen={redact(a.texts())[:10]}"):
@@ -354,7 +354,7 @@ class Run:
         self.r.check("B receives the sticker without a tap, without a bubble (FR-STK-7)", arrived,
                      "" if arrived else f"screen={redact(b.texts())[-8:]}")
         # The same sticker again, from Recent: B holds it already, so it completes at once.
-        a.tap_text("Sticker")
+        a.tap_text("Stickers")
         a.tap_text("Recent")
         recent = self._wait_cells(a, 30)
         if self.r.check("the sent sticker is in Recent", bool(recent)):
@@ -383,7 +383,7 @@ class Run:
                 b.tap_text("Cancel")
             time.sleep(1)
         # A sticker made from words in the editor.
-        a.tap_text("Sticker")
+        a.tap_text("Stickers")
         a.tap_text("Create")
         a.tap_text("Words")
         title = self.wait_text(a, "Make a sticker", 20)
@@ -432,8 +432,7 @@ class Run:
         if d.find(text="Here now") is not None:
             return
         self.app.launch(d)
-        if d.find(text="Our room") is not None:
-            d.tap_text("Messages")
+        self.app.to_chat(d)
         self.wait_text(d, "Here now", 120)
 
     def _open_save_to_pack(self, d: Device):
@@ -475,10 +474,8 @@ class Run:
         The receiving tier is seeded only while the link is on, so a short call after turning it on seeds B's mailbox.
         """
         a, b = self.a, self.b
-        for d in (a, b):
-            if d.find(text="Our room") is None:
-                self.app.home(d)
-        b.tap_text("Settings")
+        self.app.to_chat(a)
+        self.app.to_settings(b)
         toggle = b.scroll_to_text("Ring when Nook is closed")
         if not self.r.check("Settings offers the Companion Link (off by default)", toggle is not None):
             return
@@ -491,10 +488,9 @@ class Run:
         b.key(4)
         time.sleep(1)
         for d in (a, b):
-            if d.find(text="Our room") is None:
-                self.app.home(d)
+            self.app.to_chat(d)
         # One confirmed session with the link on seeds B's receiving tier (ADR-067 item 2).
-        a.tap_text("Call")
+        a.tap_text("Video call")
         self.allow_permissions(a)
         rang = self.wait_text(b, "Your partner is calling", 60) is not None
         if rang:
@@ -506,15 +502,14 @@ class Run:
                      "" if seeded else f"rang={rang} verified={verified} "
                                        f"screens={redact(a.texts())[-8:]} / {redact(b.texts())[-8:]}")
         for d in (a, b):
-            if d.find(text="End") is not None:
+            if d.find(desc="End") is not None:
                 d.tap_text("End")
         time.sleep(5)
         b.key("KEYCODE_HOME")  # Nook closed on B: room signaling stops listening; the link stays.
         time.sleep(8)
         try:
-            if a.find(text="Our room") is None:
-                self.app.home(a)
-            call = a.wait(text="Call", timeout=60)
+            self.app.to_chat(a)
+            call = a.wait(desc="Video call", timeout=60)
             t0 = time.time()  # The host's clock, taken just before the tap itself.
             a.tap_node(call)
             self.allow_permissions(a)
@@ -547,12 +542,11 @@ class Run:
                                            f"screens={redact(a.texts())[-8:]} / {redact(b.texts())[-8:]}")
         finally:
             for d in (a, b):
-                if d.find(text="End") is not None:
+                if d.find(desc="End") is not None:
                     d.tap_text("End")
             time.sleep(3)
             # Back to the default: the link off.
-            self.app.home(b)
-            b.tap_text("Settings")
+            self.app.to_settings(b)
             toggle = b.scroll_to_text("Ring when Nook is closed")
             if toggle is not None:
                 b.tap_node(toggle)
@@ -782,9 +776,7 @@ class Run:
         self.app.onboard(b)
         self.r.check("B starts again at the pairing home", b.find(text=flows.HOME_TITLE) is not None)
         self.app.launch(a)
-        if a.find(text="Our room") is None:
-            self.app.home(a)
-        a.tap_text("Settings")
+        self.app.to_settings(a)
         button = a.scroll_to_text("Help your partner restore")
         if not self.r.check("A's settings offer to help the partner restore", button is not None):
             return
@@ -815,8 +807,11 @@ class Run:
         for d in (a, b):
             d.tap_text("Continue")
         # A swaps the identities when its 60-second linger ends; then the chat session carries the pages.
-        b.wait(text="Our room", timeout=30)
-        b.tap_text("Messages")
+        # The fresh install asks for notifications as the conversation opens: answer until the conversation shows.
+        end = time.time() + 30
+        while time.time() < end and not flows.is_chat(b):
+            self.allow_permissions(b)
+            time.sleep(1)
         self.allow_permissions(b)
         # The attach and sticker scenarios' restored files are newer: the chat scenario's texts sit above them.
         self.r.check("B gets back A's message", self.find_in_chat(b, to_b[1:], 300) is not None)
@@ -826,9 +821,7 @@ class Run:
         self.r.check("B records 'History restored'", line is not None)
         self.a11y(b, "restored chat")
         self.app.launch(a)
-        if a.find(text="Our room") is None:
-            self.app.home(a)
-        a.tap_text("Messages")
+        self.app.to_chat(a)
         self.r.check("A shows the permanent identity-change line",
                      self.wait_text(a, "your partner restored their history", 30) is not None)
         self.r.check("A records 'History restored'", self.wait_text(a, "History restored", 60) is not None)
@@ -857,9 +850,9 @@ class Run:
         """M6B part 2b (ADR-073): the attach and sticker scenarios' files come back to B only when B chooses, from
         A's phone under a visible grant, which ends once B holds everything. Leaves both phones in their chats."""
         a, b = self.a, self.b
+        # The banners sit under the conversation's header (ADR-074); Back from the conversation would leave the app.
         for d in (a, b):
-            d.key("KEYCODE_BACK")
-            time.sleep(1)
+            self.app.to_chat(d)
         # While the messages still go (Giving) or after (Serving): either way the grant is shown and can be stopped.
         shown = self.wait_text(a, "can fetch them, from this phone", 60)
         stop = a.find(text="Stop")
@@ -875,7 +868,6 @@ class Run:
         self.r.check("B confirms before restoring everything", self.wait_text(b, "Restore all of them?", 10) is not None)
         b.tap_text("Restore all")
         time.sleep(1)
-        b.tap_text("Messages")
         photo = None
         for _ in range(8):
             # The attach scenario's photo is further up B's chat; it shows "Tap to view" once fetched and checked.
@@ -900,7 +892,7 @@ class Run:
             if not ended:
                 time.sleep(5)
         self.r.check("A stops serving once B holds every restored file", ended)
-        a.tap_text("Messages")
+        self.app.to_chat(a)
         self.wait_text(a, "Here now", 60)
 
     def pass_credential(self, d: Device, timeout: float = 20) -> bool:
@@ -975,6 +967,14 @@ class Run:
     def wait_text(d: Device, text: str, timeout: float):
         try:
             return d.wait(text=text, contains=True, timeout=timeout)
+        except TimeoutError:
+            return None
+
+    @staticmethod
+    def wait_desc(d: Device, text: str, timeout: float):
+        """A TalkBack label containing [text] (icon buttons, a bubble's time and ticks)."""
+        try:
+            return d.wait(desc=text, contains=True, timeout=timeout)
         except TimeoutError:
             return None
 

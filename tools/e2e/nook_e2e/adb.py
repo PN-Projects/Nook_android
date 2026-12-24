@@ -134,7 +134,8 @@ class Device:
         self.sh(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
 
     def tap_text(self, text: str, contains: bool = False, timeout: float = 60) -> None:
-        self.tap_node(self.wait(text=text, contains=contains, timeout=timeout))
+        """Taps the control showing [text], or an icon button whose label is [text] (ADR-074)."""
+        self.tap_node(self.wait(text=text, desc=text, contains=contains, timeout=timeout))
         time.sleep(0.8)
 
     def scroll_to_text(self, text: str, contains: bool = False, swipes: int = 8, down: bool = True,
@@ -149,7 +150,8 @@ class Device:
             if matches and (not last or len(matches) > 1):
                 return matches[-1] if last else matches[0]
             x = width // 2
-            start, end = (height * 7 // 10, height * 3 // 10) if down else (height * 3 // 10, height * 7 // 10)
+            # The lower part of the screen: a banner pinned above a list (ADR-074) does not scroll with it.
+            start, end = (height * 8 // 10, height * 4 // 10) if down else (height * 4 // 10, height * 8 // 10)
             self.sh(f"input swipe {x} {start} {x} {end} 300", check=False)
             time.sleep(0.8)
         return None

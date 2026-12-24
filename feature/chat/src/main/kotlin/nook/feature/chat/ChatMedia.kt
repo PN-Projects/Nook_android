@@ -50,11 +50,12 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import nook.core.common.error.ErrorCode
 import nook.core.designsystem.component.CoverAndLockInWindow
-import nook.core.designsystem.component.NookCompactButton
 import nook.core.designsystem.component.NookConfirmDialog
+import nook.core.designsystem.component.NookIconButton
 import nook.core.designsystem.component.NookMessageField
 import nook.core.designsystem.component.NookPrimaryButton
 import nook.core.designsystem.component.NookQuietButton
+import nook.core.designsystem.icon.NookIcons
 import nook.core.designsystem.secure.ProtectFromCapture
 import nook.core.designsystem.theme.Nook
 import nook.core.media.BlurredPreview
@@ -341,7 +342,7 @@ internal fun AttachButton(viewModel: ChatMediaViewModel, onCamera: () -> Unit, o
         uri?.let { viewModel.import(it, asFile = true) }
     }
     Box {
-        NookCompactButton(text = stringResource(R.string.media_attach), onClick = { open = true })
+        NookIconButton(NookIcons.Attach, stringResource(R.string.media_attach), onClick = { open = true })
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             MenuItem(R.string.media_pick) {
                 open = false
@@ -685,14 +686,12 @@ private fun Toggle(label: Int, checked: Boolean, enabled: Boolean, onChange: (Bo
     }
 }
 
-/** Media and disappearing choices, from the chat header. */
+/** Media and disappearing choices, from the chat header's overflow. */
 @Composable
-internal fun MediaSettingsButton(viewModel: ChatMediaViewModel) {
+internal fun MediaSettingsMenu(viewModel: ChatMediaViewModel, expanded: Boolean, onDismiss: () -> Unit) {
     val settings by viewModel.mediaSettings.collectAsStateWithLifecycle()
-    var open by remember { mutableStateOf(false) }
     Box {
-        NookQuietButton(text = stringResource(R.string.media_settings), onClick = { open = true })
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
             Column(
                 Modifier.padding(horizontal = Nook.spacing.sm),
                 verticalArrangement = Arrangement.spacedBy(Nook.spacing.xxs)
@@ -717,7 +716,7 @@ internal fun MediaSettingsButton(viewModel: ChatMediaViewModel) {
                     },
                     onClick = {
                         viewModel.setDisappearSeconds(seconds)
-                        open = false
+                        onDismiss()
                     },
                 )
             }

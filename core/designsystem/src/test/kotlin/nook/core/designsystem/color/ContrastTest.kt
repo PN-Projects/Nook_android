@@ -45,6 +45,9 @@ class ContrastTest {
                     assertAtLeast(theme, "mine", couple.mine, theme.background, ColorMath.AA_LARGE)
                     assertAtLeast(theme, "partner", couple.partner, theme.background, ColorMath.AA_LARGE)
                     assertAtLeast(theme, "us", couple.us, theme.background, ColorMath.AA_LARGE)
+                    assertAtLeast(theme, "bubble text", theme.textPrimary, couple.bubbleMine, ColorMath.AA_TEXT)
+                    assertAtLeast(theme, "bubble meta", theme.textSecondary, couple.bubbleMine, ColorMath.AA_TEXT)
+                    assertAtLeast(theme, "read ticks", couple.bubbleTick, couple.bubbleMine, ColorMath.AA_LARGE)
                 }
             }
         }

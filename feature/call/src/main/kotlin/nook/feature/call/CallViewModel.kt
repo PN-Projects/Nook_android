@@ -87,6 +87,15 @@ class CallViewModel @Inject constructor(
         coordinator.call()
     }
 
+    /**
+     * The conversation header's voice and video buttons (ADR-074 item 2): a voice call starts with the camera off,
+     * a video call with it on when the camera permission was granted. Joins a ringing call the same way.
+     */
+    fun startCall(video: Boolean, cameraGranted: Boolean) {
+        coordinator.setCamera(video && cameraGranted)
+        coordinator.call()
+    }
+
     fun decline() = coordinator.decline()
 
     fun hangup() = coordinator.hangup()

@@ -40,6 +40,12 @@ data class NookColors(
     val partner: Color,
     val us: Color,
     val isDark: Boolean,
+    /** My chat bubble: tinted towards my accent, text at AA on it (ADR-074 item 4). */
+    val bubbleMine: Color = surfaceRaised,
+    /** The partner's chat bubble. */
+    val bubblePartner: Color = surfaceRaised,
+    /** The read ticks on my bubble: the shared colour, at least 3:1 against [bubbleMine]. */
+    val bubbleTick: Color = us,
 )
 
 /** Bundled fonts only, no downloads (UX_SPEC.md section 1.2). */
@@ -191,6 +197,9 @@ fun NookTheme(
         partner = couple.partner.toColor(),
         us = couple.us.toColor(),
         isDark = tokens.isDark,
+        bubbleMine = couple.bubbleMine.toColor(),
+        bubblePartner = tokens.surfaceRaised.toColor(),
+        bubbleTick = couple.bubbleTick.toColor(),
     )
     val material = if (tokens.isDark) {
         darkColorScheme(

@@ -1,6 +1,7 @@
 package nook.core.designsystem.component
 
 import android.view.inputmethod.EditorInfo
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.contextmenu.data.TextContextMenuKeys
 import androidx.compose.foundation.text.contextmenu.modifier.filterTextContextMenuComponents
@@ -27,6 +28,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
 import nook.core.designsystem.secure.ProtectFromCapture
 import nook.core.designsystem.theme.Nook
 
@@ -157,11 +159,34 @@ fun NookMessageField(
     label: String,
     maxLength: Int,
     modifier: Modifier = Modifier,
+    filled: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null,
 ) {
+    // The composer's look (ADR-074): a filled pill with no outline; elsewhere the outlined field of the other forms.
+    val colors = if (filled) {
+        OutlinedTextFieldDefaults.colors(
+            focusedTextColor = Nook.colors.textPrimary,
+            unfocusedTextColor = Nook.colors.textPrimary,
+            focusedContainerColor = Nook.colors.surfaceRaised,
+            unfocusedContainerColor = Nook.colors.surfaceRaised,
+            focusedBorderColor = Nook.colors.surfaceRaised,
+            unfocusedBorderColor = Nook.colors.surfaceRaised,
+            cursorColor = Nook.colors.textPrimary,
+        )
+    } else {
+        OutlinedTextFieldDefaults.colors(
+            focusedTextColor = Nook.colors.textPrimary,
+            unfocusedTextColor = Nook.colors.textPrimary,
+            focusedBorderColor = Nook.colors.textPrimary,
+            unfocusedBorderColor = Nook.colors.hairline,
+            cursorColor = Nook.colors.textPrimary,
+        )
+    }
     InterceptPlatformTextInput(NoPersonalizedLearning) {
         OutlinedTextField(
             state = state,
             inputTransformation = InputTransformation.maxLengthTrim(maxLength),
+            trailingIcon = trailing,
             placeholder = { Text(label, style = Nook.type.body, color = Nook.colors.textSecondary) },
             textStyle = Nook.type.body,
             lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = COMPOSER_MAX_LINES),
@@ -170,14 +195,8 @@ fun NookMessageField(
                 keyboardType = KeyboardType.Text,
                 imeAction = ImeAction.Default,
             ),
-            shape = Nook.shapes.input,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedTextColor = Nook.colors.textPrimary,
-                unfocusedTextColor = Nook.colors.textPrimary,
-                focusedBorderColor = Nook.colors.textPrimary,
-                unfocusedBorderColor = Nook.colors.hairline,
-                cursorColor = Nook.colors.textPrimary,
-            ),
+            shape = if (filled) COMPOSER_SHAPE else Nook.shapes.input,
+            colors = colors,
             modifier = modifier
                 .excludedFromAutofill()
                 .labelledBy(label)
@@ -187,6 +206,7 @@ fun NookMessageField(
 }
 
 private const val COMPOSER_MAX_LINES = 5
+private val COMPOSER_SHAPE = RoundedCornerShape(24.dp)
 
 /** Adds IME_FLAG_NO_PERSONALIZED_LEARNING to every input session the secret field starts (threat model section 5). */
 @OptIn(ExperimentalComposeUiApi::class)

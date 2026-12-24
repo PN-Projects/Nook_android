@@ -13,6 +13,18 @@ import time
 from .adb import Device, remember_secret
 
 HOME_TITLE = "Bring your partner in"
+# ADR-074: a verified pair's home is the conversation; Our space is one tap away in its header.
+CHAT_MORE = "More options"
+SPACE_TITLE = "Our space"
+SPACE_BACK = "Back to the conversation"
+
+
+def is_chat(d: Device) -> bool:
+    return d.find(desc=CHAT_MORE) is not None
+
+
+def is_paired_home(d: Device) -> bool:
+    return is_chat(d) or d.find(text=SPACE_TITLE) is not None
 COMPARE_TITLE = "Compare your safety words"
 JOINING_TITLE = "Reaching your partner"
 OFFLINE_NOTICE = "Offline. Pairing continues"
@@ -56,9 +68,10 @@ class App:
         d.wait(text=HOME_TITLE, timeout=20)
 
     def home(self, d: Device) -> bool:
+        """The app's home: the pairing home, or, once paired, the conversation or Our space (ADR-074)."""
         self.launch(d)
         for _ in range(4):
-            if d.find(text=HOME_TITLE) is not None:
+            if d.find(text=HOME_TITLE) is not None or is_paired_home(d):
                 return True
             # "It does not match" ends a comparison a scenario left open (it saves nothing).
             for label in ("Back", "Cancel", "Start again", "Continue", "It does not match"):
@@ -70,7 +83,25 @@ class App:
                 time.sleep(1)
                 self.launch(d)
             time.sleep(1)
-        return d.find(text=HOME_TITLE) is not None
+        return d.find(text=HOME_TITLE) is not None or is_paired_home(d)
+
+    def to_chat(self, d: Device) -> bool:
+        """The conversation, the paired home (ADR-074): from Our space by its Back, otherwise from a fresh launch."""
+        if is_chat(d):
+            return True
+        if d.find(text=SPACE_TITLE) is None:
+            self.home(d)
+        if d.find(desc=SPACE_BACK) is not None:
+            d.tap_text(SPACE_BACK)
+        return d.wait(desc=CHAT_MORE, timeout=20) is not None
+
+    def to_settings(self, d: Device) -> None:
+        """Settings: the conversation header's overflow, or Our space's header (an unverified pair's home)."""
+        if not is_paired_home(d):
+            self.home(d)
+        if is_chat(d):
+            d.tap_text(CHAT_MORE)
+        d.tap_text("Settings")
 
     def leave(self, d: Device) -> None:
         d.key(3)  # HOME: Nook locks behind it
@@ -149,9 +180,9 @@ def wait_compare(devices: list[Device], t0: float, timeout: float = 150) -> dict
 
 def remove_partner(app: App, d: Device, block: bool = False) -> bool:
     app.launch(d)
-    if d.find(text="Our room") is None:
+    if not is_paired_home(d):
         return d.find(text=HOME_TITLE) is not None
-    d.tap_text("Settings")
+    app.to_settings(d)
     d.tap_text("Remove partner")
     d.tap_text("Remove and block" if block else "Remove")
     return d.wait(text=HOME_TITLE, timeout=20) is not None

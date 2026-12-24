@@ -54,12 +54,6 @@ import nook.core.media.VaultEntry
 import nook.core.media.VaultKind
 import nook.core.media.freshEnough
 
-/** The room's way into the vault. */
-@Composable
-fun VaultButton(onOpen: () -> Unit, modifier: Modifier = Modifier) {
-    NookQuietButton(text = stringResource(R.string.vault_open), onClick = onOpen, modifier = modifier)
-}
-
 /**
  * The vault (UX_SPEC.md 3.7): every photo, video, voice note and file kept on this phone, blurred until opened
  * (FR-MEDIA-3). Long press selects for a crypto-shredding delete; the viewer offers delete and export.

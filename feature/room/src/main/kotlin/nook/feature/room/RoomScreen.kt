@@ -1,13 +1,18 @@
 package nook.feature.room
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -15,61 +20,118 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import nook.core.designsystem.component.NookQuietButton
+import nook.core.designsystem.component.NookIcon
+import nook.core.designsystem.component.NookIconButton
 import nook.core.designsystem.component.UnverifiedBanner
 import nook.core.designsystem.component.UsMotif
+import nook.core.designsystem.icon.NookIcons
 import nook.core.designsystem.theme.Nook
 
 /**
- * The room (UX_SPEC.md 3.3): who is paired, whether the pairing is verified, and the call panel. The panel comes from
- * the app ([callPanel]), because features never import each other (feature:call owns it). The amber banner shows
- * while unverified (UX_SPEC.md 3.2).
+ * Our space (UX_SPEC.md 3.3, ADR-074 item 2), reached from the conversation header, or the home screen while the
+ * partner is unverified: who is paired, whether the pairing is verified, the call panel, any restore banner
+ * ([banners]), and the ways to the vault and Settings. The panel and banners come from the app, because features never
+ * import each other. The amber banner shows while unverified (UX_SPEC.md 3.2).
  */
 @Composable
 fun RoomScreen(
     verified: Boolean,
     onOpenSettings: () -> Unit,
+    onBack: (() -> Unit)? = null,
+    onOpenVault: (() -> Unit)? = null,
     callPanel: @Composable () -> Unit = {},
-    chatEntry: @Composable () -> Unit = {},
+    banners: @Composable () -> Unit = {},
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Nook.colors.background)
-            .safeDrawingPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = Nook.spacing.lg, vertical = Nook.spacing.xl),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+            .safeDrawingPadding(),
     ) {
-        Column(Modifier.widthIn(max = PAGE_MAX_WIDTH), horizontalAlignment = Alignment.CenterHorizontally) {
-            if (!verified) {
-                UnverifiedBanner(
-                    title = stringResource(R.string.room_unverified_title),
-                    body = stringResource(R.string.room_unverified_body),
-                )
-                Spacer(Modifier.height(Nook.spacing.xl))
+        Row(
+            Modifier.fillMaxWidth().padding(Nook.spacing.xxs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onBack != null) {
+                NookIconButton(NookIcons.Back, stringResource(R.string.room_back), onClick = onBack)
+            } else {
+                Spacer(Modifier.size(Nook.spacing.sm))
             }
-            UsMotif(closeness = 1f, contentDescription = stringResource(R.string.room_us_description))
-            Spacer(Modifier.height(Nook.spacing.xl))
             Text(
                 text = stringResource(R.string.room_title),
-                style = Nook.type.display,
+                style = Nook.type.title,
                 color = Nook.colors.textPrimary,
-                modifier = Modifier.semantics { heading() },
+                modifier = Modifier.weight(1f).semantics { heading() },
             )
-            Spacer(Modifier.height(Nook.spacing.lg))
-            callPanel()
-            Spacer(Modifier.height(Nook.spacing.md))
-            chatEntry()
-            Spacer(Modifier.height(Nook.spacing.xl))
-            NookQuietButton(text = stringResource(R.string.room_settings), onClick = onOpenSettings)
+            NookIconButton(NookIcons.Settings, stringResource(R.string.room_settings), onClick = onOpenSettings)
+        }
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = Nook.spacing.lg, vertical = Nook.spacing.md),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Column(Modifier.widthIn(max = PAGE_MAX_WIDTH), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (!verified) {
+                    UnverifiedBanner(
+                        title = stringResource(R.string.room_unverified_title),
+                        body = stringResource(R.string.room_unverified_body),
+                    )
+                    Spacer(Modifier.height(Nook.spacing.lg))
+                }
+                UsMotif(
+                    closeness = 1f,
+                    contentDescription = stringResource(R.string.room_us_description),
+                    size = 120.dp
+                )
+                Spacer(Modifier.height(Nook.spacing.lg))
+                callPanel()
+                Spacer(Modifier.height(Nook.spacing.md))
+                banners()
+                Spacer(Modifier.height(Nook.spacing.md))
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(Nook.shapes.card)
+                        .background(Nook.colors.surface),
+                ) {
+                    onOpenVault?.let {
+                        SpaceRow(NookIcons.Vault, R.string.room_vault, R.string.room_vault_hint, onClick = it)
+                    }
+                    SpaceRow(NookIcons.Settings, R.string.room_settings, R.string.room_settings_hint, onOpenSettings)
+                }
+            }
+        }
+    }
+}
+
+/** One way out of Our space: an icon, a title and a quiet line under it; the whole row is the target. */
+@Composable
+private fun SpaceRow(icon: ImageVector, title: Int, hint: Int, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onClick)
+            .sizeIn(minHeight = ROW_HEIGHT)
+            .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.sm),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Nook.spacing.md),
+    ) {
+        NookIcon(icon, tint = Nook.colors.us)
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(title), style = Nook.type.body, color = Nook.colors.textPrimary)
+            Text(stringResource(hint), style = Nook.type.caption, color = Nook.colors.textSecondary)
         }
     }
 }
 
 private val PAGE_MAX_WIDTH = 480.dp
+private val ROW_HEIGHT = 64.dp

@@ -105,5 +105,7 @@
     <string name="companion_battery_unknown">Battery use shows after an hour unplugged.</string>
     <string name="companion_battery_settings">Battery settings</string>
     <string name="companion_battery_note">Some phones stop background apps. If calls do not ring, let Nook run unrestricted in the battery settings.</string>
+    <string name="call_voice">Voice call</string>
+    <string name="call_video">Video call</string>
     <string name="companion_notifications_off">Notifications are off for Nook, so it cannot ring. Allow them in system settings.</string>
 </resources>

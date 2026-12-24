@@ -16,7 +16,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
@@ -134,7 +133,7 @@ class CallCoordinator(
     appVersionCode: Long,
     private val logger: NookLogger,
     /** Whether this person shares that Nook is open (COUPLE_FEATURES.md section 4); off until known. */
-    private val presenceShared: Flow<Boolean>,
+    private val presenceShared: StateFlow<Boolean>,
     /** The asynchronous mailbox (ADR-067): seeded by every confirmed session, invites a closed partner app. */
     private val mailbox: Mailbox? = null,
 ) : QualityControls, ChatTransport, TransferTransport, WatchTransport {
@@ -170,13 +169,10 @@ class CallCoordinator(
     private val chatOpen = MutableStateFlow(false)
     private val watching = MutableStateFlow(false)
 
-    /** The latest presence setting, kept so the picker hold reads the whole wish synchronously (re-review L-1). */
-    @Volatile
-    private var presenceNow = false
-
     /** A picker opened from Nook is in front (WatchTransport.setPicking): ADR-077's bounded quiet-session hold. */
     private val pickerHold = PickerHold(scope, WatchTransport.PICKER_HOLD_MILLIS) {
-        presenceNow || chatOpen.value || watching.value
+        // Read synchronously, at the moment the picker opens (security re-review L-1).
+        presenceShared.value || chatOpen.value || watching.value
     }
     private val picking = pickerHold.picking
 
@@ -264,9 +260,7 @@ class CallCoordinator(
             // The chat counts as closed while the picker covers it; the pick itself is the wish to talk.
             // A picker only keeps a session already wished for (security review M1): it never starts one, so with
             // presence off, opening it from anywhere but an open chat or watch session shows nothing to the partner.
-            val wish = combine(presenceShared.onEach { presenceNow = it }, chatOpen, watching) { shared, open, watch ->
-                shared || open || watch
-            }
+            val wish = combine(presenceShared, chatOpen, watching) { shared, open, watch -> shared || open || watch }
             val visible = combine(wish, picking) { wanted, pick -> wanted || pick }
             combine(listeningState, present, callActive, visible) { listen, front, call, show ->
                 listen && front && !call && show

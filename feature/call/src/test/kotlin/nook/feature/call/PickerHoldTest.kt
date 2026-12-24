@@ -52,12 +52,15 @@ class PickerHoldTest {
         hold.set(true)
         hold.screenOff()
         assertFalse(hold.picking.value)
-        // A new hold later gets a fresh bound, not the cancelled timer's remainder.
+        // The cancelled timer never fires into a later hold: a new hold gets a fresh bound, not its remainder.
         advanceTimeBy(HOLD / 2)
         hold.set(true)
         advanceTimeBy(HOLD / 2 + 1)
         runCurrent()
         assertTrue(hold.picking.value)
+        advanceTimeBy(HOLD / 2)
+        runCurrent()
+        assertFalse("the new hold ends at its own bound", hold.picking.value)
     }
 
     @Test

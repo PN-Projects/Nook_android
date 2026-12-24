@@ -150,7 +150,8 @@ class Device:
             if matches and (not last or len(matches) > 1):
                 return matches[-1] if last else matches[0]
             x = width // 2
-            start, end = (height * 7 // 10, height * 3 // 10) if down else (height * 3 // 10, height * 7 // 10)
+            # The lower part of the screen: a banner pinned above a list (ADR-074) does not scroll with it.
+            start, end = (height * 8 // 10, height * 4 // 10) if down else (height * 4 // 10, height * 8 // 10)
             self.sh(f"input swipe {x} {start} {x} {end} 300", check=False)
             time.sleep(0.8)
         return None

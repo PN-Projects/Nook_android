@@ -807,7 +807,11 @@ class Run:
         for d in (a, b):
             d.tap_text("Continue")
         # A swaps the identities when its 60-second linger ends; then the chat session carries the pages.
-        b.wait(desc=flows.CHAT_MORE, timeout=30)
+        # The fresh install asks for notifications as the conversation opens: answer until the conversation shows.
+        end = time.time() + 30
+        while time.time() < end and not flows.is_chat(b):
+            self.allow_permissions(b)
+            time.sleep(1)
         self.allow_permissions(b)
         # The attach and sticker scenarios' restored files are newer: the chat scenario's texts sit above them.
         self.r.check("B gets back A's message", self.find_in_chat(b, to_b[1:], 300) is not None)
@@ -846,9 +850,9 @@ class Run:
         """M6B part 2b (ADR-073): the attach and sticker scenarios' files come back to B only when B chooses, from
         A's phone under a visible grant, which ends once B holds everything. Leaves both phones in their chats."""
         a, b = self.a, self.b
+        # The banners sit under the conversation's header (ADR-074); Back from the conversation would leave the app.
         for d in (a, b):
-            d.key("KEYCODE_BACK")
-            time.sleep(1)
+            self.app.to_chat(d)
         # While the messages still go (Giving) or after (Serving): either way the grant is shown and can be stopped.
         shown = self.wait_text(a, "can fetch them, from this phone", 60)
         stop = a.find(text="Stop")

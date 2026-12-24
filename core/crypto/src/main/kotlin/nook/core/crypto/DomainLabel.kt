@@ -29,6 +29,9 @@ enum class DomainLabel(val value: String) {
     // Pairing handshake (PROTOCOL.md section 2.8.1, ADR-043).
     PairCommit("nook/v1/pair/commit"),
     PairTranscript("nook/v1/pair/transcript"),
+
+    /** TH1 of a handshake started by a restore code (ADR-072 amendment item 14): a relabelled code fails. */
+    PairRestoreTranscript("nook/v1/pair/restore-transcript"),
     PairTranscriptFinal("nook/v1/pair/transcript-final"),
     PairHandshake("nook/v1/pair/handshake"),
     PairSignInviter("nook/v1/pair/sign/inviter"),

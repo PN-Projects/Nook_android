@@ -52,11 +52,11 @@ object HistoryKeys {
 }
 
 /** Rows a repair may touch: written after pairing epochs existed (see [HistoryKeys.LEGACY_ROWID]). */
-private const val NOT_LEGACY =
+internal const val NOT_LEGACY =
     "rowid > COALESCE((SELECT CAST(value AS INTEGER) FROM setting WHERE `key` = '${HistoryKeys.LEGACY_ROWID}'), 0)"
 
 /** The current pairing epoch, as SQL: 0 until the first unpairing. */
-private const val CURRENT_EPOCH =
+internal const val CURRENT_EPOCH =
     "COALESCE((SELECT CAST(value AS INTEGER) FROM setting WHERE `key` = '${HistoryKeys.PAIRING_EPOCH}'), 0)"
 
 /** What repair needs to know about one of this phone's messages. */

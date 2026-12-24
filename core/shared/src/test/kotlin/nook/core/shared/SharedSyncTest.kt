@@ -6,6 +6,7 @@ import kotlinx.coroutines.test.runTest
 import nook.core.common.error.ErrorCode
 import nook.core.common.result.Outcome
 import nook.core.protocol.shared.CollectionId
+import nook.core.storage.db.RestoreKeys
 import nook.core.storage.db.SharedAuthor
 import nook.core.testing.MemorySharedStore
 import org.junit.Assert.assertEquals
@@ -96,6 +97,25 @@ class SharedSyncTest {
         wire.connect()
         settle()
         assertEquals(before, wire.opsSent[0])
+    }
+
+    @Test
+    fun `a restore hold stops sync on that phone and loses nothing (ADR-072 item 10)`() = runTest {
+        val (a, b) = phones(SEED)
+        val wire = TestWire(a, b)
+        a.store.transaction { it.putSetting(RestoreKeys.SHARED_HOLD, "1") }
+        SharedSet(a.engine, set, TestTypes.ENTRY, StringCodec).put(a.engine.newItemId(), "held")
+        SharedSet(b.engine, set, TestTypes.ENTRY, StringCodec).put(b.engine.newItemId(), "waiting")
+        wire.connect()
+        settle()
+        wire.disconnect()
+        // Nothing crossed in either direction: the held phone sends nothing and drops what arrives.
+        assertEquals(1, a.state(set).size)
+        assertEquals(1, b.state(set).size)
+        assertEquals(0, wire.opsSent[0])
+        // Both phones keep their own items: the hold loses nothing.
+        assertEquals("held", a.state(set).single().split('/')[2])
+        assertEquals("waiting", b.state(set).single().split('/')[2])
     }
 
     @Test

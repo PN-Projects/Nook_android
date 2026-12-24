@@ -6,6 +6,7 @@ import nook.core.common.result.failure
 import nook.core.protocol.PaddingBuckets
 import nook.core.protocol.ProtocolVersion
 import nook.core.protocol.WireBytes
+import nook.core.protocol.history.RestoreCodec
 import nook.core.protocol.text.StrictUtf8
 import nook.core.protocol.wire.WireException
 import nook.core.protocol.wire.WireReader
@@ -479,6 +480,20 @@ sealed interface ChatMessage {
     }
 
     /**
+     * Partner-assisted restore (PROTOCOL.md section 16.2, ADR-072), opaque here. Sent only to a partner whose session
+     * capabilities include the restore feature: an older partner would refuse the type.
+     */
+    class Restore(payload: ByteArray) : ChatMessage {
+        val payload: ByteArray = payload.copyOf()
+
+        override fun equals(other: Any?): Boolean = other is Restore && other.payload.contentEquals(payload)
+
+        override fun hashCode(): Int = payload.contentHashCode()
+
+        override fun toString(): String = "Restore(size=${payload.size})"
+    }
+
+    /**
      * A photo, video, voice note or file (PROTOCOL.md section 6.2, ADR-068). The file itself follows on the transfer
      * channel, sealed under [transferKey]; [contentHash] is checked before it enters the vault. Sent only to a partner
      * whose capabilities include attachments. Nothing about the content appears in toString.
@@ -601,6 +616,9 @@ object ChatCodec {
     /** The largest shared sync or history message (SharedCodec.MAX_MESSAGE, HistoryCodec.MAX_MESSAGE). */
     const val MAX_SHARED_BYTES = 8000
 
+    /** The largest restore message (RestoreCodec.MAX_MESSAGE): one maximum text and its fields. */
+    const val MAX_RESTORE_BYTES = RestoreCodec.MAX_MESSAGE
+
     /** Four weeks: the longest disappearing timer. */
     const val MAX_DISAPPEAR_SECONDS = 28 * 24 * 3600
 
@@ -641,6 +659,7 @@ object ChatCodec {
     private const val DISAPPEAR_TIMER = 10
     private const val STICKER = 11
     private const val HISTORY = 12
+    private const val RESTORE = 13
     private const val CAPTURE_PROTECTED = 1
     private const val VIEW_ONCE = 2
     private const val SENSITIVE = 2
@@ -713,6 +732,12 @@ object ChatCodec {
             if (message.payload.isEmpty()) throw fieldError()
             if (message.payload.size > MAX_SHARED_BYTES) throw WireException(ErrorCode.PROTOCOL_OVERSIZE)
             WireWriter(1 + 2 + message.payload.size).u8(HISTORY).u16(message.payload.size).bytes(message.payload)
+                .toByteArray()
+        }
+        is ChatMessage.Restore -> {
+            if (message.payload.isEmpty()) throw fieldError()
+            if (message.payload.size > MAX_RESTORE_BYTES) throw WireException(ErrorCode.PROTOCOL_OVERSIZE)
+            WireWriter(1 + 2 + message.payload.size).u8(RESTORE).u16(message.payload.size).bytes(message.payload)
                 .toByteArray()
         }
         is ChatMessage.Attachment -> encodeAttachment(message)
@@ -868,6 +893,7 @@ object ChatCodec {
                 DISAPPEAR_TIMER -> DecodedChat.Message(readTimer(reader))
                 STICKER -> DecodedChat.Message(readSticker(reader, newer))
                 HISTORY -> DecodedChat.Message(ChatMessage.History(reader.bytes(reader.u16(), 1, MAX_SHARED_BYTES)))
+                RESTORE -> DecodedChat.Message(ChatMessage.Restore(reader.bytes(reader.u16(), 1, MAX_RESTORE_BYTES)))
                 TYPING -> DecodedChat.Message(
                     ChatMessage.Typing(
                         when (reader.u8()) {

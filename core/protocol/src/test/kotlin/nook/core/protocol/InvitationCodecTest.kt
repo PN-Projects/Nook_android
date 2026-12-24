@@ -69,6 +69,46 @@ class InvitationCodecTest {
     }
 
     @Test
+    fun `restore codes and pairing codes never parse as each other (ADR-072)`() {
+        val restore = (
+            Invitation.create(
+                1_767_225_600_000L,
+                ByteArray(32) { 0x11 },
+                ByteArray(32) { 0x22 },
+                ByteArray(32) { 0x33 },
+                0b111,
+                restore = true
+            ) as Outcome.Success
+            ).value
+        val plain = invitation()
+        val restoreBytes = InvitationCodec.encode(restore)
+        val plainBytes = InvitationCodec.encode(plain)
+        // Same body, different checksum label.
+        assertArrayEquals(plainBytes.copyOfRange(0, 108), restoreBytes.copyOfRange(0, 108))
+        assertTrue(!plainBytes.copyOfRange(108, 112).contentEquals(restoreBytes.copyOfRange(108, 112)))
+        val restoreText = InvitationCodec.toText(restoreBytes, restore = true)
+        assertTrue(restoreText.startsWith(InvitationCodec.RESTORE_PREFIX))
+        assertTrue(InvitationCodec.isRestoreText(restoreText))
+        assertTrue(InvitationCodec.parseText("Restore: " + restoreText.lowercase(), knownBrokers).value().restore)
+        assertTrue(!InvitationCodec.parseText(InvitationCodec.toText(plainBytes), knownBrokers).value().restore)
+        // Swapping the prefixes breaks the checksum both ways.
+        val asPlain = restoreText.replaceFirst(InvitationCodec.RESTORE_PREFIX, InvitationCodec.PREFIX)
+        val asRestore = InvitationCodec.toText(plainBytes, restore = true)
+        assertEquals(ErrorCode.SIGNALING_INVITATION_INVALID, InvitationCodec.parseText(asPlain, knownBrokers).code())
+        assertEquals(ErrorCode.SIGNALING_INVITATION_INVALID, InvitationCodec.parseText(asRestore, knownBrokers).code())
+        // A stored state accepts either kind and keeps it; a caller that fixes the kind gets only that kind.
+        assertTrue(InvitationCodec.decode(restoreBytes, knownBrokers).value().restore)
+        assertTrue(!InvitationCodec.decode(plainBytes, knownBrokers).value().restore)
+        assertEquals(
+            ErrorCode.SIGNALING_INVITATION_INVALID,
+            InvitationCodec.decode(restoreBytes, knownBrokers, restore = false).code(),
+        )
+        // The first code in the text decides its kind.
+        val both = restoreText + " " + InvitationCodec.toText(plainBytes)
+        assertTrue(InvitationCodec.parseText(both, knownBrokers).value().restore)
+    }
+
+    @Test
     fun `extraction tolerates surrounding text, case, spaces, line breaks and hyphens`() {
         val text = InvitationCodec.toText(InvitationCodec.encode(invitation()))
         val code = text.substring(InvitationCodec.PREFIX.length)

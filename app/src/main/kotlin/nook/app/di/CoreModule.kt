@@ -11,6 +11,7 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import nook.app.BuildConfig
 import nook.app.network.AndroidNetworkMonitor
 import nook.core.common.egress.EgressPolicy
@@ -30,7 +31,10 @@ import nook.core.common.result.getOrElse
 import nook.core.crypto.identity.IdentityKeyManager
 import nook.core.history.HistoryEngine
 import nook.core.history.HistorySyncPort
+import nook.core.history.RestoreEngine
+import nook.core.history.RestoreSyncPort
 import nook.core.history.RoomHistoryStore
+import nook.core.history.RoomRestoreStore
 import nook.core.rtc.IceDefaults
 import nook.core.shared.RoomSharedStore
 import nook.core.shared.SharedEngine
@@ -226,8 +230,36 @@ object CoreProviders {
     @Provides
     fun historySyncPort(engine: HistoryEngine): HistorySyncPort = engine
 
+    /**
+     * Partner-assisted restore (M6B, ADR-072), carried by chat's ratchet. Who restores from whom is recorded by the
+     * pairing coordinator; the engine reads it again whenever the partner changes, so the screens follow.
+     */
+    @Provides
+    @Singleton
+    fun restoreEngine(
+        session: StorageSession,
+        trust: PartnerTrust,
+        dispatchers: DispatcherProvider,
+        random: SecureRandomSource,
+        clock: NookClock,
+        logger: NookLogger,
+    ): RestoreEngine {
+        // ENGINEERING_STANDARDS 2.10: a fault is logged by code only and never takes the app down.
+        val faults = CoroutineExceptionHandler { _, _ -> logger.debug(RESTORE, RESTORE_FAULT) }
+        val scope = CoroutineScope(SupervisorJob() + dispatchers.default + faults)
+        return RestoreEngine(RoomRestoreStore(session, dispatchers), random, clock, scope, logger).also { engine ->
+            engine.start()
+            scope.launch { trust.status.collect { engine.refresh() } }
+        }
+    }
+
+    @Provides
+    fun restoreSyncPort(engine: RestoreEngine): RestoreSyncPort = engine
+
     private val SHARED = LogTag.of("Shared")
     private val FAULT = LogEvent.of("shared.fault")
     private val HISTORY = LogTag.of("History")
     private val HISTORY_FAULT = LogEvent.of("history.fault")
+    private val RESTORE = LogTag.of("Restore")
+    private val RESTORE_FAULT = LogEvent.of("restore.fault")
 }

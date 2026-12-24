@@ -49,6 +49,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
@@ -73,6 +74,7 @@ import nook.core.stickers.ui.StickerCache
 import nook.core.stickers.ui.StickerImage
 import nook.core.storage.db.MessageKind
 import nook.core.storage.db.MessageState
+import nook.core.storage.db.SystemLines
 import java.text.DateFormat
 import java.util.Date
 
@@ -376,6 +378,10 @@ private fun Messages(
         verticalArrangement = Arrangement.spacedBy(Nook.spacing.xs),
     ) {
         items(items, key = { it.id }) { item ->
+            if (item.system) {
+                SystemLine(item)
+                return@items
+            }
             Bubble(
                 item = item,
                 viewModel = viewModel,
@@ -386,6 +392,28 @@ private fun Messages(
                 sticker = sticker,
             )
         }
+    }
+}
+
+/** A local line, centred and quiet (ADR-072): no actions, no reply, no reactions. An unknown code shows nothing. */
+@Composable
+private fun SystemLine(item: ChatItem) {
+    val text = when (item.body) {
+        SystemLines.RESTORE_IDENTITY_CHANGED -> stringResource(R.string.chat_line_restore_identity_changed)
+        SystemLines.RESTORE_DONE -> stringResource(R.string.chat_line_restore_done)
+        SystemLines.RESTORE_CANCELLED -> stringResource(R.string.chat_line_restore_cancelled)
+        else -> return
+    }
+    Box(Modifier.fillMaxWidth().padding(vertical = Nook.spacing.xs), contentAlignment = Alignment.Center) {
+        Text(
+            text = text,
+            style = Nook.type.caption,
+            color = Nook.colors.textSecondary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .background(Nook.colors.surface, Nook.shapes.card)
+                .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.xs),
+        )
     }
 }
 

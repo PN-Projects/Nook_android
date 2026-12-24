@@ -21,6 +21,7 @@ import nook.core.common.platform.SecureRandomSource
 import nook.core.common.result.Outcome
 import nook.core.crypto.identity.IdentityFingerprint
 import nook.core.history.HistorySyncPort
+import nook.core.history.RestoreSyncPort
 import nook.core.rtc.ChatTransport
 import nook.core.rtc.TransferTransport
 import nook.core.shared.SharedSyncPort
@@ -94,6 +95,7 @@ object ChatModule {
         sharing: SharingSettings,
         shared: SharedSyncPort,
         history: HistorySyncPort,
+        restore: RestoreSyncPort,
         files: AttachmentFiles,
         transfers: TransferEngine,
         stickers: StickerLibrary,
@@ -114,6 +116,7 @@ object ChatModule {
             logger = logger,
             shared = shared,
             history = history,
+            restore = restore,
             files = files,
             onAttachments = transfers::wake,
             beforeShred = transfers::release,

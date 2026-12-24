@@ -27,6 +27,9 @@ object ProtocolFeatures {
     /** History mirror checks: chat type 12, digests and repair (PROTOCOL.md section 16, ADR-071). */
     const val HISTORY = 1L shl 19
 
+    /** Partner-assisted restore: chat type 13, message pages from the source phone (PROTOCOL.md 16.2, ADR-072). */
+    const val RESTORE = 1L shl 20
+
     fun has(features: Long, feature: Long): Boolean = features and feature == feature
 }
 

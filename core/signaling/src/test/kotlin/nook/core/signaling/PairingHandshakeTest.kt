@@ -28,13 +28,15 @@ class PairingHandshakeTest {
 
     private class Run(val inviter: HandshakeResult, val invitee: HandshakeResult)
 
-    private fun invitation(owner: LocalIdentityKeys, secretByte: Int = 7): Invitation = Invitation.create(
-        expiryMillis = now + Invitations.LIFETIME_MILLIS,
-        inviterSigningKey = owner.signing.publicKey,
-        inviterAgreementKey = owner.agreement.publicKey,
-        pairingSecret = ByteArray(32) { (it + secretByte).toByte() },
-        brokerHints = Invitations.ALL_BROKER_HINTS,
-    ).value()
+    private fun invitation(owner: LocalIdentityKeys, secretByte: Int = 7, restore: Boolean = false): Invitation =
+        Invitation.create(
+            expiryMillis = now + Invitations.LIFETIME_MILLIS,
+            inviterSigningKey = owner.signing.publicKey,
+            inviterAgreementKey = owner.agreement.publicKey,
+            pairingSecret = ByteArray(32) { (it + secretByte).toByte() },
+            brokerHints = Invitations.ALL_BROKER_HINTS,
+            restore = restore,
+        ).value()
 
     /** An honest run; [inviteeView] is the invitation as the invitee received it (an attacker may rewrite it). */
     private fun run(
@@ -98,6 +100,27 @@ class PairingHandshakeTest {
         }
         // A 32-bit SAS collides with probability 2^-32 per trial.
         assertEquals(0, collisions)
+    }
+
+    @Test
+    fun `a code relabelled between restore and pairing in transit fails the handshake before any safety words`() {
+        // ADR-072 amendment item 14: the kind is only checksummed, so anyone relaying the text can switch it. Both
+        // phones bind the kind they saw into the transcript, so key confirmation fails.
+        val alice = identity(1)
+        val bob = identity(2)
+        for (restore in listOf(true, false)) {
+            val sent = invitation(alice, restore = restore)
+            val relabelled = invitation(alice, restore = !restore)
+            val start = PairingHandshake.start(bob, SeededRandomSource(5)).value()
+            val responded = PairingHandshake.respond(sent, alice, start.init, SeededRandomSource(6)).value()
+            assertEquals(
+                ErrorCode.CRYPTO_HANDSHAKE_FAILED,
+                PairingHandshake.complete(relabelled, bob, start, responded.response).code(),
+            )
+        }
+        // The same code, unchanged, still pairs as a restore.
+        val restored = run(alice, bob, invitation(alice, restore = true))
+        assertEquals(restored.inviter.safetyWords, restored.invitee.safetyWords)
     }
 
     @Test
@@ -315,6 +338,11 @@ class PairingHandshakeTest {
         assertEquals(SAS, values["sas"])
         val encoded = nook.core.protocol.pairing.InvitationCodec.encode(sent)
         assertEquals(INVITATION_TEXT, nook.core.protocol.pairing.InvitationCodec.toText(encoded))
+        // The same handshake from a restore code: its own TH1 label (ADR-072 amendment item 14).
+        val restoreStart = PairingHandshake.start(bob, SeededRandomSource(7)).value()
+        val restoreCode = invitation(alice, secretByte = 0, restore = true)
+        val restored = PairingHandshake.respond(restoreCode, alice, restoreStart.init, SeededRandomSource(8)).value()
+        assertEquals(RESTORE_TH1, restored.transcript1.hex())
     }
 
     private fun flip(bytes: WireBytes): WireBytes =
@@ -325,6 +353,7 @@ class PairingHandshakeTest {
     private companion object {
         const val TRIALS = 64
         const val TH2 = "0796f3779bb05b127f651d78ae57dc4eaee825671a89e111275de1a8905ffef3"
+        const val RESTORE_TH1 = "6c367158cf7dd47a2ba8b13e676179df420893d680992fcfb2a4a9c93efba1e7"
         const val VERIFIED_INVITER = "6498dbf612406129e09e7c1ba7d00f1f3da42a3ded9e03a3954bc231fbde2a2b"
         const val VERIFIED_INVITEE = "4ea38f1f5b81f78f203b4ebe064b967aeb50e6a4d4fef54a51ee678de53e7cb1"
         const val RELATIONSHIP = "1b990e390f6b22b0aebb52550e74e2b65d037f564b39e0413339807c8d4696a4"

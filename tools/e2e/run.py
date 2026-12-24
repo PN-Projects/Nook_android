@@ -31,8 +31,9 @@ BROKERS_KT = os.path.join(ROOT, "core", "signaling", "src", "main", "kotlin", "n
 ICE_KT = os.path.join(ROOT, "core", "rtc", "src", "main", "kotlin", "nook", "core", "rtc", "IceServers.kt")
 STALE_DNS = "unresolvable.invalid"
 # Scenarios that connect to the brokers: after any of them the gate must have seen a broker (positive control).
-CONNECTING = {"pair", "call", "chat", "attach", "sticker", "ring", "negatives", "offline", "unreachable", "block"}
-SCENARIOS = ["install", "pair", "call", "chat", "attach", "sticker", "ring", "logs", "negatives", "offline",
+CONNECTING = {"pair", "call", "chat", "attach", "sticker", "ring", "restore", "negatives", "offline", "unreachable",
+              "block"}
+SCENARIOS = ["install", "pair", "call", "chat", "attach", "sticker", "ring", "restore", "logs", "negatives", "offline",
              "unreachable", "block"]
 # Runtime permission dialogs differ by Android version; the first of these that is on screen is tapped.
 ALLOW_LABELS = ("While using the app", "Only this time", "Allow")
@@ -109,6 +110,7 @@ class Run:
         self.r = Results()
         self.secrets: list[str] = []  # Invitations and words seen in this run: checked against logs, never printed.
         self.monitors: list[EgressMonitor] = []  # Set by main; the call scenario opens their call window.
+        self.chat_texts: tuple[str, str] | None = None  # The chat scenario's two messages, for the restore scenario.
 
     # --- scenarios -----------------------------------------------------------------------------------------------
     def install_apks(self) -> None:
@@ -255,6 +257,7 @@ class Run:
         # Message text is content: the log scan looks for it like any secret (rule 2).
         # Without the first letter too, so a capitalised copy in a log is still found.
         self.secrets.extend([to_b, to_a, to_b[1:], to_a[1:]])
+        self.chat_texts = (to_b, to_a)
         self._send_message(a, to_b)
         # Matched without the first letter: the keyboard may capitalise the start of a sentence.
         self.r.check("B stores and shows A's message (ratchet over the quiet session)",
@@ -766,6 +769,84 @@ class Run:
             a.wait(text="Your partner said the words did not match", contains=True, timeout=60)
         for d in (a, b):
             self.app.home(d)
+
+    def restore(self) -> None:
+        """M6B part 2a (ADR-072): B loses its data, A approves a restore with its screen lock and the safety words,
+        and B gets the chat's text back, newest first, inside the ratchet. Needs the chat scenario earlier in the run."""
+        a, b = self.a, self.b
+        if not self.r.check("restore has the chat scenario's messages to look for", self.chat_texts is not None):
+            return
+        to_b, to_a = self.chat_texts
+        # B "loses its phone": its data goes, so it starts with a new identity; A still holds the old one, paired.
+        b.sh(f"pm clear {self.app.package}")
+        self.app.onboard(b)
+        self.r.check("B starts again at the pairing home", b.find(text=flows.HOME_TITLE) is not None)
+        self.app.launch(a)
+        if a.find(text="Our room") is None:
+            self.app.home(a)
+        a.tap_text("Settings")
+        button = a.scroll_to_text("Help your partner restore")
+        if not self.r.check("A's settings offer to help the partner restore", button is not None):
+            return
+        a.tap_node(button)
+        time.sleep(1)
+        a.tap_text("Continue")  # The danger dialog: a full copy of the private history.
+        self.r.check("A confirms with the screen lock before any restore code exists", self.pass_credential(a))
+        shown = self.wait_text(a, "Restore code for your partner", 30) is not None
+        self.r.check("A shows a restore code", shown)
+        if not shown:
+            return
+        code = flows.capture_invitation(a)
+        self.secrets.append(code)
+        self.r.check("the restore QR decodes to NOOKR1 text", code.startswith("NOOKR1:"), f"length={len(code)}")
+        flows.enter_invitation(b, code)
+        t0 = time.time()
+        b.tap_text("Continue")
+        seen = flows.wait_compare([a, b], t0)
+        self.r.check("both phones reach the restore comparison", len(seen) == 2,
+                     " ".join(f"{k}={v:.1f}s" for k, v in seen.items()))
+        if len(seen) < 2:
+            return
+        wa, wb = flows.safety_words(a), flows.safety_words(b)
+        if wa:
+            self.secrets.append(wa)
+        self.r.check("restore safety words identical on both phones", wa is not None and wa == wb)
+        self.confirm_both()
+        for d in (a, b):
+            d.tap_text("Continue")
+        # A swaps the identities when its 60-second linger ends; then the chat session carries the pages.
+        b.wait(text="Our room", timeout=30)
+        b.tap_text("Messages")
+        self.allow_permissions(b)
+        self.r.check("B gets back A's message", self.wait_text(b, to_b[1:], 300) is not None)
+        self.r.check("B gets back its own message", self.wait_text(b, to_a[1:], 60) is not None)
+        self.r.check("B records 'History restored'", self.wait_text(b, "History restored", 60) is not None)
+        self.a11y(b, "restored chat")
+        self.app.launch(a)
+        if a.find(text="Our room") is None:
+            self.app.home(a)
+        a.tap_text("Messages")
+        self.r.check("A shows the permanent identity-change line",
+                     self.wait_text(a, "your partner restored their history", 30) is not None)
+        self.r.check("A records 'History restored'", self.wait_text(a, "History restored", 60) is not None)
+        # The attachment and sticker scenarios came after this message: it is further up A's chat.
+        self.r.check("A still holds the chat",
+                     a.scroll_to_text(to_a[1:], contains=True, swipes=12, down=False) is not None)
+        for d in (a, b):
+            d.key("KEYCODE_BACK")
+            time.sleep(1)
+
+    def pass_credential(self, d: Device, timeout: float = 20) -> bool:
+        """Answers the system's screen-lock prompt (a fresh device credential check) with the test PIN."""
+        end = time.time() + timeout
+        while time.time() < end:
+            if d.find(desc="PIN area") is not None:
+                d.type_text(self.app.pin)
+                d.key(66)
+                time.sleep(2)
+                return True
+            time.sleep(1)
+        return False
 
     def block(self) -> None:
         a, b = self.a, self.b

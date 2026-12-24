@@ -8,6 +8,14 @@ import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 /**
+ * A message of the current pairing (ADR-072 amendment item 13): of the current pairing epoch, and either created at
+ * or after the pairing time [since] (as before), or written after pairing epochs existed. The second arm admits
+ * messages a restore imported, whose times predate the restore pairing, while an earlier partner's messages (an
+ * older epoch, or legacy rows from before epochs) still never qualify. Needs the `:since` parameter.
+ */
+internal const val OF_THIS_PAIRING = "pairing_epoch = $CURRENT_EPOCH AND (created_at >= :since OR $NOT_LEGACY)"
+
+/**
  * Chat reads and writes (M5, DATA_MODEL.md section 2). The blocking functions are for the chat engine's single
  * writer, which runs them inside one transaction with the ratchet records (a decryption and the message it carried
  * commit together); the flows are for the screen. State changes are monotonic: each update names the states it may
@@ -105,7 +113,7 @@ interface ChatDao {
         """
         UPDATE message SET state = 'Delivered', delivered_at = :at
         WHERE id IN (:ids) AND direction = 'Outgoing' AND state IN ('Queued', 'Sending', 'Sent')
-            AND created_at >= :since
+            AND $OF_THIS_PAIRING
         """,
     )
     fun markDelivered(ids: List<String>, at: Long, since: Long): Int
@@ -118,10 +126,14 @@ interface ChatDao {
     @Query(
         """
         UPDATE message INDEXED BY index_message_state_direction_id SET state = 'Read', read_at = :at
-        WHERE state = 'Delivered' AND direction = 'Outgoing' AND id <= :upTo AND created_at >= :since
+        WHERE state = 'Delivered' AND direction = 'Outgoing' AND id <= :upTo AND $OF_THIS_PAIRING
         """,
     )
     fun markReadUpTo(upTo: String, at: Long, since: Long): Int
+
+    /** The message exists and belongs to the current pairing ([OF_THIS_PAIRING]): O(log n). */
+    @Query("SELECT EXISTS(SELECT 1 FROM message WHERE id = :id AND $OF_THIS_PAIRING)")
+    fun ofThisPairing(id: String, since: Long): Boolean
 
     /** The sender's own edit; only a newer edit than the last one applies, and never to a deleted message. */
     @Query(

@@ -5,9 +5,15 @@ import nook.core.common.result.Outcome
 import nook.core.common.result.failure
 import nook.core.crypto.identity.WrappedIdentity
 import nook.core.storage.StorageSession
+import nook.core.storage.db.Direction
 import nook.core.storage.db.LocalIdentityEntity
+import nook.core.storage.db.MessageEntity
+import nook.core.storage.db.MessageKind
+import nook.core.storage.db.MessageState
 import nook.core.storage.db.PairingSessionEntity
 import nook.core.storage.db.PartnerEntity
+import nook.core.storage.db.RestoreKeys
+import nook.core.storage.db.SystemLines
 
 /** The pending pairing row: an opaque wrapped blob and its deadline (ADR-043 item 11). */
 class PendingPairing(wrappedState: ByteArray, val deadline: Long) {
@@ -45,7 +51,26 @@ interface PartnerRecords {
      * Marks the pinned partner Verified and replaces the pairing state with the linger state, in one transaction
      * (ADR-047 item 4). False, with nothing changed, when no Unverified row matched.
      */
-    suspend fun completeVerification(identityHash: String, lingerState: ByteArray, lingerUntil: Long): Outcome<Boolean>
+    suspend fun completeVerification(
+        identityHash: String,
+        lingerState: ByteArray,
+        lingerUntil: Long,
+        restoreRequester: Boolean = false,
+    ): Outcome<Boolean>
+
+    /**
+     * Partner-assisted restore, source side (ADR-072 item 4): blocks the Verified partner and makes [partner] (the
+     * same person's new phone) the Verified partner, keeping the history, and adds the permanent chat line with
+     * identifier [lineId]. False, with nothing changed, when there is no Verified partner to replace or [partner] is
+     * blocked.
+     */
+    suspend fun replaceForRestore(partner: PartnerEntity, nowMillis: Long, lineId: String): Outcome<Boolean>
+
+    /** A restore's swap left the mailbox to be crypto-shredded (ADR-072 amendment item 15) and it was not yet. */
+    suspend fun mailboxWipeOwed(): Outcome<Boolean>
+
+    /** The owed mailbox wipe was done. */
+    suspend fun clearMailboxWipeOwed(): Outcome<Unit>
 
     /**
      * Deletes the pairing state, and the partner only if it is still Unverified and matches [identityHash]. A null
@@ -166,10 +191,51 @@ class RoomPartnerRecords(private val session: StorageSession) : PartnerRecords {
         identityHash: String,
         lingerState: ByteArray,
         lingerUntil: Long,
+        restoreRequester: Boolean,
     ): Outcome<Boolean> = session.withStorage {
         val linger = PairingSessionEntity(wrappedState = lingerState, deadline = lingerUntil)
-        it.database.pairingDao().completeVerification(identityHash, linger) > 0
+        it.database.pairingDao().completeVerification(identityHash, linger, restoreRequester) > 0
     }
+
+    override suspend fun replaceForRestore(partner: PartnerEntity, nowMillis: Long, lineId: String): Outcome<Boolean> =
+        session.withStorage {
+            it.database.pairingDao().replaceForRestore(partner, nowMillis, systemLine(lineId, nowMillis))
+        }
+
+    override suspend fun mailboxWipeOwed(): Outcome<Boolean> = session.withStorage {
+        it.database.pairingDao().setting(RestoreKeys.MAILBOX_WIPE_OWED) != null
+    }
+
+    override suspend fun clearMailboxWipeOwed(): Outcome<Unit> = session.withStorage {
+        it.database.pairingDao().deleteSettings(listOf(RestoreKeys.MAILBOX_WIPE_OWED))
+    }
+
+    /**
+     * A permanent chat line (ADR-072 item 4): local only, never sent, never covered by history checks. It is an own,
+     * delivered row: an incoming one could become the read position handed to the partner.
+     */
+    private fun systemLine(id: String, now: Long) = MessageEntity(
+        id = id,
+        direction = Direction.Outgoing,
+        kind = MessageKind.System,
+        body = SystemLines.RESTORE_IDENTITY_CHANGED,
+        replyTo = null,
+        state = MessageState.Delivered,
+        failureCode = null,
+        createdAt = now,
+        sentAt = null,
+        deliveredAt = now,
+        readAt = null,
+        disappearAfterSeconds = null,
+        disappearDeadline = null,
+        viewOnce = false,
+        viewOnceConsumed = false,
+        edited = false,
+        deleted = false,
+        attachmentId = null,
+        retryCount = 0,
+        nextAttemptAt = null,
+    )
 
     override suspend fun beginJoin(
         replacedHash: String?,

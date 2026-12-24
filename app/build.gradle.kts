@@ -165,6 +165,7 @@ dependencies {
     implementation(project(":feature:settings"))
     implementation(project(":feature:stickers"))
     implementation(project(":feature:vault"))
+    implementation(project(":feature:restore"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

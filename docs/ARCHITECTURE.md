@@ -98,6 +98,8 @@ Responsibilities:
 | location | ordered, no retransmissions, latest wins | Live location updates |
 | history | reliable, ordered, flow-controlled | Digest exchange, repair, restore pages, buddy backup |
 
+As built (ADR-071, ADR-072): history checks and restore pages do not use a history channel. They ride the chat channel inside the chat ratchet (chat types 12 and 13), so they inherit its authentication and post-quantum protection. Restore keeps at most 4 pages of 9,000 bytes in flight, and chat's own messages interleave with them in the chat actor. Restore sends no pages while a call is active, so it never competes with call audio (ADR-072 consequences, rule 16).
+
 Note: all data channels share one underlying transport association and congestion controller, so channels do not add throughput; they exist for separation of concerns and head-of-line isolation. The transfer and stream channels must obey back-pressure through the buffered-amount low threshold so they cannot starve control and chat messages. Control and chat have strict priority by never being queued behind bulk data.
 
 ### 5.2 Media Tracks

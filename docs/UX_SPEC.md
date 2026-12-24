@@ -54,6 +54,12 @@ Two paths: "Invite my partner" and "I have an invitation". The invite screen sho
 
 **Secret fields (ADR-050).** The invitation field, and every future field that holds a secret, comes from the design system. It is masked at once and kept from autofill services: it never starts an autofill session, and its text menu offers only Paste. It asks the keyboard not to learn what is typed.
 
+**Restore (M6B part 2a, ADR-072).**
+- **Helping (the phone that kept the history).** Settings shows "Help your partner restore" with a one-line hint, only while the partner is Verified. It asks first, as a danger dialog: "Give your history to a new phone?", saying it is a full copy of the private chat, to do it only together or on a video call, and that the old phone will be blocked for good. Then the device credential or biometric prompt. The invite screen titles the code "Restore code for your partner's new phone", shows the warning "This will give the new phone a full copy of your private history.", and asks for the safety words on a live video call.
+- **Restoring (the new phone).** The pair home page hints where to get a restore code. A restore code goes into "I have an invitation"; the joining screen reads "Restoring from your partner".
+- **Progress.** While a restore runs, a banner at the top of the chat shows progress on both phones ("Sent 120 of 3,400 messages" or "Restored 120 of 3,400 messages. The newest come first.") with "Cancel restore". The new phone's banner also says what is not restored yet and what is never restored.
+- **Chat lines.** The chat shows centred, quiet lines that cannot be replied to or reacted to: "Safety code changed: your partner restored their history" (permanent, on the helping phone), "History restored" and "Restore cancelled".
+
 ### 3.3 Room (Home)
 A calm hero area: partner nickname, presence line (Offline, Online, In a call, Watching), connection quality, and one dominant Connect button that becomes Join when the partner is already waiting. Beneath: quick actions Start Call, Watch Together, Send Something. A small banner shows queued outgoing messages count. A diagnostics entry lives in Settings, not here.
 

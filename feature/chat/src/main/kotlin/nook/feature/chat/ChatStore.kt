@@ -40,6 +40,12 @@ interface ChatTx {
 
     fun find(id: String): MessageEntity?
 
+    /**
+     * The message exists and belongs to the current pairing: its epoch is current and it was created at or after
+     * [since], or imported by a restore (ADR-072 amendment item 13). O(log n).
+     */
+    fun ofThisPairing(id: String, since: Long): Boolean
+
     /** Outgoing messages the partner has not stored, after [afterId] in identifier order. O(limit + log n). */
     fun undelivered(afterId: String, limit: Int): List<MessageEntity>
 
@@ -50,10 +56,10 @@ interface ChatTx {
     /** An own message that can never be sent (it does not encode): Failed with [code], out of the outbox. */
     fun markFailed(id: String, code: Int)
 
-    /** Only messages of the current pairing (created at or after [since]) move. */
+    /** Only messages of the current pairing ([ofThisPairing]) move. */
     fun markDelivered(ids: List<String>, at: Long, since: Long)
 
-    /** Only Delivered messages of the current pairing (created at or after [since]) become Read. */
+    /** Only Delivered messages of the current pairing ([ofThisPairing]) become Read. */
     fun markReadUpTo(upTo: String, at: Long, since: Long)
 
     fun edit(id: String, direction: Direction, body: String, at: Long): Boolean
@@ -178,6 +184,8 @@ private class RoomChatTx(database: NookDatabase) : ChatTx {
     override fun insert(message: MessageEntity): Boolean = chat.insertIgnoring(message) != -1L
 
     override fun find(id: String): MessageEntity? = chat.find(id)
+
+    override fun ofThisPairing(id: String, since: Long): Boolean = chat.ofThisPairing(id, since)
 
     override fun undelivered(afterId: String, limit: Int) = chat.undelivered(afterId, limit)
 

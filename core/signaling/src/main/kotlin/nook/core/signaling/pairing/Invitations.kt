@@ -29,7 +29,13 @@ object Invitations {
     /** Hints for every built-in broker: bit i is Brokers.defaults[i]. */
     val ALL_BROKER_HINTS: Int = (1 shl Brokers.defaults.size) - 1
 
-    fun create(identity: LocalIdentityKeys, nowMillis: Long, random: SecureRandomSource): Outcome<Invitation> {
+    /** [restore]: a restore invitation for the partner's new phone (ADR-072 item 1). */
+    fun create(
+        identity: LocalIdentityKeys,
+        nowMillis: Long,
+        random: SecureRandomSource,
+        restore: Boolean = false,
+    ): Outcome<Invitation> {
         val secret = random.nextBytes(InvitationCodec.SECRET_SIZE)
         return try {
             Invitation.create(
@@ -38,6 +44,7 @@ object Invitations {
                 inviterAgreementKey = identity.agreement.publicKey,
                 pairingSecret = secret,
                 brokerHints = ALL_BROKER_HINTS,
+                restore = restore,
             )
         } finally {
             secret.fill(0)

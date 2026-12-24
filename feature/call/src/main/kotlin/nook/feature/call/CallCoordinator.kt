@@ -180,6 +180,9 @@ class CallCoordinator(
     private val invitations = Any()
 
     @Volatile private var listening: Listening? = null
+
+    /** The partner identity [listening] was built for. */
+    private var listeningFor: String? = null
     private var callStartedAt: Long? = null
     private var callPath: PathKind = PathKind.Unknown
 
@@ -195,10 +198,10 @@ class CallCoordinator(
         appVersionCode = appVersionCode,
         logger = logger,
         device = device?.state ?: MutableStateFlow(DeviceState()),
-        // Shared sync (ADR-066), attachments (ADR-068), stickers (ADR-070) and history checks (ADR-071): all ride the
-        // session's own channels.
+        // Shared sync (ADR-066), attachments (ADR-068), stickers (ADR-070), history checks (ADR-071) and restore
+        // (ADR-072): all ride the session's own channels.
         localFeatures = ProtocolFeatures.SHARED_SYNC or ProtocolFeatures.ATTACHMENTS or ProtocolFeatures.STICKERS or
-            ProtocolFeatures.HISTORY,
+            ProtocolFeatures.HISTORY or ProtocolFeatures.RESTORE,
         mailboxSeeds = ::adoptMailboxSeed,
         placedCalls = ::invite,
         cancelledInvitations = ::cancelInvitation,
@@ -213,8 +216,11 @@ class CallCoordinator(
         scope.launch {
             combine(session.isUnlocked, trust.status, foreground, manager.view) { unlocked, status, front, call ->
                 val verified = (status as? PartnerStatus.Paired)?.verified == true
-                RoomPolicy.wanted(unlocked, verified, front, call.state.isActive())
-            }.distinctUntilChanged().collect { wanted -> apply(wanted) }
+                // The partner's identity is part of the policy: a restore swaps it while it stays Verified (ADR-072
+                // amendment item 15), and nothing keyed to the old identity may outlive that.
+                val partner = (status as? PartnerStatus.Paired)?.identityHash?.takeIf { verified }
+                RoomPolicy.wanted(unlocked, verified, front, call.state.isActive()) to partner
+            }.distinctUntilChanged().collect { (wanted, partner) -> apply(wanted, partner) }
         }
         scope.launch { manager.view.collect(::record) }
         scope.launch {
@@ -371,11 +377,18 @@ class CallCoordinator(
      */
     // Deliberately broad: any failure while applying the policy must end in the closed state.
     @Suppress("TooGenericExceptionCaught")
-    private suspend fun apply(wanted: RoomPolicy.Wanted) = mutex.withLock {
+    private suspend fun apply(wanted: RoomPolicy.Wanted, partner: String?) = mutex.withLock {
         try {
             if (wanted.endCall) manager.hangup()
+            if (RoomPolicy.mustRebuild(listening != null, listeningFor, partner)) {
+                // Another identity (a restore's swap): end the call and the session with the old phone, and drop its
+                // keyring, topics and relationship secret, before listening for the new one (security review H1).
+                manager.hangup()
+                closeListening()
+            }
             if (wanted.listen && listening == null) {
                 listening = openListening()
+                listeningFor = partner
             } else if (!wanted.listen) {
                 closeListening()
             }
@@ -513,7 +526,12 @@ class CallCoordinator(
         trust.status.collect { status ->
             val replaced = status is PartnerStatus.Paired && pairedWith != null && pairedWith != status.identityHash
             if (status is PartnerStatus.Paired) pairedWith = status.identityHash
-            if (replaced || wipeOwed || !mayReachByMailbox(status)) wipeOwed = !wipeMailbox(box)
+            // A restore's swap records the wipe it owes, so a status flow that skipped the old identity (a cold start
+            // straight into the swap) still wipes (security review M3, ADR-072 amendment item 15).
+            val restored = (records.mailboxWipeOwed() as? Outcome.Success)?.value == true
+            val wipe = replaced || restored || !mayReachByMailbox(status)
+            if (wipe || wipeOwed) wipeOwed = !wipeMailbox(box)
+            if (restored && !wipeOwed) records.clearMailboxWipeOwed()
         }
     }
 
@@ -689,6 +707,13 @@ internal object RoomPolicy {
         listen = unlocked && verified && (foreground || callActive),
         endCall = callActive && (!unlocked || !verified),
     )
+
+    /**
+     * Listening built for [listeningFor] must be torn down, with any call on it, when the Verified partner is now
+     * [partner]: a restore's swap changes the identity while it stays Verified (ADR-072 amendment item 15).
+     */
+    fun mustRebuild(listening: Boolean, listeningFor: String?, partner: String?): Boolean =
+        listening && listeningFor != partner
 }
 
 /**

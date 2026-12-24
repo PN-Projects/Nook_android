@@ -12,6 +12,13 @@
     <string name="settings_revoke_block">Remove and block</string>
     <string name="settings_revoke_keep">Keep</string>
     <string name="settings_revoke_failed">Your partner could not be removed. Try again in a moment.</string>
+    <string name="settings_restore_help">Help your partner restore</string>
+    <string name="settings_restore_help_hint">If your partner lost their phone or reinstalled Nook, their new phone can get your chat history from this phone.</string>
+    <string name="settings_restore_title">Give your history to a new phone?</string>
+    <string name="settings_restore_body">This gives your partner\'s new phone a full copy of your private chat history. Do this only with your partner beside you or on a video call. You will both compare safety words, and their old phone will be blocked for good.</string>
+    <string name="settings_restore_confirm">Continue</string>
+    <string name="settings_restore_keep">Not now</string>
+    <string name="settings_restore_failed">The restore code could not be made. Try again in a moment.</string>
     <string name="settings_back">Back</string>
     <!-- Screenshots (ADR-059) -->
     <string name="settings_privacy_section">Privacy</string>

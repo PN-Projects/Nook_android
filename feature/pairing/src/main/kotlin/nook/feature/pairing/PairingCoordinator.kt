@@ -35,6 +35,7 @@ import nook.core.crypto.identity.IdentityFingerprint
 import nook.core.crypto.identity.LocalIdentityKeys
 import nook.core.crypto.keystore.KeyWrapper
 import nook.core.protocol.WireBytes
+import nook.core.protocol.chat.MessageId
 import nook.core.protocol.pairing.InvitationCodec
 import nook.core.protocol.pairing.PairAbortReason
 import nook.core.protocol.pairing.PairingMessage
@@ -64,14 +65,22 @@ sealed interface PairingPhase {
 
     data object Idle : PairingPhase
 
-    /** Inviter. [code] is the invitation text and carries the pairing secret: shown, shared, never logged. */
-    class Inviting(val code: String, val expiresAtMillis: Long, val partnerConnecting: Boolean) : PairingPhase {
-        override fun toString(): String = "Inviting(connecting=$partnerConnecting)"
+    /**
+     * Inviter. [code] is the invitation text and carries the pairing secret: shown, shared, never logged. [restore]:
+     * a restore code for the partner's new phone (ADR-072).
+     */
+    class Inviting(
+        val code: String,
+        val expiresAtMillis: Long,
+        val partnerConnecting: Boolean,
+        val restore: Boolean = false,
+    ) : PairingPhase {
+        override fun toString(): String = "Inviting(connecting=$partnerConnecting, restore=$restore)"
     }
 
-    /** Invitee, waiting for the inviter's phone to answer. */
-    class Joining(val expiresAtMillis: Long) : PairingPhase {
-        override fun toString(): String = "Joining"
+    /** Invitee, waiting for the inviter's phone to answer. [restore]: joined with a restore code. */
+    class Joining(val expiresAtMillis: Long, val restore: Boolean = false) : PairingPhase {
+        override fun toString(): String = "Joining(restore=$restore)"
     }
 
     /** Both: the safety words to compare aloud (FR-PAIR-5). */
@@ -80,8 +89,12 @@ sealed interface PairingPhase {
         val ownConfirmed: Boolean,
         val partnerConfirmed: Boolean,
         val deadlineMillis: Long,
+        /** A restore (ADR-072): the source phone warns that the new phone gets a full copy of the history. */
+        val restore: Boolean = false,
+        /** This phone gives the history (the source), not receives it. */
+        val restoreSource: Boolean = false,
     ) : PairingPhase {
-        override fun toString(): String = "Comparing(own=$ownConfirmed, partner=$partnerConfirmed)"
+        override fun toString(): String = "Comparing(own=$ownConfirmed, partner=$partnerConfirmed, restore=$restore)"
     }
 
     data object Verified : PairingPhase
@@ -257,11 +270,18 @@ class PairingCoordinator(
             else -> Invitations.isExpired(state.invitation, now)
         }
         if (expired && state.isLinger()) {
-            // The linger after verification ended while locked; the partner is already Verified.
+            // The linger after verification ended while locked; the partner is already Verified, or for the source of
+            // a restore, the swap happens now (ADR-072 item 4).
+            val comparing = state as PairingState.Comparing
+            if (comparing.isRestoreSource()) {
+                finishRestoreSwap(comparing)
+            } else {
+                records.clearPendingPairing()
+                setPhase(PairingPhase.Idle)
+            }
             state.close()
             identity.close()
-            records.clearPendingPairing()
-            return setPhase(PairingPhase.Idle)
+            return
         }
         if (expired) {
             val hash = (state as? PairingState.Comparing)?.result?.partnerFingerprint?.toHex()
@@ -348,6 +368,49 @@ class PairingCoordinator(
     }
 
     /**
+     * Source of a partner-assisted restore (ADR-072 item 2): a restore code for the Verified partner's new phone. The
+     * caller has asked for the device credential just before. STORAGE_NOT_FOUND without a Verified partner. The
+     * current partner stays paired until the new phone is verified and the linger ends (item 4).
+     */
+    suspend fun createRestoreInvitation(): Outcome<Unit> = mutex.withLock {
+        if (!settleDiscard()) return failure(ErrorCode.STORAGE_IO)
+        when (val partner = records.partner()) {
+            is Outcome.Failure -> return partner
+            is Outcome.Success -> if (partner.value?.verificationState != VerificationState.Verified) {
+                return failure(ErrorCode.STORAGE_NOT_FOUND)
+            }
+        }
+        session?.let { cancelLocked(it) }
+        if (pendingDiscard != null) return failure(ErrorCode.STORAGE_IO)
+        val identity = when (val keys = identities.unlock()) {
+            is Outcome.Failure -> return keys
+            is Outcome.Success -> keys.value
+        }
+        val invitation = when (
+            val created = Invitations.create(identity, clock.nowEpochMillis(), random, restore = true)
+        ) {
+            is Outcome.Failure -> {
+                identity.close()
+                return created
+            }
+            is Outcome.Success -> created.value
+        }
+        val state = PairingState.InviterWaiting(invitation)
+        save(state)?.let {
+            state.close()
+            identity.close()
+            return failure(it)
+        }
+        if (!startRun(identity, state)) {
+            state.close()
+            identity.close()
+            records.clearPendingPairing()
+            return failure(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED)
+        }
+        Outcome.Unit
+    }
+
+    /**
      * Invitee: joins with an invitation's text (FR-PAIR-4). Errors are precise (ADR-044, ADR-045):
      * SIGNALING_INVITATION_INVALID, _EXPIRED, _USED or _SELF, PROTOCOL_UNSUPPORTED_VERSION, PEER_REVOKED,
      * PEER_ALREADY_PAIRED (same partner), CRYPTO_IDENTITY_CHANGED (a different identity while paired; call again
@@ -389,6 +452,8 @@ class PairingCoordinator(
             is Outcome.Failure -> return fail(partner)
             is Outcome.Success -> partner.value?.let { current ->
                 when {
+                    // A restore code is for a phone without a partner (ADR-072 item 3).
+                    invitation.restore -> return fail(ErrorCode.PEER_ALREADY_PAIRED)
                     current.identityHash == inviterHash -> return fail(ErrorCode.PEER_ALREADY_PAIRED)
                     !replacePartner -> return fail(ErrorCode.CRYPTO_IDENTITY_CHANGED)
                     else -> current.identityHash
@@ -817,7 +882,15 @@ class PairingCoordinator(
             handleStorageError(current, ErrorCode.CRYPTO_KEYSTORE_FAILURE)
             return false
         }
-        when (val done = records.completeVerification(hash, blob, lingerUntil)) {
+        val stored = if (next.isRestoreSource()) {
+            // The swap waits for the end of the linger (ADR-072 item 4): only the linger row is stored now.
+            records.savePendingPairing(blob, lingerUntil).let { saved ->
+                if (saved is Outcome.Failure) saved else Outcome.Success(true)
+            }
+        } else {
+            records.completeVerification(hash, blob, lingerUntil, restoreRequester = next.invitation.restore)
+        }
+        when (val done = stored) {
             is Outcome.Failure -> {
                 handleStorageError(current, done.error.code)
                 return false
@@ -852,7 +925,12 @@ class PairingCoordinator(
         }
         current.lingerUntil?.let { until ->
             if (now >= until) {
-                records.clearPendingPairing()
+                val state = current.state as? PairingState.Comparing
+                if (state?.isRestoreSource() == true) {
+                    finishRestoreSwap(state)
+                } else {
+                    records.clearPendingPairing()
+                }
                 stopRun(current)
             }
             return
@@ -1012,8 +1090,23 @@ class PairingCoordinator(
         }
     }
 
-    /** Pins the partner Unverified with the Comparing state in one transaction; null when it failed (handled). */
+    /**
+     * Pins the partner Unverified with the Comparing state in one transaction; null when it failed (handled). The
+     * source of a restore pins nothing: its partner stays until the swap (ADR-072 item 3), so only the state is saved.
+     */
     private suspend fun pin(current: Session, next: PairingState.Comparing): Unit? {
+        if (next.isRestoreSource()) {
+            restoreRefusal(next)?.let { failure ->
+                next.result.close()
+                endWithAbort(current, PairAbortReason.Cancelled, failure)
+                return null
+            }
+            return save(next)?.let {
+                next.result.close()
+                handleStorageError(current, it)
+                null
+            } ?: Unit
+        }
         val partner = partnerEntity(next.result) ?: run {
             next.result.close()
             endWithAbort(current, PairAbortReason.Cancelled, PairingFailure.Storage)
@@ -1031,6 +1124,23 @@ class PairingCoordinator(
                 handleStorageError(current, pinned.error.code)
                 null
             }
+        }
+    }
+
+    /**
+     * Checked before the safety words, so the new phone never commits to a swap this phone would refuse (protocol
+     * review M6, security review L3): there must be a Verified partner to replace, and the joining phone must not be
+     * that partner (the lost phone joining its own restore code is a security event). Null when the restore may go on.
+     */
+    private suspend fun restoreRefusal(next: PairingState.Comparing): PairingFailure? {
+        val partner = when (val read = records.partner()) {
+            is Outcome.Failure -> return PairingFailure.Storage
+            is Outcome.Success -> read.value
+        }
+        return when {
+            partner == null || partner.verificationState != VerificationState.Verified -> PairingFailure.Storage
+            partner.identityHash == next.result.partnerFingerprint.toHex() -> PairingFailure.SecurityCheckFailed
+            else -> null
         }
     }
 
@@ -1093,6 +1203,40 @@ class PairingCoordinator(
         }
         return (decoded as? Outcome.Success)?.value?.let { Unwrapped.State(it) } ?: Unwrapped.Corrupt
     }
+
+    /**
+     * The end of a restore's linger on the source (ADR-072 item 4): the verified new identity replaces the old one,
+     * which is blocked, and the history stays. A storage failure keeps the linger row, so the next unlock tries again;
+     * a swap the database refuses (no Verified partner any more, or a blocked identity) ends the restore.
+     */
+    private suspend fun finishRestoreSwap(state: PairingState.Comparing) {
+        // The pairing time is the old partner's, copied inside the swap's transaction: the same relationship, so the
+        // history checks keep their coverage (security review L2).
+        val partner = partnerEntity(state.result)?.copy(verificationState = VerificationState.Verified)
+        if (partner == null) {
+            setPhase(PairingPhase.Failed(PairingFailure.Storage))
+            return
+        }
+        val now = clock.nowEpochMillis()
+        val lineId = MessageId.of(now, random.nextBytes(MESSAGE_ID_RANDOM_BYTES)).text
+        when (val swapped = records.replaceForRestore(partner, now, lineId)) {
+            is Outcome.Failure -> {
+                logger?.log(LogLevel.Warn, TAG, STORAGE_FAILED, listOf(LogField.Code("code", swapped.error.code)))
+                setPhase(PairingPhase.Failed(PairingFailure.Storage))
+            }
+            is Outcome.Success -> {
+                if (!swapped.value) {
+                    records.clearPendingPairing()
+                    setPhase(PairingPhase.Failed(PairingFailure.Storage))
+                } else {
+                    setPhase(PairingPhase.Idle)
+                }
+            }
+        }
+        trust.refresh()
+    }
+
+    private fun PairingState.isRestoreSource(): Boolean = invitation.restore && isInviterSide()
 
     /**
      * Removes the pairing row and, if [state] pinned one, its Unverified partner (never a Verified one). Before the
@@ -1174,7 +1318,9 @@ class PairingCoordinator(
         when (state) {
             is PairingState.InviterWaiting -> setPhase(inviting(state, connecting = false))
             is PairingState.InviterAnswered -> setPhase(inviting(state, connecting = true))
-            is PairingState.InviteeWaiting -> setPhase(PairingPhase.Joining(state.invitation.expiryMillis))
+            is PairingState.InviteeWaiting -> setPhase(
+                PairingPhase.Joining(state.invitation.expiryMillis, state.invitation.restore),
+            )
             is PairingState.Comparing -> publishComparing(state)
         }
     }
@@ -1182,11 +1328,11 @@ class PairingCoordinator(
     private fun inviting(state: PairingState, connecting: Boolean): PairingPhase {
         val encoded = InvitationCodec.encode(state.invitation)
         val code = try {
-            InvitationCodec.toText(encoded)
+            InvitationCodec.toText(encoded, state.invitation.restore)
         } finally {
             encoded.fill(0)
         }
-        return PairingPhase.Inviting(code, state.invitation.expiryMillis, connecting)
+        return PairingPhase.Inviting(code, state.invitation.expiryMillis, connecting, state.invitation.restore)
     }
 
     private fun publishComparing(state: PairingState.Comparing) = setPhase(
@@ -1194,7 +1340,9 @@ class PairingCoordinator(
             state.result.safetyWords.words,
             state.ownConfirmed,
             state.partnerConfirmed,
-            state.deadline
+            state.deadline,
+            restore = state.invitation.restore,
+            restoreSource = state.isRestoreSource(),
         ),
     )
 
@@ -1213,6 +1361,9 @@ class PairingCoordinator(
         val STORAGE_FAILED = LogEvent.of("pairing.storageFailed")
         val SECURITY_EVENT = LogEvent.of("pairing.securityEvent")
         const val JITTER_DIVISOR = 5
+
+        /** MessageId's random part, for the restore's chat line. */
+        const val MESSAGE_ID_RANDOM_BYTES = 10
         val CANCEL_PUBLISH_TIMEOUT = 10.seconds
         val HANDLER_TIMEOUT = 30.seconds
         val PERMANENT_UNWRAP_FAILURES = setOf(ErrorCode.CRYPTO_AUTHENTICATION_FAILED, ErrorCode.CRYPTO_KEY_UNAVAILABLE)

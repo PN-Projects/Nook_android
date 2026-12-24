@@ -37,5 +37,6 @@
     <string name="update_notice_off">Turn them off</string>
     <!-- FR-MEDIA-16: the edge tab, then the armed action. -->
     <string name="cover_and_lock_tab">Lock</string>
+    <string name="restore_reauth_title">Confirm it is you to help your partner restore</string>
     <string name="cover_and_lock_now">Cover and lock now</string>
 </resources>

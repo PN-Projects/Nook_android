@@ -32,10 +32,22 @@ class InMemoryPartnerRecords : PartnerRecords {
         private set
     var partnerRow: PartnerEntity? = null
         private set
+
+    /** A phone that lost its partner row but kept its identity (the lost phone, in a restore test). */
+    fun forgetPartner() {
+        partnerRow = null
+    }
     var pending: PendingPairing? = null
         private set
     val revoked = LinkedHashMap<String, Long>()
     val used = LinkedHashMap<String, Long>()
+
+    /** Restore (ADR-072): the partner a restore is expected from (requester) or approved for (source), and lines. */
+    var restoreRequester: String? = null
+        private set
+    var restoreSource: String? = null
+        private set
+    val systemLines = ArrayList<String>()
 
     // Room always suspends (it hops to its query dispatcher); so does the fake, so cancellation bugs show on the JVM.
     private suspend inline fun <T> open(block: () -> T): Outcome<T> = yield().let {
@@ -94,6 +106,7 @@ class InMemoryPartnerRecords : PartnerRecords {
         identityHash: String,
         lingerState: ByteArray,
         lingerUntil: Long,
+        restoreRequester: Boolean,
     ): Outcome<Boolean> = flatten {
         open {
             failCompletion?.let { code ->
@@ -104,6 +117,7 @@ class InMemoryPartnerRecords : PartnerRecords {
             if (row?.verificationState == VerificationState.Unverified) {
                 partnerRow = row.copy(verificationState = VerificationState.Verified)
                 pending = PendingPairing(lingerState, lingerUntil)
+                if (restoreRequester) this.restoreRequester = identityHash
                 Outcome.Success(true)
             } else {
                 Outcome.Success(false)
@@ -137,6 +151,29 @@ class InMemoryPartnerRecords : PartnerRecords {
             Outcome.Unit
         }
     }
+
+    override suspend fun replaceForRestore(partner: PartnerEntity, nowMillis: Long, lineId: String): Outcome<Boolean> =
+        open {
+            val old = partnerRow?.takeIf { it.verificationState == VerificationState.Verified }
+            if (old == null || old.identityHash == partner.identityHash || partner.identityHash in revoked) {
+                false
+            } else {
+                revoked[old.identityHash] = nowMillis
+                partnerRow = partner.copy(pairedAt = old.pairedAt)
+                pending = null
+                restoreSource = partner.identityHash
+                systemLines += lineId
+                mailboxWipeOwed = true
+                true
+            }
+        }
+
+    /** A restore's swap owes a mailbox wipe. */
+    var mailboxWipeOwed = false
+
+    override suspend fun mailboxWipeOwed(): Outcome<Boolean> = open { mailboxWipeOwed }
+
+    override suspend fun clearMailboxWipeOwed(): Outcome<Unit> = open { mailboxWipeOwed = false }
 
     override suspend fun revokePartner(nowMillis: Long, block: Boolean): Outcome<Unit> = flatten {
         open {
@@ -178,6 +215,8 @@ class InMemoryPartnerRecords : PartnerRecords {
     private fun removePartner(row: PartnerEntity, nowMillis: Long, block: Boolean) {
         partnerRow = null
         pending = null
+        restoreRequester = null
+        restoreSource = null
         if (block) {
             revoked[row.identityHash] = nowMillis
             while (revoked.size > REVOKED_IDENTITY_CAP) revoked.remove(revoked.keys.first())

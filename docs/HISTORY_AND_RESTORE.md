@@ -51,6 +51,14 @@ Scenario: Asha deleted the app (or got a new phone). Rohan's phone still has the
 
 Interrupted restores resume from the last committed page; the new phone never shows partially imported items as complete; bad hashes cause a retry of that item, never silent corruption.
 
+**As built for messages (M6B part 2a, ADR-072).** Steps 2, 3, 4, 7 (messages only), 8 and 9 are built:
+- **Starting.** The new phone has no separate "I am restoring" choice: it chooses "I have an invitation" and enters the restore code. A restore code starts with `NOOKR1:` and never parses as a pairing code. The pair screen hints at it.
+- **The new phone.** It must have no partner at all. Its import only adds messages it does not already hold, so an install that kept older messages is merged, never replaced.
+- **Rohan's phone.** It keeps Asha's old identity paired and working until the safety words matched and the 60-second linger ended; only then does one transaction swap the identities. The chat line is stored as a stable code and shown in each reader's language.
+- **The transfer** is text messages of the current pairing, newest first, in pages inside the chat ratchet. There are no per-item hashes: the ratchet authenticates every message.
+- **Not built yet:** the scope choice (step 5; the scope is "text messages"), the security delay (step 6), and the restore of attachments, stickers, shared collections, sealed items and the call log. These come in later parts. Shared collections are held (not synced) on both phones after a restore until then, so nothing is lost.
+PROTOCOL.md section 16.2 has the wire format.
+
 ## 4. Security of Restore (threat handling)
 
 | Threat | Control |

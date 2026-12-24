@@ -272,7 +272,7 @@ interface PairingDao {
         deleteHistoryDirty()
         deleteRatchetRecords()
         failUnsentMessages(ErrorCode.PEER_REVOKED.stableId)
-        deleteSettings(ChatSettingKeys.PAIRING_SCOPED + SharedSettingKeys.PAIRING_SCOPED)
+        deleteSettings(ChatSettingKeys.PAIRING_SCOPED + SharedSettingKeys.PAIRING_SCOPED + RestoreKeys.PAIRING_SCOPED)
         upsertSetting(SettingEntity(ChatSettingKeys.CHANGES_SENT_AT, now.toString()))
         deleteSharedOps()
         deleteSharedItems()
@@ -315,6 +315,12 @@ interface PairingDao {
 
     @Upsert
     suspend fun upsertSetting(setting: SettingEntity)
+
+    @Query("SELECT value FROM setting WHERE `key` = :key")
+    suspend fun setting(key: String): String?
+
+    @Query("SELECT paired_at FROM partner WHERE id = 1")
+    suspend fun partnerPairedAt(): Long?
 
     @Query(
         """
@@ -376,9 +382,21 @@ interface PairingDao {
      * (ADR-047 item 4). Returns the number of partner rows updated; 0 leaves everything unchanged.
      */
     @Transaction
-    suspend fun completeVerification(identityHash: String, linger: PairingSessionEntity): Int {
+    suspend fun completeVerification(
+        identityHash: String,
+        linger: PairingSessionEntity,
+        restoreRequester: Boolean = false,
+    ): Int {
         val updated = markVerified(identityHash)
-        if (updated > 0) upsertPairingSession(linger)
+        if (updated > 0) {
+            upsertPairingSession(linger)
+            // Joined with a restore code (ADR-072 item 5): pages are accepted from this partner only, and shared sync
+            // is held until shared restore exists (item 10).
+            if (restoreRequester) {
+                upsertSetting(SettingEntity(RestoreKeys.REQUESTER, identityHash))
+                upsertSetting(SettingEntity(RestoreKeys.SHARED_HOLD, "1"))
+            }
+        }
         return updated
     }
 
@@ -419,6 +437,48 @@ interface PairingDao {
             upsertRevoked(RevokedIdentityEntity(identityHash, now))
             pruneRevoked()
         }
+    }
+
+    @Query("SELECT identity_hash FROM partner WHERE id = 1 AND verification_state = 'Verified'")
+    suspend fun verifiedPartnerHash(): String?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertMessage(message: MessageEntity)
+
+    /**
+     * Partner-assisted restore, source side (ADR-072 item 4), after the linger: the Verified partner is
+     * blocked and [partner] (the same person's new phone, verified by the safety words) takes its place, in one
+     * transaction. Unlike an unpairing, the history, its pairing epoch, shared collections and the vault stay: this is
+     * the same relationship. The chat ratchet and chat's pairing markers restart, because the new phone has neither.
+     * Shared sync is held (ADR-072 item 10) and the restore is recorded as approved for [partner]. False, with
+     * nothing changed, when there is no Verified partner, it is [partner] already, or [partner] is blocked.
+     *
+     * Read here, inside the transaction, so nothing can change in between (ADR-072 amendment items 15 to 17): the
+     * old pairing time (the new partner keeps it, so history coverage stays), the read position (the restore's read
+     * state is derived from it after chat's copy is reset), the swap time (changes made after it are sent again once
+     * the restore ends), and a mailbox wipe owed (kept outside the pairing scope, so it survives until done).
+     */
+    @Transaction
+    suspend fun replaceForRestore(partner: PartnerEntity, now: Long, line: MessageEntity): Boolean {
+        val oldHash = verifiedPartnerHash() ?: return false
+        if (partner.identityHash == oldHash || isRevoked(partner.identityHash)) return false
+        val pairedAt = partnerPairedAt() ?: return false
+        val readMarker = setting(ChatSettingKeys.READ_MARKER)
+        deletePartner()
+        deletePairingSession()
+        deleteRatchetRecords()
+        deleteSettings(ChatSettingKeys.PAIRING_SCOPED + RestoreKeys.PAIRING_SCOPED)
+        upsertSetting(SettingEntity(ChatSettingKeys.CHANGES_SENT_AT, now.toString()))
+        upsertRevoked(RevokedIdentityEntity(oldHash, now))
+        pruneRevoked()
+        upsertPartner(partner.copy(pairedAt = pairedAt))
+        upsertSetting(SettingEntity(RestoreKeys.SOURCE, partner.identityHash))
+        upsertSetting(SettingEntity(RestoreKeys.SHARED_HOLD, "1"))
+        upsertSetting(SettingEntity(RestoreKeys.SOURCE_SWAPPED_AT, now.toString()))
+        readMarker?.let { upsertSetting(SettingEntity(RestoreKeys.SOURCE_READ_MARKER, it)) }
+        upsertSetting(SettingEntity(RestoreKeys.MAILBOX_WIPE_OWED, "1"))
+        insertMessage(line)
+        return true
     }
 
     /**

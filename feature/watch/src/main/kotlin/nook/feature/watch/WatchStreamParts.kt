@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import androidx.annotation.OptIn
+import androidx.core.net.toUri
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
@@ -108,6 +109,6 @@ internal class StreamDataSource(private val client: StreamClient) : BaseDataSour
 
     companion object {
         /** A name for the player's media item; it is never resolved (only [StreamDataSource] reads). */
-        val FILM: Uri = Uri.parse("nook-stream:film")
+        val FILM: Uri = "nook-stream:film".toUri()
     }
 }

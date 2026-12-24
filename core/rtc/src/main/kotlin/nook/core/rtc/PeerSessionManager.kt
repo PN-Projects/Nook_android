@@ -29,6 +29,7 @@ import nook.core.common.log.NoOpLogger
 import nook.core.common.log.NookLogger
 import nook.core.common.log.debug
 import nook.core.common.platform.NookClock
+import nook.core.common.platform.PICKER_TRIP_MILLIS
 import nook.core.common.platform.SecureRandomSource
 import nook.core.common.result.Outcome
 import nook.core.common.result.failure
@@ -48,6 +49,7 @@ import nook.core.protocol.session.FrameKind
 import nook.core.protocol.session.HandshakeCodec
 import nook.core.protocol.session.HandshakeMessage
 import nook.core.protocol.session.SessionChannel
+import nook.core.protocol.shared.ProtocolFeatures
 import nook.core.protocol.signaling.ByeReason
 import nook.core.protocol.signaling.DecodedSignal
 import nook.core.protocol.signaling.FingerprintAlgorithm
@@ -228,6 +230,51 @@ interface ChatTransport {
     companion object {
         /** A 4 KiB chat frame less the frame header, nonce and tag (PROTOCOL.md section 4). */
         const val CHAT_PAYLOAD_MAX = 4096 - 12 - 24 - 16
+    }
+}
+
+/**
+ * One opened Watch Together payload of session [epoch] (PROTOCOL.md section 5.1, ADR-075), with the receiver's
+ * monotonic instant [receivedAtNanos] taken as the frame was opened, for clock alignment.
+ */
+class WatchInbound(val epoch: Int, payload: ByteArray, val receivedAtNanos: Long) {
+    val payload: ByteArray = payload.copyOf()
+
+    override fun toString(): String = "WatchInbound($epoch, size=${payload.size})"
+}
+
+/**
+ * Watch Together's pipe (ADR-075): control message Watch of the confirmed session, quiet or call. Small, so it is
+ * never paced behind media; the watch layer bounds its own rate. Sent only when the partner announced
+ * ProtocolFeatures.WATCH in [partnerFeatures] for the same epoch.
+ */
+interface WatchTransport {
+    val link: StateFlow<ChatLink?>
+    val partnerFeatures: StateFlow<PartnerFeatures?>
+
+    /** Bounded: when the consumer falls [WATCH_INBOUND_CAPACITY] behind, newer payloads are dropped (lossy). */
+    val watchInbound: Flow<WatchInbound>
+
+    /** At most [WATCH_PAYLOAD_MAX] bytes. Never throws. Busy: try again shortly; Closed: no session [epoch]. */
+    suspend fun sendWatch(epoch: Int, payload: ByteArray): ChatSend
+
+    /**
+     * A watch session is being set up or runs: like an open chat, a wish to talk that keeps a quiet session while Nook
+     * is in front even when presence is not shared (COUPLE_FEATURES.md section 4).
+     */
+    fun setWatching(active: Boolean)
+
+    /**
+     * The system file picker that Watch Together opened is in front. Nook is in the background while it is, which
+     * would end the quiet session and with it the link the invitation needs, so the session is kept while the picker
+     * is open, for at most [PICKER_HOLD_MILLIS] (the person is still choosing a film in Nook's own flow).
+     */
+    fun setPicking(active: Boolean)
+
+    companion object {
+        const val PICKER_HOLD_MILLIS = PICKER_TRIP_MILLIS
+        const val WATCH_PAYLOAD_MAX = ControlCodec.MAX_WATCH_PAYLOAD
+        const val WATCH_INBOUND_CAPACITY = 64
     }
 }
 
@@ -614,6 +661,7 @@ class PeerSessionManager(
     private val chatIn = Channel<ChatInbound>(CHAT_INBOUND_CAPACITY)
     private val chatOut = Channel<Event.ChatOut>(CHAT_OUTBOUND_CAPACITY)
     private val transferIn = Channel<TransferInbound>(TRANSFER_INBOUND_CAPACITY)
+    private val watchIn = Channel<WatchInbound>(WatchTransport.WATCH_INBOUND_CAPACITY)
     private val transferPacer = ChatPacer(TRANSFER_CALL_RATE_BYTES_PER_SECOND, TRANSFER_CALL_BURST_BYTES)
     private var attempt: Attempt? = null
     private var attemptIds = 0
@@ -657,6 +705,9 @@ class PeerSessionManager(
      * overruns [TRANSFER_INBOUND_CAPACITY] is broken, and the session fails rather than dropping one silently.
      */
     val transferInbound: Flow<TransferInbound> = transferIn.receiveAsFlow()
+
+    /** Opened Watch Together payloads, in order; lossy when the consumer is far behind (see [WatchTransport]). */
+    val watchInbound: Flow<WatchInbound> = watchIn.receiveAsFlow()
 
     /**
      * The Quality Lab's live view (CALL_QUALITY.md section 6): the current call's last minute of statistics and the
@@ -752,6 +803,16 @@ class PeerSessionManager(
         if (payload.size > TransferTransport.TRANSFER_PAYLOAD_MAX) return ChatSend.Closed
         val reply = CompletableDeferred<ChatSend>()
         val event = Event.ChatOut(epoch, payload.copyOf(), reply, SessionChannel.Transfer)
+        if (!chatOut.trySend(event).isSuccess) return ChatSend.Busy
+        return withTimeoutOrNull(CHAT_SEND_TIMEOUT) { reply.await() }
+            ?: if (event.claim()) timedOut(epoch) else reply.await()
+    }
+
+    /** As [sendChat], as control message Watch (ADR-075). */
+    suspend fun sendWatch(epoch: Int, payload: ByteArray): ChatSend {
+        if (payload.isEmpty() || payload.size > WatchTransport.WATCH_PAYLOAD_MAX) return ChatSend.Closed
+        val reply = CompletableDeferred<ChatSend>()
+        val event = Event.ChatOut(epoch, payload.copyOf(), reply, SessionChannel.Control)
         if (!chatOut.trySend(event).isSuccess) return ChatSend.Busy
         return withTimeoutOrNull(CHAT_SEND_TIMEOUT) { reply.await() }
             ?: if (event.claim()) timedOut(epoch) else reply.await()
@@ -2037,7 +2098,25 @@ class PeerSessionManager(
                 end(current, CallEnd.PartnerHungUp)
                 send(SignalingMessage.Bye(ByeReason.Hangup), nonce, null)
             }
+            is ControlMessage.Watch -> onWatch(current, message)
         }
+    }
+
+    /**
+     * A Watch payload (ADR-075): only on a session where both phones announced ProtocolFeatures.WATCH (this phone
+     * never sends it otherwise); anything else is a broken or hostile sender. A full queue drops it: watch heartbeats
+     * repair a lost command within 2 seconds, and a flood must not grow memory.
+     */
+    private fun onWatch(current: Attempt, message: ControlMessage.Watch) {
+        val announced = current.partnerCaps?.features?.let { ProtocolFeatures.has(it, ProtocolFeatures.WATCH) } == true
+        if (!announced || !ProtocolFeatures.has(localFeatures, ProtocolFeatures.WATCH)) {
+            return fail(
+                current,
+                ErrorCode.PROTOCOL_UNKNOWN_TYPE,
+                security = true
+            )
+        }
+        watchIn.trySend(WatchInbound(current.id, message.payload, clock.monotonicNanos()))
     }
 
     /** Authenticates, replay-checks and decodes a control frame; any failure ends the session (returns null). */
@@ -2234,6 +2313,7 @@ class PeerSessionManager(
 
     /** Back-pressure is checked before sealing, so a full buffer never uses up a counter (section 4). */
     private fun onChatOut(event: Event.ChatOut): ChatSend {
+        if (event.channel == SessionChannel.Control) return onWatchOut(event)
         val transfer = event.channel == SessionChannel.Transfer
         val current = attempt?.takeIf {
             it.id == event.epoch && it.confirmed && !(if (transfer) it.transferClosed else it.chatClosed)
@@ -2253,13 +2333,36 @@ class PeerSessionManager(
     }
 
     /**
+     * A Watch payload as control message Watch, only to a partner that announced the feature in this session. Not
+     * paced: watch messages are a few dozen bytes a second, and a late command is worse than a busy channel.
+     */
+    private fun onWatchOut(event: Event.ChatOut): ChatSend {
+        val current = attempt?.takeIf { it.id == event.epoch && it.confirmed } ?: return ChatSend.Closed
+        val features = current.partnerCaps?.features ?: return ChatSend.Closed
+        // Both must have announced it: the partner fails a session that carries Watch from a phone that did not.
+        val both = ProtocolFeatures.has(features, ProtocolFeatures.WATCH) &&
+            ProtocolFeatures.has(localFeatures, ProtocolFeatures.WATCH)
+        if (!both) return ChatSend.Closed
+        val session = current.session ?: return ChatSend.Closed
+        val connection = current.connection ?: return ChatSend.Closed
+        if (!connection.canSend(SessionChannel.Control)) return ChatSend.Busy
+        val plaintext = ControlCodec.encode(ControlMessage.Watch(event.payload))
+        val frame = (session.cipher.seal(SessionChannel.Control, plaintext) as? Outcome.Success)?.value
+        if (frame != null && connection.send(SessionChannel.Control, frame)) return ChatSend.Sent
+        // A sealed frame that did not leave is a counter gap the partner would treat as an attack: stop here.
+        fail(current, ErrorCode.PEER_CONNECTION_FAILED)
+        return ChatSend.Closed
+    }
+
+    /**
      * Seals and sends one control message. Back-pressure is checked before sealing, so a full buffer never burns a
-     * counter: informational messages (Caps, Media, Ping, Pong) are then skipped; Ready failing ends the session.
+     * counter: informational messages (Media, Ping, Pong) are then skipped; Ready or Caps failing ends the attempt.
      */
     private fun sendControl(current: Attempt, message: ControlMessage) {
         val session = current.session ?: return
         val connection = current.connection ?: return
-        val essential = message == ControlMessage.Ready
+        // Caps too: a skipped Caps would make the partner treat this phone's later feature messages as an attack.
+        val essential = message == ControlMessage.Ready || message is ControlMessage.Caps
         if (!connection.canSend(SessionChannel.Control)) {
             if (essential) fail(current, ErrorCode.PEER_CONNECTION_FAILED)
             return

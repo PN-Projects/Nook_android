@@ -218,6 +218,8 @@ Still open:
 Deliverables: Media3 player module; file picker with persisted access; fingerprinting; watch negotiation flow; clock sync; transport commands; drift correction; buffering coordination; countdown; track and subtitle selection (embedded); player UI; audio mix and ducking; resume positions deferred to P1.
 Acceptance: median drift under 150 ms and p95 under 400 ms across the chaos matrix in the harness and on two real phones; simultaneous commands converge; per-person track selection works.
 
+Status (2026-12-24, ADR-075): Sync mode is built and tested in a deterministic two-phone simulation (skewed clocks, asymmetric delays, dropped commands, a drifting player, stalls, races, link loss) and on emulators. Not yet measured: the chaos matrix and two real phones. Deferred, as ADR-075 lists: ducking while the partner speaks (a movie volume slider is the mix for now), "match my partner's language", invitations by mailbox, and resume positions (P1).
+
 ## M8 — Watch Together: Stream Mode
 
 Deliverables: Range Server on host; custom data source on guest; block cache with interval set; request prioritization and cancellation; pacing and bandwidth cap; spill file with ephemeral key; end-of-file-first access pattern support; link-too-slow detection and messaging; host revoke handling.

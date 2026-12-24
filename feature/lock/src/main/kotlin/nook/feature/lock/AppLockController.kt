@@ -13,6 +13,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import nook.core.common.platform.DispatcherProvider
 import nook.core.common.platform.NookClock
+import nook.core.common.platform.PICKER_TRIP_MILLIS
+import nook.core.common.platform.PickerTrips
 import nook.core.common.result.Outcome
 
 /** Whether the phone has a secure lock screen (PIN, pattern, password or biometric with one of those). */
@@ -46,6 +48,10 @@ interface LockableStorage {
  * - While the system prompt is showing (device credential screens are separate activities), background transitions
  *   are ignored, so authenticating cannot lock the app again.
  * - A phone without a secure lock screen never unlocks.
+ * - A system picker Nook opens for the person ([PickerTrips], ADR-077) is one trip that counts as still being in
+ *   Nook, for at most [PICKER_TRIP_MILLIS] from its opening: the lock waits that long (or the chosen delay, if
+ *   longer). The trip ends at the next return, whichever way the person came back, or when the screen turns off
+ *   ([screenOff]), since timers do not count while the phone sleeps.
  *
  * Process events are started undispatched on the caller's thread and serialized by a fair (FIFO) mutex, so they take
  * effect in the order they happened. Thread-safe.
@@ -55,7 +61,7 @@ class AppLockController(
     private val deviceSecurity: DeviceSecurity,
     private val clock: NookClock,
     dispatchers: DispatcherProvider,
-) {
+) : PickerTrips {
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.default)
     private val transitions = Mutex()
     private val mutableState = MutableStateFlow(initialState())
@@ -83,6 +89,22 @@ class AppLockController(
 
     @Volatile
     private var backgroundedAt: Long? = null
+
+    /** Boot-elapsed end of the current picker trip; null when none was announced (ADR-077). */
+    @Volatile
+    private var pickerUntil: Long? = null
+
+    override fun opening() {
+        if (mutableState.value == LockState.Unlocked) pickerUntil = clock.bootElapsedMillis() + PICKER_TRIP_MILLIS
+    }
+
+    override fun returned() {
+        pickerUntil = null
+    }
+
+    override fun screenOff() {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { transitions.withLock { onScreenOffLocked() } }
+    }
 
     private var pendingLock: Job? = null
     private var sweptThisProcess = false
@@ -145,12 +167,33 @@ class AppLockController(
         if (mutableState.value != LockState.Unlocked) return
         backgroundedAt = clock.bootElapsedMillis()
         cancelPendingLock()
-        if (lockDelay.millis == 0L) {
+        val wait = effectiveDelay()
+        if (wait == 0L) {
             lockLocked()
             return
         }
+        scheduleLock(wait)
+    }
+
+    /**
+     * A trip ends when the screen turns off (security review M-1): the lock timer does not count while the phone
+     * sleeps, so a picker left open on a dark phone would otherwise keep the keys in memory far beyond the bound.
+     * Away from Nook, the chosen delay then applies from the moment Nook left, as though no trip had been announced.
+     */
+    private suspend fun onScreenOffLocked() {
+        if (pickerUntil == null) return
+        pickerUntil = null
+        val since = backgroundedAt ?: return
+        if (mutableState.value != LockState.Unlocked) return
+        cancelPendingLock()
+        val wait = (lockDelay.millis - (clock.bootElapsedMillis() - since)).coerceAtLeast(0)
+        if (wait == 0L) lockLocked() else scheduleLock(wait)
+    }
+
+    /** Caller holds [transitions]. */
+    private fun scheduleLock(wait: Long) {
         pendingLock = scope.launch {
-            delay(lockDelay.millis)
+            delay(wait)
             transitions.withLock {
                 // Detach first: once locking starts, nothing may cancel this job half-way.
                 pendingLock = null
@@ -163,6 +206,8 @@ class AppLockController(
         cancelPendingLock()
         val expired = delayElapsed()
         backgroundedAt = null
+        // One trip only: whichever way the person came back, the next departure locks as chosen.
+        pickerUntil = null
         when {
             !deviceSecurity.isDeviceSecure() -> {
                 // The screen lock was removed while away: lock and refuse to reopen.
@@ -175,6 +220,7 @@ class AppLockController(
     }
 
     private suspend fun open() {
+        pickerUntil = null
         mutableState.value = LockState.Opening
         when (val opened = storage.unlock()) {
             is Outcome.Failure -> mutableState.value = LockState.Failed(FailureReason.of(opened.error.code))
@@ -194,6 +240,7 @@ class AppLockController(
     /** Caller holds [transitions]. State changes first so content leaves the screen before keys are zeroed. */
     private suspend fun lockLocked() {
         authenticatedAt = null
+        pickerUntil = null // A stale announcement never outlives a lock (security review L1).
         if (mutableState.value != LockState.DeviceNotSecure) mutableState.value = LockState.Locked
         storage.lock()
     }
@@ -205,7 +252,13 @@ class AppLockController(
 
     private fun delayElapsed(): Boolean {
         val since = backgroundedAt ?: return false
-        return clock.bootElapsedMillis() - since >= lockDelay.millis
+        return clock.bootElapsedMillis() - since >= effectiveDelay(since)
+    }
+
+    /** The chosen delay, or what is left of an announced picker trip measured from [from], whichever is longer. */
+    private fun effectiveDelay(from: Long = clock.bootElapsedMillis()): Long {
+        val trip = pickerUntil?.let { (it - from).coerceIn(0, PICKER_TRIP_MILLIS) } ?: 0L
+        return maxOf(lockDelay.millis, trip)
     }
 
     private fun initialState(): LockState =

@@ -58,6 +58,8 @@ import nook.core.rtc.RtcEngine
 import nook.core.rtc.SignalingPort
 import nook.core.rtc.TransferInbound
 import nook.core.rtc.TransferTransport
+import nook.core.rtc.WatchInbound
+import nook.core.rtc.WatchTransport
 import nook.core.rtc.quality.AudioProfile
 import nook.core.rtc.quality.DeviceState
 import nook.core.rtc.quality.QualityControls
@@ -131,10 +133,10 @@ class CallCoordinator(
     appVersionCode: Long,
     private val logger: NookLogger,
     /** Whether this person shares that Nook is open (COUPLE_FEATURES.md section 4); off until known. */
-    private val presenceShared: Flow<Boolean>,
+    private val presenceShared: StateFlow<Boolean>,
     /** The asynchronous mailbox (ADR-067): seeded by every confirmed session, invites a closed partner app. */
     private val mailbox: Mailbox? = null,
-) : QualityControls, ChatTransport, TransferTransport {
+) : QualityControls, ChatTransport, TransferTransport, WatchTransport {
     /** The signaling stack of one listening period; everything here is zeroed or closed by [close]. */
     private class Listening(
         val keys: LocalIdentityKeys,
@@ -163,8 +165,20 @@ class CallCoordinator(
     private val mutex = Mutex()
     private val port = RelayPort()
     private val foreground = MutableStateFlow(false)
-    private val listeningState = MutableStateFlow(false)
+
     private val chatOpen = MutableStateFlow(false)
+    private val watching = MutableStateFlow(false)
+
+    /** A picker opened from Nook is in front (WatchTransport.setPicking): ADR-077's bounded quiet-session hold. */
+    private val pickerHold = PickerHold(scope, WatchTransport.PICKER_HOLD_MILLIS) {
+        // Read synchronously, at the moment the picker opens (security re-review L-1).
+        presenceShared.value || chatOpen.value || watching.value
+    }
+    private val picking = pickerHold.picking
+
+    /** Nook is in front, or a picker it opened is (a short, bounded hold: the person is still in Nook's flow). */
+    private val present = combine(foreground, picking) { front, pick -> front || pick }
+    private val listeningState = MutableStateFlow(false)
     private val diagnosticsState = MutableStateFlow(CallDiagnostics())
     private val pendingRing = MutableStateFlow<PendingRing?>(null)
 
@@ -199,9 +213,10 @@ class CallCoordinator(
         logger = logger,
         device = device?.state ?: MutableStateFlow(DeviceState()),
         // Shared sync (ADR-066), attachments (ADR-068), stickers (ADR-070), history checks (ADR-071), restore
-        // (ADR-072) and restored media (ADR-073): all ride the session's own channels.
+        // (ADR-072), restored media (ADR-073) and Watch Together (ADR-075): all ride the session's own channels.
         localFeatures = ProtocolFeatures.SHARED_SYNC or ProtocolFeatures.ATTACHMENTS or ProtocolFeatures.STICKERS or
-            ProtocolFeatures.HISTORY or ProtocolFeatures.RESTORE or ProtocolFeatures.RESTORE_MEDIA,
+            ProtocolFeatures.HISTORY or ProtocolFeatures.RESTORE or ProtocolFeatures.RESTORE_MEDIA or
+            ProtocolFeatures.WATCH,
         mailboxSeeds = ::adoptMailboxSeed,
         placedCalls = ::invite,
         cancelledInvitations = ::cancelInvitation,
@@ -214,7 +229,7 @@ class CallCoordinator(
     fun start() {
         manager.start()
         scope.launch {
-            combine(session.isUnlocked, trust.status, foreground, manager.view) { unlocked, status, front, call ->
+            combine(session.isUnlocked, trust.status, present, manager.view) { unlocked, status, front, call ->
                 val verified = (status as? PartnerStatus.Paired)?.verified == true
                 // The partner's identity is part of the policy: a restore swaps it while it stays Verified (ADR-072
                 // amendment item 15), and nothing keyed to the old identity may outlive that.
@@ -242,8 +257,12 @@ class CallCoordinator(
         // kept only while presence is shared or the chat itself is on screen (rule 11, COUPLE_FEATURES.md 4).
         scope.launch {
             val callActive = manager.view.map { it.state.isActive() }.distinctUntilChanged()
-            val visible = combine(presenceShared, chatOpen) { shared, open -> shared || open }
-            combine(listeningState, foreground, callActive, visible) { listen, front, call, show ->
+            // The chat counts as closed while the picker covers it; the pick itself is the wish to talk.
+            // A picker only keeps a session already wished for (security review M1): it never starts one, so with
+            // presence off, opening it from anywhere but an open chat or watch session shows nothing to the partner.
+            val wish = combine(presenceShared, chatOpen, watching) { shared, open, watch -> shared || open || watch }
+            val visible = combine(wish, picking) { wanted, pick -> wanted || pick }
+            combine(listeningState, present, callActive, visible) { listen, front, call, show ->
                 listen && front && !call && show
             }
                 .distinctUntilChanged()
@@ -289,11 +308,26 @@ class CallCoordinator(
 
     override suspend fun sendTransfer(epoch: Int, payload: ByteArray): ChatSend = manager.sendTransfer(epoch, payload)
 
+    override val watchInbound: Flow<WatchInbound> get() = manager.watchInbound
+
+    override suspend fun sendWatch(epoch: Int, payload: ByteArray): ChatSend = manager.sendWatch(epoch, payload)
+
     override fun abortChat(epoch: Int, security: Boolean) = manager.abortChat(epoch, security)
 
     override fun setChatOpen(open: Boolean) {
         chatOpen.value = open
     }
+
+    override fun setWatching(active: Boolean) {
+        val was = watching.value
+        watching.value = active
+        pickerHold.watchingChanged(was, active)
+    }
+
+    /** The screen turned off: a picker hold ends, as the app lock's trip does (ADR-077, security review M-1). */
+    fun screenOff() = pickerHold.screenOff()
+
+    override fun setPicking(active: Boolean) = pickerHold.set(active)
 
     /**
      * Opens quiet sessions until cancelled (the policy changed). The partner's phone joins when Nook is open there;

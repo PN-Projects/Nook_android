@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 import traceback
+from collections.abc import Callable
 from contextlib import ExitStack
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -31,10 +32,13 @@ BROKERS_KT = os.path.join(ROOT, "core", "signaling", "src", "main", "kotlin", "n
 ICE_KT = os.path.join(ROOT, "core", "rtc", "src", "main", "kotlin", "nook", "core", "rtc", "IceServers.kt")
 STALE_DNS = "unresolvable.invalid"
 # Scenarios that connect to the brokers: after any of them the gate must have seen a broker (positive control).
-CONNECTING = {"pair", "call", "chat", "attach", "sticker", "ring", "restore", "negatives", "offline", "unreachable",
-              "block"}
-SCENARIOS = ["install", "pair", "call", "chat", "attach", "sticker", "ring", "restore", "logs", "negatives", "offline",
-             "unreachable", "block"]
+CONNECTING = {"pair", "call", "chat", "attach", "sticker", "watch", "ring", "restore", "negatives", "offline",
+              "unreachable", "block"}
+SCENARIOS = ["install", "pair", "call", "chat", "attach", "sticker", "watch", "ring", "restore", "logs", "negatives",
+             "offline", "unreachable", "block"]
+# Watch Together's test film: generated on the host with ffmpeg, pushed to each phone's Download folder.
+WATCH_FILM = "nook-e2e-film.mp4"
+TIME_LABEL = re.compile(r"^(?:(\d+):)?(\d{1,2}):(\d{2})$")
 # Runtime permission dialogs differ by Android version; the first of these that is on screen is tapped.
 ALLOW_LABELS = ("While using the app", "Only this time", "Allow")
 
@@ -226,15 +230,16 @@ class Run:
                          self.wait_text(d, "Post-quantum encrypted", 30) is not None)
         self.a11y(a, "call")
         self._quality(a, b)
-        # Sealed Media messages on the control channel: B sees A's camera and microphone state.
-        a.tap_text("Camera off")
+        # Sealed Media messages on the control channel: B sees A's camera and microphone state. The call bar's buttons
+        # by their labels only: the partner's tile shows "Camera off" as text while its video is paused (step 7).
+        a.tap_desc("Camera off")
         self.r.check("B sees A's camera turned off", self.wait_text(b, "Camera off", 15) is not None)
-        a.tap_text("Mute")
+        a.tap_desc("Mute")
         self.r.check("B sees A muted", self.wait_text(b, "Muted", 15) is not None)
         # The person's choices outlive the call (security review M3): put A back as it was, or the next scenario's
         # call has A sending nothing and the partner can never prove a decrypted frame.
-        a.tap_text("Unmute")
-        a.tap_text("Camera on")
+        a.tap_desc("Unmute")
+        a.tap_desc("Camera on")
         time.sleep(1)
         a.tap_text("End")
         self.r.check("A's hang-up ends B's call", self.wait_text(b, "Call ended.", 20) is not None)
@@ -423,6 +428,168 @@ class Run:
             d.key("KEYCODE_BACK")
             time.sleep(1)
 
+    def watch(self) -> None:
+        """M7 (ADR-075): A invites B to watch a film both phones hold; B picks its copy; both count down and play;
+        the phones report being in sync; a pause and a seek on one phone reach the other; leaving ends both."""
+        a, b = self.a, self.b
+        film = self._watch_film()
+        found = film is not None
+        if not self.r.check("a test film is generated with ffmpeg", found, "" if found else "ffmpeg not found"):
+            return
+        for d in (a, b):
+            d.adb("push", film, f"/sdcard/Download/{WATCH_FILM}", timeout=120)
+        for d in (a, b):
+            self.app.to_chat(d)
+        # Watch Together rides the quiet session: both must see each other here first.
+        for d in (a, b):
+            if not self.r.check(f"{d.serial} sees the partner here", self.wait_text(d, "Here now", 120) is not None):
+                return
+        a.tap_text(flows.CHAT_MORE)
+        a.tap_text("Watch together")
+        if not self.r.check("A picks the film in the system picker", self._pick_film(a)):
+            return
+        invited = self.wait_text(b, "Watch together?", 60)
+        if not self.r.check("B gets the invitation in the conversation", invited is not None,
+                            "" if invited is not None else f"screen={redact(b.texts())[:8]}"):
+            return
+        b.tap_text("Choose my copy")
+        if not self.r.check("B picks its own copy", self._pick_film(b)):
+            return
+        t = time.time()
+        playing = [d for d in (a, b) if self._watch_wait(d, "Pause", 40)]
+        self.r.check("both phones count down and play", len(playing) == 2, f"{time.time() - t:.1f}s")
+        if len(playing) < 2:
+            return
+        # The phones' own judgement: the playhead gap is within 250 ms ("Both in sync"), sampled over a minute.
+        samples, synced = 0, 0
+        for _ in range(6):
+            time.sleep(8)
+            for d in (a, b):
+                self._watch_controls(d)
+                samples += 1
+                synced += d.find(text="Both in sync") is not None
+        self.r.check("the phones report being in sync", synced >= samples - 1, f"{synced}/{samples} samples")
+        self._watch_press(b, "Pause", lambda: b.find(desc="Play") is not None)
+        paused = self._watch_wait(a, "Play", 10) and self._watch_wait(b, "Play", 5)
+        self.r.check("B's pause pauses both", paused)
+        pa, pb = self._watch_position(a), self._watch_position(b)
+        self.r.check("both stop at the same second", pa is not None and pa == pb, f"A={pa} B={pb}")
+        self._watch_press(a, "Forward 10 seconds", lambda: (self._watch_position(a) or 0) - (pa or 0) >= 5)
+        time.sleep(3)
+        qa, qb = self._watch_position(a), self._watch_position(b)
+        self.r.check("A's skip moves both by ten seconds", None not in (pa, qa, qb) and qa == qb and
+                     9 <= qa - pa <= 11, f"before={pa} A={qa} B={qb}")
+        self._watch_press(a, "Play", lambda: a.find(desc="Pause") is not None)
+        self.r.check("A's play resumes both", self._watch_wait(b, "Pause", 10) and self._watch_wait(a, "Pause", 5))
+        self.a11y(a, "player")
+        a.key("KEYCODE_BACK")
+        a.tap_text("Stop")
+        left = self.wait_text(a, "You stopped watching.", 15) is not None and \
+            self.wait_text(b, "Your partner stopped watching.", 15) is not None
+        self.r.check("leaving ends the film on both phones", left)
+        for d in (a, b):
+            if d.find(text="Close") is not None:
+                d.tap_text("Close")
+        self.r.check("both return to the conversation", all(flows.is_chat(d) for d in (a, b)))
+        # Picker grants name a document id, not the file, so the harness cannot see them; Nook never persists one
+        # (ADR-075 item 10), which WatchFiles.releasePersisted enforces at start.
+        for d in (a, b):
+            d.sh(f"rm -f /sdcard/Download/{WATCH_FILM}", check=False)
+
+    @staticmethod
+    def _watch_film() -> str | None:
+        """A five-minute 640x360 H.264 and AAC test film (the scenario outlasts two minutes), made in a private
+        temporary folder."""
+        import shutil  # noqa: PLC0415
+        ffmpeg = os.environ.get("NOOK_FFMPEG") or shutil.which("ffmpeg")
+        if not ffmpeg:
+            return None
+        out = os.path.join(tempfile.mkdtemp(prefix="nook-e2e-watch-"), WATCH_FILM)
+        # -nostdin and a null stdin: run in the background, ffmpeg otherwise waits on the inherited console.
+        subprocess.run([ffmpeg, "-nostdin", "-y", "-loglevel", "error",
+                        "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30",
+                        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "300", "-c:v", "libx264",
+                        "-preset", "veryfast", "-pix_fmt", "yuv420p", "-g", "60", "-c:a", "aac", "-b:a", "96k",
+                        "-shortest", out], check=True, timeout=300, stdin=subprocess.DEVNULL)
+        return out
+
+    def _pick_film(self, d: Device) -> bool:
+        """The system picker: the film from Recent or, failing that, from Downloads."""
+        found = self.wait_text(d, WATCH_FILM, 10)
+        if found is None:
+            for label in ("Show roots", "Open navigation drawer"):
+                if d.find(desc=label) is not None:
+                    d.tap_text(label)
+                    break
+            # The drawer slides in: wait for it rather than reading the screen once.
+            if self.wait_text(d, "Downloads", 5) is not None:
+                d.tap_text("Downloads")
+            found = self.wait_text(d, WATCH_FILM, 15)
+        if found is None:
+            return False
+        d.tap_node(found)
+        return True
+
+    @staticmethod
+    def _watch_controls(d: Device) -> None:
+        """Shows the player's controls (they fade after three seconds) with one tap in the middle."""
+        # Android's one-time immersive-mode notice ("Viewing full screen") covers the player on a fresh phone.
+        notice = d.find(text="Got it")
+        if notice is not None and d.find(text="Viewing full screen") is not None:
+            d.tap_node(notice)
+            time.sleep(1)
+        if d.find(desc="Back 10 seconds") is not None:
+            return
+        Run._watch_show(d)
+        time.sleep(1.2)
+
+    @staticmethod
+    def _watch_show(d: Device) -> None:
+        """One tap on the video, away from the buttons: toggles the player's controls."""
+        size = d.sh("wm size", check=False).strip().split()[-1]
+        width, height = (int(v) for v in size.split("x")) if "x" in size else (1080, 2400)
+        # Landscape on screen: the larger side is the width.
+        d.sh(f"input tap {max(width, height) // 2} {min(width, height) // 3}")
+
+    def _watch_press(self, d: Device, label: str, took: Callable[[], bool], tries: int = 3) -> bool:
+        """Presses the player button [label]. The controls fade three seconds after they appear and one screen read
+        takes one to three seconds on an emulator, so the controls are shown afresh (after letting them fade) and the
+        button is tapped from the same read that found it. [took] confirms the press; else it retries."""
+        for _ in range(tries):
+            end = time.time() + 8
+            while d.find(desc="Back 10 seconds") is not None and time.time() < end:
+                time.sleep(0.5)
+            self._watch_show(d)
+            time.sleep(0.3)
+            node = d.find(desc=label)
+            if node is None:
+                continue
+            d.tap_node(node)
+            time.sleep(1)
+            if took():
+                return True
+        return False
+
+    def _watch_wait(self, d: Device, label: str, timeout: float) -> bool:
+        """The play or pause button shows [label] within [timeout] seconds."""
+        end = time.time() + timeout
+        while time.time() < end:
+            self._watch_controls(d)
+            if d.find(desc=label) is not None:
+                return True
+            time.sleep(1)
+        return False
+
+    def _watch_position(self, d: Device) -> int | None:
+        """The player's position in whole seconds, read from its time label."""
+        self._watch_controls(d)
+        for text in d.texts():
+            m = TIME_LABEL.match(text)
+            if m:
+                hours, minutes, seconds = (int(g) if g else 0 for g in m.groups())
+                return hours * 3600 + minutes * 60 + seconds
+        return None
+
     @staticmethod
     def _stickers(d: Device) -> list:
         """The sticker bubbles on screen (their description is exactly "Sticker")."""
@@ -484,7 +651,13 @@ class Run:
         time.sleep(3)
         services = b.sh(f"dumpsys activity services {self.app.package}", check=False)
         self.r.check("the Companion Link runs as a foreground service", "CompanionService" in services)
-        self.r.check("Settings shows the link's health", self.wait_text(b, "Brokers connected", 30) is not None)
+        health = None
+        end = time.time() + 30
+        while health is None and time.time() < end:  # The line may sit below the fold once the link is on.
+            health = b.find(text="Brokers connected", contains=True) or b.scroll_to_text("Brokers connected", True, 4)
+            if health is None:
+                time.sleep(2)
+        self.r.check("Settings shows the link's health", health is not None)
         b.key(4)
         time.sleep(1)
         for d in (a, b):
@@ -501,9 +674,12 @@ class Run:
         self.r.check("a call with the link on seeds the mailbox", seeded,
                      "" if seeded else f"rang={rang} verified={verified} "
                                        f"screens={redact(a.texts())[-8:]} / {redact(b.texts())[-8:]}")
+        # One hang-up ends the call on both phones: the second End may vanish before it can be tapped.
         for d in (a, b):
-            if d.find(desc="End") is not None:
-                d.tap_text("End")
+            end_button = d.find(desc="End")
+            if end_button is not None:
+                d.tap_node(end_button)
+                break
         time.sleep(5)
         b.key("KEYCODE_HOME")  # Nook closed on B: room signaling stops listening; the link stays.
         time.sleep(8)

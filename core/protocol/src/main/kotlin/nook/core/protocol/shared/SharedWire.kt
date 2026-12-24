@@ -36,6 +36,9 @@ object ProtocolFeatures {
      */
     const val RESTORE_MEDIA = 1L shl 21
 
+    /** Watch Together, Sync mode: control message Watch (PROTOCOL.md section 5.1, ADR-075). */
+    const val WATCH = 1L shl 22
+
     fun has(features: Long, feature: Long): Boolean = features and feature == feature
 }
 

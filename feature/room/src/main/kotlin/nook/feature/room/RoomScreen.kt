@@ -46,6 +46,8 @@ fun RoomScreen(
     onOpenSettings: () -> Unit,
     onBack: (() -> Unit)? = null,
     onOpenVault: (() -> Unit)? = null,
+    /** Watch together (ADR-075); null until the pair is verified. */
+    onWatch: (() -> Unit)? = null,
     callPanel: @Composable () -> Unit = {},
     banners: @Composable () -> Unit = {},
 ) {
@@ -103,6 +105,9 @@ fun RoomScreen(
                         .clip(Nook.shapes.card)
                         .background(Nook.colors.surface),
                 ) {
+                    onWatch?.let {
+                        SpaceRow(NookIcons.Watch, R.string.room_watch, R.string.room_watch_hint, onClick = it)
+                    }
                     onOpenVault?.let {
                         SpaceRow(NookIcons.Vault, R.string.room_vault, R.string.room_vault_hint, onClick = it)
                     }

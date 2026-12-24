@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Entry and invitation (UX_SPEC.md 3.5, ADR-075). -->
+    <string name="watch_entry">Watch together</string>
+    <string name="watch_invited_title">Watch together?</string>
+    <string name="watch_invited_body">Your partner wants to watch %1$s together. Pick your copy of the same file.</string>
+    <string name="watch_invited_details">%1$s · %2$s</string>
+    <string name="watch_choose_copy">Choose my copy</string>
+    <string name="watch_not_now">Not now</string>
+    <string name="watch_checking">Checking the file…</string>
+    <string name="watch_return">Back to the film</string>
+
+    <!-- Notices. -->
+    <string name="watch_notice_away">Watch together needs your partner in Nook right now.</string>
+    <string name="watch_notice_unreadable">Nook could not read that file.</string>
+    <string name="watch_notice_not_video">That file is empty.</string>
+    <string name="watch_notice_too_large">That file is larger than Watch together supports.</string>
+    <string name="watch_notice_no_picker">This phone has no file picker to choose a film with.</string>
+    <string name="watch_notice_invited_first">Your partner invited you first. Answer their invitation in the conversation.</string>
+    <string name="watch_ok">OK</string>
+
+    <!-- Waiting and ending. -->
+    <string name="watch_inviting">Waiting for your partner to pick their copy of %1$s…</string>
+    <string name="watch_cancel">Cancel</string>
+    <string name="watch_preparing">Getting ready…</string>
+    <string name="watch_wait_partner">Waiting for your partner…</string>
+    <string name="watch_wait_me">Loading…</string>
+    <string name="watch_wait_connection">Connection lost. Waiting to reconnect…</string>
+    <string name="watch_in_sync">Both in sync</string>
+    <string name="watch_syncing">Syncing…</string>
+    <string name="watch_end_left">You stopped watching.</string>
+    <string name="watch_end_partner_left">Your partner stopped watching.</string>
+    <string name="watch_end_finished">The end.</string>
+    <string name="watch_end_file_lost">The file can no longer be read.</string>
+    <string name="watch_end_declined">Your partner can\'t watch right now.</string>
+    <string name="watch_end_different">These aren\'t the same file. You both need the exact same copy.</string>
+    <string name="watch_end_busy">Your partner is already watching something.</string>
+    <string name="watch_end_partner_file_lost">Your partner\'s copy of the file can no longer be read.</string>
+    <string name="watch_end_no_answer">Your partner didn\'t answer. Try again when you\'re both in Nook.</string>
+    <string name="watch_end_connection_lost">The connection to your partner was lost, so watching stopped.</string>
+    <string name="watch_end_broken">Something went wrong, so watching stopped. You can start again.</string>
+    <string name="watch_close">Close</string>
+    <string name="watch_leave_title">Stop watching together?</string>
+    <string name="watch_leave_body">The film stops for both of you.</string>
+    <string name="watch_leave">Stop</string>
+    <string name="watch_exit">Stop watching</string>
+    <string name="watch_keep">Keep watching</string>
+
+    <!-- Player controls. -->
+    <string name="watch_play">Play</string>
+    <string name="watch_pause">Pause</string>
+    <string name="watch_back10">Back 10 seconds</string>
+    <string name="watch_forward10">Forward 10 seconds</string>
+    <string name="watch_tracks">Audio and subtitles</string>
+    <string name="watch_speed">Playback speed</string>
+    <string name="watch_speed_value">%1$sx</string>
+    <string name="watch_aspect">Picture size</string>
+    <string name="watch_aspect_fit">Fit</string>
+    <string name="watch_aspect_fill">Fill</string>
+    <string name="watch_aspect_stretch">Stretch</string>
+    <string name="watch_lock">Lock controls</string>
+    <string name="watch_unlock">Unlock controls</string>
+    <string name="watch_rotate">Rotate</string>
+    <string name="watch_position">Position</string>
+    <string name="watch_volume">Volume %1$d%%</string>
+    <string name="watch_brightness">Brightness %1$d%%</string>
+    <string name="watch_partner_here">Your partner is here</string>
+    <string name="watch_audio">Audio</string>
+    <string name="watch_subtitles">Subtitles</string>
+    <string name="watch_subtitles_off">Off</string>
+    <string name="watch_track_n">Track %1$d</string>
+    <string name="watch_done">Done</string>
+</resources>

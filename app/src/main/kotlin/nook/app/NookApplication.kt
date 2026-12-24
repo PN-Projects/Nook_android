@@ -2,11 +2,15 @@ package nook.app
 
 import android.app.Activity
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import androidx.core.content.ContextCompat
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -71,6 +75,21 @@ class NookApplication : Application() {
         }
         // FR-SEC-1: lock on background after the configured delay (feature:lock).
         AppLockLifecycle.install(lockController)
+        // ADR-077 (security review M-1): a picker trip and its quiet-session hold end when the screen turns off; the
+        // timers behind them stop counting while the phone sleeps. Screen-off reaches only a receiver registered at
+        // runtime; not exported, as it needs nothing but this system broadcast.
+        ContextCompat.registerReceiver(
+            this,
+            object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    if (intent.action != Intent.ACTION_SCREEN_OFF) return
+                    lockController.screenOff()
+                    callCoordinator.screenOff()
+                }
+            },
+            IntentFilter(Intent.ACTION_SCREEN_OFF),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         // ADR-051: reconnect signaling on a new network and tell the UI whether the phone is online. Opens no
         // connection itself.
         networkMonitor.start()

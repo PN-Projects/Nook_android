@@ -1,0 +1,209 @@
+package nook.feature.watch
+
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.StateFlow
+import nook.core.designsystem.component.NookCompactButton
+import nook.core.designsystem.component.NookConfirmDialog
+import nook.core.designsystem.component.NookIcon
+import nook.core.designsystem.component.NookQuietButton
+import nook.core.designsystem.icon.NookIcons
+import nook.core.designsystem.theme.Nook
+import nook.core.media.watch.WatchPhase
+import javax.inject.Inject
+
+/** The screens' handle on the app-wide [WatchCoordinator]. */
+@HiltViewModel
+class WatchViewModel @Inject constructor(internal val coordinator: WatchCoordinator) : ViewModel() {
+    val ui: StateFlow<WatchUi> get() = coordinator.ui
+
+    fun propose(uri: Uri) = coordinator.propose(uri)
+
+    /** The system picker opens (true) or returns (false). */
+    fun picking(active: Boolean) = coordinator.picking(active)
+
+    fun accept(uri: Uri) = coordinator.accept(uri)
+
+    fun decline() = coordinator.decline()
+
+    fun clearNotice() = coordinator.clearNotice()
+
+    fun noPicker() = coordinator.noPicker()
+}
+
+/** Whether the full-screen player belongs on screen. */
+val WatchUi.fullScreen: Boolean
+    get() = when (phase) {
+        WatchPhase.Idle, is WatchPhase.Invited -> false
+        else -> true
+    }
+
+/**
+ * Opens the system picker for a video and proposes it; returns the action for a menu entry. The picker grants
+ * access to the one file chosen; Nook never asks for storage permission.
+ */
+@Composable
+fun rememberWatchStarter(viewModel: WatchViewModel): () -> Unit {
+    val launcher = rememberLauncherForActivityResult(LocalVideo) { uri ->
+        viewModel.picking(false)
+        uri?.let(viewModel::propose)
+    }
+    return { launcher.pick(viewModel) }
+}
+
+/**
+ * Announces the trip (ADR-077) and opens the system picker. A phone without one gets a notice and the trip is called
+ * off at once, never a crash (security review L-3).
+ */
+private fun ActivityResultLauncher<Array<String>>.pick(viewModel: WatchViewModel) {
+    viewModel.picking(true)
+    try {
+        launch(VIDEO_TYPES)
+    } catch (_: ActivityNotFoundException) {
+        viewModel.picking(false)
+        viewModel.noPicker()
+    }
+}
+
+/**
+ * The chat's watch banner: the partner's invitation (UX_SPEC.md 3.5), the file check, and any notice. Nothing when
+ * there is nothing to say.
+ */
+@Composable
+fun WatchBanner(viewModel: WatchViewModel, modifier: Modifier = Modifier) {
+    val ui by viewModel.ui.collectAsStateWithLifecycle()
+    val current by rememberUpdatedState(viewModel)
+    val picker = rememberLauncherForActivityResult(LocalVideo) { uri ->
+        viewModel.picking(false)
+        uri?.let(current::accept)
+    }
+    ui.notice?.let { notice ->
+        NookConfirmDialog(
+            title = stringResource(R.string.watch_entry),
+            body = stringResource(notice.text()),
+            confirmText = stringResource(R.string.watch_ok),
+            dismissText = stringResource(R.string.watch_close),
+            onConfirm = viewModel::clearNotice,
+            onDismiss = viewModel::clearNotice,
+        )
+    }
+    val invited = ui.phase as? WatchPhase.Invited ?: return
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.xs)
+            .background(Nook.colors.surfaceRaised, Nook.shapes.card)
+            .padding(Nook.spacing.md)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        verticalArrangement = Arrangement.spacedBy(Nook.spacing.xs),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs)
+        ) {
+            NookIcon(NookIcons.Watch, tint = Nook.colors.partner)
+            Text(stringResource(R.string.watch_invited_title), style = Nook.type.title, color = Nook.colors.textPrimary)
+        }
+        Text(
+            stringResource(R.string.watch_invited_body, ui.title),
+            style = Nook.type.body,
+            color = Nook.colors.textPrimary,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            stringResource(
+                R.string.watch_invited_details,
+                formatDuration(invited.file.durationMillis),
+                formatSize(invited.file.size)
+            ),
+            style = Nook.type.caption,
+            color = Nook.colors.textSecondary,
+        )
+        if (ui.checking) {
+            Text(stringResource(R.string.watch_checking), style = Nook.type.caption, color = Nook.colors.textSecondary)
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Nook.colors.us)
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
+                NookCompactButton(stringResource(R.string.watch_choose_copy), onClick = { picker.pick(viewModel) })
+                NookQuietButton(stringResource(R.string.watch_not_now), onClick = viewModel::decline)
+            }
+        }
+    }
+}
+
+internal fun WatchNotice.text(): Int = when (this) {
+    WatchNotice.PartnerAway -> R.string.watch_notice_away
+    WatchNotice.Unreadable -> R.string.watch_notice_unreadable
+    WatchNotice.NotAVideo -> R.string.watch_notice_not_video
+    WatchNotice.TooLarge -> R.string.watch_notice_too_large
+    WatchNotice.PartnerInvitedFirst -> R.string.watch_notice_invited_first
+    WatchNotice.NoPicker -> R.string.watch_notice_no_picker
+}
+
+/** 1:42:05 or 4:05. */
+internal fun formatTime(millis: Long): String {
+    val total = (millis.coerceAtLeast(0) / MILLIS_PER_SECOND)
+    val hours = total / SECONDS_PER_HOUR
+    val minutes = total % SECONDS_PER_HOUR / SECONDS_PER_MINUTE
+    val seconds = total % SECONDS_PER_MINUTE
+    return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, seconds) else "%d:%02d".format(minutes, seconds)
+}
+
+/** "1 h 42 min" or "4 min"; unknown durations read as an em dash. */
+internal fun formatDuration(millis: Long): String {
+    if (millis <= 0) return "—"
+    val minutes = (millis + MILLIS_PER_MINUTE / 2) / MILLIS_PER_MINUTE
+    if (minutes < MINUTES_PER_HOUR) return "$minutes min"
+    return "${minutes / MINUTES_PER_HOUR} h ${minutes % MINUTES_PER_HOUR} min"
+}
+
+/** "1.4 GB", "700 MB". */
+internal fun formatSize(bytes: Long): String = when {
+    bytes >= GIGABYTE -> "%.1f GB".format(bytes / GIGABYTE.toDouble())
+    else -> "${(bytes + MEGABYTE / 2) / MEGABYTE} MB"
+}
+
+private val VIDEO_TYPES = arrayOf("video/*")
+
+/**
+ * The document picker limited to files on this phone (security review L7): a file from a cloud provider would be
+ * fetched by that provider as it is fingerprinted and played, which Sync mode promises not to do.
+ */
+private object LocalVideo : ActivityResultContracts.OpenDocument() {
+    override fun createIntent(context: Context, input: Array<String>): Intent =
+        super.createIntent(context, input).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+}
+private const val MILLIS_PER_SECOND = 1_000L
+private const val MILLIS_PER_MINUTE = 60_000L
+private const val SECONDS_PER_MINUTE = 60L
+private const val SECONDS_PER_HOUR = 3_600L
+private const val MINUTES_PER_HOUR = 60L
+private const val MEGABYTE = 1_000_000L
+private const val GIGABYTE = 1_000_000_000L

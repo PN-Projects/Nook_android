@@ -245,6 +245,21 @@ sealed interface ControlMessage {
 
     /** The partner ends the session (hang up). */
     data object Hangup : ControlMessage
+
+    /**
+     * A Watch Together message (PROTOCOL.md section 5.1, ADR-075), opaque here: core:protocol's WatchCodec reads it.
+     * Sent only to a partner that announced ProtocolFeatures.WATCH in this session, so an older build on the same
+     * minor never sees the type.
+     */
+    class Watch(payload: ByteArray) : ControlMessage {
+        val payload: ByteArray = payload.copyOf()
+
+        override fun equals(other: Any?): Boolean = other is Watch && other.payload.contentEquals(payload)
+
+        override fun hashCode(): Int = payload.contentHashCode()
+
+        override fun toString(): String = "Watch(size=${payload.size})"
+    }
 }
 
 /** Decoded control plaintext: a message, or a type from a newer minor that is ignored and counted. */
@@ -261,6 +276,10 @@ object ControlCodec {
     private const val PING = 4
     private const val PONG = 5
     private const val HANGUP = 6
+    private const val WATCH = 7
+
+    /** A control frame's plaintext limit less the type byte (a 4 KiB frame less header, nonce and tag). */
+    const val MAX_WATCH_PAYLOAD = 4096 - 12 - 24 - 16 - 1
     private const val MICROPHONE = 1
     private const val CAMERA = 2
     private const val U32_MAX = 0xFFFF_FFFFL
@@ -281,6 +300,10 @@ object ControlCodec {
         )
         is ControlMessage.Ping -> WireWriter(1 + Long.SIZE_BYTES).u8(PING).i64(message.token).toByteArray()
         is ControlMessage.Pong -> WireWriter(1 + Long.SIZE_BYTES).u8(PONG).i64(message.token).toByteArray()
+        is ControlMessage.Watch -> {
+            require(message.payload.size in 1..MAX_WATCH_PAYLOAD) { "Invariant: a watch payload fits one frame" }
+            WireWriter(1 + message.payload.size).u8(WATCH).bytes(message.payload).toByteArray()
+        }
     }
 
     /**
@@ -307,6 +330,9 @@ object ControlCodec {
                 }
                 PING -> DecodedControl.Message(ControlMessage.Ping(reader.i64()))
                 PONG -> DecodedControl.Message(ControlMessage.Pong(reader.i64()))
+                WATCH -> DecodedControl.Message(
+                    ControlMessage.Watch(reader.bytes(reader.remaining, 1, MAX_WATCH_PAYLOAD)),
+                )
                 else -> if (newer) DecodedControl.IgnoredUnknown(type) else throw typeError()
             }
             if (newer) reader.skip(reader.remaining)

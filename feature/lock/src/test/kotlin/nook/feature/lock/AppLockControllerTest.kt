@@ -6,6 +6,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import nook.core.common.error.ErrorCode
+import nook.core.common.platform.PICKER_TRIP_MILLIS
 import nook.core.common.result.Outcome
 import nook.core.common.result.failure
 import nook.core.testing.FakeClock
@@ -177,6 +178,142 @@ class AppLockControllerTest {
         assertEquals(LockState.Locked, lock.state.value)
         runCurrent()
         assertFalse(storage.open)
+    }
+
+    @Test
+    fun `a picker trip counts as being in Nook, once, and only within its bound`() = runTest {
+        // ADR-077: the delay is Immediately by default; choosing a film must not lock storage on the way.
+        val lock = controller()
+        lock.unlockNow()
+        lock.opening()
+        lock.processStopped()
+        runCurrent()
+        assertEquals(LockState.Unlocked, lock.state.value)
+        assertTrue(storage.open)
+        clock.advanceMillis(20_000)
+        advanceTimeBy(20_000)
+        lock.processStarted()
+        lock.returned()
+        runCurrent()
+        assertEquals("back within the trip", LockState.Unlocked, lock.state.value)
+        // The trip was used: the next departure locks at once again.
+        lock.processStopped()
+        runCurrent()
+        assertEquals(LockState.Locked, lock.state.value)
+        assertFalse(storage.open)
+    }
+
+    @Test
+    fun `a picker trip that outlasts its bound locks`() = runTest {
+        val lock = controller()
+        lock.unlockNow()
+        lock.opening()
+        lock.processStopped()
+        runCurrent()
+        clock.advanceMillis(PICKER_TRIP_MILLIS)
+        advanceTimeBy(PICKER_TRIP_MILLIS + 1)
+        runCurrent()
+        assertEquals(LockState.Locked, lock.state.value)
+        assertFalse(storage.open)
+    }
+
+    @Test
+    fun `a late return from a long picker trip shows nothing`() = runTest {
+        val lock = controller()
+        lock.unlockNow()
+        lock.opening()
+        lock.processStopped()
+        runCurrent()
+        // The timer has not run yet (deep sleep), but the return is checked against the boot clock.
+        clock.advanceMillis(PICKER_TRIP_MILLIS + 1)
+        lock.processStarted()
+        assertEquals(LockState.Locked, lock.state.value)
+        runCurrent()
+        assertFalse("the keys were zeroed", storage.open)
+    }
+
+    @Test
+    fun `the screen turning off ends a picker trip`() = runTest {
+        // Security review M-1: the timer does not count while the phone sleeps, so a dark screen ends the trip.
+        val lock = controller()
+        lock.unlockNow()
+        lock.opening()
+        lock.processStopped()
+        runCurrent()
+        assertEquals(LockState.Unlocked, lock.state.value)
+        lock.screenOff()
+        runCurrent()
+        assertEquals(LockState.Locked, lock.state.value)
+        assertFalse(storage.open)
+    }
+
+    @Test
+    fun `the screen turning off before Nook is reported gone still ends the trip`() = runTest {
+        // The process stop arrives about 0.7 s after the last activity stops; the screen can go dark first.
+        val lock = controller()
+        lock.unlockNow()
+        lock.opening()
+        lock.screenOff()
+        runCurrent()
+        lock.processStopped()
+        runCurrent()
+        assertEquals(LockState.Locked, lock.state.value)
+        assertFalse(storage.open)
+    }
+
+    @Test
+    fun `the screen turning off during a trip leaves a timed delay counting from departure`() = runTest {
+        storage.delay = LockDelay.ThirtySeconds.storageValue
+        val lock = controller()
+        lock.unlockNow()
+        lock.opening()
+        lock.processStopped()
+        runCurrent()
+        clock.advanceMillis(10_000)
+        advanceTimeBy(10_000)
+        lock.screenOff()
+        runCurrent()
+        assertEquals(LockState.Unlocked, lock.state.value)
+        clock.advanceMillis(20_000)
+        advanceTimeBy(20_001)
+        assertEquals("thirty seconds after leaving, not after the screen went dark", LockState.Locked, lock.state.value)
+        assertFalse(storage.open)
+    }
+
+    @Test
+    fun `an announcement is bounded from when it was made, not from departure`() = runTest {
+        val lock = controller()
+        lock.unlockNow()
+        lock.opening()
+        clock.advanceMillis(PICKER_TRIP_MILLIS + 1)
+        advanceTimeBy(PICKER_TRIP_MILLIS + 1)
+        lock.processStopped()
+        runCurrent()
+        assertEquals(LockState.Locked, lock.state.value)
+        assertFalse(storage.open)
+    }
+
+    @Test
+    fun `a lock clears an announcement that never left`() = runTest {
+        // Security review L1: a picker that failed to launch, then Lock now, then an unlock: no trip is left over.
+        val lock = controller()
+        lock.unlockNow()
+        lock.opening()
+        lock.lockNow()
+        lock.unlockNow()
+        lock.processStopped()
+        runCurrent()
+        assertEquals(LockState.Locked, lock.state.value)
+    }
+
+    @Test
+    fun `a picker trip announced while locked changes nothing`() = runTest {
+        val lock = controller()
+        lock.opening()
+        lock.unlockNow()
+        lock.processStopped()
+        runCurrent()
+        assertEquals(LockState.Locked, lock.state.value)
     }
 
     @Test

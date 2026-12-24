@@ -2,6 +2,21 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## M7 — Watch Together, Sync Mode (2026-12-24)
+
+### Added
+- **Watch a film together** (FR-WATCH-1, ADR-075). Choose "Watch together" in the conversation's menu and pick a video on your phone. Your partner gets an invitation in the conversation with its name, length and size, and picks their own copy of the same file. Nook checks that both copies are the same file, then counts down 3, 2, 1 and starts on both phones at once. No video is sent: each phone plays its own copy.
+- **Either of you controls both.** Play, pause, skip, seek and speed happen on both phones. If both of you act at the same moment, both phones settle on the same choice.
+- **Stays in step.** The phones align their clocks over the encrypted connection, and the follower speeds up or slows down by a few percent to stay within tens of milliseconds, seeking only when it is far off. If one phone stalls, both pause and start again together. If the connection drops, the film pauses and waits.
+- **A full player with familiar controls.** Tap to show or hide the controls. Double-tap the left or right side to skip 10 seconds. Drag sideways to seek, with a time preview. Drag up or down on the left for brightness and on the right for volume. A lock ignores touches until you unlock it. Fit, fill or stretch the picture, change the speed, and choose the audio track and subtitles for yourself. The scrubber shows your partner's playhead as a small dot, and "Both in sync" tells you when you are together.
+- **With a call.** A running call becomes a small pill over the film, with Mute and End one tap away.
+
+### Security and privacy
+- Your partner sees only the file's name, size and length, and a fingerprint that proves the copies match. Nothing else about the file leaves your phone.
+- The player reads only the file you picked: Nook asks for no storage permission, stops using the access when you stop watching, and its player cannot open network addresses. The player's diagnostics reporting to the system's media metrics service is turned off.
+- Hardened after security and protocol reviews: an invitation alone cannot keep a session up or start playback, every waiting step times out, lost messages and stalls are repaired without undoing a newer command, watching pauses on both phones when Nook leaves the screen, and the screen stays on only while the film plays. Watch messages are padded to one size.
+- Watch messages ride the call's or chat's encrypted session, and are only exchanged when both phones support them.
+
 ## UI redesign, part 1 — Conversation Home, Bubbles and Call Controls (2026-12-24)
 
 ### Changed

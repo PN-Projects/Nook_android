@@ -248,6 +248,20 @@ class AppLockControllerTest {
     }
 
     @Test
+    fun `the screen turning off before Nook is reported gone still ends the trip`() = runTest {
+        // The process stop arrives about 0.7 s after the last activity stops; the screen can go dark first.
+        val lock = controller()
+        lock.unlockNow()
+        lock.opening()
+        lock.screenOff()
+        runCurrent()
+        lock.processStopped()
+        runCurrent()
+        assertEquals(LockState.Locked, lock.state.value)
+        assertFalse(storage.open)
+    }
+
+    @Test
     fun `the screen turning off during a trip leaves a timed delay counting from departure`() = runTest {
         storage.delay = LockDelay.ThirtySeconds.storageValue
         val lock = controller()

@@ -167,19 +167,22 @@ class CallCoordinator(
     private val port = RelayPort()
     private val foreground = MutableStateFlow(false)
 
-    /** A picker opened from Nook is in front (WatchTransport.setPicking); cleared on return or after the hold. */
-    private val picking = MutableStateFlow(false)
-    private var pickingTimeout: Job? = null
+    private val chatOpen = MutableStateFlow(false)
+    private val watching = MutableStateFlow(false)
 
-    /** A quiet session is wished for now (presence shared, chat open or a watch session): read by [setPicking]. */
+    /** The latest presence setting, kept so the picker hold reads the whole wish synchronously (re-review L-1). */
     @Volatile
-    private var wished = false
+    private var presenceNow = false
+
+    /** A picker opened from Nook is in front (WatchTransport.setPicking): ADR-077's bounded quiet-session hold. */
+    private val pickerHold = PickerHold(scope, WatchTransport.PICKER_HOLD_MILLIS) {
+        presenceNow || chatOpen.value || watching.value
+    }
+    private val picking = pickerHold.picking
 
     /** Nook is in front, or a picker it opened is (a short, bounded hold: the person is still in Nook's flow). */
     private val present = combine(foreground, picking) { front, pick -> front || pick }
     private val listeningState = MutableStateFlow(false)
-    private val chatOpen = MutableStateFlow(false)
-    private val watching = MutableStateFlow(false)
     private val diagnosticsState = MutableStateFlow(CallDiagnostics())
     private val pendingRing = MutableStateFlow<PendingRing?>(null)
 
@@ -261,8 +264,9 @@ class CallCoordinator(
             // The chat counts as closed while the picker covers it; the pick itself is the wish to talk.
             // A picker only keeps a session already wished for (security review M1): it never starts one, so with
             // presence off, opening it from anywhere but an open chat or watch session shows nothing to the partner.
-            val wish = combine(presenceShared, chatOpen, watching) { shared, open, watch -> shared || open || watch }
-                .onEach { wished = it }
+            val wish = combine(presenceShared.onEach { presenceNow = it }, chatOpen, watching) { shared, open, watch ->
+                shared || open || watch
+            }
             val visible = combine(wish, picking) { wanted, pick -> wanted || pick }
             combine(listeningState, present, callActive, visible) { listen, front, call, show ->
                 listen && front && !call && show
@@ -321,24 +325,15 @@ class CallCoordinator(
     }
 
     override fun setWatching(active: Boolean) {
-        // A picker hold kept for a watch session ends with that session (security review L-2).
-        if (watching.value && !active) setPicking(false)
+        val was = watching.value
         watching.value = active
+        pickerHold.watchingChanged(was, active)
     }
 
     /** The screen turned off: a picker hold ends, as the app lock's trip does (ADR-077, security review M-1). */
-    fun screenOff() = setPicking(false)
+    fun screenOff() = pickerHold.screenOff()
 
-    override fun setPicking(active: Boolean) {
-        pickingTimeout?.cancel()
-        picking.value = active && wished
-        if (picking.value) {
-            pickingTimeout = scope.launch {
-                delay(WatchTransport.PICKER_HOLD_MILLIS)
-                picking.value = false
-            }
-        }
-    }
+    override fun setPicking(active: Boolean) = pickerHold.set(active)
 
     /**
      * Opens quiet sessions until cancelled (the policy changed). The partner's phone joins when Nook is open there;

@@ -50,7 +50,8 @@ interface LockableStorage {
  * - A phone without a secure lock screen never unlocks.
  * - A system picker Nook opens for the person ([PickerTrips], ADR-077) is one trip that counts as still being in
  *   Nook, for at most [PICKER_TRIP_MILLIS] from its opening: the lock waits that long (or the chosen delay, if
- *   longer) and the trip ends at the next return, whichever way the person came back.
+ *   longer). The trip ends at the next return, whichever way the person came back, or when the screen turns off
+ *   ([screenOff]), since timers do not count while the phone sleeps.
  *
  * Process events are started undispatched on the caller's thread and serialized by a fair (FIFO) mutex, so they take
  * effect in the order they happened. Thread-safe.

@@ -99,6 +99,8 @@ class MediaImporter @Inject constructor(
      * VoiceNote.
      */
     suspend fun fromRecording(file: File, kind: AttachmentKind): Outcome<ImportedMedia> = withContext(dispatchers.io) {
+        // Read now: a lock screen over a delivery hold leaves it to this import, which shreds it below.
+        session.useTemporary(file, using = true)
         try {
             val head = FileInputStream(file).use { readHead(it) }
             if (MetadataStripper.detect(head) != StripFormat.IsoMedia) return@withContext failure(UNSUPPORTED)
@@ -114,6 +116,7 @@ class MediaImporter @Inject constructor(
             failure(ErrorCode.MEDIA_FILE_UNAVAILABLE, cause = io)
         } finally {
             session.shredTemporaryFile(file)
+            session.useTemporary(file, using = false)
         }
     }
 

@@ -2,6 +2,15 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Reliability — Photos and Videos Arrive Even When You Switch Apps (2026-12-25)
+
+### Fixed
+- **Leaving Nook no longer cuts off a photo or video on its way** (ADR-084). Before, switching to another app locked Nook at once and stopped any transfer part-way until you both opened Nook again. Now Nook's screen still locks as you chose, but it finishes what is on its way, for up to two minutes, with a quiet "Finishing a delivery" notification. It stops as soon as nothing is left, when the transfer stops moving for 10 seconds, or when you lock the phone before Android has let it start. Only something actually moving counts: a photo your partner has not opened yet does not keep anything open. A call still ends when Nook's screen locks. With nothing in flight, nothing changes.
+- **A transfer that stalls is tried again in the same session**, after rests of 10, 20, 40 and 80 seconds, from the first missing piece, instead of waiting for the next time you both open Nook.
+
+### Security note
+- For up to two minutes after Nook's screen locks, while a delivery is still moving, its storage keys stay in memory behind the lock screen; the chat window, shared lists and sticker images are dropped from memory at once, and the notification shows for as long as it lasts. Lock now, the panic lock and a wipe still close everything at once. Not yet measured on real phones: Android may end the delivery sooner, and a Nook that Android freezes can keep the keys longer, as with any timed lock delay. Needs human review.
+
 ## Calls Ring and Messages Alert While Nook Is Closed (2026-12-25)
 
 ### Added

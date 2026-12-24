@@ -6,10 +6,13 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import nook.core.common.error.ErrorCode
+import nook.core.common.platform.Delivery
+import nook.core.common.platform.DeliveryHold
 import nook.core.common.platform.PICKER_TRIP_MILLIS
 import nook.core.common.result.Outcome
 import nook.core.common.result.failure
 import nook.core.testing.FakeClock
+import nook.core.testing.SchedulerClock
 import nook.core.testing.TestDispatcherProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -41,6 +44,13 @@ class AppLockControllerTest {
         override suspend fun lock() {
             locks++
             open = false
+            veiled = false
+        }
+
+        var veiled = false
+
+        override fun veil(on: Boolean) {
+            veiled = on
         }
 
         override suspend fun afterFirstUnlock() {
@@ -58,11 +68,25 @@ class AppLockControllerTest {
     private val storage = FakeStorage()
     private val clock = FakeClock()
 
-    private fun TestScope.controller() = AppLockController(
+    private fun TestScope.controller(delivery: DeliveryHold? = null) = AppLockController(
         storage,
         { secure },
         clock,
         TestDispatcherProvider(kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)),
+        delivery,
+    )
+
+    /** Something is on its way while this is true (ADR-084). */
+    private var owed = false
+
+    private var progress = 0L
+
+    // The hold measures the scheduler's time; the lock's own delay uses the manual clock above.
+    private fun TestScope.hold() = DeliveryHold(
+        probe = { Delivery(owed, progress++) },
+        clock = SchedulerClock(testScheduler),
+        scope = backgroundScope,
+        unlocked = { storage.open },
     )
 
     private suspend fun AppLockController.unlockNow() {
@@ -370,6 +394,103 @@ class AppLockControllerTest {
         assertEquals(LockState.Unlocked, lock.state.value)
         lock.promptLost()
         assertEquals("only Authenticating is reset", LockState.Unlocked, lock.state.value)
+    }
+
+    @Test
+    fun `leaving with something on its way hides content at once and closes storage when delivery settles`() =
+        runTest {
+            val hold = hold()
+            val lock = controller(hold)
+            lock.unlockNow()
+            owed = true
+            lock.processStopped()
+            runCurrent()
+            hold.promoted()
+            assertEquals("content leaves the screen at once", LockState.Locked, lock.state.value)
+            assertTrue("content flows go empty (INTIMATE_MEDIA_PROTECTION row 7)", storage.veiled)
+            assertTrue("storage stays open for the delivery", storage.open)
+            advanceTimeBy(30_000)
+            assertTrue(storage.open)
+            owed = false
+            advanceTimeBy(DeliveryHold.SETTLE_MILLIS + DeliveryHold.PROBE_MILLIS * 2)
+            runCurrent()
+            assertFalse("closed once nothing is owed", storage.open)
+            assertFalse(hold.holding.value)
+        }
+
+    @Test
+    fun `the hold never keeps storage open beyond the grace`() = runTest {
+        val hold = hold()
+        val lock = controller(hold)
+        lock.unlockNow()
+        owed = true
+        lock.processStopped()
+        runCurrent()
+        hold.promoted()
+        advanceTimeBy(DeliveryHold.GRACE_MILLIS - DeliveryHold.PROBE_MILLIS)
+        assertTrue(storage.open)
+        advanceTimeBy(DeliveryHold.PROBE_MILLIS * 2)
+        runCurrent()
+        assertFalse(storage.open)
+    }
+
+    @Test
+    fun `a hold the keep-alive service never confirms closes storage`() = runTest {
+        val hold = hold()
+        val lock = controller(hold)
+        lock.unlockNow()
+        owed = true
+        lock.processStopped()
+        advanceTimeBy(DeliveryHold.PROMOTE_MILLIS + DeliveryHold.PROBE_MILLIS * 2)
+        runCurrent()
+        assertFalse("fails closed (security review H2)", storage.open)
+    }
+
+    @Test
+    fun `leaving with nothing owed closes storage within the first probe`() = runTest {
+        val lock = controller(hold())
+        lock.unlockNow()
+        lock.processStopped()
+        runCurrent()
+        assertEquals(LockState.Locked, lock.state.value)
+        assertFalse(storage.open)
+    }
+
+    @Test
+    fun `lock now and returning end a hold at once`() = runTest {
+        val hold = hold()
+        val lock = controller(hold)
+        lock.unlockNow()
+        owed = true
+        lock.processStopped()
+        runCurrent()
+        hold.promoted()
+        assertTrue(storage.open)
+        lock.lockNow()
+        assertFalse("an explicit lock never waits for delivery", storage.open)
+        assertFalse(hold.holding.value)
+
+        lock.unlockNow()
+        assertFalse("unlocking shows content again", storage.veiled)
+        lock.processStopped()
+        runCurrent()
+        hold.promoted()
+        assertTrue(storage.open)
+        lock.processStarted()
+        runCurrent()
+        assertEquals("returning meets the lock as before", LockState.Locked, lock.state.value)
+        assertFalse(storage.open)
+    }
+
+    @Test
+    fun `no hold starts while locked`() = runTest {
+        val hold = hold()
+        val lock = controller(hold)
+        owed = true
+        lock.processStopped()
+        hold.left() // Even asked directly: storage is closed.
+        runCurrent()
+        assertFalse(hold.holding.value)
     }
 
     @Test

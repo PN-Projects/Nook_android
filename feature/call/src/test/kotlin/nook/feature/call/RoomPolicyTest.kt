@@ -45,4 +45,27 @@ class RoomPolicyTest {
             assertFalse(RoomPolicy.wanted(unlocked = true, verified = true, foreground, active).endCall)
         }
     }
+
+    /** ADR-084, security review H-N1: a delivery hold keeps storage open behind the lock screen, never a call. */
+    @Test
+    fun aCallEndsWhenContentStopsShowingEvenWithStorageOpen() {
+        val held = RoomPolicy.wanted(
+            unlocked = true,
+            verified = true,
+            foreground = true,
+            callActive = true,
+            shown = false
+        )
+        assertTrue(held.endCall)
+        assertTrue("delivery keeps listening", held.listen)
+        assertFalse(
+            RoomPolicy.wanted(
+                unlocked = true,
+                verified = true,
+                foreground = true,
+                callActive = false,
+                shown = false
+            ).endCall,
+        )
+    }
 }

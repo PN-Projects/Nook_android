@@ -243,6 +243,42 @@ class StorageSession(
     /** True while unlocked. Observed by the lock screen and by features that must hide content when locked. */
     val isUnlocked: StateFlow<Boolean> = stateFlow.asStateFlow()
 
+    private val shownFlow = MutableStateFlow(false)
+    private val heldFlow = MutableStateFlow(false)
+    private val inUse: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /**
+     * True from the moment storage opened until its database is closed and its keys dropped (ADR-084). [isUnlocked]
+     * goes false first, at the start of a lock; this goes false only after open work drained and the close ran, so a
+     * wake lock held until then never lets a sleeping phone keep keys (security review round 3, L1).
+     */
+    val keysHeld: StateFlow<Boolean> = heldFlow.asStateFlow()
+
+    @Volatile
+    private var veiled = false
+
+    /**
+     * True while content may be shown: storage is open and the screen is not locked over a delivery hold (ADR-084).
+     * Every flow that hands decrypted content to the UI or a memory cache follows this, not [isUnlocked], so nothing
+     * decrypted stays in the heap behind the lock screen (INTIMATE_MEDIA_PROTECTION.md row 7). Engines that only move
+     * sealed bytes or store what arrives may keep working on [isUnlocked].
+     */
+    val contentShown: StateFlow<Boolean> = shownFlow.asStateFlow()
+
+    /** ADR-084: the screen locked while storage stays open for a delivery hold; [contentShown] goes false. */
+    @Synchronized
+    fun veil(on: Boolean) {
+        veiled = on
+        shownFlow.value = stateFlow.value && !on
+    }
+
+    @Synchronized
+    private fun publish(unlocked: Boolean) {
+        if (!unlocked) veiled = false
+        stateFlow.value = unlocked
+        shownFlow.value = unlocked && !veiled
+    }
+
     /**
      * A new, empty file with a random name in the private no-backup temporary directory, for a video or voice
      * recording that is stripped into the vault straight after and then shredded (FR-MEDIA-1). Every start shreds
@@ -250,7 +286,8 @@ class StorageSession(
      * [suffix] is a short lower-case extension such as "mp4".
      */
     fun newTemporaryFile(suffix: String): Outcome<File> {
-        if (open == null) return failure(ErrorCode.STORAGE_LOCKED)
+        // Behind the lock screen of a delivery hold no new plaintext file starts (protocol review round 3, M4).
+        if (open == null || veiled) return failure(ErrorCode.STORAGE_LOCKED)
         if (!TEMP_SUFFIX.matches(suffix)) return failure(ErrorCode.PROTOCOL_INVALID_FIELD)
         return try {
             layout.temporaryDirectory.mkdirs()
@@ -279,8 +316,9 @@ class StorageSession(
                 open != null -> Outcome.Unit
                 else -> withContext(dispatchers.io) { openStorage() }.map { opened ->
                     open = opened
+                    heldFlow.value = true
                     accepting = true
-                    stateFlow.value = true
+                    publish(true)
                 }
             }
         }
@@ -294,6 +332,30 @@ class StorageSession(
      */
     suspend fun lock() = withContext(NonCancellable) {
         if (transitions.withLock { lockLocked() }) shredTemporary()
+    }
+
+    /**
+     * The lock screen covers a delivery hold (ADR-084): plaintext temporary files (a recording cut short by leaving)
+     * are shredded now, as a lock would, instead of when the hold ends (protocol review round 3, M4). Nothing that a
+     * hold keeps working on uses them: transfers write sealed bytes only.
+     */
+    suspend fun shredWhileVeiled() {
+        if (!veiled) return
+        // A recording being imported into the vault is skipped: its import shreds it as it ends (round 4, M2).
+        withContext(dispatchers.io) {
+            val shredder = Shredder(random)
+            layout.temporaryDirectory.listFiles()?.forEach { child ->
+                when {
+                    child.isDirectory -> shredder.shredTree(child)
+                    child.name !in inUse -> shredder.shredQuietly(child)
+                }
+            }
+        }
+    }
+
+    /** A temporary file read by an import now: [shredWhileVeiled] leaves it to the import. O(1). */
+    fun useTemporary(file: File, using: Boolean) {
+        if (using) inUse += file.name else inUse -= file.name
     }
 
     private suspend fun shredTemporary() {
@@ -379,12 +441,16 @@ class StorageSession(
     private suspend fun lockLocked(): Boolean {
         val current = open ?: return false
         accepting = false
-        stateFlow.value = false
+        publish(false)
         try {
             withTimeoutOrNull(lockGrace) { leases.first { it == 0 } }
         } finally {
             open = null
-            withContext(dispatchers.io) { closeQuietly(current) }
+            try {
+                withContext(dispatchers.io) { closeQuietly(current) }
+            } finally {
+                heldFlow.value = false
+            }
         }
         return true
     }

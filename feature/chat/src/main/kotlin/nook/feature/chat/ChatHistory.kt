@@ -25,7 +25,8 @@ class ChatHistory(private val session: StorageSession) {
     fun waiting(): Flow<Int> = observe(0) { it.waitingCount() }
 
     private fun <T> observe(empty: T, query: (ChatDao) -> Flow<T>): Flow<T> =
-        session.isUnlocked.flatMapLatest { unlocked ->
+        // Content follows contentShown (ADR-084): empty behind the lock screen even while a delivery hold runs.
+        session.contentShown.flatMapLatest { unlocked ->
             if (!unlocked) {
                 flowOf(empty)
             } else {

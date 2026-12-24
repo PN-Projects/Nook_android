@@ -90,7 +90,8 @@ class RoomSharedStore(private val session: StorageSession, private val dispatche
     }
 
     override fun visibleItems(collection: String, limit: Int): Flow<List<SharedItemEntity>> =
-        session.isUnlocked.flatMapLatest { unlocked ->
+        // Content follows contentShown (ADR-084): empty behind the lock screen even while a delivery hold runs.
+        session.contentShown.flatMapLatest { unlocked ->
             if (!unlocked) {
                 flowOf(emptyList())
             } else {

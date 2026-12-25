@@ -27,7 +27,7 @@ class VoicePlaybackTest {
     private class FakeTrack(override val durationMillis: Long = 10_000) : VoiceTrack {
         var playing = false
         var released = false
-        var speed = 1f
+        var rate = 1f
         var playRefused = false
         val seeks = mutableListOf<Long>()
         override var positionMillis: Long = 0
@@ -35,7 +35,7 @@ class VoicePlaybackTest {
         override fun play(speed: Float): Boolean {
             if (playRefused) return false
             playing = true
-            this.speed = speed
+            rate = speed
             return true
         }
 
@@ -49,7 +49,7 @@ class VoicePlaybackTest {
         }
 
         override fun setSpeed(speed: Float) {
-            this.speed = speed
+            rate = speed
         }
 
         override fun release() {
@@ -148,16 +148,16 @@ class VoicePlaybackTest {
         runCurrent()
         val track = opener.tracks.getValue("a")
         player.cycleSpeed()
-        assertEquals(1.5f, track.speed, 0f)
+        assertEquals(1.5f, track.rate, 0f)
         player.cycleSpeed()
-        assertEquals(2f, track.speed, 0f)
+        assertEquals(2f, track.rate, 0f)
         assertEquals(VoiceSpeed.Double, player.state.value.speed)
         player.toggle("b", ref("b"))
         runCurrent()
-        assertEquals(2f, opener.tracks.getValue("b").speed, 0f)
+        assertEquals(2f, opener.tracks.getValue("b").rate, 0f)
         player.cycleSpeed()
         assertEquals(VoiceSpeed.Normal, player.state.value.speed)
-        assertEquals(1f, opener.tracks.getValue("b").speed, 0f)
+        assertEquals(1f, opener.tracks.getValue("b").rate, 0f)
     }
 
     @Test

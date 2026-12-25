@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Daily question (FR-LD-11, ADR-095). Calm copy: no pressure, no streaks. -->
+    <string name="daily_title">Daily question</string>
+    <string name="daily_today">Today</string>
+    <string name="daily_yesterday">Yesterday</string>
+    <string name="daily_unavailable">Today\'s question could not be loaded.</string>
+    <string name="daily_yesterday_open">Yesterday\'s question is still open</string>
+    <string name="daily_back_to_today">Back to today</string>
+    <string name="daily_partner_answered">Your partner has answered. Your turn.</string>
+    <string name="daily_answer_label">Your answer</string>
+    <string name="daily_answer_hint">Your partner sees it only once they have answered too.</string>
+    <string name="daily_answer_send">Answer</string>
+    <string name="daily_waiting">Waiting for your partner</string>
+    <string name="daily_exchanging">Both answered. Opening when their answer arrives.</string>
+    <string name="daily_reveal">Both answered — tap to reveal</string>
+    <string name="daily_you">You</string>
+    <string name="daily_partner">Your partner</string>
+    <string name="daily_unverified">Could not verify</string>
+    <string name="daily_unverified_hint">Their answer did not match what they first sent, so it is not shown.</string>
+    <string name="daily_lost">Your answer is not on this phone.</string>
+    <string name="daily_their_question">They answered: %1$s</string>
+    <string name="daily_history">Earlier</string>
+    <string name="daily_history_more">Show all</string>
+    <string name="daily_history_less">Show fewer</string>
+    <string name="daily_history_reveal">Tap to reveal</string>
+    <string name="daily_history_partner_answered">Your partner answered</string>
+    <string name="daily_history_both">Both answered</string>
+    <string name="daily_history_not_answered">Not answered</string>
+    <string name="daily_answer_pair">%1$s: %2$s</string>
+    <string name="daily_problem_generic">That did not go through. Please try again in a moment.</string>
+    <string name="daily_problem_closed">This question is closed now.</string>
+    <string name="daily_problem_already">You have already answered this one.</string>
+    <string name="daily_problem_dismiss">Dismiss</string>
+</resources>

@@ -10,4 +10,6 @@ dependencies {
     implementation(project(":core:media"))
     // The checked archive's key is closed when storage locks (security review M3).
     implementation(project(":core:storage"))
+    // ADR-104: BuddyEngine is a core:shared sync port; the compiler needs its supertype.
+    implementation(project(":core:shared"))
 }

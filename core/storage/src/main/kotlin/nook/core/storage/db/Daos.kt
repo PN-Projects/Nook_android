@@ -306,9 +306,13 @@ interface PairingDao {
         failUnsentMessages(ErrorCode.PEER_REVOKED.stableId)
         // Together (ADR-087 item 7): the former partner's cards and own unsent signals go now, not at the next read.
         // Sharing (ADR-092 item 10): consent to share local time and sleep hours was given to this partner only.
+        // Buddy backup (ADR-104 items 7 and 9): this phone's own backup was made for this partner, and a half-received
+        // blob (its sealed transfer key) came from the partner that is going. Here, so every path that ends a
+        // pairing (removal, replacement and a rolled-back verification) deletes them (security re-review L2). The
+        // partner's whole blob this phone keeps survives a replacement for a while, and goes with an unpairing.
         deleteSettings(
             ChatSettingKeys.PAIRING_SCOPED + SharedSettingKeys.PAIRING_SCOPED + RestoreKeys.PAIRING_SCOPED +
-                TogetherKeys.PAIRING_SCOPED + SharedItem.PAIRING_SCOPED_KEYS,
+                TogetherKeys.PAIRING_SCOPED + SharedItem.PAIRING_SCOPED_KEYS + BuddyKeys.ENDS_WITH_PAIRING,
         )
         upsertSetting(SettingEntity(ChatSettingKeys.CHANGES_SENT_AT, now.toString()))
         deleteSharedOps()
@@ -452,6 +456,7 @@ interface PairingDao {
      * Rolls back a verification during the linger (ADR-047 item 10): removes only the partner with [identityHash],
      * whatever its state, never blocks, and deletes the linger row. Idempotent. Chat may already have run with that
      * partner, so its state goes too, as on removal (ADR-064 item 3); a repeat that removes nothing leaves chat alone.
+     * Buddy backup's pairing-bound keys go with it (resetPairingData, security re-review L2).
      */
     @Transaction
     suspend fun rollBackVerification(identityHash: String, now: Long) {
@@ -467,6 +472,8 @@ interface PairingDao {
     suspend fun revoke(identityHash: String, now: Long, block: Boolean) {
         deletePartner()
         deletePairingSession()
+        // Buddy backup's pairing-bound keys go in resetPairingData; the partner's blob this phone keeps survives a
+        // replacement (re-pairing) for a while, and goes with an unpairing (unpair below, ADR-104 item 7).
         // Chat belongs to one pairing (M5): the ratchet's secrets go now, not at the next session; nothing queued for
         // the old partner can reach a new one; and the markers restart, so no old change or read position is sent.
         resetPairingData(now)
@@ -474,6 +481,16 @@ interface PairingDao {
             upsertRevoked(RevokedIdentityEntity(identityHash, now))
             pruneRevoked()
         }
+    }
+
+    /**
+     * The person removes their partner (ADR-104 item 7): as [revoke], and the partner's buddy backup blob this phone
+     * keeps goes too, in the same transaction. Deleting its wrapped key crypto-shreds the vault file at once.
+     */
+    @Transaction
+    suspend fun unpair(identityHash: String, now: Long, block: Boolean) {
+        revoke(identityHash, now, block)
+        deleteSettings(BuddyKeys.ENDS_WITH_UNPAIR)
     }
 
     @Query("SELECT identity_hash FROM partner WHERE id = 1 AND verification_state = 'Verified'")

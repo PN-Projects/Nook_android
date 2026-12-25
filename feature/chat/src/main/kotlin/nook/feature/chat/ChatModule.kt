@@ -31,6 +31,8 @@ import nook.core.designsystem.secure.CaptureWatch
 import nook.core.history.HistorySyncPort
 import nook.core.history.RestoreMediaGrant
 import nook.core.history.RestoreSyncPort
+import nook.core.history.buddy.BuddySyncPort
+import nook.core.history.buddy.BuddyTransfers
 import nook.core.protocol.chat.MessageId
 import nook.core.rtc.ChatTransport
 import nook.core.rtc.TransferTransport
@@ -80,6 +82,7 @@ object ChatModule {
         logger: NookLogger,
         clock: NookClock,
         restoreGrant: RestoreMediaGrant,
+        buddy: BuddyTransfers,
     ): TransferEngine = TransferEngine(
         transport = transport,
         store = store,
@@ -89,6 +92,7 @@ object ChatModule {
         logger = logger,
         now = clock::nowEpochMillis,
         restoreGrant = restoreGrant,
+        buddy = buddy,
     ).also { it.start() }
 
     /**
@@ -151,6 +155,7 @@ object ChatModule {
         history: HistorySyncPort,
         restore: RestoreSyncPort,
         together: TogetherSyncPort,
+        buddy: BuddySyncPort,
         files: AttachmentFiles,
         transfers: TransferEngine,
         stickers: StickerLibrary,
@@ -235,6 +240,7 @@ object ChatModule {
             onOwnChanged = { id -> MessageId.parse(id)?.let { alerts.withdraw(it.bytes) } },
             // Capture notices only while content shows: never behind the lock screen (integration review L2).
             contentShown = { session.contentShown.value },
+            buddy = buddy,
         ).also { engine ->
             engine.start()
             moveEarlyIn(engine, early, records, session, scope)

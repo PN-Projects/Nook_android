@@ -39,6 +39,7 @@ import nook.core.protocol.mailbox.SmallText
 import nook.core.protocol.shared.ProtocolFeatures
 import nook.core.protocol.text.StrictUtf8
 import nook.core.ratchet.ChatRatchet
+import nook.core.ratchet.Decrypted
 import nook.core.rtc.ChatInbound
 import nook.core.rtc.ChatLink
 import nook.core.rtc.ChatSend
@@ -155,6 +156,8 @@ class ChatEngine(
      * capture notice, which is refused while false; false by default, so a notice fails closed (integration review L2).
      */
     private val contentShown: () -> Boolean = { false },
+    /** Buddy backup offers and answers, carried inside this ratchet (ADR-104); null: not part of this build. */
+    private val buddy: SharedSyncPort? = null,
 ) {
     private sealed interface Input {
         class Link(val link: ChatLink?) : Input
@@ -269,6 +272,8 @@ class ChatEngine(
         history?.let { RatchetPort(it, ProtocolFeatures.HISTORY, ChatMessage::History, strict = true) },
         restore?.let { RatchetPort(it, ProtocolFeatures.RESTORE, ChatMessage::Restore, strict = true) },
         together?.let { RatchetPort(it, ProtocolFeatures.TOGETHER, ChatMessage::Together) },
+        // Strict: type 16 goes only to a partner that announced Caps bit 30 in this session (ADR-104).
+        buddy?.let { RatchetPort(it, ProtocolFeatures.BUDDY, ChatMessage::Buddy, strict = true) },
     )
 
     /** The partner is typing (cleared after [TYPING_TIMEOUT] without a refresh, or when the session ends). */
@@ -490,7 +495,13 @@ class ChatEngine(
         val current = state?.takeIf { it.link.epoch == epoch && plug.epoch == epoch && !it.halted }
             ?: return LinkSend.Closed
         if (!current.ready) return LinkSend.Busy
-        return when (transmit(current, plug.wrap(payload))) {
+        val message = plug.wrap(payload)
+        val sent = try {
+            transmit(current, message)
+        } finally {
+            forget(message)
+        }
+        return when (sent) {
             Tx.Sent -> LinkSend.Sent
             Tx.Busy -> LinkSend.Busy
             Tx.Unsendable, Tx.Closed -> LinkSend.Closed
@@ -767,6 +778,19 @@ class ChatEngine(
         class Malformed(val code: ErrorCode) : Opened
     }
 
+    /** Decodes and applies one decrypted plaintext; a buddy message's plaintext is zeroed after (ADR-104 L6). */
+    private fun applyOpened(tx: ChatTx, opened: Decrypted, minor: Int, now: Long, since: Long): Opened =
+        when (val decoded = ChatCodec.decode(opened.plaintext, minor)) {
+            is Outcome.Failure -> Opened.Malformed(decoded.error.code)
+            is Outcome.Success -> {
+                val message = (decoded.value as? DecodedChat.Message)?.message
+                val applied = message?.let { applyNoted(tx, it, now, since) } ?: Received()
+                // It may hold a transfer key or a return token: the message keeps its own copy until the port has it.
+                if (message is ChatMessage.Buddy) opened.plaintext.fill(0)
+                Opened.Applied(applied.copy(firstContact = opened.firstContact))
+            }
+        }
+
     private suspend fun onEnvelope(current: LinkState, bytes: ByteArray) {
         val envelope = when (val parsed = ChatEnvelope.decode(bytes)) {
             is Outcome.Failure -> return abort(current.link.epoch, parsed.error.code)
@@ -777,14 +801,7 @@ class ChatEngine(
         val outcome = store.transaction { tx ->
             when (val opened = ratchet(tx).decrypt(envelope)) {
                 is Outcome.Failure -> Opened.Refused(opened.error.code)
-                is Outcome.Success -> when (val decoded = ChatCodec.decode(opened.value.plaintext, minor)) {
-                    is Outcome.Failure -> Opened.Malformed(decoded.error.code)
-                    is Outcome.Success -> {
-                        val message = (decoded.value as? DecodedChat.Message)?.message
-                        val applied = message?.let { applyNoted(tx, it, now, current.since) } ?: Received()
-                        Opened.Applied(applied.copy(firstContact = opened.value.firstContact))
-                    }
-                }
+                is Outcome.Success -> applyOpened(tx, opened.value, minor, now, current.since)
             }
         }
         val received = when (val result = (outcome as? Outcome.Success)?.value) {
@@ -805,6 +822,8 @@ class ChatEngine(
         received.typing?.let(::setTyping)
         received.port?.let { (feature, payload) ->
             onPort(current, ports.firstOrNull { it.feature == feature }, payload)
+            // The buddy port copies what it keeps; this copy may hold a transfer key or a return token (ADR-104 L6).
+            if (feature == ProtocolFeatures.BUDDY) payload.fill(0)
         }
         received.delivered?.let { id ->
             transmit(current, ChatMessage.Receipt(ReceiptKind.Delivered, listOf(id.toId())))
@@ -903,6 +922,7 @@ class ChatEngine(
         is ChatMessage.History -> Received(port = ProtocolFeatures.HISTORY to message.payload)
         is ChatMessage.Restore -> Received(port = ProtocolFeatures.RESTORE to message.payload)
         is ChatMessage.Together -> Received(port = ProtocolFeatures.TOGETHER to message.payload)
+        is ChatMessage.Buddy -> Received(port = ProtocolFeatures.BUDDY to message.payload)
         is ChatMessage.Attachment -> {
             val row = incomingOffer(message, now, since)
             val stored = tx.insert(row)
@@ -2047,6 +2067,7 @@ class ChatEngine(
     private suspend fun transmit(current: LinkState, message: ChatMessage): Tx {
         val padded = (ChatCodec.encode(message) as? Outcome.Success)?.value ?: return Tx.Unsendable
         val sealed = store.transaction { ratchet(it).encrypt(padded) }
+        if (message is ChatMessage.Buddy) padded.fill(0) // May hold a transfer key or a return token (ADR-104 L6).
         val envelope = ((sealed as? Outcome.Success)?.value as? Outcome.Success)?.value ?: return Tx.Closed
         ChatFrames.fragments(envelope.encode()).forEachIndexed { index, fragment ->
             val result = send(current, ChatFrames.encode(fragment), patient = index > 0)
@@ -2070,6 +2091,14 @@ class ChatEngine(
     }
 
     private fun ratchet(tx: ChatTx) = ChatRatchet(tx.records, random, clock)
+
+    /**
+     * Zeroes the copy a port message made of a buddy payload once it is encrypted or refused: it may hold a transfer
+     * key or a return token (ADR-104 L6). Other port payloads hold no secret of their own. O(n) in its size.
+     */
+    private fun forget(message: ChatMessage) {
+        if (message is ChatMessage.Buddy) message.payload.fill(0)
+    }
 
     private fun String.toId(): MessageId = checkNotNull(MessageId.parse(this)) { "Invariant: stored ids parse" }
 

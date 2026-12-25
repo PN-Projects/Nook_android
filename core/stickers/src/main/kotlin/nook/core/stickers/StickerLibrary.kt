@@ -117,6 +117,7 @@ class StickerLibrary @Inject constructor(
 ) {
     private val unlockedState = MutableStateFlow(false)
     private val version = MutableStateFlow(0L)
+    private val removalCount = MutableStateFlow(0L)
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.io)
 
     /** Packs deleted with undo still pending (FR-STK-6): hidden from every list until they go or come back. */
@@ -134,6 +135,13 @@ class StickerLibrary @Inject constructor(
 
     /** Bumped after every change, so lists reload. */
     val changes: StateFlow<Long> = version.asStateFlow()
+
+    /**
+     * Bumped after something left the library: a sticker deleted or collected, a pack deleted, a sticker taken out of
+     * a pack. Buddy backup follows it so a deletion does not live on in the backup (ADR-104 item 6, CLAUDE.md rule
+     * 13). A count only: it never says what went.
+     */
+    val removals: StateFlow<Long> = removalCount.asStateFlow()
 
     fun unlock() {
         unlockedState.value = true
@@ -355,7 +363,10 @@ class StickerLibrary @Inject constructor(
                 shredAll(storage, listOfNotNull(name))
             }
         },
-    ).also { changed() }
+    ).also {
+        changed()
+        removed()
+    }
 
     // ---- Packs ------------------------------------------------------------------------------------------------------
 
@@ -437,7 +448,12 @@ class StickerLibrary @Inject constructor(
 
     /** Deletes a pack; stickers that were only in it (and are not favourites or in a chat) are shredded. */
     suspend fun deletePack(packId: String): Outcome<Unit> =
-        write { it.deletePack(packId) }.also { if (it is Outcome.Success) collect() }
+        write { it.deletePack(packId) }.also {
+            if (it is Outcome.Success) {
+                removed()
+                collect()
+            }
+        }
 
     /**
      * Adds a sticker at the end of a pack. AlreadyInPack is the duplicate detection of STICKERS.md section 8 test 4
@@ -472,7 +488,12 @@ class StickerLibrary @Inject constructor(
     }
 
     suspend fun removeFromPack(packId: String, hash: StickerHash): Outcome<Unit> =
-        editable(packId) { it.deleteMembership(packId, hash.bytes) }.also { if (it is Outcome.Success) collect() }
+        editable(packId) { it.deleteMembership(packId, hash.bytes) }.also {
+            if (it is Outcome.Success) {
+                removed()
+                collect()
+            }
+        }
 
     /** Reorders a sticker inside its pack between two neighbours (drag), one row changed. */
     suspend fun moveInPack(
@@ -502,7 +523,11 @@ class StickerLibrary @Inject constructor(
         )
     }
 
-    /** Moves stickers: copied into the target, then removed from the source (only those the target took). */
+    /**
+     * Moves stickers: copied into the target, then removed from the source (only those the target took). Taking them
+     * out of the source is a removal buddy backup hears of (security re-review L5): a pack that left the backup's
+     * scope, or a locked pack, may otherwise live on in it.
+     */
     suspend fun moveToPack(
         sourceId: String,
         targetId: String,
@@ -518,22 +543,35 @@ class StickerLibrary @Inject constructor(
             }
         }
         Outcome.Success(moved)
-    }
+    }.also { if (tookOut((it as? Outcome.Success)?.value ?: 0, packDeleted = false)) removed() }
 
-    /** Merges one pack into another, then deletes it; stickers that do not fit stay in the source pack. */
-    suspend fun mergePacks(sourceId: String, targetId: String): Outcome<Int> = transaction { dao ->
-        if (dao.pack(sourceId)?.origin == PackOrigin.BuiltIn) return@transaction failure(READ_ONLY)
-        val members = dao.memberships(sourceId, StickerLimits.STICKERS_PER_PACK)
-        var merged = 0
-        members.forEach { member ->
-            val result = addLocked(dao, targetId, member.hash, true)
-            if (result == AddResult.Added || result == AddResult.AlreadyInPack) {
-                dao.deleteMembership(sourceId, member.hash)
-                merged++
+    /**
+     * Merges one pack into another, then deletes it; stickers that do not fit stay in the source pack. Taking them
+     * out and deleting the pack are removals buddy backup hears of (security re-review L5).
+     */
+    suspend fun mergePacks(sourceId: String, targetId: String): Outcome<Int> {
+        val result = transaction { dao ->
+            if (dao.pack(sourceId)?.origin == PackOrigin.BuiltIn) return@transaction failure(READ_ONLY)
+            val members = dao.memberships(sourceId, StickerLimits.STICKERS_PER_PACK)
+            var merged = 0
+            members.forEach { member ->
+                val added = addLocked(dao, targetId, member.hash, true)
+                if (added == AddResult.Added || added == AddResult.AlreadyInPack) {
+                    dao.deleteMembership(sourceId, member.hash)
+                    merged++
+                }
+            }
+            val deleted = dao.memberCount(sourceId) == 0
+            if (deleted) dao.deletePack(sourceId)
+            Outcome.Success(merged to deleted)
+        }
+        return when (result) {
+            is Outcome.Failure -> result
+            is Outcome.Success -> {
+                if (tookOut(result.value.first, result.value.second)) removed()
+                Outcome.Success(result.value.first)
             }
         }
-        if (dao.memberCount(sourceId) == 0) dao.deletePack(sourceId)
-        Outcome.Success(merged)
     }
 
     /** A copy of a pack (same stickers, by reference) at the end of the list. */
@@ -606,7 +644,7 @@ class StickerLibrary @Inject constructor(
                 Outcome.Success(total)
             }
         },
-    ).also { if ((it as? Outcome.Success)?.value != 0) changed() }
+    ).also(::collected)
 
     /**
      * [collect] for the stickers of messages just removed: O(k log n), no library scan (protocol review M6A M4). At
@@ -629,7 +667,7 @@ class StickerLibrary @Inject constructor(
                     Outcome.Success(gone.size)
                 }
             },
-        ).also { if ((it as? Outcome.Success)?.value != 0) changed() }
+        ).also(::collected)
     }
 
     // ---- Helpers ----------------------------------------------------------------------------------------------------
@@ -655,6 +693,16 @@ class StickerLibrary @Inject constructor(
         }.take(StickerLimits.MAX_PACK_NAME_CHARS).takeIf { it.isNotBlank() }
 
     private fun changed() = version.update { it + 1 }
+
+    private fun removed() = removalCount.update { it + 1 }
+
+    /** After a collection: lists reload and buddy backup hears of a removal, unless nothing went. */
+    private fun collected(result: Outcome<Int>) {
+        if ((result as? Outcome.Success)?.value != 0) {
+            changed()
+            removed()
+        }
+    }
 
     private suspend fun <T> read(block: (StickerDao) -> T): Outcome<T> = flatten(
         session.withStorage { storage ->
@@ -689,6 +737,9 @@ class StickerLibrary @Inject constructor(
     }
 
     companion object {
+        /** Whether a move or merge took anything out of a pack (and so is a removal for buddy backup). O(1). */
+        internal fun tookOut(moved: Int, packDeleted: Boolean): Boolean = moved > 0 || packDeleted
+
         const val LIST_LIMIT = 60
         const val LAST_PACK_KEY = "stickers.last_pack"
         const val UNDO_MILLIS = 10_000L

@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -46,6 +45,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import nook.core.common.error.ErrorCode
@@ -170,6 +170,11 @@ fun ArchiveScreen(viewModel: ArchiveViewModel, onBack: () -> Unit) {
                 onClick = { earlier = true },
                 modifier = Modifier.fillMaxWidth(),
             )
+        }
+        if (asking == null && state.idleLike()) {
+            Spacer(Modifier.height(Nook.spacing.md))
+            // ADR-104: the buddy backup lives with the archive; its own view model owns its secrets.
+            BuddyBackupSection(hiltViewModel())
         }
         Spacer(Modifier.height(Nook.spacing.md))
         Card {
@@ -320,8 +325,10 @@ private fun Finished(text: String, onDone: () -> Unit, failed: Boolean = false) 
  */
 @Composable
 private fun PassphraseCard(confirm: Boolean, onCancel: () -> Unit, onAccepted: (CharSequence) -> Boolean) = Card {
-    val first = rememberTextFieldState()
-    val second = rememberTextFieldState()
+    // In memory only, never rememberTextFieldState (saveable): the saved-instance Bundle would carry the passphrase
+    // into system_server, beyond zeroing (security review M4, as PairingScreen does for the pairing secret).
+    val first = remember { TextFieldState() }
+    val second = remember { TextFieldState() }
     var problem by remember { mutableStateOf<Int?>(null) }
     DisposableEffect(Unit) {
         onDispose {

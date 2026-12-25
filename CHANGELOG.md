@@ -2,6 +2,19 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Buddy Backup (2026-12-25)
+
+### Added
+- **Backup on your partner's phone** (ADR-104, M6B). An opt-in encrypted backup of your settings and your private sticker library, kept on your partner's phone. Off by default; turning it on asks you to confirm it's you, then shows a recovery code once that you type back to confirm. Nook never stores the code. There is no passphrase option: your partner's phone keeps the copy, and a chosen phrase is easier for the person who knows you best to guess.
+- **Your partner's phone cannot open it.** It keeps the backup as locked data in its own vault, sees only its size, and can delete it; you are told when it does. A new backup replaces the old one only after it has arrived whole and its hash matches.
+- **Bringing it back.** After pairing again, you type your recovery code on the new phone to ask for the backup; your partner's phone sends it only for the right code, so a backup it gives back after a re-pairing reaches no one else. The new phone checks the whole file before changing anything, then adds what is missing without replacing anything newer. A wrong code changes nothing. If the code is lost, the backup cannot be opened or brought back by anyone.
+- **Security re-review fixes.** Removing your partner also stops a backup that is still arriving, and a blob that finishes after the pairing ended is thrown away; a half-received backup has the same 90-day limit as a whole one; your new partner cannot delete a backup kept from an earlier pairing; a rolled-back verification deletes the buddy state it should; moving or merging stickers out of a pack updates the backup too; a removal noticed while Nook was locked is handled at the next unlock; a damaged chunk from your partner ends that transfer instead of retrying it forever; a buddy message that does not decode ends the session; Nook's own copies of transfer keys and return tokens are zeroed after use (copies inside the encryption library are not).
+- **Third review fixes.** A connection that comes up while your partner is being removed sends and takes no backup; asking for a backup back forgets the code's key when your partner's phone says it has nothing or deleted it; giving a backup back now says plainly that it goes to whoever enters the recovery code.
+- Limits: at most 64 MB, updated at most once a day and only when it changed, never during a call, only with a partner whose Nook knows buddy backup (Caps bit 30, chat type 16). Vault photos and videos are not included.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones.
+
 ## Watch Together: Resume and Your Own Subtitles (2026-12-25)
 
 ### Added

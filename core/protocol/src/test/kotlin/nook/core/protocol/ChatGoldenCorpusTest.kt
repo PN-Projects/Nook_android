@@ -68,6 +68,8 @@ class ChatGoldenCorpusTest {
         // Added with ADR-101 (capture notices, gated by Caps feature bit 28).
         ChatMessage.CaptureNotice(id, T + 6, CaptureKind.Recording) to
             "0f0102030405060708090a0b0c0d0e0f100000019b796dd60602",
+        // Added with ADR-104 (buddy backup, gated by Caps feature bit 30).
+        ChatMessage.Buddy(byteArrayOf(0x04)) to "10000104",
     )
 
     @Test

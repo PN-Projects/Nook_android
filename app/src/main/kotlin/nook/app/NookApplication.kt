@@ -28,6 +28,7 @@ import nook.core.designsystem.secure.ScreenCapture
 import nook.core.designsystem.secure.SecureWindow
 import nook.core.history.RestoreEngine
 import nook.core.history.archive.ArchiveStaging
+import nook.core.history.buddy.BuddyEngine
 import nook.core.signaling.SignalingRuntime
 import nook.feature.call.CallCoordinator
 import nook.feature.call.CallLifecycle
@@ -63,6 +64,9 @@ class NookApplication : Application() {
 
     @Inject
     lateinit var transferEngine: TransferEngine
+
+    @Inject
+    lateinit var buddyEngine: BuddyEngine
 
     @Inject
     lateinit var archiveStaging: ArchiveStaging
@@ -160,6 +164,8 @@ class NookApplication : Application() {
                 .collect { inCall ->
                     restoreEngine.pause(inCall)
                     transferEngine.callActive(inCall)
+                    // ADR-104: buddy backup neither builds nor moves a blob during a call.
+                    buddyEngine.callActive(inCall)
                 }
         }
         // ADR-082: an archive copy staged by a process that died mid-import is deleted at every start.

@@ -60,7 +60,7 @@ object ArchiveModule {
      * Bytes the system can make available in [dir]'s volume, clearable caches included; 0 when unknown (fails
      * closed).
      */
-    private fun allocatable(context: Context, dir: File): Long = try {
+    internal fun allocatable(context: Context, dir: File): Long = try {
         val storage = context.getSystemService(StorageManager::class.java)
         storage?.getAllocatableBytes(storage.getUuidForPath(dir)) ?: 0L
     } catch (_: IOException) {

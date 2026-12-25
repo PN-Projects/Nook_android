@@ -39,6 +39,7 @@ import nook.core.history.RestoreMediaGrant
 import nook.core.history.RestoreSyncPort
 import nook.core.history.RoomHistoryStore
 import nook.core.history.RoomRestoreStore
+import nook.core.history.buddy.BuddyEngine
 import nook.core.rtc.IceDefaults
 import nook.core.shared.RoomSharedStore
 import nook.core.shared.SharedEngine
@@ -172,12 +173,16 @@ object CoreProviders {
 
     /**
      * Partner, identity and pairing rows in the encrypted database (ADR-045). Ending a pairing also ends the sharing
-     * choices made for that partner, in memory before the rows go (ADR-092 item 10).
+     * choices made for that partner, in memory before the rows go (ADR-092 item 10), and first tells a connected
+     * partner's phone to delete this phone's buddy backup (ADR-104 item 9). Lazy: the buddy engine needs partner trust.
      */
     @Provides
     @Singleton
-    fun partnerRecords(session: StorageSession, sharing: SharingSettings): PartnerRecords =
-        RoomPartnerRecords(session, sharing)
+    fun partnerRecords(
+        session: StorageSession,
+        sharing: SharingSettings,
+        buddy: dagger.Lazy<BuddyEngine>,
+    ): PartnerRecords = RoomPartnerRecords(session, sharing) { buddy.get().beforePairingEnds() }
 
     /** What this person shares with the partner (COUPLE_FEATURES.md section 4); read by chat and calls alike. */
     @Provides

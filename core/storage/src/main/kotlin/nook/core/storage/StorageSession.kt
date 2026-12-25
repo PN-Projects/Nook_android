@@ -24,6 +24,7 @@ import nook.core.crypto.SecretBytes
 import nook.core.crypto.keystore.AndroidKeystoreKeyWrapper
 import nook.core.crypto.keystore.KeyWrapper
 import nook.core.crypto.keystore.WrappingPolicy
+import nook.core.storage.db.BuddyKeys
 import nook.core.storage.db.DatabaseOpener
 import nook.core.storage.db.NookDatabase
 import nook.core.storage.db.SqlCipherKey
@@ -127,6 +128,13 @@ class UnlockedVault internal constructor(private val vault: AttachmentVault, pri
     /** [AttachmentVault.openRestoreSecret] under this session's vault key. */
     fun openRestoreSecret(partner: String, sealed: ByteArray): Outcome<SecretBytes> =
         vault.openRestoreSecret(key, partner, sealed)
+
+    /** [AttachmentVault.sealBuddyKey] under this session's vault key (ADR-104). */
+    fun sealBuddyKey(header: ByteArray, key: ByteArray): Outcome<ByteArray> = vault.sealBuddyKey(this.key, header, key)
+
+    /** [AttachmentVault.openBuddyKey] under this session's vault key (ADR-104). */
+    fun openBuddyKey(header: ByteArray, sealed: ByteArray): Outcome<SecretBytes> =
+        vault.openBuddyKey(this.key, header, sealed)
 
     /** Open handles right now (diagnostics and tests). */
     val openHandles: Int get() = handles.size
@@ -403,6 +411,10 @@ class StorageSession(
         val referenced = storage.database.attachmentDao().allVaultFileNames().toHashSet()
         referenced += storage.database.stickerDao().allVaultFileNames()
         val partial = storage.database.attachmentDao().allPartialFileNames().toHashSet()
+        // Buddy backup (ADR-104): the blobs it keeps and the partial files of blobs on their way.
+        val settings = storage.database.settingDao()
+        BuddyKeys.VAULT_FILES.forEach { key -> settings.get(key)?.let(referenced::add) }
+        BuddyKeys.PARTIAL_FILES.forEach { key -> settings.get(key)?.let(partial::add) }
         val report = withContext(dispatchers.io) {
             Shredder(random).shredTree(layout.temporaryDirectory, keepRoot = true)
             // Unfinished transfers keep their partial file (it resumes); one no row names is shredded (ADR-068).

@@ -1,5 +1,7 @@
 package nook.core.storage.partner
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import nook.core.common.error.ErrorCode
 import nook.core.common.result.Outcome
 import nook.core.common.result.failure
@@ -118,11 +120,13 @@ interface PartnerRecords {
  *
  * Every call that ends a pairing runs inside [SharingSettings.resettingPairing] when [sharing] is given (ADR-092 item
  * 10): the choices consented to for the old partner read off before the transaction deletes them, so no sender acts
- * on them in between, and they are read again after it.
+ * on them in between, and they are read again after it. Before that, [notice] (when given) may tell the partner
+ * that is going what ends with the pairing (ADR-104 item 9), waiting at most [PairingEndingNotice.MAX_WAIT_MILLIS].
  */
 class RoomPartnerRecords(
     private val session: StorageSession,
     private val sharing: SharingSettings? = null,
+    private val notice: PairingEndingNotice? = null,
 ) : PartnerRecords {
     override suspend fun localIdentity(): Outcome<WrappedIdentity?> = session.withStorage { storage ->
         storage.database.identityDao().localIdentity()?.let { row ->
@@ -278,7 +282,8 @@ class RoomPartnerRecords(
             if (partner == null) {
                 failure(ErrorCode.STORAGE_NOT_FOUND)
             } else {
-                storage.database.pairingDao().revoke(partner.identityHash, nowMillis, block)
+                // Unpairing, not a replacement: the partner's buddy backup goes too (ADR-104 item 7).
+                storage.database.pairingDao().unpair(partner.identityHash, nowMillis, block)
                 Outcome.Unit
             }
         }
@@ -288,8 +293,23 @@ class RoomPartnerRecords(
         session.withStorage { it.database.pairingDao().rollBackVerification(identityHash, nowMillis) }
     }
 
-    private suspend fun <T> endingPairing(reset: suspend () -> Outcome<T>): Outcome<T> =
-        sharing?.resettingPairing(reset) ?: reset()
+    private suspend fun <T> endingPairing(reset: suspend () -> Outcome<T>): Outcome<T> {
+        tellEnding()
+        return sharing?.resettingPairing(reset) ?: reset()
+    }
+
+    /** Best effort and bounded: the pairing ends whatever the notice did (ENGINEERING_STANDARDS 2.10). */
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun tellEnding() {
+        val current = notice ?: return
+        try {
+            withTimeoutOrNull(PairingEndingNotice.MAX_WAIT_MILLIS) { current.beforePairingEnds() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Nothing to report: the removal goes on, and the keeper's own time limit still applies.
+        }
+    }
 
     override suspend fun isRevoked(identityHash: String): Outcome<Boolean> =
         session.withStorage { it.database.pairingDao().isRevoked(identityHash) }

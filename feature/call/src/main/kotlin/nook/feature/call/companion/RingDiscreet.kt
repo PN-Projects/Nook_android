@@ -4,8 +4,9 @@ import nook.core.designsystem.secure.DiscreetNotice
 
 /**
  * What the Companion ring does when discreet mode turns on (ADR-102, security review L-2). Its owner, CompanionService,
- * re-posts it in the neutral form in place; discreet mode itself never withdraws it, since a cancel from the app does
- * not fire the delete intent and the ringtone would go on with nothing on screen and no Silence action. Pure, O(1).
+ * re-posts it in the neutral form in place. Discreet mode withdraws it only when no living owner holds it (a ring left
+ * over from a process that died, security review L1); otherwise a cancel from the app would not fire the delete intent
+ * and the ringtone would go on with nothing on screen and no Silence action. Pure, O(1).
  */
 internal object RingDiscreet {
     /**

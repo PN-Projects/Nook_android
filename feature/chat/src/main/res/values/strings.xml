@@ -158,4 +158,41 @@
     <string name="chat_sticker_restore">Restore sticker</string>
     <string name="chat_save_to_pack">Save to pack</string>
     <string name="chat_make_sticker">Make sticker</string>
+    <!-- Pinned and starred messages (ADR-108). Pins are on both phones; stars stay on this phone. -->
+    <string name="chat_pin">Pin</string>
+    <string name="chat_unpin">Unpin</string>
+    <string name="chat_star">Star</string>
+    <string name="chat_unstar">Unstar</string>
+    <string name="chat_pinned_label">Pinned message</string>
+    <string name="chat_pinned_position">%1$d of %2$d</string>
+    <string name="chat_pinned_open">Show this pinned message</string>
+    <string name="chat_pinned_show_all">Show all pinned messages</string>
+    <string name="chat_pinned_title">Pinned messages</string>
+    <plurals name="chat_pinned_count">
+        <item quantity="one">%d pinned message</item>
+        <item quantity="other">%d pinned messages</item>
+    </plurals>
+    <string name="chat_pinned_footer">Pins show on both phones; changes made apart arrive when you are both online. A protected, view-once or disappearing message shows no text here.</string>
+    <string name="chat_pinned_empty_title">Nothing pinned</string>
+    <string name="chat_pinned_by_you">Pinned by you</string>
+    <string name="chat_pinned_by_partner">Pinned by your partner</string>
+    <string name="chat_pinned_missing">This message is not on this phone</string>
+    <string name="chat_line_pin_mine">You pinned a message</string>
+    <string name="chat_line_pin_partner">%1$s pinned a message</string>
+    <string name="chat_line_pin_partner_unnamed">Your partner pinned a message</string>
+    <string name="chat_starred_title">Starred messages</string>
+    <string name="chat_starred_empty_title">Nothing starred yet</string>
+    <string name="chat_starred_empty">Star a message from its options to find it here again.</string>
+    <string name="chat_starred_footer">Stars stay on this phone. Your partner is not told.</string>
+    <string name="chat_back">Back</string>
+    <string name="chat_you">You</string>
+    <string name="chat_your_partner">Your partner</string>
+    <string name="chat_kind_file">File</string>
+    <string name="chat_kind_sticker">Sticker</string>
+    <string name="chat_jump_unavailable">That message is too far back, or no longer on this phone.</string>
+    <string name="chat_problem_pins_full">You can pin up to 20 messages. Unpin one to pin another.</string>
+    <string name="chat_problem_stars_full">You can star up to 1,000 messages. Unstar one to star another.</string>
+    <string name="chat_problem_marks_locked">Unlock Nook to change pins and stars.</string>
+    <string name="chat_problem_marks_not_allowed">This message cannot be pinned or starred.</string>
+    <string name="chat_problem_marks_other">That did not go through. Please try again in a moment.</string>
 </resources>

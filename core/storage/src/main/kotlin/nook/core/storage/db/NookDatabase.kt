@@ -39,6 +39,7 @@ import nook.core.crypto.SecretBytes
         StickerTagEntity::class,
         HistoryDayEntity::class,
         HistoryDirtyEntity::class,
+        StarredMessageEntity::class,
     ],
     version = NookDatabase.VERSION,
     exportSchema = true,
@@ -60,9 +61,10 @@ abstract class NookDatabase : RoomDatabase() {
     abstract fun historyDao(): HistoryDao
     abstract fun restoreDao(): RestoreDao
     abstract fun archiveDao(): ArchiveDao
+    abstract fun markDao(): MarkDao
 
     companion object {
-        const val VERSION = 9
+        const val VERSION = 10
         const val FILE_NAME = "nook.db"
 
         /** Every migration, in order. Destructive fallback is forbidden (DATA_MODEL.md section 4). */
@@ -75,6 +77,7 @@ abstract class NookDatabase : RoomDatabase() {
             Migration6To7,
             Migration7To8,
             Migration8To9,
+            Migration9To10,
         )
 
         /**
@@ -148,6 +151,21 @@ private const val STICKER_SCHEMA = 6
 private const val HISTORY_SCHEMA = 7
 private const val RESTORE_SCHEMA = 8
 private const val ARCHIVE_SCHEMA = 9
+private const val STARRED_SCHEMA = 10
+
+/**
+ * M9C starred messages (ADR-108): the local star table. Adds a table only; no row changes. The statement is exactly
+ * what Room creates (schemas/10.json); MigrationTest compares the two.
+ */
+object Migration9To10 : androidx.room.migration.Migration(ARCHIVE_SCHEMA, STARRED_SCHEMA) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `starred_message` (`message_id` TEXT NOT NULL, " +
+                "`starred_at` INTEGER NOT NULL, PRIMARY KEY(`message_id`), " +
+                "FOREIGN KEY(`message_id`) REFERENCES `message`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        )
+    }
+}
 
 /**
  * M6B export and import (ADR-082): the archived flag and the index the chat window and the earlier history seek.

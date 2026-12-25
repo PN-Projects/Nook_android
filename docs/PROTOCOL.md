@@ -686,6 +686,7 @@ Each feature registers its types from its own Hilt module (ADR-088). Identifiers
 | `0x0202` | feature:planner shared lists (ADR-094), one singleton collection holding every list | 1: list header, 2: entry, 3: entry's checked state | below |
 | `0x0301` | feature:play daily question (ADR-095), one singleton collection | 1: one person's answer to one day | below |
 | `0x0302` | feature:play game move logs (ADR-099), one singleton collection holding every game | 1: game header, 2: move | below |
+| `0x0203` | feature:chat pinned messages (ADR-108), one singleton collection, one item per pinned message | 1: pin | below |
 
 **Countdown value** (version 1, big-endian, nothing may follow, at most 317 bytes):
 - version (u8, 1), kind (u8: 1 At, 2 OnDay, 3 Yearly), flags (u8: bit 0 a zone follows the title, At only; other bits zero);
@@ -708,6 +709,14 @@ A value that breaks any of these rules, or has another version, is skipped by th
 - A value that breaks these rules, or has another version, is skipped (never shown). An entry whose list is absent is not shown.
 - **Receive bounds:** a phone shows at most 64 lists and 1,000 entries per list, the first in collection order (position, then identifier), so the truncation is the same on both phones; it refuses its own writes past 32 lists, 500 entries per list or 2,000 entries in all.
 - **Frozen item types:** {1, 2, 3}, as for 0x5E01 below.
+
+**Pin value (type 0x0203, item type 1).** The item identifier is the pinned message's own identifier (16 bytes); the item has no position. The value is the pin time only: version (u8, 1) and epoch milliseconds (i64, big-endian, not negative), exactly 9 bytes, nothing may follow.
+- **No content on the wire:** never the text, a caption, media, a hash or the message kind. Both phones hold the message (rule 17) and each works out what the pin shows (ADR-108 item 4).
+- Add-wins set: a pin concurrent with an unpin keeps the pin; the pin time is last-writer-wins and only orders pins. A value that breaks these rules reads as "pinned, time unknown" and is ordered last.
+- **Bounds:** a phone refuses its own pin once 20 are present (PLATFORM_RESOURCE_EXHAUSTED) and shows the newest 20 (pin time, then identifier) of at most 64 read, the same on both phones once synced.
+- **Older partner:** a build that does not register 0x0203 never lists it, so it is never sent pin operations; pins wait on the pinning phone and every other collection syncs as before.
+- **Frozen item types:** {1}, as for 0x5E01 below.
+- Stars (ADR-108 item 9) are local to each phone and have no wire format.
 
 **Sealed letter value (type 0x5E01, item type 1).** The SetValue register of one letter (COUPLE_FEATURES.md C1). Big-endian, nothing may follow, at most 2,013 bytes:
 

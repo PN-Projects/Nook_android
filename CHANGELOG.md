@@ -2,6 +2,17 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Pinned and Starred Messages (2026-12-25)
+
+### Added
+- **Pinned messages** (ADR-108, COUPLE_FEATURES.md D5). Pin a message from its options and it shows in a slim bar under the chat header on both phones, with "1 of 3" and one line of it; tap to jump to the message, tap again for the next pin, or open the list of all pins. Up to 20 pins; past that Nook asks you to unpin one first. Only the message's identifier and the time travel to your partner's phone, never its words or media. A protected, view-once or disappearing message shows only "Pinned message". A message deleted for both is unpinned on both phones. Pinning adds a quiet line, "You pinned a message", without the message.
+- **Starred messages** (ADR-108). Star a message from its options and find it again under "Starred messages" in the chat's menu, newest first, tap to jump. Stars stay on this phone and your partner is not told. Up to 1,000 stars. Protected, view-once and disappearing messages cannot be starred.
+- Pins work with a partner on an older Nook too: theirs simply waits until they update, and nothing else stops syncing.
+- Database schema 10 adds the starred messages table.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The instrumented migration test for schema 10 was not run.
+
 ## Restore of Shared Collections, Scope and Delay (2026-12-25)
 
 ### Added

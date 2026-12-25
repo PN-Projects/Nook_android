@@ -42,8 +42,8 @@ class MigrationTest {
 
     // 1 -> 2 adds the M3 pairing tables; 2 -> 3 the M5 ratchet records and two message columns; 3 -> 4 the M5A
     // shared collection tables; 4 -> 5 attachments; 5 -> 6 stickers; 6 -> 7 the history digests; 7 -> 8 the
-    // restored-items index.
-    private val historicVersions = listOf(1, 2, 3, 4, 5, 6, 7)
+    // restored-items index; 8 -> 9 the archived flag; 9 -> 10 the starred messages (ADR-108).
+    private val historicVersions = listOf(1, 2, 3, 4, 5, 6, 7, 8, 9)
 
     @After
     fun tearDown() {
@@ -150,6 +150,38 @@ class MigrationTest {
             assertEquals(emptyList<String>(), prefixes(db))
             db.execSQL("DELETE FROM message WHERE id = '$later'")
             assertEquals(listOf(later.take(7)), prefixes(db))
+        } finally {
+            database.close()
+        }
+    }
+
+    /**
+     * ADR-108: schema 10 adds an empty star table and keeps the chat. A star names its message: removing the message
+     * (a disappearing one expiring) removes the star by cascade, and a star of a message that does not exist is
+     * refused.
+     */
+    @Test
+    fun theStarredMigrationKeepsTheChatAndStarsFollowTheirMessage() {
+        context.deleteDatabase(name)
+        val kept = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+        helper.createDatabase(name, 9).use { db -> db.execSQL(insertMessage(kept)) }
+        helper.runMigrationsAndValidate(name, 10, true, *NookDatabase.MIGRATIONS).use { db ->
+            assertEquals(1, count(db, "SELECT COUNT(*) FROM message"))
+            assertEquals(0, count(db, "SELECT COUNT(*) FROM starred_message"))
+        }
+        val database = (DatabaseOpener.openVerified(context, key, name) as Outcome.Success).value
+        try {
+            val db = database.openHelper.writableDatabase
+            db.execSQL("INSERT INTO starred_message (message_id, starred_at) VALUES ('$kept', 7)")
+            assertEquals(1, count(db, "SELECT COUNT(*) FROM starred_message"))
+            val refused = runCatching {
+                db.execSQL(
+                    "INSERT INTO starred_message (message_id, starred_at) VALUES ('01BX5ZZKBKACTAV9WEVGEMMVRZ', 8)",
+                )
+            }
+            assertTrue("a star needs its message", refused.isFailure)
+            db.execSQL("DELETE FROM message WHERE id = '$kept'")
+            assertEquals(0, count(db, "SELECT COUNT(*) FROM starred_message"))
         } finally {
             database.close()
         }

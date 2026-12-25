@@ -262,6 +262,8 @@ Acceptance: offline concurrent edits converge; commit-reveal proven not to leak 
 
 Status (2026-12-25, ADR-095): the daily question with commit-reveal is built. A two-phone JVM test inspects every payload sent before the partner commits and finds neither the answer nor its nonce. The commit-reveal primitive, seeded orders and the deck schema are in core:games. Not built: lists, planner, journal, starred messages, other decks, quick games, doodle board.
 
+Status (2026-12-25, ADR-108): starred and pinned messages are built. Pins are shared collection type 0x0203 (only the message identifier and pin time travel, at most 20 pins); stars stay on this phone (encrypted table, schema 10, at most 1,000). A convergence property test over random interleavings with duplicated and reordered delivery passes. Checked in JVM tests only; the instrumented migration test was not run.
+
 ## M9D — Date Modes, Listen and View Together, Call Extras
 
 Deliverables: Date Modes (Movie night, Sleep call and Private call as P0; Cook, Dinner, Study, Workout, Walk with me as P1); hold hands; touch canvas; listen together; photo viewing together; consented snapshot; stickers over video; call notes; home screen widgets with privacy-safe content.

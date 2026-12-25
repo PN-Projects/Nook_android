@@ -6,6 +6,7 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import dagger.multibindings.IntoSet
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -36,7 +37,9 @@ import nook.core.history.buddy.BuddyTransfers
 import nook.core.protocol.chat.MessageId
 import nook.core.rtc.ChatTransport
 import nook.core.rtc.TransferTransport
+import nook.core.shared.SharedEngine
 import nook.core.shared.SharedSyncPort
+import nook.core.shared.SharedType
 import nook.core.shared.TogetherSyncPort
 import nook.core.signaling.mailbox.EarlyInbox
 import nook.core.signaling.mailbox.Mailbox
@@ -49,6 +52,12 @@ import nook.core.storage.db.VerificationState
 import nook.core.storage.partner.PartnerRecords
 import nook.core.storage.sharing.SharedItem
 import nook.core.storage.sharing.SharingSettings
+import nook.feature.chat.pins.ChatMarkHooks
+import nook.feature.chat.pins.MarkStore
+import nook.feature.chat.pins.PinCollections
+import nook.feature.chat.pins.PinStore
+import nook.feature.chat.pins.RoomMarkStore
+import nook.feature.chat.pins.StarStore
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Singleton
 
@@ -63,6 +72,31 @@ object ChatModule {
     @Provides
     @Singleton
     fun chatHistory(session: StorageSession): ChatHistory = ChatHistory(session)
+
+    /** Chat pins (ADR-108): shared collection type 0x0203, joined to the engine's registry like every feature's. */
+    @Provides
+    @IntoSet
+    fun pinType(): SharedType = PinCollections.pinType
+
+    @Provides
+    @Singleton
+    fun markStore(session: StorageSession, dispatchers: DispatcherProvider): MarkStore =
+        RoomMarkStore(session, dispatchers)
+
+    @Provides
+    @Singleton
+    fun pinStore(engine: SharedEngine, marks: MarkStore, clock: NookClock): PinStore =
+        PinStore(engine, marks, clock::nowEpochMillis)
+
+    /** Starred messages (ADR-108): this phone only. */
+    @Provides
+    @Singleton
+    fun starStore(marks: MarkStore, clock: NookClock): StarStore = StarStore(marks, clock::nowEpochMillis)
+
+    @Provides
+    @Singleton
+    fun chatMarkHooks(pins: PinStore, marks: MarkStore, stars: StarStore): ChatMarkHooks =
+        ChatMarkHooks(pins, marks, stars)
 
     @Provides
     @Singleton
@@ -159,6 +193,7 @@ object ChatModule {
         files: AttachmentFiles,
         transfers: TransferEngine,
         stickers: StickerLibrary,
+        markHooks: ChatMarkHooks,
     ): ChatEngine {
         val scope = engineScope(dispatchers, logger)
         scope.launch { session.isUnlocked.filter { it }.collect { notifier.load() } }
@@ -190,25 +225,7 @@ object ChatModule {
                 }
             }
         }
-        // One writer, newest value only: two quick sessions never store their answers out of order (review L2).
-        // Conflated rather than a StateFlow, so an equal answer after a re-pairing cleared the setting is still
-        // written.
-        val told = Channel<String>(Channel.CONFLATED)
-        scope.launch {
-            for (value in told) {
-                store.transaction { tx -> tx.putSetting(ChatSettingKeys.PARTNER_ALERTS, value) }
-            }
-        }
-        val partnerAlerts: (Boolean, Boolean) -> Unit = { on, texts ->
-            alerts.listening(on, texts)
-            told.trySend(
-                when {
-                    !on -> OFF
-                    texts -> TEXTS
-                    else -> ON
-                },
-            )
-        }
+        val partnerAlerts = partnerAlertsWriter(alerts, store, scope)
         return ChatEngine(
             transport = transport,
             store = store,
@@ -241,8 +258,10 @@ object ChatModule {
             // Capture notices only while content shows: never behind the lock screen (integration review L2).
             contentShown = { session.contentShown.value },
             buddy = buddy,
+            onGone = markHooks.forgetter(scope), // ADR-108: pins and stars follow their message.
         ).also { engine ->
             engine.start()
+            markHooks.keep(scope, engine::announcePins)
             moveEarlyIn(engine, early, records, session, scope)
             // ADR-101: screenshots and recordings Android reports become a rate-limited note for the partner.
             // Dropped while content is hidden: a lock or panic closing protected views queues nothing (review L2).
@@ -250,6 +269,34 @@ object ChatModule {
                 CaptureNotices(clock, shown = { session.contentShown.value }) { kind -> engine.noteCapture(kind) }
                     .follow(CaptureWatch.events)
             }
+        }
+    }
+
+    /**
+     * What the partner says about alerts: applied to [alerts] at once and stored in the encrypted database. One
+     * writer, newest value only: two quick sessions never store their answers out of order (review L2). Conflated
+     * rather than a StateFlow, so an equal answer after a re-pairing cleared the setting is still written.
+     */
+    private fun partnerAlertsWriter(
+        alerts: PartnerAlerts,
+        store: ChatStore,
+        scope: CoroutineScope,
+    ): (Boolean, Boolean) -> Unit {
+        val told = Channel<String>(Channel.CONFLATED)
+        scope.launch {
+            for (value in told) {
+                store.transaction { tx -> tx.putSetting(ChatSettingKeys.PARTNER_ALERTS, value) }
+            }
+        }
+        return { on, texts ->
+            alerts.listening(on, texts)
+            told.trySend(
+                when {
+                    !on -> OFF
+                    texts -> TEXTS
+                    else -> ON
+                },
+            )
         }
     }
 

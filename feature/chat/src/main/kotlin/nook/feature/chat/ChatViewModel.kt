@@ -75,6 +75,15 @@ class ChatItem(
      */
     val keepable: Boolean get() = !captureProtected && !disappears && !deleted
 
+    /** ADR-108: may be pinned (both phones see the pin): any message that is not deleted and not a system line. */
+    val pinnable: Boolean get() = !deleted && !system
+
+    /**
+     * ADR-108: may be starred (this phone only): never a message its sender protected, one that disappears, or a
+     * view-once item, since a star is a way back to something kept.
+     */
+    val starrable: Boolean get() = pinnable && keepable && attachment?.viewOnce != true
+
     override fun toString(): String = "ChatItem($state)"
 
     /**
@@ -161,7 +170,7 @@ class StickerView(
 class ChatViewModel @Inject constructor(
     private val engine: ChatEngine,
     private val notifier: ChatNotifier,
-    history: ChatHistory,
+    private val history: ChatHistory,
     private val transport: ChatTransport,
     private val sharing: SharingSettings,
     /** Decrypted stickers in bounded memory, for the conversation's sticker messages. */
@@ -210,6 +219,18 @@ class ChatViewModel @Inject constructor(
     fun loadMore() = cap.update { (it + WINDOW_STEP).coerceAtMost(MAX_WINDOW) }
 
     val canLoadMore: Boolean get() = cap.value < MAX_WINDOW
+
+    /**
+     * ADR-108: grows the loaded window until it holds message [id] (a pin or a star to jump to), when the message is
+     * within [MAX_WINDOW] of the newest. False when it is further back, not in the live chat, or storage is locked.
+     * O(min(k, MAX_WINDOW) + log n).
+     */
+    suspend fun reveal(id: String): Boolean {
+        val newer = history.newerThan(id, MAX_WINDOW) ?: return false
+        if (newer >= MAX_WINDOW) return false
+        cap.update { maxOf(it, (newer + 1 + WINDOW_STEP).coerceAtMost(MAX_WINDOW)) }
+        return true
+    }
 
     fun send(body: String, replyTo: String?, captureProtected: Boolean) {
         viewModelScope.launch { engine.send(body, replyTo, captureProtected) }

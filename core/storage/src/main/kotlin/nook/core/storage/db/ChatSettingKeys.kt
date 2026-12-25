@@ -57,6 +57,12 @@ object ChatSettingKeys {
      */
     const val READ_GAP = "chat.readGap"
 
+    /**
+     * ADR-108: the partner's pins this phone has already announced with a chat line (message ids, comma-separated, at
+     * most the pins read). A pin removed and made again is announced again.
+     */
+    const val PINS_ANNOUNCED = "chat.pinsAnnounced"
+
     /** Reset when the partner changes; [CHANGES_SENT_AT] is then set to the revocation time instead. */
     val PAIRING_SCOPED = listOf(
         READ_MARKER,
@@ -72,5 +78,7 @@ object ChatSettingKeys {
         // Message ids of one pairing (ADR-086).
         WITHDRAWN_IDS,
         READ_GAP,
+        // Message ids of one pairing (ADR-108).
+        PINS_ANNOUNCED,
     )
 }

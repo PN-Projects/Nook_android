@@ -24,6 +24,13 @@ class ChatHistory(private val session: StorageSession) {
     /** Outgoing messages the partner has not stored yet ("Waiting for partner", FR-CHAT-3). */
     fun waiting(): Flow<Int> = observe(0) { it.waitingCount() }
 
+    /**
+     * ADR-108: how many live messages come after [id], counting at most [cap]; null when it is not in the live chat or
+     * storage is locked. O(min(k, cap) + log n) on the window's index.
+     */
+    suspend fun newerThan(id: String, cap: Int): Int? =
+        (session.withStorage { it.database.markDao().newerThan(id, cap) } as? Outcome.Success)?.value
+
     private fun <T> observe(empty: T, query: (ChatDao) -> Flow<T>): Flow<T> =
         // Content follows contentShown (ADR-084): empty behind the lock screen even while a delivery hold runs.
         session.contentShown.flatMapLatest { unlocked ->

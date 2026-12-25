@@ -62,6 +62,7 @@ import nook.core.storage.db.StickerEntity
 import nook.core.storage.db.StickerSource
 import nook.core.storage.db.SystemLines
 import nook.core.storage.db.TransferState
+import nook.feature.chat.pins.PinAnnouncer
 import java.util.EnumMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.hours
@@ -158,6 +159,11 @@ class ChatEngine(
     private val contentShown: () -> Boolean = { false },
     /** Buddy backup offers and answers, carried inside this ratchet (ADR-104); null: not part of this build. */
     private val buddy: SharedSyncPort? = null,
+    /**
+     * ADR-108: messages deleted for both (by either phone) or removed when they disappeared, once the change committed:
+     * their pins and stars go too. Identifiers only, never content.
+     */
+    private val onGone: (List<String>) -> Unit = {},
 ) {
     private sealed interface Input {
         class Link(val link: ChatLink?) : Input
@@ -384,6 +390,16 @@ class ChatEngine(
      * of this kind still waits for the partner (nothing new is queued), or a typed error (locked, unpaired).
      */
     suspend fun noteCapture(kind: CaptureKind): Outcome<String> = command(ChatCommand.NoteCapture(kind))
+
+    /** ADR-108: this person pinned a message: "You pinned a message", a local line that is never sent. */
+    suspend fun notePinned(): Outcome<String> = command(ChatCommand.NotePinned)
+
+    /**
+     * ADR-108: the partner's pins present now (message identifiers). Each one not announced before gets a local line,
+     * "[Partner] pinned a message" (at most [PinAnnouncer.MAX_LINES] at once); the result is the number of lines.
+     */
+    suspend fun announcePins(partnerPins: List<String>): Outcome<String> =
+        command(ChatCommand.AnnouncePins(partnerPins))
 
     private suspend fun command(command: ChatCommand): Outcome<String> {
         val reply = CompletableDeferred<Outcome<String>>()
@@ -766,6 +782,8 @@ class ChatEngine(
         val removed: Pair<String, String>? = null,
         /** A partner capture line was stored (ADR-101): its kind, noted once the transaction committed. */
         val capture: CaptureKind? = null,
+        /** A message the partner deleted for both (ADR-108): its pins and stars go once the transaction committed. */
+        val gone: String? = null,
     )
 
     /** What one opened envelope turned out to be. */
@@ -835,6 +853,7 @@ class ChatEngine(
         }
         if (received.offer) onAttachments()
         received.removed?.let { (message, attachment) -> shredFor(message, attachment) }
+        received.gone?.let { id -> guardedCallback { onGone(listOf(id)) } }
         received.deadline?.let(::armSweep)
         if (received.firstContact) {
             current.wantRestart = false
@@ -908,7 +927,10 @@ class ChatEngine(
             withdraw(tx, target)
             val gone = ofThisPairing(tx, message.target, since) &&
                 tx.delete(target, Direction.Incoming, message.atMillis)
-            Received(removed = if (gone) tx.find(target)?.attachmentId?.let { target to it } else null)
+            Received(
+                removed = if (gone) tx.find(target)?.attachmentId?.let { target to it } else null,
+                gone = target.takeIf { gone },
+            )
         }
         is ChatMessage.Reaction -> Received().also { applyReaction(tx, message, since) }
         is ChatMessage.Receipt -> Received().also {
@@ -1224,8 +1246,12 @@ class ChatEngine(
                     .also { if (it is Outcome.Success) guardedCallback { onOwnChanged(command.id) } }
             }
         }
-        is ChatCommand.Delete -> deleteMessage(command.id)
-            .also { if (it is Outcome.Success) guardedCallback { onOwnChanged(command.id) } }
+        is ChatCommand.Delete -> deleteMessage(command.id).also {
+            if (it is Outcome.Success) {
+                guardedCallback { onOwnChanged(command.id) }
+                guardedCallback { onGone(listOf(command.id)) }
+            }
+        }
         is ChatCommand.React -> if (command.emoji.isNotEmpty() && !fits(command.emoji, ChatCodec.MAX_EMOJI_BYTES)) {
             failure(ErrorCode.PROTOCOL_INVALID_FIELD)
         } else {
@@ -1245,6 +1271,42 @@ class ChatEngine(
         is ChatCommand.SetDisappearTimer -> setTimer(command.seconds)
         is ChatCommand.Early -> storeEarly(command.texts)
         is ChatCommand.NoteCapture -> queueCapture(command.kind)
+        ChatCommand.NotePinned -> {
+            val now = clock.nowEpochMillis()
+            store.transaction { tx -> insertLocalLine(tx, SystemLines.PIN_MINE, now) }
+        }
+        is ChatCommand.AnnouncePins -> announcePartnerPins(command.ids)
+    }
+
+    /**
+     * ADR-108: a line only this phone shows, stored as an own Delivered System row: never in the outbox (only Queued,
+     * Sending and Sent rows are), never sent, never counted as unread or waiting, never in the history checks. Like
+     * the restore lines, it shows only on an own row, so a partner can never make one appear. O(log n).
+     */
+    private fun insertLocalLine(tx: ChatTx, code: String, now: Long): String {
+        if (lastId == null) lastId = tx.newestOutgoing()?.let(MessageId::parse)
+        val row = outgoingRow(nextId(now), code, null, captureProtected = false, disappearSeconds = 0)
+            .copy(kind = MessageKind.System, state = MessageState.Delivered, deliveredAt = now)
+        tx.insert(row)
+        return row.id
+    }
+
+    /**
+     * ADR-108: lines for the partner's new pins, and what was announced, in one transaction: a crash between the two
+     * never repeats a line. O(p + k log n) for p pins read and k ≤ [PinAnnouncer.MAX_LINES] lines.
+     */
+    private suspend fun announcePartnerPins(ids: List<String>): Outcome<String> {
+        if (ids.isEmpty()) return Outcome.Success("0")
+        val now = clock.nowEpochMillis()
+        return store.transaction { tx ->
+            val before = PinAnnouncer.decode(tx.setting(ChatSettingKeys.PINS_ANNOUNCED))
+            val next = PinAnnouncer.next(before, ids)
+            repeat(next.lines) { insertLocalLine(tx, SystemLines.PIN_PARTNER, now) }
+            if (next.remembered != before) {
+                tx.putSetting(ChatSettingKeys.PINS_ANNOUNCED, PinAnnouncer.encode(next.remembered))
+            }
+            next.lines.toString()
+        }
     }
 
     /**
@@ -1608,12 +1670,17 @@ class ChatEngine(
         var rounds = 0
         var more = true
         val stickers = ArrayList<ByteArray>()
+        // At most MAX_SWEEP_PAGES pages of identifiers, handed on once (ADR-108: their pins go too).
+        val gone = ArrayList<String>()
         while (more && rounds++ < MAX_SWEEP_PAGES) {
             val page = (store.transaction { it.expired(clock.nowEpochMillis(), PAGE) } as? Outcome.Success)?.value
                 .orEmpty()
             for (row in page) {
                 row.attachmentId?.let { shredFor(row.id, it, stickers) }
-                if ((store.transaction { it.remove(row.id) } as? Outcome.Success)?.value == true) removed++
+                if ((store.transaction { it.remove(row.id) } as? Outcome.Success)?.value == true) {
+                    removed++
+                    gone += row.id
+                }
             }
             // A short page (or a locked store) means nothing more is due now.
             more = page.size == PAGE
@@ -1622,6 +1689,7 @@ class ChatEngine(
             // Once per sweep, for the stickers of the removed messages only (ADR-070): bounded by the sweep's pages.
             if (stickers.isNotEmpty()) releaseStickers(stickers)
             files?.checkpoint()
+            guardedCallback { onGone(gone) }
         }
         // Locked: nothing is armed; the next session or unlock sweeps again.
         (store.transaction { it.nextDeadline() } as? Outcome.Success)?.value?.let(::armSweep)
@@ -2203,6 +2271,14 @@ sealed interface ChatCommand {
 
     /** This phone noticed a screenshot or screen recording (ADR-101). */
     class NoteCapture(val kind: CaptureKind) : ChatCommand
+
+    /** This person pinned a message (ADR-108): a local line. */
+    data object NotePinned : ChatCommand
+
+    /** The partner's pins present now (ADR-108): local lines for new ones. */
+    class AnnouncePins(ids: List<String>) : ChatCommand {
+        val ids: List<String> = ids.toList()
+    }
 }
 
 /** The chat line code (SystemLines) for a capture of [this] kind (ADR-101). */

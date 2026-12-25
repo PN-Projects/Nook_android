@@ -85,6 +85,7 @@ Tamper-evidence: the reveal uses both wall-clock and monotonic checks; if the sy
 **D4. On this day (P1).** Resurfaces past moments marked as "memories" (not the sensitive vault by default): old countdown goals, journal entries, favorite messages starred by either partner.
 
 **D5. Starred and pinned messages (P1).** Star messages; pin a few to the top of chat ("Our little notes").
+Status (ADR-108): built. Pins are shared (at most 20, a pinned bar under the chat header), and protected, view-once and disappearing messages show no text in them; stars stay on this phone (at most 1,000, a Starred page from the chat's menu). Stars do not yet feed "On this day" (D4).
 
 **D6. Shared doodle and notes board (P1).** A freeform board for drawings, photos and notes both can add to; saved in the encrypted store.
 

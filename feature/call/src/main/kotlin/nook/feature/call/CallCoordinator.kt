@@ -234,7 +234,7 @@ class CallCoordinator(
         localFeatures = ProtocolFeatures.SHARED_SYNC or ProtocolFeatures.ATTACHMENTS or ProtocolFeatures.STICKERS or
             ProtocolFeatures.HISTORY or ProtocolFeatures.RESTORE or ProtocolFeatures.RESTORE_MEDIA or
             ProtocolFeatures.WATCH or ProtocolFeatures.WATCH_STREAM or ProtocolFeatures.TOGETHER or
-            ProtocolFeatures.OVERLAY or ProtocolFeatures.CAPTURE_NOTICE,
+            ProtocolFeatures.OVERLAY or ProtocolFeatures.CAPTURE_NOTICE or ProtocolFeatures.BUDDY,
         statusFeatures = {
             when {
                 !alertsOn() -> 0L

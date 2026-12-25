@@ -155,6 +155,8 @@ class ChatEngine(
      * capture notice, which is refused while false; false by default, so a notice fails closed (integration review L2).
      */
     private val contentShown: () -> Boolean = { false },
+    /** Buddy backup offers and answers, carried inside this ratchet (ADR-104); null: not part of this build. */
+    private val buddy: SharedSyncPort? = null,
 ) {
     private sealed interface Input {
         class Link(val link: ChatLink?) : Input
@@ -269,6 +271,8 @@ class ChatEngine(
         history?.let { RatchetPort(it, ProtocolFeatures.HISTORY, ChatMessage::History, strict = true) },
         restore?.let { RatchetPort(it, ProtocolFeatures.RESTORE, ChatMessage::Restore, strict = true) },
         together?.let { RatchetPort(it, ProtocolFeatures.TOGETHER, ChatMessage::Together) },
+        // Strict: type 16 goes only to a partner that announced Caps bit 30 in this session (ADR-104).
+        buddy?.let { RatchetPort(it, ProtocolFeatures.BUDDY, ChatMessage::Buddy, strict = true) },
     )
 
     /** The partner is typing (cleared after [TYPING_TIMEOUT] without a refresh, or when the session ends). */
@@ -903,6 +907,7 @@ class ChatEngine(
         is ChatMessage.History -> Received(port = ProtocolFeatures.HISTORY to message.payload)
         is ChatMessage.Restore -> Received(port = ProtocolFeatures.RESTORE to message.payload)
         is ChatMessage.Together -> Received(port = ProtocolFeatures.TOGETHER to message.payload)
+        is ChatMessage.Buddy -> Received(port = ProtocolFeatures.BUDDY to message.payload)
         is ChatMessage.Attachment -> {
             val row = incomingOffer(message, now, since)
             val stored = tx.insert(row)

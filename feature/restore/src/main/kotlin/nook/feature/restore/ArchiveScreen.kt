@@ -46,6 +46,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import nook.core.common.error.ErrorCode
@@ -170,6 +171,11 @@ fun ArchiveScreen(viewModel: ArchiveViewModel, onBack: () -> Unit) {
                 onClick = { earlier = true },
                 modifier = Modifier.fillMaxWidth(),
             )
+        }
+        if (asking == null && state.idleLike()) {
+            Spacer(Modifier.height(Nook.spacing.md))
+            // ADR-104: the buddy backup lives with the archive; its own view model owns its secrets.
+            BuddyBackupSection(hiltViewModel())
         }
         Spacer(Modifier.height(Nook.spacing.md))
         Card {

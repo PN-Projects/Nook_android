@@ -24,6 +24,7 @@ import nook.core.crypto.primitive.TransferChunks
 import nook.core.history.RestoreAnswer
 import nook.core.history.RestoreMediaGrant
 import nook.core.history.RestoreServe
+import nook.core.history.buddy.BuddyTransfers
 import nook.core.protocol.chat.ChatCodec
 import nook.core.protocol.chat.MessageId
 import nook.core.protocol.shared.ProtocolFeatures
@@ -89,6 +90,11 @@ class TransferEngine(
      * never changes this phone's own rows: a restored item fails or finishes only on the phone fetching it.
      */
     private val restoreGrant: RestoreMediaGrant? = null,
+    /**
+     * Buddy backup blobs (ADR-104): frames of the ids it claims go to it, not to chat's items. It runs its own
+     * transfers over this channel; null: this phone moves none.
+     */
+    private val buddy: BuddyTransfers? = null,
 ) {
     private sealed interface Input {
         class Link(val link: ChatLink?) : Input
@@ -1361,14 +1367,23 @@ class TransferEngine(
             is Outcome.Failure -> onMalformed(current)
             is Outcome.Success -> when (val value = decoded.value) {
                 is DecodedTransfer.IgnoredUnknown -> Unit
-                is DecodedTransfer.Message -> when (val message = value.message) {
-                    is TransferMessage.Request -> onRequest(current, message)
-                    is TransferMessage.Chunk -> onChunk(current, message)
-                    is TransferMessage.Ack -> onAck(current, message)
-                    is TransferMessage.Done -> onDone(current, message)
-                    is TransferMessage.Abort -> onAbort(current, message)
+                is DecodedTransfer.Message -> if (buddy?.claims(value.message.id) == true) {
+                    // A buddy blob's frame: authenticated by the session, handled by buddy backup (ADR-104).
+                    buddy.onTransfer(current.link.epoch, value.message)
+                } else {
+                    onMessage(current, value.message)
                 }
             }
+        }
+    }
+
+    private suspend fun onMessage(current: Session, message: TransferMessage) {
+        when (message) {
+            is TransferMessage.Request -> onRequest(current, message)
+            is TransferMessage.Chunk -> onChunk(current, message)
+            is TransferMessage.Ack -> onAck(current, message)
+            is TransferMessage.Done -> onDone(current, message)
+            is TransferMessage.Abort -> onAbort(current, message)
         }
     }
 

@@ -605,6 +605,7 @@ class BuddyEngine(
         } ?: return null
         val partial = store.newPartial().getOrNull() ?: return null
         val pending = Pending(offer.id, offer.size, Hex.of(offer.hash), sealed, partial)
+        claimed = claimed + offer.id
         val stored = store.transaction { tx ->
             tx.put(slot.pending, pending.encode())
             tx.put(slot.partial, partial)
@@ -784,6 +785,7 @@ class BuddyEngine(
         val key = random.nextBytes(TransferChunks.KEY_SIZE)
         return try {
             store.sealTransferKey(label(id), key).getOrNull()?.let { LiveOffer(id, it, hash) }
+                ?.also { claimed = claimed + id }
         } finally {
             key.fill(0)
         }

@@ -2,7 +2,7 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
-## Restore of Shared Collections, Call Log, Scope and Delay (2026-12-25)
+## Restore of Shared Collections, Scope and Delay (2026-12-25)
 
 ### Added
 - **Shared lists, plans, countdowns and letters come with a restore** (ADR-103). Both phones need this version (capability bit 29). After the messages, the helping phone sends every shared collection in acknowledged pages, with each item's author turned round. Shared features then sync again on both phones. Before, they stayed held for good after a restore. Sealed letters stay sealed until their time. An interrupted restore resumes where it stopped, and a page that comes twice changes nothing. With an older partner, nothing changes.

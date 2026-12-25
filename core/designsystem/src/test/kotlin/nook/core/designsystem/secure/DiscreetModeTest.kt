@@ -48,9 +48,41 @@ class DiscreetModeTest {
         )
         owned.forEach { shown ->
             listOf(false, true).forEach { publicVersion ->
-                assertFalse(DiscreetNotice.withdraws(true, posted(shown, publicVersion, owner = true), neutral))
+                val service = posted(shown, publicVersion, owner = true, foregroundService = true)
+                assertFalse(DiscreetNotice.withdraws(true, service, neutral))
+                val held = posted(shown, publicVersion, owner = true, ownerAlive = true)
+                assertFalse(DiscreetNotice.withdraws(true, held, neutral))
             }
         }
+    }
+
+    @Test
+    fun `the owner marker alone is not trusted - an orphan left by a dead process is withdrawn`() {
+        // Security review L1: a ring posted with notify() outlives its process; a new process holds no owner for it.
+        val ring = NoticeText("Incoming call", "Open Nook to answer", NotificationCompat.VISIBILITY_PRIVATE)
+        assertTrue(DiscreetNotice.withdraws(true, posted(ring, hasPublicVersion = true, owner = true), neutral))
+        assertTrue(
+            "a foreground-service flag without the marker is not enough either (fail closed)",
+            DiscreetNotice.withdraws(true, posted(ring, foregroundService = true), neutral),
+        )
+    }
+
+    @Test
+    fun `an owned notice is held in this process from its claim until it ends`() {
+        val id = 77_001
+        val notice = OwnedNotice(id)
+        assertFalse(OwnedNotice.isHeld(id))
+        notice.claim()
+        assertTrue("held before the post, so a snapshot between the two never withdraws it", OwnedNotice.isHeld(id))
+        notice.posted(neutral = false)
+        assertTrue(OwnedNotice.isHeld(id))
+        notice.ended()
+        assertFalse(OwnedNotice.isHeld(id))
+        notice.posted(neutral = true)
+        assertTrue(OwnedNotice.isHeld(id))
+        notice.ended()
+        notice.ended()
+        assertFalse(OwnedNotice.isHeld(id))
     }
 
     @Test
@@ -72,7 +104,8 @@ class DiscreetModeTest {
     fun `nothing is touched when it is already neutral or the mode turns off`() {
         val neutralShown = NoticeText(neutral, null, NotificationCompat.VISIBILITY_SECRET)
         listOf(false, true).forEach { owner ->
-            assertFalse(DiscreetNotice.withdraws(true, posted(neutralShown, owner = owner), neutral))
+            val shape = posted(neutralShown, owner = owner, ownerAlive = owner)
+            assertFalse(DiscreetNotice.withdraws(true, shape, neutral))
         }
         assertTrue(
             "a separate lock-screen version is removed",
@@ -88,7 +121,7 @@ class DiscreetModeTest {
     }
 
     @Test
-    fun `property - a notice carrying a name is withdrawn unless its owner re-posts it`() {
+    fun `property - a notice carrying a name is withdrawn unless a known owner re-posts it`() {
         val random = Random(SEED)
         repeat(RUNS) {
             val name = randomName(random)
@@ -96,8 +129,11 @@ class DiscreetModeTest {
                 NoticeText("$name is calling", "From $name".takeIf { random.nextBoolean() }, random.nextInt(-1, 2)),
                 hasPublicVersion = random.nextBoolean(),
                 owner = random.nextBoolean(),
+                foregroundService = random.nextBoolean(),
+                ownerAlive = random.nextBoolean(),
             )
-            assertEquals(!shown.ownerReposts, DiscreetNotice.withdraws(true, shown, neutral))
+            val ownerKeeps = shown.ownerReposts && (shown.foregroundService || shown.ownerAlive)
+            assertEquals(!ownerKeeps, DiscreetNotice.withdraws(true, shown, neutral))
         }
     }
 
@@ -118,7 +154,7 @@ class DiscreetModeTest {
 
     @Test
     fun `an owned notice is re-posted once after the switch and never after its owner ended it`() {
-        val notice = OwnedNotice()
+        val notice = OwnedNotice(77_002)
         assertFalse("nothing posted yet", notice.needsRepost(discreet = true))
         notice.posted(neutral = false)
         assertFalse("mode off: nothing to do", notice.needsRepost(discreet = false))
@@ -140,7 +176,7 @@ class DiscreetModeTest {
     fun `property - over random post, end and switch sequences a re-post only ever follows a post`() {
         val random = Random(SEED)
         repeat(RUNS) {
-            val notice = OwnedNotice()
+            val notice = OwnedNotice(77_003)
             var showing = false
             var neutralBuilt = false
             var discreet = random.nextBoolean()
@@ -184,8 +220,13 @@ class DiscreetModeTest {
         assertFalse("off unless the person turns it on", DiscreetMode.DEFAULT_ON)
     }
 
-    private fun posted(text: NoticeText, hasPublicVersion: Boolean = false, owner: Boolean = false) =
-        PostedNotice(text, hasPublicVersion, owner)
+    private fun posted(
+        text: NoticeText,
+        hasPublicVersion: Boolean = false,
+        owner: Boolean = false,
+        foregroundService: Boolean = false,
+        ownerAlive: Boolean = false,
+    ) = PostedNotice(text, hasPublicVersion, owner, foregroundService, ownerAlive)
 
     private fun randomName(random: Random): String {
         val letters = "abcdefghijklmnopqrstuvwxyzAÉØßżЖ李"

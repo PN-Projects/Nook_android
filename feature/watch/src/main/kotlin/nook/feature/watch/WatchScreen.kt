@@ -115,13 +115,16 @@ fun WatchScreen(viewModel: WatchViewModel, overlay: @Composable BoxScope.() -> U
     val coordinator = viewModel.coordinator
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     var confirmLeave by remember { mutableStateOf(false) }
+    // ADR-097: a dialog is a window of its own and would show in the small window over the film, so it closes there.
+    val pip = LocalPictureInPicture.current
+    LaunchedEffect(pip) { if (pip) confirmLeave = false }
     ImmersiveLandscape()
     // Awake only while the film runs: a paused or ended session lets the screen time out and the phone lock (review).
     KeepAwake(ui.phase == WatchPhase.Playing || ui.phase is WatchPhase.Countdown)
     BackHandler {
         if (ui.phase is WatchPhase.Ended) coordinator.dismiss() else confirmLeave = true
     }
-    if (confirmLeave) {
+    if (confirmLeave && !pip) {
         NookConfirmDialog(
             title = stringResource(R.string.watch_leave_title),
             body = stringResource(R.string.watch_leave_body),
@@ -154,7 +157,7 @@ fun WatchScreen(viewModel: WatchViewModel, overlay: @Composable BoxScope.() -> U
             else -> Player(viewModel, ui, onLeave = { confirmLeave = true })
         }
         // ADR-097: picture in picture shows the film alone; the call pill stays on the full screen.
-        if (!LocalPictureInPicture.current) overlay()
+        if (!pip) overlay()
     }
 }
 

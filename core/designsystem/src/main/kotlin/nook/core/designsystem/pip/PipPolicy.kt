@@ -145,16 +145,30 @@ object PipPolicy {
 
     /**
      * The window's ratio for a picture of [width] by [height], clamped to [MIN_ASPECT]..[MAX_ASPECT] by integer
-     * cross-multiplication (no rounding at the bounds). A size that is not positive gives [fallback], itself clamped.
+     * cross-multiplication (no rounding at the bounds), in lowest terms. A size that is not positive gives
+     * [fallback], itself clamped. Lowest terms make equal ratios equal values: the partner's resolution steps (640x360,
+     * 960x540, 1280x720) give one 16:9, so the host never sends the same parameters to the system again (security
+     * review, ENGINEERING_STANDARDS 3). O(log min(width, height)).
      */
     fun aspect(width: Int, height: Int, fallback: PipAspect): PipAspect {
         val picture = if (width > 0 && height > 0) PipAspect(width, height) else fallback
-        return when {
+        val clamped = when {
             wider(picture, MAX_ASPECT) -> MAX_ASPECT
             wider(MIN_ASPECT, picture) -> MIN_ASPECT
             else -> picture
         }
+        return lowest(clamped)
     }
+
+    /** [aspect] in lowest terms; a part that is not positive is left as it is (only a broken fallback has one). */
+    private fun lowest(aspect: PipAspect): PipAspect {
+        if (aspect.width <= 0 || aspect.height <= 0) return aspect
+        val divisor = gcd(aspect.width, aspect.height)
+        return if (divisor == 1) aspect else PipAspect(aspect.width / divisor, aspect.height / divisor)
+    }
+
+    /** Euclid's greatest common divisor of two positive integers. */
+    private tailrec fun gcd(a: Int, b: Int): Int = if (b == 0) a else gcd(b, a % b)
 
     /**
      * The largest rectangle of [aspect] centred in a window of [windowWidth] by [windowHeight] pixels: where the

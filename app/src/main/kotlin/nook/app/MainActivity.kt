@@ -8,6 +8,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
+import nook.app.pip.PipBlank
 import nook.app.pip.PipHost
 import nook.app.root.AppRoot
 import nook.core.designsystem.pip.LocalPictureInPicture
@@ -94,6 +95,8 @@ class MainActivity : FragmentActivity() {
                         ShakeToLock(panicLock, panicSettings)
                         AppRoot()
                     }
+                    // ADR-097 item 4: a window being closed draws nothing but black until the activity is gone.
+                    if (pip.closing) PipBlank()
                 }
             }
         }

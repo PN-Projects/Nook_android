@@ -24,7 +24,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -36,6 +35,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import nook.app.R
+import nook.app.pip.BeneathCallAndFilm
 import nook.app.update.UpdateCardHost
 import nook.app.update.UpdateViewModel
 import nook.core.common.result.Outcome
@@ -224,10 +224,12 @@ private fun RootContent(
     val watch: WatchViewModel = hiltViewModel()
     val watchUi by watch.ui.collectAsStateWithLifecycle()
     val watching = watchUi.fullScreen
+    val pictureInPicture = LocalPictureInPicture.current
     Box(Modifier.fillMaxSize()) {
         // Under a call the screens stay composed (their state survives the call) but are hidden from accessibility
-        // services, so TalkBack never reads or offers the room behind the call.
-        Box(if (inCall || watching) Modifier.fillMaxSize().clearAndSetSemantics {} else Modifier.fillMaxSize()) {
+        // services, so TalkBack never reads or offers the room behind the call. In picture in picture they are never
+        // drawn, and a blank covers them once neither the call nor the film does (ADR-097 item 3).
+        BeneathCallAndFilm(pictureInPicture, covered = inCall || watching) {
             Screens(viewModel, updates, call)
             // ADR-057: the update card sits over every unlocked screen, inside the same secure window.
             UpdateCardHost(updates)
@@ -263,19 +265,18 @@ private fun RootContent(
             )
             CallScreen(call, quality = { onClose -> QualityLabPanel(hiltViewModel(), onClose) })
         }
-        // ADR-097: picture in picture shows the picture alone; the banner and the tab come back when it expands.
-        val inPictureInPicture = LocalPictureInPicture.current
         // ADR-101: a screenshot or recording Android reports is told here, over every unlocked screen and a call.
+        // Not in picture in picture, which shows the picture alone (ADR-097).
         val partner by viewModel.partner.collectAsStateWithLifecycle()
-        if (!inPictureInPicture) {
+        if (!pictureInPicture) {
             CaptureNoticeBanner(
                 partnerTold = (partner as? PartnerStatus.Paired)?.verified == true,
                 modifier = Modifier.align(Alignment.TopCenter).safeDrawingPadding(),
             )
         }
-        // FR-MEDIA-16: above everything, a running call included. Not in picture in picture, which is refused while
-        // covered (ADR-097).
-        if (!inPictureInPicture) CoverAndLockTab(cover)
+        // FR-MEDIA-16: above everything, a running call included. Not in picture in picture, which shows the picture
+        // alone and is refused while covered (ADR-097).
+        if (!pictureInPicture) CoverAndLockTab(cover)
     }
 }
 

@@ -49,14 +49,20 @@ import nook.feature.watch.playingForPictureInPicture
  * features never import each other.
  *
  * - The activity's PiP parameters follow [PipPolicy] whenever the call, its mode, the lock, the film or protected
- *   content changes: auto-enter on API 31+, `onUserLeaveHint` below. Parameters are sent only when they change.
+ *   content changes: auto-enter on API 31+, `onUserLeaveHint` below. Parameters are sent only when they change, and
+ *   recorded as sent only once the platform took them; a refusal turns auto-enter off (fail closed).
  * - Entering tells the lock that Nook left ([AppLockController.pictureInPicture]); an expanded window is a return,
- *   reported at the next resume with [AppLockController.processStarted] (a closed window never resumes: ON_STOP
- *   follows instead).
+ *   reported with [AppLockController.processStarted] before the composition leaves its picture-in-picture form, so
+ *   no full-screen frame is drawn after the lock delay passed. A closed window never resumes: ON_STOP follows.
+ * - An activity created inside a window that is already open (a configuration change the manifest does not handle)
+ *   takes the window over as it is: the lock keeps the departure time of its opening, and the policy is checked at
+ *   once.
  * - An open window that may no longer stay ([PipPolicy.keepsWindow]: the lock fired, protected content, Cover, a
- *   Private or Sleep call, or nothing left to show) is closed by finishing the activity and its task.
+ *   Private or Sleep call, or nothing left to show) is closed by finishing the activity and its task. [closing] is set
+ *   first and kept until the activity is gone, so every frame drawn meanwhile is blank.
  * - Remote actions are immutable broadcasts to a receiver registered here, not exported, for the activity's
- *   lifetime; an action is carried out only while in PiP and only if it is among the actions currently offered.
+ *   lifetime; an action is carried out only while the window is open, and every action is explicit (Mute, Unmute,
+ *   Hang up, Play, Pause), so a press made against a state that changed meanwhile never does the opposite of its label.
  *
  * Main thread only. Every step is O(1).
  */
@@ -68,20 +74,29 @@ internal class PipHost(
     private val video: CallVideo,
     private val watch: WatchCoordinator,
 ) {
-    /** Read by the composition as LocalPictureInPicture. */
+    /**
+     * Read by the composition as LocalPictureInPicture: the picture-in-picture form (no chrome, the screens under a
+     * call never drawn). Raised when the window opens; lowered only after the return check of an expansion.
+     */
     var inPictureInPicture by mutableStateOf(false)
+        private set
+
+    /**
+     * The window is being closed (ADR-097 item 4): set before the activity is finished and kept until it is gone. The
+     * composition then draws an opaque blank over everything, since the window outlives the call that closes it.
+     */
+    var closing by mutableStateOf(false)
         private set
 
     private val supported = activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
     private val actionName = activity.packageName + ACTION_SUFFIX
 
-    /** The actions now offered; a broadcast for any other is ignored. */
-    private var offered: List<PipAction> = emptyList()
+    /** The platform's view: the activity is in a picture-in-picture window now. */
+    private var inWindow = false
     private var sent: Sent? = null
 
-    /** The window was left; the next resume is an expansion (a return), unless ON_STOP comes first. */
+    /** The window was expanded; the next resume is a return, unless ON_STOP comes first. */
     private var leftWindow = false
-    private var closing = false
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -90,7 +105,7 @@ internal class PipHost(
         }
     }
 
-    /** From the activity's onCreate. */
+    /** From the activity's onCreate, before its content is set. */
     fun start() {
         ContextCompat.registerReceiver(
             activity,
@@ -103,13 +118,16 @@ internal class PipHost(
         activity.lifecycle.addObserver(
             LifecycleEventObserver { _, event ->
                 when (event) {
+                    Lifecycle.Event.ON_START -> adoptWindow()
                     Lifecycle.Event.ON_RESUME -> resumed()
-                    Lifecycle.Event.ON_STOP -> leftWindow = false
+                    Lifecycle.Event.ON_STOP -> stopped()
                     Lifecycle.Event.ON_DESTROY -> activity.unregisterReceiver(receiver)
                     else -> Unit
                 }
             },
         )
+        // Security review (Medium): no mode-change callback reports a window that was open before this activity.
+        adoptWindow()
         activity.lifecycleScope.launch {
             merge(
                 calls.view,
@@ -140,8 +158,9 @@ internal class PipHost(
     }
 
     private fun refresh() {
+        if (closing) return
         val inputs = inputs()
-        if (inPictureInPicture) {
+        if (inWindow) {
             if (!PipPolicy.keepsWindow(inputs)) {
                 close()
                 return
@@ -154,13 +173,11 @@ internal class PipHost(
         send(mode, autoEnter = mode != null)
     }
 
-    /** Sends the parameters for [mode] (none: PiP off) when they differ from the last ones sent. */
+    /** Sends the parameters for [mode] (none: PiP off) when they differ from the last ones the platform took. */
     private fun send(mode: PipMode?, autoEnter: Boolean) {
         if (!supported) return
-        val next = mode?.let { sentFor(it, autoEnter) } ?: Sent(null, null, null, emptyList(), autoEnter = false)
-        offered = next.actions
+        val next = mode?.let { sentFor(it, autoEnter) } ?: OFF
         if (next == sent) return
-        sent = next
         apply(next)
     }
 
@@ -184,58 +201,102 @@ internal class PipHost(
         return Sent(mode, aspect, rect?.let { Rect(it.left, it.top, it.right, it.bottom) }, actions, autoEnter)
     }
 
-    private fun apply(sent: Sent) {
-        try {
-            activity.setPictureInPictureParams(params(sent))
-        } catch (_: IllegalArgumentException) {
-            // A manufacturer's narrower ratio range or fewer actions: no PiP rather than a crash (fail closed).
-            this.sent = null
-        } catch (_: IllegalStateException) {
-            this.sent = null
+    /**
+     * Gives [next] to the platform. Recorded as sent only once taken. A refusal (a manufacturer's narrower ratio range
+     * or fewer actions) must not leave earlier parameters with auto-enter on registered (security review): auto-enter
+     * is then turned off with parameters that set nothing else and so pass every range check. No crash either way.
+     */
+    private fun apply(next: Sent) {
+        if (tryParams { params(next) }) {
+            sent = next
+            return
         }
+        // Only auto-enter is known to be off now, not the rest, so nothing counts as sent: the next change tries again.
+        sent = null
+        tryParams(::offParams)
     }
 
-    private fun params(sent: Sent): PictureInPictureParams {
+    private inline fun tryParams(build: () -> PictureInPictureParams): Boolean = try {
+        activity.setPictureInPictureParams(build())
+        true
+    } catch (_: IllegalArgumentException) {
+        false
+    } catch (_: IllegalStateException) {
+        false
+    }
+
+    /**
+     * The platform's parameters for [sent]. [autoEnterOnly]: auto-enter and nothing else; the platform merges only
+     * what is set, so no range check can refuse that.
+     */
+    private fun params(sent: Sent, autoEnterOnly: Boolean = false): PictureInPictureParams {
         val builder = PictureInPictureParams.Builder()
-            .setActions(sent.actions.map(::remoteAction))
-        sent.aspect?.let { builder.setAspectRatio(Rational(it.width, it.height)) }
-        sent.rect?.let(builder::setSourceRectHint)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) builder.setAutoEnterEnabled(sent.autoEnter)
+        if (!autoEnterOnly) {
+            builder.setActions(sent.actions.map(::remoteAction))
+            sent.aspect?.let { builder.setAspectRatio(Rational(it.width, it.height)) }
+            sent.rect?.let { builder.setSourceRectHint(it) }
+        }
+        // Spelled out per value: Android lint's PictureInPictureIssue looks for a literal setAutoEnterEnabled(true).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (sent.autoEnter) builder.setAutoEnterEnabled(true) else builder.setAutoEnterEnabled(false)
+        }
         return builder.build()
     }
 
+    /** Auto-enter off and nothing else. */
+    private fun offParams(): PictureInPictureParams = params(OFF, autoEnterOnly = true)
+
     /** API 26 to 30: Home or Recents. Decided again now, with fresh state; API 31+ enters by itself. */
     private fun userLeaving() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S || inPictureInPicture) return
-        val inputs = inputs()
-        val mode = (PipPolicy.decide(inputs) as? PipDecision.Allowed)?.mode ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S || inWindow || closing) return
+        val mode = (PipPolicy.decide(inputs()) as? PipDecision.Allowed)?.mode ?: return
         val next = sentFor(mode, autoEnter = false)
-        try {
-            sent = next
-            offered = next.actions
+        val entered = try {
             activity.enterPictureInPictureMode(params(next))
         } catch (_: IllegalArgumentException) {
-            sent = null
+            false
         } catch (_: IllegalStateException) {
-            sent = null
+            false
         }
+        sent = if (entered) next else null
     }
 
     private fun modeChanged(inPip: Boolean) {
-        // Closing: the composition stays in its picture-in-picture form until the activity is gone, so nothing (the
-        // lock's prompt above all) starts from a window that is going away.
+        // Closing: the composition stays blank in its picture-in-picture form until the activity is gone, so nothing
+        // (the lock's prompt above all) starts from a window that is going away.
         if (closing) return
-        inPictureInPicture = inPip
-        // ADR-097 item 4: the small window counts as having left Nook; the lock delay starts at its opening.
-        lock.pictureInPicture(entered = inPip)
-        // An expanded window resumes: a return, reported then (or now, if the resume came first). A closed one
-        // stops instead, and ON_STOP keeps the departure time of the window's opening.
-        val state = activity.lifecycle.currentState
+        if (inPip) enteredWindow() else windowEnded()
+    }
+
+    /** A new activity in a window an earlier one opened: taken over as if it had just opened (idempotent). */
+    private fun adoptWindow() {
+        if (closing || inWindow || !activity.isInPictureInPictureMode) return
+        enteredWindow()
+    }
+
+    private fun enteredWindow() {
+        inWindow = true
         leftWindow = false
-        if (!inPip && state.isAtLeast(Lifecycle.State.RESUMED)) {
-            lock.processStarted()
-        } else if (!inPip && state.isAtLeast(Lifecycle.State.STARTED)) {
-            leftWindow = true
+        inPictureInPicture = true
+        // ADR-097 item 4: the small window counts as having left Nook; the lock delay starts at its opening. Told again
+        // (a recreated activity), the lock keeps that first departure time.
+        lock.pictureInPicture(entered = true)
+        // Checked at once: a window that may not stay closes before its first frame shows anything.
+        refresh()
+    }
+
+    private fun windowEnded() {
+        inWindow = false
+        leftWindow = false
+        lock.pictureInPicture(entered = false)
+        // An expanded window resumes: a return, checked now if the resume came first, else at the resume. Until then
+        // the composition keeps its picture-in-picture form, so the full screen never draws before the check. A
+        // closed window stops instead, and ON_STOP keeps the departure time of the window's opening.
+        val state = activity.lifecycle.currentState
+        when {
+            state.isAtLeast(Lifecycle.State.RESUMED) -> returned()
+            state.isAtLeast(Lifecycle.State.STARTED) -> leftWindow = true
+            else -> inPictureInPicture = false
         }
         refresh()
     }
@@ -243,27 +304,44 @@ internal class PipHost(
     private fun resumed() {
         if (!leftWindow) return
         leftWindow = false
-        // Expanded back to full screen: a return, checked on the boot clock before the next frame shows content.
+        returned()
+    }
+
+    /**
+     * Expanded back to full screen: a return, checked synchronously on the boot clock (content is hidden now if the
+     * delay passed), and only then does the composition draw the full screen.
+     */
+    private fun returned() {
         lock.processStarted()
+        if (!closing) inPictureInPicture = false
+    }
+
+    private fun stopped() {
+        leftWindow = false
+        // A closed window: nothing is drawn while stopped, and the next start is a process start the lock checks.
+        if (!inWindow && !closing) inPictureInPicture = false
     }
 
     /** Closes the window: content never outlives the lock or a protected state in a small window (ADR-097 item 4). */
     private fun close() {
         if (closing) return
+        // The blank first: finishing is asynchronous and the window keeps drawing until it is gone.
         closing = true
-        offered = emptyList()
         // The window ends here; ON_STOP follows and keeps the departure time of its opening.
         lock.pictureInPicture(entered = false)
         activity.finishAndRemoveTask()
     }
 
     private fun perform(action: PipAction) {
-        if (!inPictureInPicture || action !in offered) return
+        // Only from the open window. Each action does what its label says whatever the state now is, so a stale
+        // button can never do the opposite (security review): no gate on the set last offered is needed.
+        if (!inWindow || closing) return
         when (action) {
             PipAction.Mute -> calls.setMicrophone(false)
             PipAction.Unmute -> calls.setMicrophone(true)
             PipAction.HangUp -> calls.hangup()
-            PipAction.Play, PipAction.Pause -> watch.togglePlay()
+            PipAction.Play -> watch.play()
+            PipAction.Pause -> watch.pause()
         }
     }
 
@@ -301,6 +379,8 @@ internal class PipHost(
     )
 
     private companion object {
+        /** PiP off: no ratio, no hint, no action, no auto-enter. */
+        val OFF = Sent(null, null, null, emptyList(), autoEnter = false)
         const val ACTION_SUFFIX = ".pip.ACTION"
         const val EXTRA_CODE = "code"
         val ICON_MIC = nook.core.assets.R.drawable.ic_pip_mic

@@ -279,6 +279,22 @@ class WatchCoordinator @Inject constructor(
     }
 
     /**
+     * Plays the film for both phones, whatever the session's phase was: a late or repeated press never pauses (the
+     * picture-in-picture Play action, ADR-097). Already playing or counting down: nothing is sent.
+     */
+    fun play() = guarded {
+        if (!startedOrPlaying()) run(session.play(snapshot(), now()))
+    }
+
+    /**
+     * Pauses the film for both phones; a late or repeated press never resumes it (ADR-097). Already paused: nothing is
+     * sent.
+     */
+    fun pause() = guarded {
+        if (startedOrPlaying()) run(session.pause(snapshot(), now()))
+    }
+
+    /**
      * Panic lock (ADR-098): pauses a film that plays or counts down, for both phones as any pause does; does nothing
      * otherwise, so a second call changes nothing. Main thread, O(1).
      */

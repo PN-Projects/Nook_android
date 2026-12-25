@@ -138,8 +138,8 @@ class PipPolicyTest {
 
     @Test
     fun aspectKeepsAllowedRatiosAndClampsTheRest() {
-        assertEquals(PipAspect(1920, 1080), PipPolicy.aspect(1920, 1080, PipPolicy.FILM_FALLBACK))
-        assertEquals(PipAspect(720, 1280), PipPolicy.aspect(720, 1280, PipPolicy.CALL_FALLBACK))
+        assertEquals(PipAspect(16, 9), PipPolicy.aspect(1920, 1080, PipPolicy.FILM_FALLBACK))
+        assertEquals(PipAspect(9, 16), PipPolicy.aspect(720, 1280, PipPolicy.CALL_FALLBACK))
         // Exactly at the bounds is kept as given.
         assertEquals(PipAspect(239, 100), PipPolicy.aspect(239, 100, PipPolicy.FILM_FALLBACK))
         assertEquals(PipAspect(100, 239), PipPolicy.aspect(100, 239, PipPolicy.FILM_FALLBACK))
@@ -149,6 +149,18 @@ class PipPolicyTest {
         assertEquals(PipPolicy.MAX_ASPECT, PipPolicy.aspect(Int.MAX_VALUE, 1, PipPolicy.FILM_FALLBACK))
         assertEquals(PipPolicy.MIN_ASPECT, PipPolicy.aspect(100, 240, PipPolicy.FILM_FALLBACK))
         assertEquals(PipPolicy.MIN_ASPECT, PipPolicy.aspect(1, Int.MAX_VALUE, PipPolicy.FILM_FALLBACK))
+    }
+
+    @Test
+    fun equalRatiosAreEqualValues() {
+        // Security review (Low): the partner's resolution adapting along 16:9 must not resend the parameters.
+        val steps = listOf(640 to 360, 960 to 540, 1280 to 720, 1920 to 1080).map { (w, h) ->
+            PipPolicy.aspect(w, h, PipPolicy.CALL_FALLBACK)
+        }
+        assertEquals(setOf(PipAspect(16, 9)), steps.toSet())
+        assertEquals(PipAspect(4, 3), PipPolicy.aspect(1440, 1080, PipPolicy.FILM_FALLBACK))
+        assertEquals(PipAspect(1921, 1080), PipPolicy.aspect(1921, 1080, PipPolicy.FILM_FALLBACK))
+        assertEquals(PipAspect(1, 1), PipPolicy.aspect(Int.MAX_VALUE, Int.MAX_VALUE, PipPolicy.FILM_FALLBACK))
     }
 
     @Test
@@ -168,6 +180,11 @@ class PipPolicyTest {
             // MIN <= aspect <= MAX, by cross-multiplication.
             assertTrue(aspect.width.toLong() * 239 >= aspect.height.toLong() * 100)
             assertTrue(aspect.width.toLong() * 100 <= aspect.height.toLong() * 239)
+            // In lowest terms, and the same ratio as the picture whenever the picture is in range.
+            assertEquals(1, gcd(aspect.width, aspect.height))
+            val positive = w > 0 && h > 0
+            val inRange = w.toLong() * 239 >= h.toLong() * 100 && w.toLong() * 100 <= h.toLong() * 239
+            if (positive && inRange) assertEquals(w.toLong() * aspect.height, h.toLong() * aspect.width)
         }
     }
 
@@ -200,4 +217,6 @@ class PipPolicyTest {
             assertTrue(rect.right - rect.left >= w - 1 || rect.bottom - rect.top >= h - 1)
         }
     }
+
+    private tailrec fun gcd(a: Int, b: Int): Int = if (b == 0) a else gcd(b, a % b)
 }

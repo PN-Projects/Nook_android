@@ -17,7 +17,8 @@ val WatchUi.filmForPictureInPicture: Boolean
 
 /**
  * The session plays or counts down to play, as [WatchCoordinator.togglePlay] judges it: the window then offers Pause,
- * otherwise Play.
+ * otherwise Play. Each action is explicit ([WatchCoordinator.play], [WatchCoordinator.pause]), so a press made
+ * against a phase that changed meanwhile never does the opposite of its label.
  */
 val WatchUi.playingForPictureInPicture: Boolean
     get() = phase == WatchPhase.Playing || phase is WatchPhase.Countdown

@@ -1920,6 +1920,7 @@ Decision (this is the first of a series of small UI PRs; the plan covers chat re
      - An empty state with a headline.
      - The jump-to-newest button fades and scales in, carries a badge, and jumps most of a long distance at once before animating the rest.
      - List rows declare their kind (text, media, sticker, system), so the list reuses compositions by kind.
+     - Follow-up (chat list): a floating date pill while scrolling, reactions as a pill under the bubble, a tappable reply quote that scrolls to the original and lights it (an O(n) lookup only on the tap), the bubble width at most 78 percent of the window, and each message's time formatted once instead of on every recomposition.
      - The Companion Link offer (ADR-083) is a compact banner: the title, its cost in one line, Turn on, Not now and Details (the full explanation). It hides while the keyboard is open. Before, the full card and the keyboard together left the message list no room on a small screen, and new messages could not be seen while typing.
      - The offer also waits while a restore banner shows, so only one offer is on screen at a time.
      - Everything pinned under the header (banners and notices together) takes at most 40 percent of the window and scrolls beyond that. However many are showing, the messages keep room (an emulator run after a restore showed two banners leaving the list no visible message).

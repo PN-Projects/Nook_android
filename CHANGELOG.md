@@ -2,6 +2,17 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Chat List Polish (2026-12-25)
+
+### Changed
+- **While you scroll, the day floats at the top** of the conversation, so you always know when the messages on screen were sent (ADR-085).
+- **Reactions show as a small pill under the bubble**, not inside the time line.
+- **Tap a reply's quote to see the original:** the conversation scrolls to it (when it is loaded) and lights it up for a moment.
+- **Bubbles fit the screen:** at most 78 percent of its width, still capped at 320 dp.
+
+### Not verified
+- Checked on emulators only (end-to-end chat, attachments, stickers and restore: 84/84; screenshots). Not tried on real phones.
+
 ## Design System v2 (2026-12-25)
 
 ### Changed

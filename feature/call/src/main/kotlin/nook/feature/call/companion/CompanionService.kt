@@ -109,8 +109,8 @@ class CompanionService : Service() {
     private var ringEndsAt = 0L
 
     /** Under [ringLock]: the link's and the ring's notifications, and in which form each was built (ADR-102). */
-    private val linkNotice = OwnedNotice()
-    private val ringNotice = OwnedNotice()
+    private val linkNotice = OwnedNotice(LINK_NOTIFICATION_ID)
+    private val ringNotice = OwnedNotice(RING_NOTIFICATION_ID)
 
     private var destroyed = false
 

@@ -62,7 +62,7 @@ class DeliveryService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
 
     /** Main thread only: whether the notification shows, and in which form (ADR-102). */
-    private val notice = OwnedNotice()
+    private val notice = OwnedNotice(NOTIFICATION_ID)
 
     override fun onCreate() {
         super.onCreate()
@@ -138,15 +138,23 @@ class DeliveryService : Service() {
 
     /**
      * Main thread. Posts the notification again in place, neutral, only while this service still shows it (ADR-102):
-     * never after [stop] or [onDestroy]. A failure leaves the notification as it was; it already carries no name.
+     * never after [stop] or [onDestroy]. A refused re-post is tried once more on the next main-loop turn (security
+     * review L4); if that fails too the ordinary words stay, which never name anyone, until the next post: a
+     * foreground-service notification cannot be withdrawn while its service runs.
      */
-    private fun repostIfNeeded() {
+    private fun repostIfNeeded(retry: Boolean = true) {
         if (!notice.needsRepost(DiscreetMode.on.value)) return
-        try {
+        val posted = try {
             getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification(discreet = true))
-            notice.posted(neutral = true)
+            true
         } catch (_: RuntimeException) {
-            // Refused by the system: the ordinary words stay, which never name anything.
+            false
+        }
+        if (posted) {
+            notice.posted(neutral = true)
+        } else if (retry) {
+            // Dispatched, not immediate: the next turn of the main loop, still ordered with stop() and onDestroy().
+            scope.launch(Dispatchers.Main) { repostIfNeeded(retry = false) }
         }
     }
 

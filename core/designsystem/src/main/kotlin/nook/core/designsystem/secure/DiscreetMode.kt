@@ -84,8 +84,10 @@ object DiscreetMode {
     /**
      * Withdraws every notification Nook shows now that [DiscreetNotice.withdraws] says must go (ADR-102): never posts,
      * so it cannot race an owner's cancel into a fresh or orphaned notice, and needs no [NotificationQuiet] check.
-     * Owner-marked notifications are left to their owners, which watch [on]. Only Nook's own notifications are visible
-     * to it. O(n) for the n notifications Nook shows (a handful: one per kind, each replaced, never stacked).
+     * Owner-marked notifications are left to their owners, which watch [on], only while an owner is known to hold them
+     * (a running foreground service, or an [OwnedNotice] alive in this process); one left by an owner that died is
+     * withdrawn. Only Nook's own notifications are visible to it. O(n) for the n notifications Nook shows (a handful:
+     * one per kind, each replaced, never stacked).
      */
     private fun neutralizePosted(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -106,6 +108,8 @@ object DiscreetMode {
                 ),
                 hasPublicVersion = notification.publicVersion != null,
                 ownerReposts = extras.getBoolean(DiscreetNotice.EXTRA_OWNER_REPOSTS, false),
+                foregroundService = (notification.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0,
+                ownerAlive = posted.tag == null && OwnedNotice.isHeld(posted.id),
             )
             if (DiscreetNotice.withdraws(true, current, neutralTitle)) withdraw(manager, posted.tag, posted.id)
         }
@@ -149,15 +153,18 @@ object DiscreetNotice {
      * O(1):
      * - mode off, or already neutral with no separate lock-screen version: false (turning the mode off changes nothing
      *   already shown, fail closed);
-     * - marked owner-managed ([applyOwned]): false; its owner posts it again in the neutral form while it still shows
-     *   it, ordered with its own stop ([ownerReposts], [OwnedNotice]);
-     * - anything else (a message, something for you, any unmarked ongoing notice): true. Withdrawing never creates a
-     *   notification; its owner posts it again, already neutral, on its next event.
+     * - marked owner-managed ([applyOwned]) and held by a known owner (a running foreground service, or an
+     *   [OwnedNotice] alive in this process): false; its owner posts it again in the neutral form while it still shows
+     *   it, ordered with its own stop ([ownerReposts], [OwnedNotice]). The marker alone is not trusted: a ring posted
+     *   by a process that has since died has no owner left (security review L1);
+     * - anything else (a message, something for you, any unmarked ongoing notice, an orphan): true. Withdrawing never
+     *   creates a notification; its owner posts it again, already neutral, on its next event.
      */
     fun withdraws(discreet: Boolean, posted: PostedNotice, neutralTitle: String): Boolean {
         if (!discreet) return false
         val alreadyNeutral = posted.text == content(true, posted.text, neutralTitle) && !posted.hasPublicVersion
-        return !alreadyNeutral && !posted.ownerReposts
+        val ownerKeeps = posted.ownerReposts && (posted.foregroundService || posted.ownerAlive)
+        return !alreadyNeutral && !ownerKeeps
     }
 
     /**
@@ -198,18 +205,27 @@ object DiscreetNotice {
 }
 
 /**
- * What an owner knows about one notification it keeps on screen, for re-posting it under discreet mode (ADR-102).
+ * What an owner knows about one notification [id] (posted with no tag) that it keeps on screen, for re-posting it under
+ * discreet mode (ADR-102).
  *
  * Not thread-safe by itself: the owner calls every method under the one lock, or on the one thread, that also orders
- * its post and its stop (stopForeground, cancel). [posted] after each post, [ended] before each stop or cancel, and
- * [needsRepost] just before a re-post: so a re-post can never follow the stop. O(1), two booleans.
+ * its post and its stop (stopForeground, cancel). [claim] (or [posted]) before or at each post, [ended] before each
+ * stop or cancel, and [needsRepost] just before a re-post: so a re-post can never follow the stop. While claimed, the
+ * id is held in a process-wide set that [DiscreetMode] reads to tell a living owner from a dead one (thread-safe).
+ * O(1), two booleans and one set entry.
  */
-class OwnedNotice {
+class OwnedNotice(private val id: Int) {
     private var showing = false
     private var shownNeutral = false
 
+    /** About to post it: from now [DiscreetMode] leaves it to this owner, even before [posted] (ADR-102). */
+    fun claim() {
+        hold(id, true)
+    }
+
     /** The owner posted it (startForeground or notify), built with discreet mode [neutral]. */
     fun posted(neutral: Boolean) {
+        hold(id, true)
         showing = true
         shownNeutral = neutral
     }
@@ -217,6 +233,7 @@ class OwnedNotice {
     /** The owner is about to remove it, or its service stops: no re-post from now on. Idempotent. */
     fun ended() {
         showing = false
+        hold(id, false)
     }
 
     /** Whether the owner still shows it. */
@@ -227,6 +244,18 @@ class OwnedNotice {
 
     /** Whether the owner must post it again now, neutral, in place ([DiscreetNotice.ownerReposts]). */
     fun needsRepost(discreet: Boolean): Boolean = DiscreetNotice.ownerReposts(discreet, showing, shownNeutral)
+
+    companion object {
+        /** Ids an owner alive in this process holds; empty in a new process, so an orphan is never trusted. */
+        private val held = HashSet<Int>()
+
+        /** Whether an owner in this process holds notification [id]. O(1), thread-safe. */
+        fun isHeld(id: Int): Boolean = synchronized(held) { id in held }
+
+        private fun hold(id: Int, on: Boolean) {
+            synchronized(held) { if (on) held += id else held -= id }
+        }
+    }
 }
 
 /** A notification already showing, as [DiscreetNotice.withdraws] sees it (FR-SEC-5, ADR-098 item 7, ADR-102). */
@@ -236,4 +265,8 @@ data class PostedNotice(
     val hasPublicVersion: Boolean,
     /** Marked [DiscreetNotice.EXTRA_OWNER_REPOSTS]: its owner re-posts it in the neutral form. */
     val ownerReposts: Boolean,
+    /** Notification.FLAG_FOREGROUND_SERVICE: its service runs, so it has an owner. */
+    val foregroundService: Boolean = false,
+    /** An [OwnedNotice] in this process holds it ([OwnedNotice.isHeld]). */
+    val ownerAlive: Boolean = false,
 )

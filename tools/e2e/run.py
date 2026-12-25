@@ -1506,6 +1506,8 @@ def main() -> int:
             for scenario in chosen:
                 print(f"--- {scenario} ---", flush=True)
                 try:
+                    for d in (run.a, run.b):
+                        d.reveal_call_controls = scenario in ("call", "ring")
                     getattr(run, scenario)()
                 except Exception as error:  # noqa: BLE001 - one scenario's failure must not hide the others
                     run.r.check(f"scenario '{scenario}' completed", False, f"{type(error).__name__}: {redact([str(error)])}")

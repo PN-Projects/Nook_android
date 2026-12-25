@@ -2,6 +2,15 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Call Screen (2026-12-25)
+
+### Changed
+- **Video calls are more immersive** (ADR-085): over your partner's video the controls fade after four quiet seconds, and a tap brings them back. Cover never hides, so it is always one tap away. Nothing hides while TalkBack is on, while covered, or without video.
+- **Your own preview snaps to a corner** when you let go of it, and can no longer be dragged off the screen.
+
+### Not verified
+- Checked on emulators only. Not tried on real phones or with TalkBack on a device.
+
 ## Message Menu (2026-12-25)
 
 ### Changed

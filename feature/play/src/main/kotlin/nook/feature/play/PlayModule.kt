@@ -26,10 +26,14 @@ import nook.feature.play.daily.DailyQuestions
 import nook.feature.play.daily.PhoneDate
 import nook.feature.play.daily.RoomDailyLocalStore
 import nook.feature.play.daily.StoredPairingSeed
+import nook.feature.play.games.AssetRatherDeckSource
+import nook.feature.play.games.GameCollection
+import nook.feature.play.games.Games
+import nook.feature.play.games.RoomGameOpeningStore
 import java.time.ZoneId
 import javax.inject.Singleton
 
-/** The Play feature's bindings (ADR-095). */
+/** The Play feature's bindings (ADR-095, ADR-099). */
 @Module
 @InstallIn(SingletonComponent::class)
 object PlayModule {
@@ -63,6 +67,40 @@ object PlayModule {
             seeds = StoredPairingSeed(session),
             decks = AssetDeckSource(context, dispatchers.io),
             date = PhoneDate(clock) { ZoneId.systemDefault() },
+            random = random,
+            contentShown = session.contentShown,
+            scope = scope,
+            logger = logger,
+        ).also { it.start() }
+    }
+
+    /** The games' move logs join the shared engine's registry the same way (ADR-099). */
+    @Provides
+    @IntoSet
+    fun gamesType(): SharedType = GameCollection.sharedType
+
+    /**
+     * The games, over the one shared collections engine. Started here, so a pick is revealed as soon as both partners
+     * have committed whenever Nook is unlocked; it works only while content may be shown.
+     */
+    @Provides
+    @Singleton
+    fun games(
+        @ApplicationContext context: Context,
+        engine: SharedEngine,
+        session: StorageSession,
+        random: SecureRandomSource,
+        dispatchers: DispatcherProvider,
+        logger: NookLogger,
+    ): Games {
+        // ENGINEERING_STANDARDS 2.10: a fault is logged by code only and never takes the app down.
+        val scope = CoroutineScope(
+            SupervisorJob() + dispatchers.default + CoroutineExceptionHandler { _, _ -> logger.debug(TAG, FAULT) },
+        )
+        return Games(
+            engine = engine,
+            openings = RoomGameOpeningStore(session),
+            decks = AssetRatherDeckSource(context, dispatchers.io),
             random = random,
             contentShown = session.contentShown,
             scope = scope,

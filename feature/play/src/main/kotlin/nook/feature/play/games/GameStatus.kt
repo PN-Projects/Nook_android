@@ -23,15 +23,15 @@ enum class GameStatus {
 
     companion object {
         /**
-         * The status of [view], from its replayed state only. A refused move other than one waiting for an earlier
-         * move ([nook.core.games.Replayed.troubled]) stops the game honestly; a move that waits shows "catching up".
-         * O(1).
+         * The status of [view], from its replayed state and this phone's own record. A refused move other than one
+         * waiting for an earlier move, or a move of this phone gone from the log ([GameView.troubled]), stops the game
+         * honestly; a move that waits shows "catching up". O(1).
          */
         fun of(view: GameView): GameStatus {
             val replayed = view.replayed
             val state = replayed.state
             return when {
-                replayed.troubled -> Troubled
+                view.troubled -> Troubled
                 state is TicTacToeState && state.finished -> when (state.winner) {
                     view.me -> YouWon
                     view.partner -> TheyWon

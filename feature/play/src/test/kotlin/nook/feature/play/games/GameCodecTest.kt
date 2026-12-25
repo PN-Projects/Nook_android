@@ -84,11 +84,37 @@ class GameCodecTest {
     @Test
     fun `openings round trip and are bounded`() {
         val nonce = ByteArray(CommitReveal.NONCE_SIZE) { 5 }
-        val openings = (0 until GameOpeningCodec.MAX_OPENINGS + 5).map { GameOpening(game, it % 10, nonce, it % 2) }
+        val openings = (0 until GameOpeningCodec.MAX_OPENINGS + 5).map {
+            GameOpening(game, it % 10, nonce, it % 2, revealed = it % 3 == 0)
+        }
         val back = GameOpeningCodec.decode(GameOpeningCodec.encode(openings))
         assertEquals(GameOpeningCodec.MAX_OPENINGS, back.size)
         assertEquals(openings.last().round, back.last().round)
+        assertEquals(openings.takeLast(back.size).map { it.revealed }, back.map { it.revealed })
         assertEquals(hex(nonce), hex(back.first().nonce))
+    }
+
+    @Test
+    fun `an openings row with unknown flags or another version is refused`() {
+        val nonce = ByteArray(CommitReveal.NONCE_SIZE) { 5 }
+        val row = java.util.Base64.getDecoder().decode(
+            GameOpeningCodec.encode(listOf(GameOpening(game, 1, nonce, 1, revealed = true))),
+        )
+        assertTrue(GameOpeningCodec.decode(java.util.Base64.getEncoder().encodeToString(row)).single().revealed)
+        val flags = row.copyOf().also { it[it.size - 1] = 2 }
+        assertTrue(GameOpeningCodec.decode(java.util.Base64.getEncoder().encodeToString(flags)).isEmpty())
+        val version = row.copyOf().also { it[0] = 1 }
+        assertTrue(GameOpeningCodec.decode(java.util.Base64.getEncoder().encodeToString(version)).isEmpty())
+    }
+
+    @Test
+    fun `only the newest headers count, and a window is reported`() {
+        val items = (1..GameTables.MAX_GAMES + 1).map { header(it, byPartner = false) }
+        val table = build(items)
+        assertTrue(table.windowed)
+        assertNull(table.game(idOf(1)))
+        assertNotNull(table.game(idOf(GameTables.MAX_GAMES + 1)))
+        assertEquals(idOf(GameTables.MAX_GAMES + 1), table.games.first().id)
     }
 
     private fun header(id: Int, byPartner: Boolean, rematchOf: MessageId? = null) = GameItem.Header(

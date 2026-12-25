@@ -44,7 +44,7 @@
     <string name="play_rather_hint">Both pick in secret, then see each other\'s picks.</string>
     <string name="play_full">You have several games going. Finish or end one to start another.</string>
     <string name="play_empty">No games yet. Start one and it appears for your partner too.</string>
-    <string name="play_footer">Games travel only between your two phones, the same way as your messages.</string>
+    <string name="play_footer">Games are encrypted between your two phones, the same way as your messages.</string>
     <string name="play_status_your_turn">Your turn</string>
     <string name="play_status_their_turn">Their turn</string>
     <string name="play_status_your_pick">Your pick</string>

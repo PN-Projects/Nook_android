@@ -13,12 +13,24 @@ import java.util.Base64
 
 /**
  * The secret half of one of this phone's commitments (ADR-099): the [nonce] and [pick] behind its commitment in
- * [round] of [game]. Kept only on this phone until revealed, never shared as such.
+ * [round] of [game]. Never shared as such before it is revealed. One is kept per game, for the latest round this phone
+ * committed in, and stays after its reveal ([revealed]) until the game is removed: it is this phone's durable record
+ * that it already revealed that round, so a reveal removed or overwritten by a modified partner build is noticed and
+ * never written a second time.
  */
-class GameOpening(val game: MessageId, val round: Int, nonce: ByteArray, val pick: Int) {
+class GameOpening(
+    val game: MessageId,
+    val round: Int,
+    nonce: ByteArray,
+    val pick: Int,
+    val revealed: Boolean = false,
+) {
     private val nonceBytes = nonce.copyOf()
 
     val nonce: ByteArray get() = nonceBytes.copyOf()
+
+    /** This opening once its reveal is written. */
+    fun asRevealed(): GameOpening = GameOpening(game, round, nonceBytes, pick, revealed = true)
 
     override fun toString(): String = "GameOpening(redacted)"
 }
@@ -46,23 +58,26 @@ class RoomGameOpeningStore(private val session: StorageSession) : GameOpeningSto
 }
 
 /**
- * The openings row: base64 of version 1, a count (u8, at most [MAX_OPENINGS]), then per opening game (16), round
- * (u8), nonce (32) and pick (u8, 0 or 1). [decode] is total: a missing or broken row gives no openings (a pick then
- * cannot be revealed and its round waits, never shows wrongly). O(n) in the row length.
+ * The openings row: base64 of version 2, a count (u8, at most [MAX_OPENINGS]), then per opening game (16), round
+ * (u8), nonce (32), pick (u8, 0 or 1) and flags (u8: bit 0 revealed, other bits zero). [decode] is total: a missing,
+ * broken or other-version row gives no openings (a pick then cannot be revealed and its round waits, never shows
+ * wrongly). O(n) in the row length.
  */
 object GameOpeningCodec {
-    /** Openings kept: one per round in progress, for every game this phone may have going. */
-    const val MAX_OPENINGS = 2 * GameTables.MAX_ACTIVE * 2
-    private const val VERSION = 1
+    /** Openings kept: one per game the table can hold ([GameTables.MAX_GAMES]). */
+    const val MAX_OPENINGS = GameTables.MAX_GAMES
+    private const val VERSION = 2
     private const val U8 = 0xFF
-    private const val ENTRY = 16 + 1 + CommitReveal.NONCE_SIZE + 1
+    private const val FLAG_REVEALED = 1
+    private const val ENTRY = 16 + 1 + CommitReveal.NONCE_SIZE + 1 + 1
 
     fun encode(openings: List<GameOpening>): String {
         val kept = openings.takeLast(MAX_OPENINGS)
         val buffer = ByteBuffer.allocate(2 + kept.size * ENTRY)
         buffer.put(VERSION.toByte()).put(kept.size.toByte())
         kept.forEach { o ->
-            buffer.put(o.game.bytes).put(o.round.toByte()).put(o.nonce).put(o.pick.toByte())
+            val flags = if (o.revealed) FLAG_REVEALED else 0
+            buffer.put(o.game.bytes).put(o.round.toByte()).put(o.nonce).put(o.pick.toByte()).put(flags.toByte())
         }
         return Base64.getEncoder().encodeToString(buffer.array())
     }
@@ -91,8 +106,9 @@ object GameOpeningCodec {
             val round = buffer.get().toInt() and U8
             val nonce = ByteArray(CommitReveal.NONCE_SIZE).also { buffer.get(it) }
             val pick = buffer.get().toInt() and U8
-            if (round >= WouldYouRather.MAX_ROUNDS || pick !in 0..1) return null
-            openings += GameOpening(game, round, nonce, pick)
+            val flags = buffer.get().toInt() and U8
+            if (round >= WouldYouRather.MAX_ROUNDS || pick !in 0..1 || flags and FLAG_REVEALED.inv() != 0) return null
+            openings += GameOpening(game, round, nonce, pick, revealed = flags == FLAG_REVEALED)
         }
         return openings.takeIf { !buffer.hasRemaining() }
     }

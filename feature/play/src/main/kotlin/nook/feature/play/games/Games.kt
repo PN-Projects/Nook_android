@@ -44,11 +44,15 @@ class GameBoard(val table: GameTable, val deck: RatherDeck?, private val opening
     /** This person's own pick in the current round of [view], before it is revealed; null when none. */
     fun pendingPick(view: GameView): Int? {
         val state = view.replayed.state as? RatherState ?: return null
-        return openings.lastOrNull { it.game == view.id && it.round == state.round }?.pick
+        return openings.lastOrNull { it.game == view.id && it.round == state.round && !it.revealed }?.pick
     }
 
-    val canStart: Boolean get() = !table.truncated && table.active < GameTables.MAX_ACTIVE &&
-        table.games.size < GameTables.MAX_GAMES
+    /**
+     * Counts every header present, readable or not, so headers this build cannot show (a newer kind) still hold the
+     * bound on games ([GameTables.MAX_GAMES]).
+     */
+    val canStart: Boolean get() = !table.truncated && !table.windowed && table.active < GameTables.MAX_ACTIVE &&
+        table.games.size < GameTables.MAX_GAMES && table.headerIds.size < GameTables.MAX_GAMES
 
     fun game(id: MessageId): GameView? = table.game(id)?.takeIf { !it.superseded }
 
@@ -61,9 +65,10 @@ class GameBoard(val table: GameTable, val deck: RatherDeck?, private val opening
  * (rule 19). Both phones derive every game's state by replaying its log ([GameTables], core:games `GameReplay`).
  *
  * It writes only what the person does (a new game, a move, a pick, leaving a game) plus, on its own: the reveal of a
- * pick once both partners have committed, and removals ([GameTable.removals]). Nothing is written before the person
- * starts or joins a game. It runs only while content may be shown (ADR-084), checks that before and after every
- * evaluation, and bounds every operation by [TIMEOUT_MILLIS]; writes are serialized.
+ * pick once both partners have committed, and removals ([GameTable.removals]). A troubled game ([GameView.troubled])
+ * fails closed: no move or pick is accepted for it and no reveal is written; only leaving it remains. Nothing is
+ * written before the person starts or joins a game. It runs only while content may be shown (ADR-084), checks that
+ * before and after every evaluation, and bounds every operation by [TIMEOUT_MILLIS]; writes are serialized.
  *
  * Cost per evaluation: one bounded read of at most [GameTables.MAX_READ] items, one replay per game, one settings read,
  * and writes only when something is due.
@@ -114,10 +119,14 @@ class Games(
      */
     suspend fun rematch(game: MessageId): Outcome<MessageId> = bounded { lock.withLock { create(null, game) } }
 
-    /** Places this person's mark in [cell] (0 to 8) of the tic-tac-toe [game]. PROTOCOL_INVALID_FIELD when illegal. */
+    /**
+     * Places this person's mark in [cell] (0 to 8) of the tic-tac-toe [game]. PROTOCOL_INVALID_FIELD when illegal,
+     * PEER_STATE_DIVERGED when the game is troubled.
+     */
     suspend fun place(game: MessageId, cell: Int): Outcome<Unit> = bounded {
         lock.withLock {
             val view = readView(game) ?: return@withLock failure(ErrorCode.STORAGE_NOT_FOUND)
+            if (view.troubled) return@withLock failure(ErrorCode.PEER_STATE_DIVERGED)
             if (view.kind != TicTacToe.kind || cell !in 0 until CELLS) {
                 return@withLock failure(ErrorCode.PROTOCOL_INVALID_FIELD)
             }
@@ -132,11 +141,12 @@ class Games(
     /**
      * Commits this person's [option] (0 or 1) for the current round of the "Would you rather" [game]. Only the
      * commitment is written; the opening is kept on this phone first and revealed once the partner has committed.
-     * STORAGE_CONSTRAINT_VIOLATION when this round is already picked.
+     * STORAGE_CONSTRAINT_VIOLATION when this round is already picked, PEER_STATE_DIVERGED when the game is troubled.
      */
     suspend fun pick(game: MessageId, option: Int): Outcome<Unit> = bounded {
         lock.withLock {
             val view = readView(game) ?: return@withLock failure(ErrorCode.STORAGE_NOT_FOUND)
+            if (view.troubled) return@withLock failure(ErrorCode.PEER_STATE_DIVERGED)
             val state = view.replayed.state as? RatherState
             if (state == null || option !in 0..1 || state.finished) {
                 return@withLock failure(ErrorCode.PROTOCOL_INVALID_FIELD)
@@ -162,11 +172,17 @@ class Games(
             is Outcome.Failure -> return result
             is Outcome.Success -> result.value
         }
+        // Never replace a record of a round this phone already revealed, or of a later one (fail closed).
+        val previous = loaded.filter { it.game == view.id }
+        if (previous.any { it.round > round || (it.round == round && it.revealed) }) {
+            return failure(ErrorCode.PEER_STATE_DIVERGED)
+        }
         val nonce = CommitReveal.nonce(random)
         val context = WouldYouRather.context(view.setup.game, round, view.me)
         val commitment = CommitReveal.commitment(context, nonce, WouldYouRather.secret(option))
-        // The opening is kept before the commitment leaves, so a commitment is never stranded without it.
-        val others = loaded.filterNot { it.game == view.id && it.round == round }
+        // The opening is kept before the commitment leaves, so a commitment is never stranded without it. One per
+        // game: this round's replaces the previous (revealed) round's, which replay now shows complete.
+        val others = loaded.filterNot { it.game == view.id }
         val kept = others + GameOpening(view.id, round, nonce, option)
         openings.save(kept).let { if (it is Outcome.Failure) return it }
         val written = writeMove(view, WouldYouRather.commitPayload(round, commitment))
@@ -175,8 +191,12 @@ class Games(
         return written
     }
 
-    private suspend fun create(kind: Int?, rematchOf: MessageId?): Outcome<MessageId> {
-        val table = read() ?: return failure(ErrorCode.STORAGE_LOCKED)
+    private suspend fun create(kind: Int?, rematchOf: MessageId?): Outcome<MessageId> = when (val result = read()) {
+        is Outcome.Failure -> result
+        is Outcome.Success -> create(result.value, kind, rematchOf)
+    }
+
+    private suspend fun create(table: GameTable, kind: Int?, rematchOf: MessageId?): Outcome<MessageId> {
         val old = rematchOf?.let { table.game(it) ?: return failure(ErrorCode.STORAGE_NOT_FOUND) }
         if (old != null) {
             old.rematch?.let { return Outcome.Success(it) }
@@ -210,39 +230,69 @@ class Games(
 
     private suspend fun evaluate(): Outcome<Unit> {
         if (!contentShown.value) return locked()
-        val table = read() ?: return locked()
-        val loaded = when (val result = openings.load()) {
-            is Outcome.Failure -> return result
+        val table = when (val result = read()) {
+            is Outcome.Failure -> return if (result.error.code == ErrorCode.STORAGE_LOCKED) locked() else result
             is Outcome.Success -> result.value
         }
+        val loaded = table.openings
         val reveals = table.visible.mapNotNull { view -> revealFor(view, loaded) }
-        val outcome = if (reveals.isEmpty()) Outcome.Unit else writeAll(reveals)
+        val outcome = if (reveals.isEmpty()) Outcome.Unit else reveal(reveals, loaded)
         if (table.removals.isNotEmpty()) removeItems(table.removals.take(MAX_REMOVALS_PER_PASS))
-        val kept = prune(table, loaded)
+        val current = (outcome as? Outcome.Success)?.let { reveals.marked(loaded) } ?: loaded
+        val kept = prune(table, current)
         // The lock may have landed meanwhile: nothing shared stays in memory behind it (ADR-084).
         if (!contentShown.value) return locked()
         boardState.value = GameBoard(table, decks.deck(), kept)
         return outcome
     }
 
-    /** A reveal move due for [view]: both committed this round, this phone not yet revealed nor tried to. */
-    private fun revealFor(view: GameView, loaded: List<GameOpening>): Pair<GameView, ByteArray>? {
+    /**
+     * A reveal due for [view]: both committed this round, this phone has the round's opening and has never revealed
+     * it (the opening's durable mark, not only the moves present now, which a modified partner build can remove), and
+     * the game is not troubled. The opening is returned with the payload so it can be marked.
+     */
+    private fun revealFor(view: GameView, loaded: List<GameOpening>): Reveal? {
+        if (view.troubled) return null
         val state = view.replayed.state as? RatherState ?: return null
         val round = state.round
         val due = !state.finished && state.committed(view.me) && state.committed(view.partner) &&
             state.pick(round, view.me) < 0 && view.myPayloads.none { it.isReveal(round) }
         if (!due) return null
         val opening = loaded.lastOrNull { it.game == view.id && it.round == round } ?: return null
-        return view to WouldYouRather.revealPayload(round, opening.nonce, opening.pick)
+        if (opening.revealed) return null
+        return Reveal(view, opening, WouldYouRather.revealPayload(round, opening.nonce, opening.pick))
     }
 
-    /** Drops openings no longer needed: games gone or finished, rounds past. Never while the read was truncated. */
+    /**
+     * Writes [reveals], marking their openings revealed first (fail closed: a reveal never leaves this phone without
+     * its durable mark). If the write fails the marks are undone; if undoing fails too, the game shows as troubled
+     * rather than ever revealing twice.
+     */
+    private suspend fun reveal(reveals: List<Reveal>, loaded: List<GameOpening>): Outcome<Unit> {
+        openings.save(reveals.marked(loaded)).let { if (it is Outcome.Failure) return it }
+        val written = writeAll(reveals.map { it.view to it.payload })
+        if (written is Outcome.Failure) {
+            openings.save(loaded).let { if (it is Outcome.Failure) logger?.warn(TAG, SAVE_FAILED, it.error) }
+        }
+        return written
+    }
+
+    private fun List<Reveal>.marked(loaded: List<GameOpening>): List<GameOpening> {
+        val due = map { it.opening }.toSet()
+        return loaded.map { if (it in due) it.asRevealed() else it }
+    }
+
+    private class Reveal(val view: GameView, val opening: GameOpening, val payload: ByteArray)
+
+    /**
+     * Drops openings of games whose header is gone. An opening is kept after its reveal and after its game finishes
+     * (one per game, [GameOpeningCodec.MAX_OPENINGS]): it is this phone's record that it already revealed. A header
+     * still present keeps its opening even when outside the window of games considered. Never while the read was
+     * truncated.
+     */
     private suspend fun prune(table: GameTable, loaded: List<GameOpening>): List<GameOpening> {
         if (table.truncated) return loaded
-        val kept = loaded.filter { opening ->
-            val state = table.game(opening.game)?.replayed?.state as? RatherState
-            state != null && !state.finished && opening.round >= state.round
-        }
+        val kept = loaded.filter { opening -> opening.game in table.headerIds }
         if (kept.size != loaded.size) {
             openings.save(kept).let { if (it is Outcome.Failure) logger?.warn(TAG, SAVE_FAILED, it.error) }
         }
@@ -278,16 +328,25 @@ class Games(
 
     private suspend fun readView(game: MessageId): GameView? {
         if (!contentShown.value) return null
-        return read()?.game(game)?.takeIf { !it.superseded }
+        return (read() as? Outcome.Success)?.value?.game(game)?.takeIf { !it.superseded }
     }
 
-    /** The current table, or null behind the lock, where the read is empty whatever is stored. */
-    private suspend fun read(): GameTable? {
+    /**
+     * The current table with this phone's openings; STORAGE_LOCKED behind the lock, where the read is empty whatever
+     * is stored, or the openings' load failure (fail closed: without them tampering could not be checked).
+     */
+    private suspend fun read(): Outcome<GameTable> {
         val raw = engine.items(GameCollection.id, GameTables.MAX_READ).first()
-        if (!contentShown.value) return null
+        if (!contentShown.value) return failure(ErrorCode.STORAGE_LOCKED)
+        val loaded = when (val result = openings.load()) {
+            is Outcome.Failure -> return result
+            is Outcome.Success -> result.value
+        }
+        if (!contentShown.value) return failure(ErrorCode.STORAGE_LOCKED)
         val items = raw.mapNotNull(::decode)
         val headers = raw.filter { it.type == GameCollection.ITEM_HEADER }.mapTo(HashSet()) { it.id }
-        return GameTables.build(items, headers, registry, truncated = raw.size >= GameTables.MAX_READ)
+        val truncated = raw.size >= GameTables.MAX_READ
+        return Outcome.Success(GameTables.build(items, headers, registry, truncated, loaded))
     }
 
     private fun decode(item: CollectionItem): GameItem? {

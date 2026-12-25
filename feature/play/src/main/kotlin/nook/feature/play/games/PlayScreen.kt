@@ -183,11 +183,14 @@ private fun GameScreen(
                 Problem(problem, viewModel::dismissProblem)
                 val status = GameStatus.of(view)
                 TurnIndicator(statusText(view, status), status.asksMe)
+                // A troubled game takes no moves (it fails closed); only End game stays.
+                val playable = !busy && status != GameStatus.Troubled
+                val myTurn = playable && status == GameStatus.YourTurn
                 when (view.kind) {
-                    TicTacToe.kind -> TicTacToeBoard(view, enabled = !busy && status == GameStatus.YourTurn) { cell ->
+                    TicTacToe.kind -> TicTacToeBoard(view, enabled = myTurn) { cell ->
                         viewModel.place(view.id, cell)
                     }
-                    WouldYouRather.kind -> RatherBoard(view, board, enabled = !busy) { option ->
+                    WouldYouRather.kind -> RatherBoard(view, board, enabled = playable) { option ->
                         viewModel.pick(view.id, option)
                     }
                 }

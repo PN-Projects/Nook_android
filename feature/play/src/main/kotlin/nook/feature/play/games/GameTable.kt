@@ -5,7 +5,9 @@ import nook.core.games.GameRegistry
 import nook.core.games.GameReplay
 import nook.core.games.GameSetup
 import nook.core.games.LoggedMove
+import nook.core.games.RatherState
 import nook.core.games.Replayed
+import nook.core.games.WouldYouRather
 import nook.core.protocol.chat.MessageId
 
 /** One decoded item of [GameCollection]: [byPartner] is the shared engine's authenticated author of its value. */
@@ -37,6 +39,11 @@ class GameView(
     val moveIds: List<MessageId>,
     /** This person's moves as replay received them (slot, payload), to avoid writing one twice. */
     val myPayloads: List<ByteArray>,
+    /**
+     * This phone's own record contradicts the log: a round it already revealed (or a later one it committed in) is
+     * no longer what replay shows, so one of its moves was removed or overwritten ([GameTables.tampered]).
+     */
+    val tampered: Boolean = false,
 ) {
     val kind: Int get() = module.kind
 
@@ -53,6 +60,12 @@ class GameView(
     val myTurn: Boolean get() = module.canAct(replayed.state, me)
     val partnerTurn: Boolean get() = module.canAct(replayed.state, partner)
 
+    /**
+     * Something did not add up: replay refused a move ([Replayed.troubled]) or [tampered]. A troubled game fails
+     * closed: no move is accepted and no reveal is written; only ending it remains.
+     */
+    val troubled: Boolean get() = replayed.troubled || tampered
+
     override fun toString(): String = "GameView($kind, redacted)"
 }
 
@@ -66,7 +79,14 @@ class GameTable(
     val removals: List<MessageId>,
     /** The read hit its bound: nothing is swept and nothing new is created until it shrinks. */
     val truncated: Boolean,
+    /** Every header item present, readable or not (also those beyond the window). */
+    val headerIds: Set<MessageId> = emptySet(),
+    /** This phone's openings as loaded with this read ([GameOpening]). */
+    val openings: List<GameOpening> = emptyList(),
 ) {
+    /** More headers are present than [GameTables.MAX_GAMES]: only the newest are considered. */
+    val windowed: Boolean get() = headerIds.size > GameTables.MAX_GAMES
+
     /** Visible games: not superseded. */
     val visible: List<GameView> get() = games.filter { !it.superseded }
 
@@ -83,16 +103,18 @@ class GameTable(
  * - A header belongs to its author: slot 0. A move's slot is 0 when its value has the same author as its game's
  *   header, else 1, so on both phones the same person holds the same slot. A move whose claimed slot differs (a value
  *   overwritten by the other phone) is given an impossible slot and refused as malformed by replay, on both phones.
- * - Headers are read in identifier order and only the first [MAX_GAMES] count; a header of an unknown kind or an
- *   invalid setup is skipped. Moves are grouped by game; replay bounds each game's log ([GameReplay.MAX_LOG]).
+ * - Only the newest [MAX_GAMES] headers by identifier count (identifiers begin with their creation time), so a new
+ *   game is never pushed out by old or unreadable headers; a header of an unknown kind or an invalid setup is
+ *   skipped. Moves are grouped by game; replay bounds each game's log ([GameReplay.MAX_LOG]).
  * - Several rematches of one game: the smallest identifier wins on both phones; the others are superseded.
+ * - A game whose log contradicts this phone's own opening ([tampered]) is marked, so it fails closed.
  * - Removals: this phone's superseded rematches, finished games beyond the newest [KEEP_FINISHED], and moves whose
  *   game is gone (never while the read was truncated, so a capped read can never make live moves look orphaned).
  *
  * Cost: O(n log n) for n items read, plus one replay per game (see [GameReplay]).
  */
 object GameTables {
-    /** Games considered at most (headers in identifier order). */
+    /** Games considered at most (the newest headers by identifier). */
     const val MAX_GAMES = 32
 
     /** Unfinished games at most; creating another is refused. Both phones apart may each reach it. */
@@ -109,22 +131,25 @@ object GameTables {
 
     /**
      * The table from the decoded [items]. [headerIds] are every header item present, readable or not, so the moves of
-     * a game whose header this build cannot read (a newer version) are never taken for orphans.
+     * a game whose header this build cannot read (a newer version) are never taken for orphans. [openings] are this
+     * phone's own ([GameOpening]), checked against each game's log ([tampered]).
      */
     fun build(
         items: List<GameItem>,
         headerIds: Set<MessageId>,
         registry: GameRegistry,
         truncated: Boolean,
+        openings: List<GameOpening> = emptyList(),
     ): GameTable {
-        val headers = items.filterIsInstance<GameItem.Header>().sortedBy { it.id }.take(MAX_GAMES)
+        val headers = items.filterIsInstance<GameItem.Header>().sortedByDescending { it.id }.take(MAX_GAMES)
+        val openingOf = openings.groupBy { it.game }.mapValues { (_, list) -> list.maxBy { it.round } }
         val moves = items.filterIsInstance<GameItem.Move>().groupBy { it.move.game }
         val rematchWinner = headers.filter { it.header.rematchOf != null }
             .groupBy { checkNotNull(it.header.rematchOf) }
             .mapValues { (_, list) -> list.minOf { it.id } }
         val games = headers.mapNotNull { header ->
-            view(header, moves[header.id].orEmpty(), registry, rematchWinner)
-        }.sortedByDescending { it.id }
+            view(header, moves[header.id].orEmpty(), registry, rematchWinner, openingOf[header.id])
+        }
         val removals = ArrayList<MessageId>()
         games.filter { it.superseded && it.me == 0 }.forEach { removals += it.id }
         games.filter { it.finished && !it.superseded }.drop(KEEP_FINISHED).forEach { removals += it.id }
@@ -133,7 +158,29 @@ object GameTables {
         if (!truncated) {
             moves.filterKeys { it !in headerIds }.values.forEach { list -> removals += list.map { it.id } }
         }
-        return GameTable(games, removals.distinct(), truncated)
+        return GameTable(games, removals.distinct(), truncated, headerIds, openings)
+    }
+
+    /**
+     * True when [replayed] contradicts this phone's own [opening] of its game, which only a removal or overwrite of
+     * this phone's moves can cause (honest builds never remove a move while its header exists):
+     * - replay is back before the round this phone committed in (an earlier round's reveal or commit went away), or
+     * - this phone revealed the opening's round, replay is still in that round, and this phone's reveal, with exactly
+     *   the opening's value, is no longer among its own moves (removed, or overwritten by the partner's phone).
+     * An unrevealed opening of the current round is never tampering: its commitment may simply not have been written.
+     * O(k) for k own payloads.
+     */
+    fun tampered(replayed: Replayed, opening: GameOpening?, mine: List<ByteArray>): Boolean {
+        val state = replayed.state as? RatherState ?: return false
+        if (opening == null || opening.round >= state.rounds) return false
+        return when {
+            state.round < opening.round -> true
+            state.round == opening.round && opening.revealed -> {
+                val reveal = WouldYouRather.revealPayload(opening.round, opening.nonce, opening.pick)
+                mine.none { it.contentEquals(reveal) }
+            }
+            else -> false
+        }
     }
 
     private fun view(
@@ -141,6 +188,7 @@ object GameTables {
         moves: List<GameItem.Move>,
         registry: GameRegistry,
         rematchWinner: Map<MessageId, MessageId>,
+        opening: GameOpening?,
     ): GameView? {
         val module = registry[header.header.kind] ?: return null
         val setup = GameSetup(header.id.bytes, header.header.first, header.header.params)
@@ -156,7 +204,7 @@ object GameTables {
         val rematchOf = header.header.rematchOf
         val superseded = rematchOf != null && rematchWinner[rematchOf] != header.id
         // This phone's own moves are the ones whose value it wrote.
-        val mine = moves.filter { !it.byPartner }
+        val mine = moves.filter { !it.byPartner }.map { it.move.payload }
         return GameView(
             id = header.id,
             module = module,
@@ -165,7 +213,8 @@ object GameTables {
             replayed = replayed,
             links = GameLinks(rematchOf, rematchWinner[header.id], superseded),
             moveIds = moves.map { it.id },
-            myPayloads = mine.map { it.move.payload },
+            myPayloads = mine,
+            tampered = tampered(replayed, opening, mine),
         )
     }
 }

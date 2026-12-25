@@ -146,8 +146,10 @@ class GamesTest {
             assertEquals(1, state.pick(0, 1))
         }
         assertEquals(a.view(id).replayed.hash.toList(), b.view(id).replayed.hash.toList())
-        // Openings of revealed rounds are dropped.
-        assertTrue(a.openings.openings.isEmpty())
+        // The revealed round's opening stays, marked, as this phone's record that it revealed (ADR-099).
+        val kept = a.openings.openings.single()
+        assertTrue(kept.revealed && kept.round == 0 && kept.game == id)
+        assertNull(a.board().pendingPick(a.view(id)))
     }
 
     @Test

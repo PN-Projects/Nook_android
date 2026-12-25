@@ -250,7 +250,14 @@ private fun RootContent(
  * The pages opened over home (the conversation, or Our space). [verified] pages need a verified partner and close when
  * the pairing is no longer verified.
  */
-private enum class Page(val verified: Boolean = false) { Settings, Archive, Vault, Countdowns(true), Sealed(true), Lists(true) }
+private enum class Page(val verified: Boolean = false) {
+    Settings,
+    Archive,
+    Vault,
+    Countdowns(true),
+    Sealed(true),
+    Lists(true),
+}
 
 /**
  * The open pages, newest last. Bounded by the number of pages: opening a page already open returns to it, dropping

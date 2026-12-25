@@ -9,8 +9,11 @@ import androidx.annotation.RequiresApi
 import androidx.annotation.RequiresPermission
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.function.Consumer
 
 /** What Android reported about Nook's screen (ADR-101, FR-MEDIA-11). */
@@ -60,6 +63,12 @@ object CaptureDecision {
 }
 
 /**
+ * A capture whose banner the person has not seen yet (ADR-097 amendment L3). [serial] tells two captures of the same
+ * kind apart, so a newer one is never taken for one already shown.
+ */
+data class UndisplayedCapture(val kind: ScreenCaptureKind, val serial: Long)
+
+/**
  * Screen recordings arrive as a state, not an event: one notice per recording, at the first moment it shows Nook while
  * nothing on screen is secure (a recording that starts over a protected photo is noticed when the photo closes). The
  * state is only known while Nook listens: when it stops listening ([detach]) the state is forgotten, so a policy
@@ -104,7 +113,9 @@ class RecordingTracker {
  *
  * The activity [attach]es itself while started. Every capture that [CaptureDecision] keeps is emitted on [events]
  * (bounded: the newest [EVENT_BUFFER], older ones dropped), which the chat turns into a rate-limited note for the
- * partner and the app shows as a short notice. Nothing about the content is read or kept: Android tells only that a
+ * partner. The newest one is also kept in [undisplayed] until the banner shows it ([displayed]): the banner is not
+ * composed in picture in picture (ADR-097) or behind the lock, and a capture noticed meanwhile is shown when it next
+ * is, never lost (ADR-097 amendment L3). Nothing about the content is read or kept: Android tells only that a
  * capture happened. All state is UI state on the main thread, like [ScreenCapture].
  */
 object CaptureWatch {
@@ -121,6 +132,17 @@ object CaptureWatch {
     private var attached = 0
 
     val events: SharedFlow<ScreenCaptureKind> = eventsFlow.asSharedFlow()
+
+    private val undisplayedFlow = MutableStateFlow<UndisplayedCapture?>(null)
+    private var serial = 0L
+
+    /** The newest capture whose banner has not been shown; one at most, so bounded. */
+    val undisplayed: StateFlow<UndisplayedCapture?> = undisplayedFlow.asStateFlow()
+
+    /** The banner showed [capture]: cleared unless a newer capture arrived meanwhile. O(1). */
+    fun displayed(capture: UndisplayedCapture) {
+        undisplayedFlow.compareAndSet(capture, null)
+    }
 
     /** What this phone's Android reports. */
     val support: CaptureSupport get() = CaptureSupport.of(Build.VERSION.SDK_INT)
@@ -178,6 +200,7 @@ object CaptureWatch {
 
     private fun emit(kind: ScreenCaptureKind) {
         eventsFlow.tryEmit(kind)
+        undisplayedFlow.value = UndisplayedCapture(kind, ++serial)
     }
 
     @RequiresApi(CaptureSupport.SCREENSHOT_API)

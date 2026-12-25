@@ -5,6 +5,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -76,5 +78,30 @@ class CaptureWatchTest {
         CaptureWatch.onRecording(visible = false, secure = ScreenCapture.isBlockedNow())
         listening.close()
         assertEquals(emptyList<ScreenCaptureKind>(), seen)
+    }
+
+    @Test
+    fun `a capture noticed while the banner is away waits for it, and only the newest is kept`() {
+        // ADR-097 amendment L3: in picture in picture the banner is not composed; the capture must still reach it.
+        CaptureWatch.undisplayed.value?.let(CaptureWatch::displayed)
+        assertNull(CaptureWatch.undisplayed.value)
+        CaptureWatch.onScreenshot(secure = true, on = CaptureSupport.Screenshots)
+        assertNull("a secure screen notices nothing", CaptureWatch.undisplayed.value)
+
+        CaptureWatch.onScreenshot(secure = false, on = CaptureSupport.Screenshots)
+        val first = requireNotNull(CaptureWatch.undisplayed.value)
+        assertEquals(ScreenCaptureKind.Screenshot, first.kind)
+        // No collector meanwhile (the window is open): it is still there when the banner composes again.
+        assertEquals(first, CaptureWatch.undisplayed.value)
+
+        // A second capture of the same kind before the banner showed the first: the newest is kept, apart.
+        CaptureWatch.onScreenshot(secure = false, on = CaptureSupport.Screenshots)
+        val second = requireNotNull(CaptureWatch.undisplayed.value)
+        assertNotEquals(first, second)
+        // The banner reports the first one shown late: the newer one is not cleared by it.
+        CaptureWatch.displayed(first)
+        assertEquals(second, CaptureWatch.undisplayed.value)
+        CaptureWatch.displayed(second)
+        assertNull(CaptureWatch.undisplayed.value)
     }
 }

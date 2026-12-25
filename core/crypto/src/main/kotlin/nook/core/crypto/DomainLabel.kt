@@ -113,6 +113,9 @@ enum class DomainLabel(val value: String) {
     GamePairSeed("nook/v1/game/pair-seed"),
     GameOrder("nook/v1/game/order"),
 
+    /** A game's state hash after each move, carried by the next move to catch divergence (ADR-099). */
+    GameState("nook/v1/game/state"),
+
     /** The archive key, Argon2id over the passphrase, bound to the archive header (ADR-082 item 2). */
     ArchiveKey("nook/v1/archive/key"),
 

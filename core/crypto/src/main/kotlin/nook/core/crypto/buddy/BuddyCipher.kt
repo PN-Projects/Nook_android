@@ -7,15 +7,21 @@ import nook.core.common.result.failure
 import nook.core.crypto.DomainLabel
 import nook.core.crypto.SecretBytes
 import nook.core.crypto.primitive.Argon2id
+import nook.core.crypto.primitive.Hkdf
+import nook.core.crypto.primitive.Sha256
 import nook.core.crypto.primitive.StreamingFileCipher
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 
-/** What the person keeps to open a buddy backup (ADR-104): the generated recovery code, or their own passphrase. */
+/**
+ * What opens a buddy backup (ADR-104): only the generated recovery code. A chosen passphrase was removed before buddy
+ * backup shipped (ADR-104 amendment, security re-review M4): the blob sits with the partner, the one person most likely
+ * to guess a chosen phrase, offline and without limit. The header keeps the byte so a later kind needs no new layout;
+ * any value but 1 is refused as invalid.
+ */
 enum class BuddySecretKind(val wire: Int) {
     RecoveryCode(1),
-    Passphrase(2),
     ;
 
     companion object {
@@ -25,7 +31,8 @@ enum class BuddySecretKind(val wire: Int) {
 
 /**
  * The plaintext header of a buddy backup blob (ADR-104 item 3), exactly [SIZE] bytes, big-endian:
- * magic `NOOKBUDY` (8) | version u8 (1) | content version u8 (1) | secret kind u8 | KDF u8 (1 = Argon2id v1.3) |
+ * magic `NOOKBUDY` (8) | version u8 (1) | content version u8 (1) | secret kind u8 (1 = recovery code, the only one) |
+ * KDF u8 (1 = Argon2id v1.3) |
  * memory KiB u32 | passes u8 | lanes u8 | salt (32).
  *
  * It follows the archive header (ADR-082 item 1) with its own magic and labels, so an archive and a buddy blob can
@@ -73,13 +80,13 @@ class BuddyHeader private constructor(
         private const val BYTE_MASK = 0xFF
 
         /** A new header: the archive's conservative Argon2id parameters (RFC 9106 section 4) and a fresh salt. */
-        fun fresh(kind: BuddySecretKind, random: SecureRandomSource): BuddyHeader =
-            BuddyHeader(kind, Argon2id.Params.Conservative, random.nextBytes(SALT_SIZE))
+        fun fresh(random: SecureRandomSource): BuddyHeader =
+            BuddyHeader(BuddySecretKind.RecoveryCode, Argon2id.Params.Conservative, random.nextBytes(SALT_SIZE))
 
         /** Test vectors only: a header with a chosen salt and the conservative parameters. */
-        internal fun withSalt(kind: BuddySecretKind, salt: ByteArray): BuddyHeader {
+        internal fun withSalt(salt: ByteArray): BuddyHeader {
             require(salt.size == SALT_SIZE) { "Invariant: salt size" }
-            return BuddyHeader(kind, Argon2id.Params.Conservative, salt.copyOf())
+            return BuddyHeader(BuddySecretKind.RecoveryCode, Argon2id.Params.Conservative, salt.copyOf())
         }
 
         /**
@@ -134,12 +141,25 @@ class BuddyHeader private constructor(
  * Buddy backup keys and streams (ADR-104 item 3), built from the archive's pieces (ADR-082 item 2) and nothing new:
  * the key is Argon2id(secret, salt, parameters, 32 bytes, associated data = L("nook/v1/buddy/key") || header); the
  * body is one StreamingFileCipher (Tink AES-256-GCM-HKDF, 64 KiB segments) ciphertext under it with associated data
- * L("nook/v1/buddy/content") || header. The secret is a recovery code's canonical symbols ([RecoveryCode.secret]) or a
- * passphrase normalized as the archive's ([nook.core.crypto.archive.ArchiveCipher.passphrase]). Memory: the Argon2id
- * blocks (64 MiB) while deriving, then one segment.
+ * L("nook/v1/buddy/content") || header. The secret is a recovery code's canonical symbols ([RecoveryCode.secret]).
+ * Memory: the Argon2id blocks (64 MiB) while deriving, then one segment.
+ *
+ * The return token (ADR-104 amendment, security re-review M5) proves knowledge of the code to the keeping phone
+ * without giving it anything new: token = HKDF-SHA256(key, salt empty, info = L("nook/v1/buddy/return-token") ||
+ * header, 32 bytes), and the keeper stores only [returnCheck] = SHA-256(token). Testing a guess against the check
+ * costs the same Argon2id run as testing it against the ciphertext the keeper already holds, so the check is no new
+ * guessing oracle; the token is one-way from the key, so it never reveals the content key.
  */
 object BuddyCipher {
     const val KEY_SIZE = 32
+    const val TOKEN_SIZE = 32
+
+    /** The return token of [key] (derived for [header]); the caller closes it. O(1). */
+    fun returnToken(key: SecretBytes, header: BuddyHeader): Outcome<SecretBytes> =
+        Hkdf.sha256(key, ByteArray(0), DomainLabel.BuddyReturnToken.associatedData(header.encoded), TOKEN_SIZE)
+
+    /** What the keeper stores and compares in constant time: SHA-256 of a return token. O(1). */
+    fun returnCheck(token: SecretBytes): ByteArray = token.read { Sha256.digest(it) }
 
     /** The key for [header]. CPU and memory heavy (about a second on a phone): call off the main thread. */
     fun deriveKey(secret: SecretBytes, header: BuddyHeader): Outcome<SecretBytes> = Argon2id.derive(

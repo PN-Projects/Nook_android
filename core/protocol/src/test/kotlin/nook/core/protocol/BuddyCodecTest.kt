@@ -39,21 +39,26 @@ class BuddyCodecTest {
     private val hash = ByteArray(32) { 0x11 }
     private val key = ByteArray(32) { 0x22 }
     private val kept = ByteArray(32) { 0x33 }
+    private val check = ByteArray(32) { 0x44 }
+    private val header = ByteArray(BuddyCodec.HEADER_SIZE) { 0x55 }
+    private val token = ByteArray(32) { 0x66 }
+    private val held = BuddyMessage.Held(TWELVE_MIB, kept, T, header)
+    private val heldHex = "0000000000c00000${"33".repeat(32)}0000019b796dd600${"55".repeat(BuddyCodec.HEADER_SIZE)}"
 
     private val golden: List<Pair<BuddyMessage, String>> = listOf(
-        BuddyMessage.Offer(id, BuddyPurpose.Keep, TWELVE_MIB, hash, key) to
-            "01${idHex}010000000000c00000${"11".repeat(32)}${"22".repeat(32)}",
-        BuddyMessage.Offer(id, BuddyPurpose.Return, 1, hash, key) to
-            "01${idHex}020000000000000001${"11".repeat(32)}${"22".repeat(32)}",
+        BuddyMessage.Offer(id, BuddyPurpose.Keep, TWELVE_MIB, hash, key, check) to
+            "01${idHex}010000000000c00000${"11".repeat(32)}${"22".repeat(32)}${"44".repeat(32)}",
+        BuddyMessage.Offer(id, BuddyPurpose.Return, BuddyCodec.MIN_BLOB_BYTES, hash, key) to
+            "01${idHex}020000000000000033${"11".repeat(32)}${"22".repeat(32)}",
         BuddyMessage.Have(null, refused = false) to "0200",
         BuddyMessage.Have(null, refused = true) to "0202",
-        BuddyMessage.Have(BuddyMessage.Held(TWELVE_MIB, kept, T), refused = false) to
-            "02010000000000c00000${"33".repeat(32)}0000019b796dd600",
-        BuddyMessage.Have(BuddyMessage.Held(TWELVE_MIB, kept, T), refused = true) to
-            "02030000000000c00000${"33".repeat(32)}0000019b796dd600",
+        BuddyMessage.Have(null, refused = false, denied = true) to "0204",
+        BuddyMessage.Have(held, refused = false) to "0201$heldHex",
+        BuddyMessage.Have(held, refused = true) to "0203$heldHex",
+        BuddyMessage.Have(held, refused = false, denied = true) to "0205$heldHex",
         BuddyMessage.Delete(BuddyDeleteReason.OwnerTurnedOff) to "0301",
         BuddyMessage.Delete(BuddyDeleteReason.KeeperDeleted) to "0302",
-        BuddyMessage.Fetch to "04",
+        BuddyMessage.Fetch(token) to "04${"66".repeat(32)}",
     )
 
     @Test
@@ -106,20 +111,25 @@ class BuddyCodecTest {
 
     @Test
     fun `out of range fields, unknown types and trailing bytes are refused`() {
-        assertEquals(ErrorCode.PROTOCOL_TRAILING_BYTES, refusal("0400"))
+        assertEquals(ErrorCode.PROTOCOL_TRAILING_BYTES, refusal("04${"66".repeat(32)}00"))
+        // A Fetch without its whole token, and a Keep offer without its return check.
+        assertEquals(ErrorCode.PROTOCOL_TRUNCATED, refusal("04"))
+        val uncheckedKeep = "01${idHex}010000000000c00000${"11".repeat(32)}${"22".repeat(32)}"
+        assertEquals(ErrorCode.PROTOCOL_TRUNCATED, refusal(uncheckedKeep))
         assertEquals(ErrorCode.PROTOCOL_TRAILING_BYTES, refusal("0301" + "00"))
         assertEquals(ErrorCode.PROTOCOL_UNKNOWN_TYPE, refusal("05"))
         assertEquals(ErrorCode.PROTOCOL_UNKNOWN_TYPE, refusal("00"))
         assertEquals(ErrorCode.PROTOCOL_TRUNCATED, refusal(""))
-        // Purpose 0 and 3; size 0, negative and one byte past the cap.
+        // Purpose 0 and 3; size 0, the header alone, negative and one byte past the cap.
         val tail = "${"11".repeat(32)}${"22".repeat(32)}"
         assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, refusal("01${idHex}000000000000000001$tail"))
         assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, refusal("01${idHex}030000000000000001$tail"))
         assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, refusal("01${idHex}010000000000000000$tail"))
+        assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, refusal("01${idHex}010000000000000032$tail"))
         assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, refusal("01${idHex}01ffffffffffffffff$tail"))
         assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, refusal("01${idHex}010000000004000001$tail"))
         // An unknown Have flag, a held size past the cap, and a stored time past 48 bits.
-        assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, refusal("0204"))
+        assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, refusal("0208"))
         assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, refusal("02010000000004000001${"33".repeat(32)}00"))
         assertEquals(
             ErrorCode.PROTOCOL_INVALID_FIELD,
@@ -136,20 +146,48 @@ class BuddyCodecTest {
     fun `the encoder refuses what the decoder would`() {
         val over = BuddyMessage.Offer(id, BuddyPurpose.Keep, BuddyCodec.MAX_BLOB_BYTES + 1, hash, key)
         assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, (BuddyCodec.encode(over) as Outcome.Failure).error.code)
-        val shortHash = BuddyMessage.Offer(id, BuddyPurpose.Keep, 1, ByteArray(31), key)
+        val small = BuddyCodec.MIN_BLOB_BYTES
+        val shortHash = BuddyMessage.Offer(id, BuddyPurpose.Keep, small, ByteArray(31), key, check)
         assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, (BuddyCodec.encode(shortHash) as Outcome.Failure).error.code)
-        val late = BuddyMessage.Have(BuddyMessage.Held(1, kept, BuddyCodec.MAX_TIME + 1), refused = false)
+        val late = BuddyMessage.Have(BuddyMessage.Held(small, kept, BuddyCodec.MAX_TIME + 1, header), refused = false)
         assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, (BuddyCodec.encode(late) as Outcome.Failure).error.code)
+        // A Keep offer needs its return check and a Return offer never has one (security re-review M5).
+        val unchecked = BuddyMessage.Offer(id, BuddyPurpose.Keep, small, hash, key)
+        assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, (BuddyCodec.encode(unchecked) as Outcome.Failure).error.code)
+        val checkedReturn = BuddyMessage.Offer(id, BuddyPurpose.Return, small, hash, key, check)
+        assertEquals(
+            ErrorCode.PROTOCOL_INVALID_FIELD,
+            (BuddyCodec.encode(checkedReturn) as Outcome.Failure).error.code,
+        )
+        val shortHeader = BuddyMessage.Have(BuddyMessage.Held(small, kept, 0, ByteArray(49)), refused = false)
+        assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, (BuddyCodec.encode(shortHeader) as Outcome.Failure).error.code)
+        val shortToken = BuddyMessage.Fetch(ByteArray(31))
+        assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, (BuddyCodec.encode(shortToken) as Outcome.Failure).error.code)
+    }
+
+    @Test
+    fun `closing an offer or a fetch zeroes the secret it holds`() {
+        val offer = BuddyMessage.Offer(id, BuddyPurpose.Keep, TWELVE_MIB, hash, key, check)
+        offer.close()
+        assertTrue(offer.transferKey.all { it == 0.toByte() })
+        val fetch = BuddyMessage.Fetch(token)
+        fetch.close()
+        assertTrue(fetch.token.all { it == 0.toByte() })
+        // The caller's arrays are copies, untouched.
+        assertTrue(key.all { it == 0x22.toByte() } && token.all { it == 0x66.toByte() })
     }
 
     @Test
     fun `chat type 16 carries one message and is bounded like its siblings`() {
-        val payload = (BuddyCodec.encode(BuddyMessage.Fetch) as Outcome.Success).value
+        val payload = (BuddyCodec.encode(BuddyMessage.Delete(BuddyDeleteReason.KeeperDeleted)) as Outcome.Success).value
         val padded = (ChatCodec.encode(ChatMessage.Buddy(payload)) as Outcome.Success).value
         val decoded = (ChatCodec.decode(padded, senderMinor = 0) as Outcome.Success).value
         assertEquals(DecodedChat.Message(ChatMessage.Buddy(payload)), decoded)
         // Type 16, then the u16 length.
-        assertEquals("10000104", ChatCodec.BUCKETS.unpad(padded).let { (it as Outcome.Success).value.toHex() })
+        assertEquals("1000020302", ChatCodec.BUCKETS.unpad(padded).let { (it as Outcome.Success).value.toHex() })
+        // The largest message (a Keep offer) fits the wrapper.
+        val largest = ByteArray(BuddyCodec.MAX_MESSAGE) { 1 }
+        assertTrue(ChatCodec.encode(ChatMessage.Buddy(largest)) is Outcome.Success)
         assertEquals(
             ErrorCode.PROTOCOL_INVALID_FIELD,
             (ChatCodec.encode(ChatMessage.Buddy(ByteArray(0))) as Outcome.Failure).error.code,
@@ -205,17 +243,20 @@ object BuddyGenerators {
         arbitrary { MessageId.fromBytes(bytes.bind())!! }
     }
     private val bytes32 = Arb.byteArray(Arb.constant(32), Arb.byte())
-    private val size = Arb.long(1L..BuddyCodec.MAX_BLOB_BYTES)
+    private val header = Arb.byteArray(Arb.constant(BuddyCodec.HEADER_SIZE), Arb.byte())
+    private val size = Arb.long(BuddyCodec.MIN_BLOB_BYTES..BuddyCodec.MAX_BLOB_BYTES)
     private val held = arbitrary {
-        BuddyMessage.Held(size.bind(), bytes32.bind(), Arb.long(0L..BuddyCodec.MAX_TIME).bind())
+        BuddyMessage.Held(size.bind(), bytes32.bind(), Arb.long(0L..BuddyCodec.MAX_TIME).bind(), header.bind())
     }
 
     val message: Arb<BuddyMessage> = Arb.choice(
         arbitrary {
-            BuddyMessage.Offer(id.bind(), Arb.enum<BuddyPurpose>().bind(), size.bind(), bytes32.bind(), bytes32.bind())
+            val purpose = Arb.enum<BuddyPurpose>().bind()
+            val check = if (purpose == BuddyPurpose.Keep) bytes32.bind() else null
+            BuddyMessage.Offer(id.bind(), purpose, size.bind(), bytes32.bind(), bytes32.bind(), check)
         },
-        arbitrary { BuddyMessage.Have(held.orNull().bind(), Arb.boolean().bind()) },
+        arbitrary { BuddyMessage.Have(held.orNull().bind(), Arb.boolean().bind(), Arb.boolean().bind()) },
         arbitrary { BuddyMessage.Delete(Arb.enum<BuddyDeleteReason>().bind()) },
-        Arb.constant(BuddyMessage.Fetch),
+        arbitrary { BuddyMessage.Fetch(bytes32.bind()) },
     )
 }

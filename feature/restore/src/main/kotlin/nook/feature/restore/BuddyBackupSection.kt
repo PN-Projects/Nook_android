@@ -27,12 +27,9 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.ImeAction
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import nook.core.common.error.ErrorCode
-import nook.core.crypto.archive.ArchiveCipher
-import nook.core.crypto.buddy.BuddySecretKind
 import nook.core.crypto.buddy.RecoveryCode
 import nook.core.designsystem.component.NookAlertDialog
 import nook.core.designsystem.component.NookCompactButton
@@ -53,8 +50,9 @@ import java.util.Date
 /**
  * "Backup on your partner's phone" (ADR-104, UX_SPEC Backup and archive). Off by default. Turning it on asks for a
  * fresh device credential or biometric check, then what to carry, then shows a recovery code once (capture-protected)
- * and asks for it to be typed back; a passphrase is the alternative. Below it: the partner's backup this phone keeps
- * (size only, with Delete), and bringing this phone's own backup back after a re-pairing.
+ * and asks for it to be typed back; there is no passphrase option (ADR-104 amendment). Below it: the partner's backup
+ * this phone keeps (size only, with Delete), and bringing this phone's own backup back after a re-pairing, which asks
+ * for the recovery code first (the partner's phone sends it only for the right code).
  */
 @Composable
 fun BuddyBackupSection(viewModel: BuddyViewModel) {
@@ -70,7 +68,6 @@ fun BuddyBackupSection(viewModel: BuddyViewModel) {
             is BuddySetup.Choosing -> Choosing(current, viewModel)
             is BuddySetup.Showing -> ShowingCode(current, viewModel)
             is BuddySetup.Confirming -> ConfirmCode(viewModel)
-            is BuddySetup.Passphrase -> PassphraseSetup(viewModel)
             BuddySetup.Working -> Working(stringResource(R.string.buddy_working))
             is BuddySetup.Failed -> {
                 SectionBody(stringResource(R.string.buddy_setup_failed), danger = true, live = true)
@@ -126,11 +123,7 @@ private fun Own(own: BuddyOwn, viewModel: BuddyViewModel) {
     if (own !is BuddyOwn.On) return
     PartSwitches(own.parts) { settings, stickers -> viewModel.setParts(settings, stickers) }
     SectionBody(ownLine(own), live = true)
-    SectionBody(
-        stringResource(
-            if (own.kind == BuddySecretKind.Passphrase) R.string.buddy_opens_passphrase else R.string.buddy_opens_code,
-        ),
-    )
+    SectionBody(stringResource(R.string.buddy_opens_code))
     if (own.refused || own.deleted) {
         NookQuietButton(stringResource(R.string.buddy_send_again), onClick = viewModel::sendAgain)
     }
@@ -180,9 +173,8 @@ private fun Choosing(choosing: BuddySetup.Choosing, viewModel: BuddyViewModel) {
     SectionBody(stringResource(R.string.buddy_choose))
     PartSwitches(choosing.parts, viewModel::chooseParts)
     Spacer(Modifier.height(Nook.spacing.sm))
-    // The recovery code is the default and the recommended choice (ADR-104 item 2).
+    // The recovery code is the only secret (ADR-104 amendment, security re-review M4).
     NookPrimaryButton(stringResource(R.string.buddy_use_code), viewModel::useCode, Modifier.fillMaxWidth())
-    NookQuietButton(stringResource(R.string.buddy_use_passphrase), viewModel::usePassphrase, Modifier.fillMaxWidth())
     NookQuietButton(stringResource(R.string.archive_cancel), viewModel::cancelSetup, Modifier.fillMaxWidth())
 }
 
@@ -228,43 +220,6 @@ private fun ConfirmCode(viewModel: BuddyViewModel) {
     NookQuietButton(stringResource(R.string.buddy_start_over), viewModel::cancelSetup, Modifier.fillMaxWidth())
 }
 
-@Composable
-private fun PassphraseSetup(viewModel: BuddyViewModel) {
-    val first = rememberClearedField()
-    val second = rememberClearedField()
-    var problem by remember { mutableStateOf<Int?>(null) }
-    SectionBody(stringResource(R.string.buddy_passphrase_body))
-    NookSecretTextField(
-        first,
-        stringResource(R.string.archive_passphrase),
-        ArchiveCipher.MAX_PASSPHRASE_CHARS,
-        Modifier.fillMaxWidth(),
-        imeAction = ImeAction.Next,
-    )
-    NookSecretTextField(
-        second,
-        stringResource(R.string.archive_passphrase_again),
-        ArchiveCipher.MAX_PASSPHRASE_CHARS,
-        Modifier.fillMaxWidth(),
-    )
-    problem?.let { SectionBody(stringResource(it), danger = true, live = true) }
-    Spacer(Modifier.height(Nook.spacing.md))
-    NookPrimaryButton(
-        stringResource(R.string.archive_continue),
-        onClick = {
-            problem = when {
-                first.text.toString() != second.text.toString() -> R.string.archive_passphrase_mismatch
-                !viewModel.submitPassphrase(first.text) -> R.string.buddy_passphrase_weak
-                else -> null
-            }
-            first.clearText()
-            second.clearText()
-        },
-        modifier = Modifier.fillMaxWidth(),
-    )
-    NookQuietButton(stringResource(R.string.archive_cancel), viewModel::cancelSetup, Modifier.fillMaxWidth())
-}
-
 /** The partner's backup this phone keeps: its size and nothing else, with Delete (and Give it back when orphaned). */
 @Composable
 private fun Kept(kept: BuddyKept, viewModel: BuddyViewModel) = SectionCard {
@@ -294,19 +249,14 @@ private fun Kept(kept: BuddyKept, viewModel: BuddyViewModel) = SectionCard {
     }
 }
 
-/** Bringing this phone's own backup back from the partner's phone, then opening it with the code. */
+/** Bringing this phone's own backup back from the partner's phone: the code first, then opening it. */
 @Composable
 private fun Fetch(fetch: BuddyFetch, viewModel: BuddyViewModel) = SectionCard {
-    val context = LocalContext.current
     val opening by viewModel.opening.collectAsStateWithLifecycle()
     SectionTitle(stringResource(R.string.buddy_fetch_title))
     when (fetch) {
         BuddyFetch.None -> Unit
-        is BuddyFetch.Available -> {
-            val size = Formatter.formatShortFileSize(context, fetch.size)
-            SectionBody(stringResource(R.string.buddy_fetch_available, size))
-            NookPrimaryButton(stringResource(R.string.buddy_fetch_ask), viewModel::askBack, Modifier.fillMaxWidth())
-        }
+        is BuddyFetch.Available -> Ask(fetch, opening, viewModel)
         is BuddyFetch.Fetching -> FetchProgress(fetch)
         is BuddyFetch.Ready -> Open(fetch, opening, viewModel)
     }
@@ -344,23 +294,46 @@ private fun FetchProgress(fetch: BuddyFetch.Fetching) {
     }
 }
 
+/**
+ * The partner's phone keeps a backup of this phone's: the person types its recovery code, from which the key and the
+ * return token are derived; the partner's phone sends the backup only for the right code (security re-review M5).
+ */
+@Composable
+private fun Ask(available: BuddyFetch.Available, opening: BuddyOpening, viewModel: BuddyViewModel) {
+    val context = LocalContext.current
+    val field = rememberClearedField()
+    var invalid by remember { mutableStateOf(false) }
+    SectionBody(stringResource(R.string.buddy_fetch_available, Formatter.formatShortFileSize(context, available.size)))
+    NookSecretTextField(
+        field,
+        stringResource(R.string.buddy_code_field),
+        RecoveryCode.MAX_TYPED_CHARS,
+        Modifier.fillMaxWidth(),
+    )
+    when {
+        opening == BuddyOpening.Working -> Working(stringResource(R.string.buddy_fetch_checking))
+        invalid -> SectionBody(stringResource(R.string.buddy_code_invalid), danger = true, live = true)
+        opening is BuddyOpening.Failed ->
+            SectionBody(stringResource(askFailure(opening.code)), danger = true, live = true)
+        available.wrongCode -> SectionBody(stringResource(R.string.buddy_fetch_wrong), danger = true, live = true)
+    }
+    Spacer(Modifier.height(Nook.spacing.sm))
+    NookPrimaryButton(
+        stringResource(R.string.buddy_fetch_ask),
+        onClick = {
+            invalid = !viewModel.askBack(field.text)
+            field.clearText()
+        },
+        modifier = Modifier.fillMaxWidth(),
+        enabled = opening != BuddyOpening.Working,
+    )
+    SectionBody(stringResource(R.string.buddy_lost_code))
+}
+
 @Composable
 private fun Open(ready: BuddyFetch.Ready, opening: BuddyOpening, viewModel: BuddyViewModel) {
     val context = LocalContext.current
-    val field = rememberClearedField()
-    val passphrase = ready.kind == BuddySecretKind.Passphrase
-    SectionBody(
-        stringResource(
-            if (passphrase) R.string.buddy_open_body_passphrase else R.string.buddy_open_body,
-            Formatter.formatShortFileSize(context, ready.size),
-        ),
-    )
-    NookSecretTextField(
-        field,
-        stringResource(if (passphrase) R.string.archive_passphrase else R.string.buddy_code_field),
-        if (passphrase) ArchiveCipher.MAX_PASSPHRASE_CHARS else RecoveryCode.MAX_TYPED_CHARS,
-        Modifier.fillMaxWidth(),
-    )
+    SectionBody(stringResource(R.string.buddy_open_body, Formatter.formatShortFileSize(context, ready.size)))
     when (opening) {
         BuddyOpening.Working -> Working(stringResource(R.string.buddy_opening))
         is BuddyOpening.Failed -> SectionBody(stringResource(openFailure(opening.code)), danger = true, live = true)
@@ -369,28 +342,30 @@ private fun Open(ready: BuddyFetch.Ready, opening: BuddyOpening, viewModel: Budd
     Spacer(Modifier.height(Nook.spacing.sm))
     NookPrimaryButton(
         stringResource(R.string.buddy_open),
-        onClick = {
-            viewModel.open(field.text, ready.kind)
-            field.clearText()
-        },
+        onClick = viewModel::open,
         modifier = Modifier.fillMaxWidth(),
         enabled = opening != BuddyOpening.Working,
     )
-    SectionBody(stringResource(R.string.buddy_lost_code))
     NookQuietButton(stringResource(R.string.buddy_forget), viewModel::forgetFetched, Modifier.fillMaxWidth())
 }
 
+/** The code was proven to the partner's phone, so a blob that does not open is damaged or not the one described. */
 private fun openFailure(code: ErrorCode): Int = when (code) {
-    ErrorCode.STORAGE_ARCHIVE_UNREADABLE -> R.string.buddy_open_wrong
+    ErrorCode.STORAGE_ARCHIVE_UNREADABLE, ErrorCode.STORAGE_ARCHIVE_INVALID -> R.string.buddy_open_damaged
     ErrorCode.STORAGE_ARCHIVE_UNSUPPORTED -> R.string.archive_failed_unsupported
-    ErrorCode.STORAGE_ARCHIVE_INVALID -> R.string.buddy_open_damaged
     ErrorCode.STORAGE_LOCKED, ErrorCode.STORAGE_WIPED -> R.string.archive_failed_locked
     else -> R.string.archive_failed_other
 }
 
+private fun askFailure(code: ErrorCode): Int = when (code) {
+    ErrorCode.STORAGE_ARCHIVE_UNSUPPORTED -> R.string.archive_failed_unsupported
+    ErrorCode.STORAGE_LOCKED, ErrorCode.STORAGE_WIPED -> R.string.archive_failed_locked
+    else -> R.string.buddy_fetch_failed
+}
+
 /**
  * A secret field whose text is cleared when it leaves the screen. In memory only, never rememberTextFieldState
- * (saveable): the saved-instance Bundle would carry the code or passphrase into system_server, beyond zeroing
+ * (saveable): the saved-instance Bundle would carry the code into system_server, beyond zeroing
  * (as PairingScreen does for the pairing secret).
  */
 @Composable

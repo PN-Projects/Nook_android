@@ -125,7 +125,7 @@ enum class DomainLabel(val value: String) {
     /** The keyed name of a film whose watch position this phone remembers (ADR-105). */
     WatchResume("nook/v1/watch/resume"),
 
-    /** The buddy backup key, Argon2id over the recovery code or passphrase, bound to the blob header (ADR-104). */
+    /** The buddy backup key, Argon2id over the recovery code, bound to the blob header (ADR-104). */
     BuddyKey("nook/v1/buddy/key"),
 
     /** A buddy backup blob's streaming ciphertext, bound to its header (ADR-104). */
@@ -133,6 +133,9 @@ enum class DomainLabel(val value: String) {
 
     /** The two check symbols of a recovery code, so a mistyped code is caught before Argon2id runs (ADR-104). */
     BuddyCodeCheck("nook/v1/buddy/code-check"),
+
+    /** The return token that proves the recovery code to the keeping phone, HKDF over the buddy key (ADR-104). */
+    BuddyReturnToken("nook/v1/buddy/return-token"),
 
     /** The owner's buddy backup key at rest, sealed under the vault key for periodic refresh (ADR-104). */
     VaultBuddyKey("nook/v1/vault/buddy-key"),

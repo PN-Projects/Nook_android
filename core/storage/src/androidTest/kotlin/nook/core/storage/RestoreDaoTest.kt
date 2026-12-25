@@ -7,6 +7,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import nook.core.storage.db.AttachmentEntity
 import nook.core.storage.db.AttachmentSource
+import nook.core.storage.db.BuddyKeys
 import nook.core.storage.db.ChatSettingKeys
 import nook.core.storage.db.Direction
 import nook.core.storage.db.HistoryKeys
@@ -250,6 +251,18 @@ class RestoreDaoTest {
         }
         pairing.resetPairingData(now = 5)
         RestoreKeys.PAIRING_SCOPED.forEach { assertNull(it, dao.setting(it)) }
+    }
+
+    @Test
+    fun aRolledBackVerificationForgetsBuddyBackupKeys() = runBlocking {
+        // Security re-review L2: the rolled-back partner's half-received blob key and this phone's own backup state go.
+        pairing.upsertPartner(partner("rolled-back", pairedAt = 7))
+        BuddyKeys.ENDS_WITH_PAIRING.forEach { db.execSQL("INSERT INTO setting (`key`, value) VALUES ('$it', '1')") }
+        db.execSQL("INSERT INTO setting (`key`, value) VALUES ('${BuddyKeys.HELD_FILE}', 'kept')")
+        pairing.rollBackVerification("rolled-back", now = 9)
+        BuddyKeys.ENDS_WITH_PAIRING.forEach { assertNull(it, dao.setting(it)) }
+        // A whole kept blob is not this pairing's to delete here (ADR-104 item 7).
+        assertEquals("kept", dao.setting(BuddyKeys.HELD_FILE))
     }
 
     @Test

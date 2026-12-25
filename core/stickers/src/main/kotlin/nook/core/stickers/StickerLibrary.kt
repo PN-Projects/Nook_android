@@ -523,7 +523,11 @@ class StickerLibrary @Inject constructor(
         )
     }
 
-    /** Moves stickers: copied into the target, then removed from the source (only those the target took). */
+    /**
+     * Moves stickers: copied into the target, then removed from the source (only those the target took). Taking them
+     * out of the source is a removal buddy backup hears of (security re-review L5): a pack that left the backup's
+     * scope, or a locked pack, may otherwise live on in it.
+     */
     suspend fun moveToPack(
         sourceId: String,
         targetId: String,
@@ -539,22 +543,35 @@ class StickerLibrary @Inject constructor(
             }
         }
         Outcome.Success(moved)
-    }
+    }.also { if (tookOut((it as? Outcome.Success)?.value ?: 0, packDeleted = false)) removed() }
 
-    /** Merges one pack into another, then deletes it; stickers that do not fit stay in the source pack. */
-    suspend fun mergePacks(sourceId: String, targetId: String): Outcome<Int> = transaction { dao ->
-        if (dao.pack(sourceId)?.origin == PackOrigin.BuiltIn) return@transaction failure(READ_ONLY)
-        val members = dao.memberships(sourceId, StickerLimits.STICKERS_PER_PACK)
-        var merged = 0
-        members.forEach { member ->
-            val result = addLocked(dao, targetId, member.hash, true)
-            if (result == AddResult.Added || result == AddResult.AlreadyInPack) {
-                dao.deleteMembership(sourceId, member.hash)
-                merged++
+    /**
+     * Merges one pack into another, then deletes it; stickers that do not fit stay in the source pack. Taking them
+     * out and deleting the pack are removals buddy backup hears of (security re-review L5).
+     */
+    suspend fun mergePacks(sourceId: String, targetId: String): Outcome<Int> {
+        val result = transaction { dao ->
+            if (dao.pack(sourceId)?.origin == PackOrigin.BuiltIn) return@transaction failure(READ_ONLY)
+            val members = dao.memberships(sourceId, StickerLimits.STICKERS_PER_PACK)
+            var merged = 0
+            members.forEach { member ->
+                val added = addLocked(dao, targetId, member.hash, true)
+                if (added == AddResult.Added || added == AddResult.AlreadyInPack) {
+                    dao.deleteMembership(sourceId, member.hash)
+                    merged++
+                }
+            }
+            val deleted = dao.memberCount(sourceId) == 0
+            if (deleted) dao.deletePack(sourceId)
+            Outcome.Success(merged to deleted)
+        }
+        return when (result) {
+            is Outcome.Failure -> result
+            is Outcome.Success -> {
+                if (tookOut(result.value.first, result.value.second)) removed()
+                Outcome.Success(result.value.first)
             }
         }
-        if (dao.memberCount(sourceId) == 0) dao.deletePack(sourceId)
-        Outcome.Success(merged)
     }
 
     /** A copy of a pack (same stickers, by reference) at the end of the list. */
@@ -720,6 +737,9 @@ class StickerLibrary @Inject constructor(
     }
 
     companion object {
+        /** Whether a move or merge took anything out of a pack (and so is a removal for buddy backup). O(1). */
+        internal fun tookOut(moved: Int, packDeleted: Boolean): Boolean = moved > 0 || packDeleted
+
         const val LIST_LIMIT = 60
         const val LAST_PACK_KEY = "stickers.last_pack"
         const val UNDO_MILLIS = 10_000L

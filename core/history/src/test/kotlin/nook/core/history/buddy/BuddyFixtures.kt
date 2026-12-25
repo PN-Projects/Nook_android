@@ -143,6 +143,10 @@ class MemoryBuddyStore : BuddyStore {
 
     override suspend fun appendPartial(name: String, size: Long, index: Long, sealed: ByteArray): Outcome<Unit> {
         val chunks = partials[name] ?: return failure(ErrorCode.STORAGE_NOT_FOUND)
+        // As PartialTransfers: a sealed chunk of the wrong length is the sender's fault.
+        if (index !in 0 until TransferCodec.chunkCount(size)) return failure(ErrorCode.PROTOCOL_INVALID_FIELD)
+        val expected = TransferCodec.chunkLength(size, index) + TransferChunks.TAG_SIZE
+        if (sealed.size != expected) return failure(ErrorCode.PROTOCOL_INVALID_FIELD)
         if (index >= failAppendFrom) return failure(ErrorCode.STORAGE_IO)
         if (index != chunks.size.toLong()) return failure(ErrorCode.STORAGE_CORRUPT)
         chunks += sealed.copyOf()
@@ -329,9 +333,9 @@ class BuddyWire(private val test: TestScope, private val a: BuddyPhone, private 
     private fun describe(message: BuddyMessage): String = when (message) {
         is BuddyMessage.Offer -> "Offer${message.purpose}"
         is BuddyMessage.Have -> "Have" + (if (message.held != null) "Held" else "None") +
-            (if (message.refused) "Refused" else "")
+            (if (message.refused) "Refused" else "") + (if (message.denied) "Denied" else "")
         is BuddyMessage.Delete -> "Delete${message.reason}"
-        BuddyMessage.Fetch -> "Fetch"
+        is BuddyMessage.Fetch -> "Fetch"
     }
 }
 

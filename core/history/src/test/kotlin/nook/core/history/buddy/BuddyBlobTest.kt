@@ -7,7 +7,6 @@ import nook.core.common.result.Outcome
 import nook.core.crypto.SecretBytes
 import nook.core.crypto.buddy.BuddyCipher
 import nook.core.crypto.buddy.BuddyHeader
-import nook.core.crypto.buddy.BuddySecretKind
 import nook.core.crypto.buddy.RecoveryCode
 import nook.core.storage.db.ChatSettingKeys
 import nook.core.testing.SeededRandomSource
@@ -27,7 +26,7 @@ import kotlin.random.Random
  * codec is total.
  */
 class BuddyBlobTest {
-    private val header = BuddyHeader.fresh(BuddySecretKind.RecoveryCode, SeededRandomSource(3))
+    private val header = BuddyHeader.fresh(SeededRandomSource(3))
     private val key = SecretBytes.copyOf(ByteArray(32) { it.toByte() })
     private val one = BuddyStickers.bytes(3_000)
     private val two = BuddyStickers.bytes(70_000)
@@ -306,13 +305,21 @@ class BuddyBlobTest {
         target.files["blob"] = MemoryBuddyStore.Stored("buddy.fetch", bytes)
         val file = BuddyFile("blob", bytes.size.toLong(), MemoryBuddyStore.sha(bytes), MemoryBuddyStore.WRAPPED)
 
+        // A key that is not this blob's (in the engine the keeper's token check stops a wrong code before this).
         val wrong = RecoveryCode.generate(SeededRandomSource(10)).secret()
-        val refused = BuddyRestore(target).restore("buddy.fetch", file, wrong)
+        val wrongKey = (BuddyCipher.deriveKey(wrong, header) as Outcome.Success).value
+        val refused = wrongKey.use { BuddyRestore(target).restore("buddy.fetch", file, it, header) }
         assertEquals(ErrorCode.STORAGE_ARCHIVE_UNREADABLE, code(refused))
         assertEquals(1, target.settings.size)
         assertTrue(target.library.isEmpty())
+        // A blob whose header is not the one the key was derived for is refused before any key is used.
+        val other = BuddyHeader.fresh(SeededRandomSource(11))
+        val moved = (BuddyCipher.deriveKey(secret, other) as Outcome.Success).value
+        val mismatch = moved.use { BuddyRestore(target).restore("buddy.fetch", file, it, other) }
+        assertEquals(ErrorCode.STORAGE_ARCHIVE_INVALID, code(mismatch))
 
-        val merged = BuddyRestore(target).restore("buddy.fetch", file, secret)
+        val key = (BuddyCipher.deriveKey(secret, header) as Outcome.Success).value
+        val merged = key.use { BuddyRestore(target).restore("buddy.fetch", file, it, header) }
         assertEquals(BuddyMerged(settings = 1, stickers = 2, packs = 1, skipped = 1), (merged as Outcome.Success).value)
         assertEquals("1", target.settings[ChatSettingKeys.MEDIA_PAUSED])
         assertEquals("1", target.settings[ChatSettingKeys.AUTO_ACCEPT_MEDIA])
@@ -324,7 +331,8 @@ class BuddyBlobTest {
         val tampered = bytes.copyOf().also { it[it.size / 2] = (it[it.size / 2].toInt() xor 1).toByte() }
         val fresh = MemoryBuddyStore()
         fresh.files["blob"] = MemoryBuddyStore.Stored("buddy.fetch", tampered)
-        assertTrue(BuddyRestore(fresh).restore("buddy.fetch", file, secret) is Outcome.Failure)
+        val again = (BuddyCipher.deriveKey(secret, header) as Outcome.Success).value
+        assertTrue(again.use { BuddyRestore(fresh).restore("buddy.fetch", file, it, header) } is Outcome.Failure)
         assertTrue(fresh.settings.isEmpty() && fresh.library.isEmpty())
         assertEquals(before, target.settings.toMap())
         secret.close()

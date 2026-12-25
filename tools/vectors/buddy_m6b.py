@@ -4,11 +4,12 @@ with argon2-cffi (the reference C implementation) and the `cryptography` package
     python -m venv .venv && .venv/bin/pip install argon2-cffi==25.1.0 cryptography==46.0.3
     .venv/bin/python tools/vectors/buddy_m6b.py
 
-header = "NOOKBUDY" || u8 version 1 || u8 content version 1 || u8 secret kind (1 code, 2 passphrase) || u8 KDF 1 ||
+header = "NOOKBUDY" || u8 version 1 || u8 content version 1 || u8 secret kind (1 code, the only one) || u8 KDF 1 ||
          u32 memory KiB 65536 || u8 passes 3 || u8 lanes 4 || salt (32)
 check  = the top 10 bits of SHA-256(L("nook/v1/buddy/code-check") || 26 data symbols), as two Crockford symbols
 key    = Argon2id v1.3 (26 data symbols as ASCII, salt, t=3, m=65536 KiB, p=4, 32 bytes,
          associated data = L("nook/v1/buddy/key") || header)
+token  = HKDF-SHA256(key, salt empty, info = L("nook/v1/buddy/return-token") || header, 32 bytes); check = SHA-256(token)
 body   = Tink AES-GCM-HKDF streaming (64 KiB segments) under key, associated data = L("nook/v1/buddy/content") || header
 L(label) || context = u32 big-endian label length || label || context (DomainLabel.associatedData).
 The body vector uses a fixed stream salt and nonce prefix so it is reproducible; real blobs draw them at random.
@@ -68,3 +69,6 @@ print("check(00000000000000000000000000)", check("0" * 26))
 print("header", header.hex())
 print("key", key.hex())
 print("file", (header + body).hex())
+token = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=labelled("nook/v1/buddy/return-token", header)).derive(key)
+print("token", token.hex())
+print("check", hashlib.sha256(token).hexdigest())

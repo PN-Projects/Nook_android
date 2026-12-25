@@ -3,12 +3,16 @@ package nook.core.storage.db
 /**
  * Setting keys of buddy backup (ADR-104), kept in the encrypted database's setting table. They live here, not in
  * core:history, because the startup sweep must know which vault and partial files they name, and because ending a
- * pairing deletes them in the same transaction that removes the partner (PairingDao.revoke and PairingDao.unpair).
+ * pairing deletes them in the same transaction that removes the partner (PairingDao.resetPairingData, run by every
+ * path that ends a pairing, and PairingDao.unpair).
  * Values are written and read by core:history's buddy backup only; every key, sealed transfer key and wrapped file key
  * in them is sealed under the vault key, so the database key alone opens none of them.
  */
 object BuddyKeys {
-    /** Owner: on, what it carries, the blob header and the derived key sealed under the vault key. */
+    /**
+     * Owner: on, what it carries, the blob header, the derived key sealed under the vault key, and the return check
+     * (SHA-256 of the return token) that every Keep offer carries.
+     */
     const val OWN_STATE = "buddy.own.state"
 
     /** Owner: the vault file holding the newest built blob (still encrypted under the buddy key inside). */
@@ -25,6 +29,13 @@ object BuddyKeys {
 
     /** Owner's new phone: the person asked for the backup back; a pending fetch and its partial file. */
     const val FETCH_WANTED = "buddy.fetch.wanted"
+
+    /**
+     * Owner's new phone: the header the keeper described and the key derived from the typed recovery code, sealed under
+     * the vault key bound to that header. Each Fetch carries the return token derived from it, and the fetched blob
+     * opens with it, so the code is typed once.
+     */
+    const val FETCH_KEY = "buddy.fetch.key"
     const val FETCH_PENDING = "buddy.fetch.pending"
     const val FETCH_PARTIAL = "buddy.fetch.partial"
 
@@ -63,7 +74,7 @@ object BuddyKeys {
      * phone to delete this phone's backup (ADR-104 item 9).
      */
     val ENDS_WITH_PAIRING = listOf(OWN_STATE, OWN_FILE, OWN_BLOB, OWN_OFFER, OWN_PARTNER) +
-        listOf(FETCH_WANTED, FETCH_PENDING, FETCH_PARTIAL, FETCH_FILE, FETCH_BLOB, FETCH_RESTORED) +
+        listOf(FETCH_WANTED, FETCH_KEY, FETCH_PENDING, FETCH_PARTIAL, FETCH_FILE, FETCH_BLOB, FETCH_RESTORED) +
         listOf(HELD_PENDING, HELD_PARTIAL, HELD_RETURN, HELD_DELETE_OWED)
 
     /**

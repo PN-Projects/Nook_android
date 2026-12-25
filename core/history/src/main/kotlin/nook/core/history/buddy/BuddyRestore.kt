@@ -5,7 +5,6 @@ import nook.core.common.error.ErrorCode
 import nook.core.common.result.Outcome
 import nook.core.common.result.failure
 import nook.core.crypto.SecretBytes
-import nook.core.crypto.buddy.BuddyCipher
 import nook.core.crypto.buddy.BuddyHeader
 import java.io.IOException
 
@@ -15,27 +14,24 @@ import java.io.IOException
  * Pass one reads the whole blob through [BuddyBlobReader] with a visitor that writes nothing: the header, every
  * authenticated segment, every record, count and sticker are checked. Only when it succeeds does pass two read the same
  * vault copy again and merge: settings this phone never set, stickers it lacks (the file before the row), and packs it
- * does not have with their memberships. A wrong code, a damaged blob and tampering fail in pass one, before anything is
- * written. Merging never replaces newer local data.
+ * does not have with their memberships. The key was derived from the typed recovery code when the backup was asked
+ * for (the keeper returned it only on proof of that code); a blob whose header is not the one the key was derived for
+ * fails as invalid, a damaged or tampered one in pass one, before anything is written. Merging never replaces newer
+ * local data.
  *
- * Time O(blob size) twice plus one Argon2id derivation; memory one sticker plus at most [BuddyLimits.MAX_SETTINGS]
+ * Time O(blob size) twice; memory one sticker plus at most [BuddyLimits.MAX_SETTINGS]
  * settings, [BuddyLimits.MAX_PACKS] packs and [BuddyLimits.MAX_MEMBERSHIPS] memberships held for their transactions.
  */
 internal class BuddyRestore(private val store: BuddyStore) {
-    suspend fun restore(id: String, file: BuddyFile, secret: SecretBytes): Outcome<BuddyMerged> {
-        val header = when (val read = readHeader(id, file)) {
+    /** [key] was derived for [header]; the caller owns and closes it. */
+    suspend fun restore(id: String, file: BuddyFile, key: SecretBytes, header: BuddyHeader): Outcome<BuddyMerged> {
+        when (val read = readHeader(id, file)) {
             is Outcome.Failure -> return read
-            is Outcome.Success -> read.value
+            is Outcome.Success -> if (read.value != header) return failure(ErrorCode.STORAGE_ARCHIVE_INVALID)
         }
-        val key = when (val derived = BuddyCipher.deriveKey(secret, header)) {
-            is Outcome.Failure -> return derived
-            is Outcome.Success -> derived.value
-        }
-        return key.use {
-            when (val checked = walk(id, file, it, header, object : BuddyVisitor {})) {
-                is Outcome.Failure -> checked
-                is Outcome.Success -> merge(id, file, it, header)
-            }
+        return when (val checked = walk(id, file, key, header, object : BuddyVisitor {})) {
+            is Outcome.Failure -> checked
+            is Outcome.Success -> merge(id, file, key, header)
         }
     }
 

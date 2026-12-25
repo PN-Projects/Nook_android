@@ -18,9 +18,6 @@ import nook.core.common.platform.DispatcherProvider
 import nook.core.common.platform.SecureRandomSource
 import nook.core.common.result.Outcome
 import nook.core.crypto.SecretBytes
-import nook.core.crypto.archive.ArchiveCipher
-import nook.core.crypto.buddy.BuddyPassphrase
-import nook.core.crypto.buddy.BuddySecretKind
 import nook.core.crypto.buddy.RecoveryCode
 import nook.core.history.buddy.BuddyEngine
 import nook.core.history.buddy.BuddyLimits
@@ -33,7 +30,7 @@ import javax.inject.Inject
 sealed interface BuddySetup {
     data object None : BuddySetup
 
-    /** Choosing what the backup carries, before a code or passphrase exists. */
+    /** Choosing what the backup carries, before a code exists. */
     data class Choosing(val parts: Int) : BuddySetup
 
     /** The recovery code on screen, once; [grouped] is "XXXX-XXXX-…". */
@@ -44,15 +41,12 @@ sealed interface BuddySetup {
     /** The person types the code back once. */
     data class Confirming(val parts: Int) : BuddySetup
 
-    /** A passphrase instead of a code. */
-    data class Passphrase(val parts: Int) : BuddySetup
-
     /** Deriving the key (about a second) and saving the choice. */
     data object Working : BuddySetup
     data class Failed(val code: ErrorCode) : BuddySetup
 }
 
-/** Opening a fetched backup (ADR-104 item 8). */
+/** Asking for this phone's backup with the typed code, then opening the fetched copy (ADR-104 item 8). */
 sealed interface BuddyOpening {
     data object Idle : BuddyOpening
     data object Working : BuddyOpening
@@ -64,7 +58,8 @@ sealed interface BuddyOpening {
  * The buddy backup section's work (ADR-104). The recovery code exists only in this view model between its making and
  * its confirmation, and is closed (zeroed) on every exit: confirmed, cancelled, the screen gone, or content hidden by
  * the lock. It is never stored or logged; the engine keeps only the key derived from it, sealed under the vault key.
- * A typed code or passphrase becomes zeroable bytes at once and is closed after its one use.
+ * A typed code becomes zeroable bytes at once and is closed after its one use. Buddy backup has no passphrase option
+ * (ADR-104 amendment, security re-review M4): the partner holds the copy and could guess a chosen phrase offline.
  */
 @HiltViewModel
 class BuddyViewModel @Inject constructor(
@@ -113,11 +108,6 @@ class BuddyViewModel @Inject constructor(
         setupFlow.value = BuddySetup.Showing(made.grouped(), parts)
     }
 
-    fun usePassphrase() {
-        val parts = (setupFlow.value as? BuddySetup.Choosing)?.parts?.takeIf { it != 0 } ?: return
-        setupFlow.value = BuddySetup.Passphrase(parts)
-    }
-
     /** The person wrote the code down: it leaves the screen and is typed back once. */
     fun codeWritten() {
         val showing = setupFlow.value as? BuddySetup.Showing ?: return
@@ -132,28 +122,17 @@ class BuddyViewModel @Inject constructor(
         val same = parsed.use { made.matches(it) }
         if (!same) return false
         code = null
-        enable(BuddySecretKind.RecoveryCode, confirming.parts) { made.use { it.secret() } }
+        enable(confirming.parts) { made.use { it.secret() } }
         return true
     }
 
-    /**
-     * False when the passphrase does not meet buddy backup's stricter rule (nothing is kept): the partner's phone
-     * holds the copy, so a guessable passphrase is not enough ([BuddyPassphrase], ADR-104 item 2).
-     */
-    fun submitPassphrase(text: CharSequence): Boolean {
-        val asking = setupFlow.value as? BuddySetup.Passphrase ?: return false
-        val secret = (BuddyPassphrase.derive(text) as? Outcome.Success)?.value ?: return false
-        enable(BuddySecretKind.Passphrase, asking.parts) { secret }
-        return true
-    }
-
-    private fun enable(kind: BuddySecretKind, parts: Int, secret: () -> SecretBytes) {
+    private fun enable(parts: Int, secret: () -> SecretBytes) {
         if (job?.isActive == true) return
         setupFlow.value = BuddySetup.Working
         val bytes = secret()
         job = viewModelScope.launch {
             val result = try {
-                withContext(dispatchers.io) { engine.enable(kind, bytes, parts) }
+                withContext(dispatchers.io) { engine.enable(bytes, parts) }
             } finally {
                 bytes.close()
             }
@@ -183,31 +162,43 @@ class BuddyViewModel @Inject constructor(
 
     fun giveBack() = command { engine.giveBack() }
 
-    fun askBack() = command { engine.askBack() }
+    /**
+     * Asks the partner's phone for this phone's backup with the typed recovery code (ADR-104 amendment, security
+     * re-review M5): the key and the return token are derived from it here, and the partner's phone sends the backup
+     * only for the right code. False, with nothing done, when [typed] is not a recovery code (a typing mistake).
+     */
+    fun askBack(typed: CharSequence): Boolean {
+        if (job?.isActive == true) return false
+        val secret = (RecoveryCode.parse(typed) as? Outcome.Success)?.value?.use { it.secret() } ?: return false
+        openingFlow.value = BuddyOpening.Working
+        job = viewModelScope.launch {
+            val result = try {
+                withContext(dispatchers.io) { engine.askBack(secret) }
+            } finally {
+                secret.close()
+            }
+            openingFlow.value = when (result) {
+                is Outcome.Success -> BuddyOpening.Idle
+                is Outcome.Failure -> {
+                    logger.warn(TAG, ASK_FAILED, result.error)
+                    BuddyOpening.Failed(result.error.code)
+                }
+            }
+        }
+        return true
+    }
 
     fun forgetFetched() = command {
         openingFlow.value = BuddyOpening.Idle
         engine.forgetFetched()
     }
 
-    /** Opens the fetched backup with what the person typed: a recovery code, or a passphrase for [kind] Passphrase. */
-    fun open(typed: CharSequence, kind: BuddySecretKind?): Boolean {
-        if (job?.isActive == true) return false
-        val secret = when (kind) {
-            BuddySecretKind.Passphrase -> (ArchiveCipher.passphrase(typed) as? Outcome.Success)?.value
-            else -> (RecoveryCode.parse(typed) as? Outcome.Success)?.value?.use { it.secret() }
-        }
-        if (secret == null) {
-            openingFlow.value = BuddyOpening.Failed(ErrorCode.STORAGE_ARCHIVE_UNREADABLE)
-            return false
-        }
+    /** Opens the fetched backup with the key the code derived when it was asked for. */
+    fun open() {
+        if (job?.isActive == true) return
         openingFlow.value = BuddyOpening.Working
         job = viewModelScope.launch {
-            val result = try {
-                withContext(dispatchers.io) { engine.restore(secret) }
-            } finally {
-                secret.close()
-            }
+            val result = withContext(dispatchers.io) { engine.restore() }
             openingFlow.value = when (result) {
                 is Outcome.Success -> BuddyOpening.Done(result.value)
                 is Outcome.Failure -> {
@@ -216,7 +207,6 @@ class BuddyViewModel @Inject constructor(
                 }
             }
         }
-        return true
     }
 
     fun openingSeen() {
@@ -242,6 +232,7 @@ class BuddyViewModel @Inject constructor(
         private val TAG = LogTag.of("Buddy")
         private val ENABLE_FAILED = LogEvent.of("buddy.enableFailed")
         private val OPEN_FAILED = LogEvent.of("buddy.openFailed")
+        private val ASK_FAILED = LogEvent.of("buddy.askFailed")
         private val COMMAND_FAILED = LogEvent.of("buddy.commandFailed")
     }
 }

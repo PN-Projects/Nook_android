@@ -36,7 +36,7 @@ class BuddyCipherTest {
      */
     @Test
     fun `the header, check symbols, key and a body match the independent vectors`() {
-        val header = BuddyHeader.withSalt(BuddySecretKind.RecoveryCode, salt)
+        val header = BuddyHeader.withSalt(salt)
         assertEquals(HEADER, header.encoded.toHexString())
         assertTrue(RecoveryCode.parse(CODE) is Outcome.Success)
         assertTrue(RecoveryCode.parse("0".repeat(26) + "V9") is Outcome.Success)
@@ -49,12 +49,31 @@ class BuddyCipherTest {
         assertEquals("nook buddy vector", body.decodeToString())
     }
 
+    /** The return token and its check (security re-review M5), computed independently by tools/vectors/buddy_m6b.py. */
+    @Test
+    fun `the return token and its check match the independent vectors and depend on the code and header`() {
+        val header = BuddyHeader.withSalt(salt)
+        val token = key(CODE, header).use { BuddyCipher.returnToken(it, header).value() }
+        token.use { t ->
+            assertEquals(TOKEN, t.read { it.toHexString() })
+            assertEquals(CHECK, BuddyCipher.returnCheck(t).toHexString())
+            // Never the content key itself.
+            assertFalse(t.read { it.toHexString() } == KEY)
+        }
+        val other = RecoveryCode.generate(SeededRandomSource(5)).grouped()
+        val wrong = key(other, header).use { BuddyCipher.returnToken(it, header).value() }
+        wrong.use { assertFalse(BuddyCipher.returnCheck(it).toHexString() == CHECK) }
+        val otherHeader = BuddyHeader.withSalt(ByteArray(32) { 9 })
+        val moved = key(CODE, otherHeader).use { BuddyCipher.returnToken(it, otherHeader).value() }
+        moved.use { assertFalse(BuddyCipher.returnCheck(it).toHexString() == CHECK) }
+    }
+
     @Test
     fun `a blob written here reads back only under its own code and header`() {
         val random = SeededRandomSource(9)
         val code = RecoveryCode.generate(random)
         val typed = code.grouped()
-        val header = BuddyHeader.fresh(BuddySecretKind.RecoveryCode, random)
+        val header = BuddyHeader.fresh(random)
         val plain = ByteArray(150_000) { (it * 7).toByte() }
         val out = ByteArrayOutputStream()
         key(typed, header).use { k -> BuddyCipher.encrypting(k, header, out).value().use { it.write(plain) } }
@@ -71,8 +90,9 @@ class BuddyCipherTest {
         assertUnreadable(flipped(blob, BuddyHeader.SIZE + 70), typed) // body
         assertUnreadable(blob.copyOf(blob.size - 1), typed) // truncated
         assertUnreadable(blob.copyOf(BuddyHeader.SIZE + StreamingFileCipher.SEGMENT_SIZE), typed)
-        // The kind byte is authenticated too: a code blob relabelled as a passphrase blob fails.
-        assertUnreadable(blob.copyOf().also { it[10] = BuddySecretKind.Passphrase.wire.toByte() }, typed)
+        // The kind byte admits only the recovery code: the removed passphrase kind (2) is no longer a header.
+        val relabelled = blob.copyOf(BuddyHeader.SIZE).also { it[10] = 2 }
+        assertEquals(ErrorCode.STORAGE_ARCHIVE_INVALID, BuddyHeader.parse(relabelled).code())
     }
 
     @Test
@@ -96,13 +116,14 @@ class BuddyCipherTest {
 
     @Test
     fun `headers are parsed totally and weak, oversized or newer ones are refused`() {
-        val good = BuddyHeader.withSalt(BuddySecretKind.Passphrase, salt).encoded
-        assertEquals(BuddySecretKind.Passphrase, BuddyHeader.parse(good).value().kind)
+        val good = BuddyHeader.withSalt(salt).encoded
+        assertEquals(BuddySecretKind.RecoveryCode, BuddyHeader.parse(good).value().kind)
         val invalid = listOf(
             good.copyOf(good.size - 1),
             good + 0,
             good.copyOf().also { it[0] = 'X'.code.toByte() },
             good.copyOf().also { it[10] = 0 }, // unknown secret kind
+            good.copyOf().also { it[10] = 2 }, // the removed passphrase kind (security re-review M4)
             good.copyOf().also { it[10] = 3 },
             good.copyOf().also { it[11] = 2 }, // KDF 2
             good.copyOf().also { it[13] = 0 }, // memory below the conservative set
@@ -180,14 +201,15 @@ class BuddyCipherTest {
     }
 
     @Test
-    fun `codes differ in their secrets and a passphrase blob is told apart by its header`() {
+    fun `codes differ in their secrets and every new header is a recovery code header`() {
         val random = SeededRandomSource(3)
         val a = RecoveryCode.generate(random)
         val b = RecoveryCode.generate(random)
         assertFalse(a.matches(b))
         a.secret().use { sa -> b.secret().use { sb -> assertFalse(sa.contentEquals(sb)) } }
         assertEquals(RecoveryCode.DATA_SYMBOLS, a.secret().use { it.size })
-        assertEquals(BuddySecretKind.Passphrase, BuddyHeader.fresh(BuddySecretKind.Passphrase, random).kind)
+        assertEquals(listOf(BuddySecretKind.RecoveryCode), BuddySecretKind.entries)
+        assertEquals(BuddySecretKind.RecoveryCode, BuddyHeader.fresh(random).kind)
     }
 
     private companion object {
@@ -196,6 +218,8 @@ class BuddyCipherTest {
         const val HEADER = "4e4f4f4b4255445901010101000100000304" +
             "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
         const val KEY = "43a03f0813278d60790595e948934a0fc01bef5a6c2680af52f512b5c738179a"
+        const val TOKEN = "bd8ba4f7a048c2822193b082ab766670ef8bef946f7565ded17ded94d6dcca90"
+        const val CHECK = "88f01f56aeae2e9e72e25ec103dccfcbb23405c9362cf834aeb5316e59a56ed6"
         const val FILE = HEADER + "28404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5fa0a1a2a3a4a5a6" +
             "cd84beceea2572ea7d57fdd23c59de28077c1057b4fce1a59b52a4385e36f9d79b"
     }

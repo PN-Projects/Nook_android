@@ -24,10 +24,11 @@ import nook.core.common.result.Outcome
 import nook.core.common.result.failure
 import nook.core.common.result.getOrNull
 import nook.core.common.result.map
+import nook.core.crypto.ConstantTime
 import nook.core.crypto.SecretBytes
 import nook.core.crypto.buddy.BuddyCipher
 import nook.core.crypto.buddy.BuddyHeader
-import nook.core.crypto.buddy.BuddySecretKind
+import nook.core.crypto.primitive.Sha256
 import nook.core.crypto.primitive.TransferChunks
 import nook.core.protocol.buddy.BuddyCodec
 import nook.core.protocol.buddy.BuddyDeleteReason
@@ -71,7 +72,6 @@ sealed interface BuddyOwn {
 
     data class On(
         val parts: Int,
-        val kind: BuddySecretKind,
         /** The newest blob built, or null before the first build. */
         val size: Long?,
         val builtAt: Long?,
@@ -93,14 +93,17 @@ data class BuddyKept(val size: Long, val storedAt: Long, val orphaned: Boolean)
 sealed interface BuddyFetch {
     data object None : BuddyFetch
 
-    /** The partner's phone says it keeps a backup for this phone. */
-    data class Available(val size: Long, val storedAt: Long) : BuddyFetch
+    /**
+     * The partner's phone says it keeps a backup for this phone; the person types the recovery code to ask for it.
+     * [wrongCode]: the partner's phone did not accept the code typed last (it returns the backup only on proof of it).
+     */
+    data class Available(val size: Long, val storedAt: Long, val wrongCode: Boolean = false) : BuddyFetch
 
     /** Asked for; [received] of [size] bytes so far (0 until the partner offers it). */
     data class Fetching(val received: Long, val size: Long) : BuddyFetch
 
-    /** Here and hash-verified, still opaque: the person enters the recovery code (or passphrase, by [kind]). */
-    data class Ready(val size: Long, val kind: BuddySecretKind?) : BuddyFetch
+    /** Here and hash-verified, still opaque: it opens with the key derived from the code typed when asking. */
+    data class Ready(val size: Long) : BuddyFetch
 }
 
 data class BuddyStatus(
@@ -113,7 +116,7 @@ data class BuddyStatus(
  * Buddy backup (ADR-104, HISTORY_AND_RESTORE.md section 5). One engine plays every role of one phone:
  *
  * - **Owner.** While on, it builds an encrypted blob of what the person chose (settings that are not secrets, the
- *   private sticker library) under a key derived from the recovery code or passphrase with Argon2id, at most once a
+ *   private sticker library) under a key derived from the recovery code with Argon2id, at most once a
  *   day and only when the content changed, only on an established session and never during a call; then it offers it
  *   to the partner (chat type 16) unless the partner's phone already keeps that exact blob.
  * - **Keeper.** It fetches an offered blob over the transfer channel into a partial file of sealed chunks, verifies
@@ -121,9 +124,10 @@ data class BuddyStatus(
  *   (one transaction), so a failed or cut transfer never loses the kept copy. It holds no key that opens the blob,
  *   never parses it, refuses anything over [BuddyLimits.MAX_BLOB_BYTES], keeps one blob per partner, and returns it
  *   when the owner's new phone asks ([BuddyMessage.Fetch]) on a pairing that is the same relationship (or one the
- *   person approved after a re-pairing).
- * - **Restorer.** A fetched blob is checked whole (pass one, nothing written) and only then merged (pass two), never
- *   replacing newer local data; a wrong code fails closed.
+ *   person approved after a re-pairing), and only with the return token derived from the recovery code (its SHA-256
+ *   matches the check the Keep offer carried), so no one without the code gets it (security re-review M5).
+ * - **Restorer.** The typed code derives the key and the return token; a fetched blob is checked whole (pass one,
+ *   nothing written) and only then merged (pass two), never replacing newer local data; a wrong code fails closed.
  *
  * One writer: every input goes through one bounded channel. Memory: one record, one sticker and one 16,000-byte chunk
  * per direction; the snapshot's metadata while a blob is built. Every transfer step is O(chunk).
@@ -201,8 +205,14 @@ class BuddyEngine(
         /** Requests per served id in this session (bounded by [MAX_REQUESTS]; at most two ids are ever served). */
         val requests = HashMap<MessageId, Int>()
 
-        /** The pairing is ending: the partner was told to delete, so nothing is offered or served any more. */
+        /**
+         * The pairing is ending: nothing is offered, served, received or returned on this session any more (security
+         * re-review M1: chunks still queued must not store a blob after the pairing is gone).
+         */
         var ending = false
+
+        /** Fetches refused for a wrong token in this session (bounded by [MAX_FETCH_DENIALS]). */
+        var denials = 0
 
         /** A finish failed on this phone's own storage: receiving resumes at the next session, not every tick. */
         var receivingHeld = false
@@ -222,8 +232,11 @@ class BuddyEngine(
     private var tooLarge = false
     private var started = false
 
-    /** The fetched blob's secret kind by file name: its header is read once, not at every status update. */
-    private var kindCache: Pair<String, BuddySecretKind?>? = null
+    /**
+     * A removal from the library not yet compared with the own blob: storage was locked when it came, or this process
+     * just started and may have missed one. Checked at the next refresh (security re-review L4).
+     */
+    private var removalPending = true
 
     @Volatile
     private var claimed: Set<MessageId> = emptySet()
@@ -260,8 +273,11 @@ class BuddyEngine(
         scope.launch { inputs.send(Input.Down(epoch)) }
     }
 
-    override fun receive(epoch: Int, payload: ByteArray): Boolean =
-        inputs.trySend(Input.Message(epoch, payload.copyOf())).isSuccess
+    override fun receive(epoch: Int, payload: ByteArray): Boolean {
+        val copy = payload.copyOf()
+        // The copy may carry a transfer key or a return token: zeroed when handled, or here when it is not taken.
+        return inputs.trySend(Input.Message(epoch, copy)).isSuccess.also { if (!it) copy.fill(0) }
+    }
 
     /** Type 16 messages of this session may have been lost: what this phone owes is sent again. Never blocks. */
     override fun resync(epoch: Int) {
@@ -287,16 +303,22 @@ class BuddyEngine(
         val deadline = clock.bootElapsedMillis() + PAIRING_END_NOTICE_MILLIS
         val told = withTimeoutOrNull(PAIRING_END_NOTICE_MILLIS) {
             command {
+                val current = session
+                // Whatever else happens, this session neither offers, serves, receives nor returns again: no new offer
+                // may follow the Delete, and chunks still queued must not store a blob once the pairing is gone (the
+                // transaction deletes the pending key; security re-review M1). Always safe, so even when late.
+                current?.let {
+                    it.ending = true
+                    stopServing(it)
+                    stopReceiving(it)
+                }
                 if (clock.bootElapsedMillis() > deadline) return@command failure(ErrorCode.PLATFORM_INTERNAL)
                 val own = store.transaction { OwnState.parse(it.get(BuddyKeys.OWN_STATE)) }
                 when {
                     own is Outcome.Failure -> own.map { }
                     (own as Outcome.Success).value == null -> Outcome.Unit
+                    current == null -> failure(ErrorCode.NETWORK_UNAVAILABLE)
                     else -> {
-                        val current = session ?: return@command failure(ErrorCode.NETWORK_UNAVAILABLE)
-                        // No new offer may follow the Delete (the keeper's Have would otherwise invite one).
-                        current.ending = true
-                        stopServing(current)
                         val sent = sendMessage(current, BuddyMessage.Delete(BuddyDeleteReason.OwnerTurnedOff))
                         if (sent) Outcome.Unit else failure(ErrorCode.NETWORK_UNAVAILABLE)
                     }
@@ -315,29 +337,20 @@ class BuddyEngine(
     // ---- Commands from Settings -------------------------------------------------------------------------------------
 
     /**
-     * Turns buddy backup on with [secret] (a recovery code's symbols or a normalized passphrase, owned by the caller)
-     * and what it carries. Derives the key here (Argon2id, about a second), seals it under the vault key bound to the
-     * header, and builds the first blob at the next established session. The secret itself is never stored.
+     * Turns buddy backup on with [secret] (a recovery code's symbols, owned by the caller) and what it carries.
+     * Derives the key here (Argon2id, about a second) and the return check (SHA-256 of the return token, which every
+     * Keep offer carries), seals the key under the vault key bound to the header, and builds the first blob at the
+     * next established session. The secret itself is never stored.
      */
-    suspend fun enable(kind: BuddySecretKind, secret: SecretBytes, parts: Int): Outcome<Unit> {
+    suspend fun enable(secret: SecretBytes, parts: Int): Outcome<Unit> {
         if (parts !in 1..BuddyLimits.ALL_PARTS) return failure(ErrorCode.PROTOCOL_INVALID_FIELD)
-        val header = BuddyHeader.fresh(kind, random)
-        val key = when (val derived = BuddyCipher.deriveKey(secret, header)) {
-            is Outcome.Failure -> return derived
-            is Outcome.Success -> derived.value
-        }
-        val raw = key.use { k -> k.read { it.copyOf() } }
-        val sealed = try {
-            store.sealBuddyKey(header.encoded, raw)
-        } finally {
-            raw.fill(0)
-        }
-        val sealedKey = when (sealed) {
+        val header = BuddyHeader.fresh(random)
+        val (sealedKey, check) = when (val sealed = sealDerived(secret, header)) {
             is Outcome.Failure -> return sealed
             is Outcome.Success -> sealed.value
         }
         return command {
-            val state = OwnState.On(parts, kind, header.encoded, sealedKey)
+            val state = OwnState.On(parts, header.encoded, sealedKey, Hex.of(check))
             val previous = store.transaction { tx ->
                 val old = tx.get(BuddyKeys.OWN_FILE)
                 tx.put(BuddyKeys.OWN_STATE, state.encode())
@@ -410,11 +423,60 @@ class BuddyEngine(
         done.map { }
     }
 
-    /** New phone: asks the partner's phone for this phone's backup (now, or at the next session). */
-    suspend fun askBack(): Outcome<Unit> = command {
-        val done = store.transaction { tx -> tx.put(BuddyKeys.FETCH_WANTED, "1") }
-        session?.let { sendMessage(it, BuddyMessage.Fetch) }
-        done
+    /**
+     * New phone: asks the partner's phone for this phone's backup (now, or at the next session) with [secret], the
+     * typed recovery code's symbols (owned by the caller). The key is derived here against the header the partner's
+     * phone described (Argon2id, about a second) and sealed under the vault key; every Fetch carries the return token
+     * derived from it, and the partner's phone returns the backup only when that token matches (security re-review
+     * M5). STORAGE_NOT_FOUND when the partner's phone described no backup; the header's own errors otherwise.
+     */
+    suspend fun askBack(secret: SecretBytes): Outcome<Unit> {
+        val described = when (val read = store.transaction { PartnerView.parse(it.get(BuddyKeys.OWN_PARTNER)) }) {
+            is Outcome.Failure -> return read
+            is Outcome.Success -> read.value.header ?: return failure(ErrorCode.STORAGE_NOT_FOUND)
+        }
+        val header = when (val parsed = BuddyHeader.parse(described)) {
+            is Outcome.Failure -> return parsed
+            is Outcome.Success -> parsed.value
+        }
+        val sealedKey = when (val sealed = sealDerived(secret, header)) {
+            is Outcome.Failure -> return sealed
+            is Outcome.Success -> sealed.value.first
+        }
+        return command {
+            val done = store.transaction { tx ->
+                tx.put(BuddyKeys.FETCH_KEY, FetchKey(header.encoded, sealedKey).encode())
+                tx.put(BuddyKeys.FETCH_WANTED, "1")
+                val view = PartnerView.parse(tx.get(BuddyKeys.OWN_PARTNER))
+                tx.put(BuddyKeys.OWN_PARTNER, view.copy(denied = false).encode())
+            }
+            session?.let { sendFetch(it) }
+            done
+        }
+    }
+
+    /**
+     * The key [secret] derives for [header], sealed under the vault key bound to it, and its return check. Argon2id:
+     * call off the main thread, never inside the loop. The raw key and token are zeroed before this returns.
+     */
+    private suspend fun sealDerived(secret: SecretBytes, header: BuddyHeader): Outcome<Pair<ByteArray, ByteArray>> {
+        val key = when (val derived = BuddyCipher.deriveKey(secret, header)) {
+            is Outcome.Failure -> return derived
+            is Outcome.Success -> derived.value
+        }
+        return key.use { k ->
+            val check = when (val token = BuddyCipher.returnToken(k, header)) {
+                is Outcome.Failure -> return token
+                is Outcome.Success -> token.value.use(BuddyCipher::returnCheck)
+            }
+            val raw = k.read { it.copyOf() }
+            val sealed = try {
+                store.sealBuddyKey(header.encoded, raw)
+            } finally {
+                raw.fill(0)
+            }
+            sealed.map { it to check }
+        }
     }
 
     /** New phone: forgets a fetched backup it cannot or will not open. */
@@ -424,20 +486,30 @@ class BuddyEngine(
     }
 
     /**
-     * Opens the fetched backup with [secret] and merges it (ADR-104 item 8): pass one reads and checks the whole blob
-     * and writes nothing; pass two reads the same vault copy again and merges settings this phone never set, stickers
-     * it lacks and packs it does not have. A wrong code, a damaged blob and tampering all fail as
-     * STORAGE_ARCHIVE_UNREADABLE before anything is written. On success the fetched copy is shredded.
+     * Opens the fetched backup with the key the typed code derived when asking ([askBack]) and merges it (ADR-104
+     * item 8): pass one reads and checks the whole blob and writes nothing; pass two reads the same vault copy again
+     * and merges settings this phone never set, stickers it lacks and packs it does not have. A blob that is not the
+     * one described (another header) fails as STORAGE_ARCHIVE_INVALID, damage and tampering as
+     * STORAGE_ARCHIVE_UNREADABLE, before anything is written. On success the fetched copy is shredded.
      */
-    suspend fun restore(secret: SecretBytes): Outcome<BuddyMerged> = restoring.withLock {
+    suspend fun restore(): Outcome<BuddyMerged> = restoring.withLock {
         val stored = store.transaction { tx ->
-            tx.get(BuddyKeys.FETCH_FILE)?.let { name -> StoredBlob.parse(tx.get(BuddyKeys.FETCH_BLOB))?.file(name) }
+            val file = tx.get(BuddyKeys.FETCH_FILE)?.let { StoredBlob.parse(tx.get(BuddyKeys.FETCH_BLOB))?.file(it) }
+            file?.let { f -> FetchKey.parse(tx.get(BuddyKeys.FETCH_KEY))?.let { f to it } }
         }
-        val file = when (stored) {
+        val (file, wish) = when (stored) {
             is Outcome.Failure -> return@withLock stored
             is Outcome.Success -> stored.value ?: return@withLock failure(ErrorCode.STORAGE_NOT_FOUND)
         }
-        BuddyRestore(store).restore(FETCHED_ID, file, secret).also { result ->
+        val header = when (val parsed = BuddyHeader.parse(wish.header)) {
+            is Outcome.Failure -> return@withLock parsed
+            is Outcome.Success -> parsed.value
+        }
+        val key = when (val opened = store.openBuddyKey(wish.header, wish.sealedKey)) {
+            is Outcome.Failure -> return@withLock opened
+            is Outcome.Success -> opened.value
+        }
+        key.use { BuddyRestore(store).restore(FETCHED_ID, file, it, header) }.also { result ->
             if (result is Outcome.Success) {
                 command {
                     store.transaction { it.put(BuddyKeys.FETCH_RESTORED, Hex.of(file.hash)) }
@@ -457,13 +529,6 @@ class BuddyEngine(
         current.offered = false
         owner(current)
     }
-
-    /** The kind of secret the fetched blob needs, read from its plaintext header; null when unknown. */
-    private suspend fun fetchedKind(file: BuddyFile): BuddySecretKind? =
-        when (val opened = store.openFile(FETCHED_ID, file)) {
-            is Outcome.Failure -> null
-            is Outcome.Success -> opened.value.use { BuddyHeader.read(it).getOrNull()?.kind }
-        }
 
     private suspend fun command(block: suspend () -> Outcome<Unit>): Outcome<Unit> {
         val reply = CompletableDeferred<Outcome<Unit>>()
@@ -492,16 +557,24 @@ class BuddyEngine(
         when (input) {
             is Input.Up -> onUp(input.link)
             is Input.Down -> session?.takeIf { it.epoch == input.epoch }?.let { end(it) }
-            is Input.Message -> session?.takeIf { it.epoch == input.epoch }?.let { onMessage(it, input.payload) }
+            is Input.Message -> try {
+                session?.takeIf { it.epoch == input.epoch }?.let { onMessage(it, input.payload) }
+            } finally {
+                input.payload.fill(0)
+            }
             is Input.Transfer -> session?.takeIf { it.epoch == input.epoch }?.let { onTransfer(it, input.message) }
             is Input.Tick -> session?.takeIf { it.epoch == input.epoch }?.let { onTick(it) }
             is Input.Call -> onCall(input.active)
             is Input.Resync -> session?.takeIf { it.epoch == input.epoch }?.let { onResync(it) }
             Input.Refresh -> {
                 housekeep()
+                if (removalPending) onRemoved()
                 session?.let { owner(it) }
             }
-            Input.Removed -> onRemoved()
+            Input.Removed -> {
+                removalPending = true
+                onRemoved()
+            }
             is Input.Run -> input.reply.complete(input.block())
         }
     }
@@ -538,7 +611,7 @@ class BuddyEngine(
             store.transaction { it.remove(listOf(BuddyKeys.HELD_DELETE_OWED)) }
         }
         sendHave(current)
-        if (owed.third) sendMessage(current, BuddyMessage.Fetch)
+        if (owed.third) sendFetch(current)
         return true
     }
 
@@ -551,11 +624,16 @@ class BuddyEngine(
         if (current.receiving == null) resumeReceiving(current)
     }
 
+    /** A session with the partner: what this phone keeps or is receiving from that partner is seen now. */
     private suspend fun touchKept() {
         val now = clock.nowEpochMillis()
         store.transaction { tx ->
-            val kept = StoredBlob.parse(tx.get(BuddyKeys.HELD_BLOB)) ?: return@transaction
             val binding = tx.pairing()?.let(::bindingOf) ?: return@transaction
+            // A half-received blob came from this pairing (ending one deletes it): its silence limit restarts (M2).
+            Pending.parse(tx.get(BuddyKeys.HELD_PENDING))?.takeIf { now > it.seenAt }?.let {
+                tx.put(BuddyKeys.HELD_PENDING, it.copy(seenAt = now).encode())
+            }
+            val kept = StoredBlob.parse(tx.get(BuddyKeys.HELD_BLOB)) ?: return@transaction
             if (kept.tag == binding && now > kept.seenAt) tx.put(BuddyKeys.HELD_BLOB, kept.copy(seenAt = now).encode())
         }
     }
@@ -585,29 +663,37 @@ class BuddyEngine(
     private suspend fun onMessage(current: Session, payload: ByteArray) {
         val message = when (val decoded = BuddyCodec.decode(payload)) {
             is Outcome.Success -> decoded.value
-            // PROTOCOL.md section 16.4: an Offer that does not decode is authenticated by the ratchet yet malformed,
-            // which only a broken or hostile peer sends. Anything else that does not decode (a type, reason or flag
-            // a later build added) is ignored; a new kind needs its own Caps bit anyway.
-            is Outcome.Failure -> {
-                if (payload.firstOrNull()?.toInt() == BuddyCodec.OFFER_TYPE) current.link.abort(security = true)
-                return
-            }
+            // PROTOCOL.md section 16.4: bit 30 means exactly these four messages (a new type, reason or flag needs a
+            // new Caps bit), so a type 16 payload that does not decode is authenticated by the ratchet yet malformed,
+            // which only a broken or hostile peer sends: the session ends as a security failure (security re-review
+            // L1, ENGINEERING_STANDARDS 2.9: no unbounded stream of silently dropped input).
+            is Outcome.Failure -> return current.link.abort(security = true)
         }
-        when (message) {
-            is BuddyMessage.Offer -> onOffer(current, message)
-            is BuddyMessage.Have -> onHave(current, message)
-            is BuddyMessage.Delete -> onDelete(current, message.reason)
-            BuddyMessage.Fetch -> onFetch(current)
+        try {
+            when (message) {
+                is BuddyMessage.Offer -> onOffer(current, message)
+                is BuddyMessage.Have -> onHave(current, message)
+                is BuddyMessage.Delete -> onDelete(current, message.reason)
+                is BuddyMessage.Fetch -> onFetch(current, message)
+            }
+        } finally {
+            // A transfer key or a return token: zeroed once handled (security re-review L6).
+            (message as? AutoCloseable)?.close()
         }
     }
 
     /** The partner says what it keeps for this phone. */
     private suspend fun onHave(current: Session, have: BuddyMessage.Have) {
-        store.transaction { tx ->
+        val waiting = store.transaction { tx ->
             val view = PartnerView.parse(tx.get(BuddyKeys.OWN_PARTNER))
             val own = StoredBlob.parse(tx.get(BuddyKeys.OWN_BLOB))
             val held = have.held
             val refused = if (have.refused) own?.hash else view.refusedHash
+            val waiting = tx.get(BuddyKeys.FETCH_WANTED) != null && tx.get(BuddyKeys.FETCH_FILE) == null &&
+                tx.get(BuddyKeys.FETCH_PENDING) == null
+            // The typed code did not match: the wish and its key go, and the person may type it again.
+            val denied = have.denied && waiting
+            if (denied) tx.remove(listOf(BuddyKeys.FETCH_WANTED, BuddyKeys.FETCH_KEY))
             tx.put(
                 BuddyKeys.OWN_PARTNER,
                 PartnerView(
@@ -616,24 +702,24 @@ class BuddyEngine(
                     storedAt = held?.storedAtMillis ?: 0,
                     refusedHash = refused,
                     deleted = view.deleted,
+                    header = held?.header,
+                    denied = denied || view.denied,
                 ).encode(),
             )
-        }
-        // A wish to fetch that met "nothing here" asks again once the keeper has something (after "Give it back").
-        val askAgain = have.held != null && store.transaction { tx ->
-            tx.get(BuddyKeys.FETCH_WANTED) != null && tx.get(BuddyKeys.FETCH_FILE) == null &&
-                tx.get(BuddyKeys.FETCH_PENDING) == null
+            waiting && !denied
         }.getOrNull() == true
-        if (askAgain) sendMessage(current, BuddyMessage.Fetch)
+        // A wish to fetch that met "nothing here" asks again once the keeper has something (after "Give it back").
+        if (waiting && have.held != null) sendFetch(current)
         owner(current)
     }
 
     private suspend fun onDelete(current: Session, reason: BuddyDeleteReason) {
         when (reason) {
-            // The owner turned it off: the copy this phone keeps goes; nothing is owed back.
+            // The owner turned it off: the copy this phone keeps for this pairing goes, with any half-received one;
+            // nothing is owed back. An orphan of an earlier pairing is not this partner's to delete (re-review M3).
             BuddyDeleteReason.OwnerTurnedOff -> {
                 current.receiving?.takeIf { it.slot == Slot.Held }?.let { stopReceiving(current) }
-                dropKept(owed = false)
+                dropKept(owed = false, boundOnly = true)
                 sendHave(current)
             }
             // The partner deleted this phone's backup: no more offers until this person asks again.
@@ -647,8 +733,14 @@ class BuddyEngine(
         }
     }
 
-    /** The owner's new phone asks for its backup: returned only when this pairing may have it (ADR-104 item 7). */
-    private suspend fun onFetch(current: Session) {
+    /**
+     * The owner's new phone asks for its backup: returned only when this pairing may have it (ADR-104 item 7) and the
+     * Fetch proves the recovery code: SHA-256 of its token equals the check the Keep offer carried, compared in
+     * constant time (security re-review M5). A wrong token is answered with Have (denied), at most
+     * [MAX_FETCH_DENIALS] times a session; later Fetches of the session are ignored.
+     */
+    private suspend fun onFetch(current: Session, fetch: BuddyMessage.Fetch) {
+        if (current.ending || current.denials >= MAX_FETCH_DENIALS) return
         val offer = store.transaction { tx ->
             val pairing = tx.pairing() ?: return@transaction null
             val name = tx.get(BuddyKeys.HELD_FILE) ?: return@transaction null
@@ -661,13 +753,44 @@ class BuddyEngine(
             return
         }
         val (name, kept, live) = offer
+        if (!proves(kept, fetch)) {
+            current.denials++
+            sendMessage(current, BuddyMessage.Have(keptHeld(), refused = false, denied = true))
+            return
+        }
         val ready = live ?: newOffer(kept.hash) ?: return
         if (live == null) store.transaction { it.put(BuddyKeys.HELD_RETURN, ready.encode()) }
-        sendOffer(current, ready, BuddyPurpose.Return, kept.file(name))
+        sendOffer(current, ready, BuddyPurpose.Return, kept.file(name), check = null)
+    }
+
+    /** SHA-256 of [fetch]'s token equals [kept]'s return check, in constant time; never without a check. O(1). */
+    private fun proves(kept: StoredBlob, fetch: BuddyMessage.Fetch): Boolean {
+        val check = kept.check?.let(Hex::parse) ?: return false
+        val token = fetch.token
+        return try {
+            ConstantTime.equals(Sha256.digest(token), check)
+        } finally {
+            token.fill(0)
+        }
+    }
+
+    /** Sends the Fetch: the return token derived from the sealed key the typed code made. False when it cannot. */
+    private suspend fun sendFetch(current: Session): Boolean {
+        val wish = store.transaction { FetchKey.parse(it.get(BuddyKeys.FETCH_KEY)) }.getOrNull() ?: return false
+        val header = BuddyHeader.parse(wish.header).getOrNull() ?: return false
+        val key = store.openBuddyKey(wish.header, wish.sealedKey).getOrNull() ?: return false
+        val token = key.use { BuddyCipher.returnToken(it, header).getOrNull() } ?: return false
+        val fetch = token.use { t -> t.read { BuddyMessage.Fetch(it) } }
+        return try {
+            sendMessage(current, fetch)
+        } finally {
+            fetch.close()
+        }
     }
 
     /** An offered blob: fetched into the slot its purpose names, after every bound is checked. */
     private suspend fun onOffer(current: Session, offer: BuddyMessage.Offer) {
+        if (current.ending) return
         val slot = if (offer.purpose == BuddyPurpose.Keep) Slot.Held else Slot.Fetch
         val accepted = store.transaction { tx ->
             val pairing = tx.pairing()
@@ -708,7 +831,8 @@ class BuddyEngine(
             key.fill(0)
         } ?: return null
         val partial = store.newPartial().getOrNull() ?: return null
-        val pending = Pending(offer.id, offer.size, Hex.of(offer.hash), sealed, partial)
+        val check = offer.returnCheck?.let(Hex::of)
+        val pending = Pending(offer.id, offer.size, Hex.of(offer.hash), sealed, partial, check, clock.nowEpochMillis())
         claimed = claimed + offer.id
         val stored = store.transaction { tx ->
             tx.put(slot.pending, pending.encode())
@@ -747,7 +871,8 @@ class BuddyEngine(
         val (name, blob, live) = ready
         val offer = live ?: newOffer(blob.hash) ?: return
         if (live == null) store.transaction { it.put(BuddyKeys.OWN_OFFER, offer.encode()) }
-        current.offered = sendOffer(current, offer, BuddyPurpose.Keep, blob.file(name))
+        val check = Hex.parse(own.check) ?: return
+        current.offered = sendOffer(current, offer, BuddyPurpose.Keep, blob.file(name), check)
         if (current.offered) {
             current.offeredAt = clock.bootElapsedMillis()
             current.requested = false
@@ -760,16 +885,28 @@ class BuddyEngine(
      * outlive its deletion in the backup on this phone (CLAUDE.md rule 10). O(n) for n records.
      */
     private suspend fun onRemoved() {
-        val own = store.transaction { OwnState.parse(it.get(BuddyKeys.OWN_STATE)) as? OwnState.On }.getOrNull()
-            ?: return
-        val blob = store.transaction { StoredBlob.parse(it.get(BuddyKeys.OWN_BLOB)) }.getOrNull() ?: return
+        // Storage locked (or failing): the removal stays pending until the next refresh (security re-review L4).
+        val read = store.transaction { tx ->
+            val own = OwnState.parse(tx.get(BuddyKeys.OWN_STATE)) as? OwnState.On
+            own to StoredBlob.parse(tx.get(BuddyKeys.OWN_BLOB))
+        }
+        val (own, blob) = (read as? Outcome.Success)?.value ?: return
+        if (own == null || blob == null) {
+            removalPending = false
+            return
+        }
         val snapshot = store.snapshot(own.parts).getOrNull() ?: return
-        if (fingerprint(own.parts, snapshot) == blob.tag) return
+        if (fingerprint(own.parts, snapshot) == blob.tag) {
+            removalPending = false
+            return
+        }
         val old = store.transaction { tx ->
             val file = tx.get(BuddyKeys.OWN_FILE)
             tx.remove(listOf(BuddyKeys.OWN_FILE, BuddyKeys.OWN_BLOB, BuddyKeys.OWN_OFFER))
             file
         }
+        if (old is Outcome.Failure) return
+        removalPending = false
         session?.let { stopServing(it) }
         old.getOrNull()?.let { store.shredFile(it) }
         session?.let { rebuild(it) }
@@ -852,19 +989,34 @@ class BuddyEngine(
         val kept = StoredBlob.parse(tx.get(BuddyKeys.HELD_BLOB)) ?: return@transaction null
         val pairing = tx.pairing() ?: return@transaction null
         if (tx.get(BuddyKeys.HELD_FILE) == null || kept.tag != bindingOf(pairing)) return@transaction null
-        BuddyMessage.Held(kept.size, Hex.parse(kept.hash) ?: return@transaction null, kept.at.coerceIn(0, MAX_TIME))
+        val header = kept.header?.takeIf { it.size == BuddyCodec.HEADER_SIZE } ?: return@transaction null
+        val hash = Hex.parse(kept.hash) ?: return@transaction null
+        BuddyMessage.Held(kept.size, hash, kept.at.coerceIn(0, MAX_TIME), header)
     }.getOrNull()
 
     private suspend fun sendHave(current: Session) {
         sendMessage(current, BuddyMessage.Have(keptHeld(), refused = false))
     }
 
-    /** Shreds the kept blob and any pending one. [owed]: the partner is told at the next session. */
-    private suspend fun dropKept(owed: Boolean): Outcome<Unit> {
+    /**
+     * Shreds the kept blob and any pending one. [owed]: the partner is told at the next session. [boundOnly]: the kept
+     * blob goes only when it is bound to the current pairing (a Delete from the partner may not destroy an orphan of
+     * an earlier pairing, security re-review M3); the half-received one always goes.
+     */
+    private suspend fun dropKept(owed: Boolean, boundOnly: Boolean = false): Outcome<Unit> {
         val names = store.transaction { tx ->
-            val file = tx.get(BuddyKeys.HELD_FILE)
+            val kept = StoredBlob.parse(tx.get(BuddyKeys.HELD_BLOB))
+            val binding = tx.pairing()?.let(::bindingOf)
+            val keptGoes = !boundOnly || kept == null || kept.tag == binding
+            val file = if (keptGoes) tx.get(BuddyKeys.HELD_FILE) else null
             val partial = tx.get(BuddyKeys.HELD_PARTIAL)
-            tx.remove(BuddyKeys.ENDS_WITH_UNPAIR + BuddyKeys.HELD_RETURN)
+            tx.remove(
+                if (keptGoes) {
+                    BuddyKeys.ENDS_WITH_UNPAIR + BuddyKeys.HELD_RETURN
+                } else {
+                    listOf(BuddyKeys.HELD_PENDING, BuddyKeys.HELD_PARTIAL)
+                },
+            )
             if (owed) tx.put(BuddyKeys.HELD_DELETE_OWED, "1")
             file to partial
         }
@@ -879,33 +1031,35 @@ class BuddyEngine(
      * Orphans and expiry (ADR-104 items 7 and 9): a kept blob whose pairing was replaced is marked orphaned, and
      * shredded [ORPHAN_KEEP_MILLIS] later unless the person gave it back meanwhile; a kept blob whose owner has not
      * connected for [KEEPER_SILENCE_MILLIS] is shredded (after a breakup the owner can no longer reach this phone). A
-     * pending blob of an earlier pairing goes (ending the pairing already deleted its key).
+     * half-received blob (its sealed transfer key and partial file, enough for offline guessing) has the same silence
+     * limit whether or not a whole one is kept (security re-review M2), and goes with an orphaned or expired kept blob.
      */
     private suspend fun housekeep() {
         val now = clock.nowEpochMillis()
         val shred = store.transaction { tx ->
             val kept = StoredBlob.parse(tx.get(BuddyKeys.HELD_BLOB))
             val binding = tx.pairing()?.let(::bindingOf)
+            val pending = Pending.parse(tx.get(BuddyKeys.HELD_PENDING))
             val file = tx.get(BuddyKeys.HELD_FILE)
             val partial = tx.get(BuddyKeys.HELD_PARTIAL)
+            val bound = kept != null && kept.tag == binding
+            val keptGoes = when {
+                kept == null -> false
+                bound -> now - kept.seenAt >= KEEPER_SILENCE_MILLIS
+                else -> kept.orphanedAt != 0L && now - kept.orphanedAt >= ORPHAN_KEEP_MILLIS
+            }
+            val orphanFound = kept != null && !bound && kept.orphanedAt == 0L
+            val silent = pending != null && now - pending.seenAt >= KEEPER_SILENCE_MILLIS
+            val pendingGoes = keptGoes || orphanFound || silent || (pending == null && partial != null)
             when {
-                kept == null -> null
-                kept.tag == binding && now - kept.seenAt < KEEPER_SILENCE_MILLIS -> null
-                kept.tag == binding -> {
-                    tx.remove(BuddyKeys.ENDS_WITH_UNPAIR + BuddyKeys.HELD_RETURN)
-                    file to partial
-                }
-                kept.orphanedAt == 0L -> {
+                keptGoes -> tx.remove(BuddyKeys.ENDS_WITH_UNPAIR + BuddyKeys.HELD_RETURN)
+                orphanFound -> {
                     tx.put(BuddyKeys.HELD_BLOB, kept.copy(orphanedAt = now).encode())
                     tx.remove(listOf(BuddyKeys.HELD_PENDING, BuddyKeys.HELD_PARTIAL, BuddyKeys.HELD_RETURN))
-                    null to partial
                 }
-                now - kept.orphanedAt >= ORPHAN_KEEP_MILLIS -> {
-                    tx.remove(BuddyKeys.ENDS_WITH_UNPAIR + BuddyKeys.HELD_RETURN)
-                    file to partial
-                }
-                else -> null
+                pendingGoes -> tx.remove(listOf(BuddyKeys.HELD_PENDING, BuddyKeys.HELD_PARTIAL))
             }
+            file.takeIf { keptGoes } to partial.takeIf { pendingGoes }
         }.getOrNull()
         shred?.first?.let { store.shredFile(it) }
         shred?.second?.let { store.shredPartial(it) }
@@ -924,13 +1078,20 @@ class BuddyEngine(
         }
     }
 
-    private suspend fun sendOffer(current: Session, offer: LiveOffer, purpose: BuddyPurpose, file: BuddyFile): Boolean {
+    /** [check]: the return check a Keep offer carries; null for a Return offer. The key copies are zeroed. */
+    private suspend fun sendOffer(
+        current: Session,
+        offer: LiveOffer,
+        purpose: BuddyPurpose,
+        file: BuddyFile,
+        check: ByteArray?,
+    ): Boolean {
         val key = store.openTransferKey(label(offer.id), offer.sealedKey).getOrNull() ?: return false
-        val bytes = key.use { k -> k.read { it.copyOf() } }
+        val message = key.use { k -> k.read { BuddyMessage.Offer(offer.id, purpose, file.size, file.hash, it, check) } }
         return try {
-            sendMessage(current, BuddyMessage.Offer(offer.id, purpose, file.size, file.hash, bytes))
+            sendMessage(current, message)
         } finally {
-            bytes.fill(0)
+            message.close()
         }
     }
 
@@ -1093,7 +1254,7 @@ class BuddyEngine(
 
     /** One blob at a time per phone: a new start replaces the running one (its partial file stays for later). */
     private suspend fun startReceiving(current: Session, slot: Slot, pending: Pending) {
-        if (callNow) return
+        if (callNow || current.ending) return
         current.receiving?.let { stopReceiving(current) }
         val key = store.openTransferKey(label(pending.id), pending.sealedKey).getOrNull() ?: return
         val held = store.partialHeld(pending.partial, pending.size).getOrNull()
@@ -1123,10 +1284,15 @@ class BuddyEngine(
         val opened = TransferChunks.open(receiving.key, chunk.id.bytes, chunk.index, last, chunk.sealed)
         if (opened !is Outcome.Success || chunk.last != last) return corrupt(current, receiving)
         opened.value.fill(0)
-        if (store.appendPartial(receiving.pending.partial, receiving.pending.size, chunk.index, chunk.sealed) is
-            Outcome.Failure
-        ) {
-            return stopReceiving(current)
+        val appended = store.appendPartial(receiving.pending.partial, receiving.pending.size, chunk.index, chunk.sealed)
+        if (appended is Outcome.Failure) {
+            // A chunk of the wrong length is the partner's doing (it holds the key): the item is corrupt, never
+            // retried forever (security re-review L3). Anything else is this phone's storage, and resumes.
+            return if (appended.error.code == ErrorCode.PROTOCOL_INVALID_FIELD) {
+                corrupt(current, receiving)
+            } else {
+                stopReceiving(current)
+            }
         }
         receiving.next++
         receiving.heardAt = clock.bootElapsedMillis()
@@ -1149,9 +1315,11 @@ class BuddyEngine(
             is Outcome.Success -> opened.value
             is Outcome.Failure -> return failed(current, receiving, opened.error.code)
         }
+        // The blob's header, copied verbatim as it streams by: the keeper hands it back in Have, never reads it.
+        val head = ByteArray(BuddyCodec.HEADER_SIZE)
         val written = plain.use { input ->
             store.writeFile(receiving.slot.id, BuddyLimits.MAX_BLOB_BYTES) { out, _ ->
-                copyChecked(input, out)
+                copyChecked(input, out, head)
             }
         }
         val file = when (written) {
@@ -1163,22 +1331,21 @@ class BuddyEngine(
             store.shredFile(file.name)
             return corrupt(current, receiving)
         }
-        val now = clock.nowEpochMillis()
-        val replaced = store.transaction { tx ->
-            val binding = tx.pairing()?.let(::bindingOf) ?: NO_BINDING
-            val previous = tx.get(receiving.slot.file)
-            tx.put(receiving.slot.file, file.name)
-            tx.put(receiving.slot.blob, StoredBlob.of(file, now, binding).encode())
-            tx.remove(listOf(receiving.slot.pending, receiving.slot.partial))
-            if (receiving.slot == Slot.Fetch) tx.remove(listOf(BuddyKeys.FETCH_WANTED))
-            if (receiving.slot == Slot.Held) tx.remove(listOf(BuddyKeys.HELD_RETURN))
-            previous
-        }
-        if (replaced is Outcome.Failure) {
+        val swapped = swapIn(receiving, file, head)
+        head.fill(0)
+        if (swapped is Outcome.Failure) {
             store.shredFile(file.name)
             return stopReceiving(current)
         }
-        (replaced as Outcome.Success).value?.takeIf { it != file.name }?.let { store.shredFile(it) }
+        val swap = (swapped as Outcome.Success).value
+        if (!swap.stored) {
+            store.shredFile(file.name)
+            if (swap.previous != pending.partial) store.shredPartial(pending.partial)
+            receiving.key.close()
+            current.receiving = null
+            return
+        }
+        swap.previous?.takeIf { it != file.name }?.let { store.shredFile(it) }
         store.shredPartial(pending.partial)
         receiving.key.close()
         current.receiving = null
@@ -1188,14 +1355,54 @@ class BuddyEngine(
     }
 
     /**
-     * Copies the decrypted partial into the vault file. A read that fails is the chunks failing to open (corrupt); a
-     * write that fails is this phone's storage (kept for later).
+     * The finishing transaction: stores [file] as the slot's blob only while this very fetch is still the slot's
+     * pending one and a pairing is there. A pairing that ended meanwhile deleted the pending key, and its chunks must
+     * not come back as a blob (security re-review M1). O(1) store operations.
      */
-    private fun copyChecked(input: InputStream, out: java.io.OutputStream): Outcome<Unit> {
+    private suspend fun swapIn(receiving: Receiving, file: BuddyFile, head: ByteArray): Outcome<Swap> {
+        val pending = receiving.pending
+        val slot = receiving.slot
+        val now = clock.nowEpochMillis()
+        return store.transaction { tx ->
+            val stored = Pending.parse(tx.get(slot.pending))
+            val pairing = tx.pairing()
+            val same = stored != null && stored.id == pending.id && stored.partial == pending.partial &&
+                stored.hash == pending.hash
+            if (!same) return@transaction Swap(stored = false, previous = stored?.partial)
+            if (pairing == null) {
+                tx.remove(listOf(slot.pending, slot.partial))
+                return@transaction Swap(stored = false, previous = null)
+            }
+            val previous = tx.get(slot.file)
+            val blob = StoredBlob.of(file, now, bindingOf(pairing))
+            val kept = if (slot == Slot.Held) blob.copy(check = pending.check, header = head.copyOf()) else blob
+            tx.put(slot.file, file.name)
+            tx.put(slot.blob, kept.encode())
+            tx.remove(listOf(slot.pending, slot.partial))
+            if (slot == Slot.Fetch) tx.remove(listOf(BuddyKeys.FETCH_WANTED))
+            if (slot == Slot.Held) tx.remove(listOf(BuddyKeys.HELD_RETURN))
+            Swap(stored = true, previous = previous)
+        }
+    }
+
+    /** What the finishing transaction did: [stored] the blob, and the slot's previous file (or the pending partial). */
+    private class Swap(val stored: Boolean, val previous: String?)
+
+    /**
+     * Copies the decrypted partial into the vault file, and its first bytes into [head]. A read that fails is the
+     * chunks failing to open (corrupt); a write that fails is this phone's storage (kept for later).
+     */
+    private fun copyChecked(input: InputStream, out: java.io.OutputStream, head: ByteArray): Outcome<Unit> {
         val buffer = ByteArray(COPY_BUFFER)
         var result: Outcome<Unit>? = null
+        var headAt = 0
         while (result == null) {
             val n = readOrNull(input, buffer)
+            if (n != null && n > 0 && headAt < head.size) {
+                val take = minOf(n, head.size - headAt)
+                buffer.copyInto(head, headAt, 0, take)
+                headAt += take
+            }
             result = when {
                 n == null -> failure(ErrorCode.CRYPTO_AUTHENTICATION_FAILED)
                 n < 0 -> Outcome.Unit
@@ -1261,7 +1468,9 @@ class BuddyEngine(
             val partial = tx.get(slot.partial)
             val file = if (wanted && slot == Slot.Fetch) tx.get(slot.file) else null
             tx.remove(listOf(slot.pending, slot.partial))
-            if (wanted && slot == Slot.Fetch) tx.remove(listOf(slot.file, slot.blob, BuddyKeys.FETCH_WANTED))
+            if (wanted && slot == Slot.Fetch) {
+                tx.remove(listOf(slot.file, slot.blob, BuddyKeys.FETCH_WANTED, BuddyKeys.FETCH_KEY))
+            }
             partial to file
         }
         names.getOrNull()?.let { (partial, file) ->
@@ -1393,7 +1602,6 @@ class BuddyEngine(
         val blob = snapshot.blob
         return BuddyOwn.On(
             parts = on.parts,
-            kind = on.kind,
             size = blob?.size,
             builtAt = blob?.at,
             partnerKeeps = blob != null && snapshot.view.heldHash == blob.hash,
@@ -1403,12 +1611,8 @@ class BuddyEngine(
         )
     }
 
-    private suspend fun fetchStatus(snapshot: Snapshot): BuddyFetch {
-        snapshot.fetched?.let { file ->
-            val known = kindCache?.takeIf { it.first == file.name }
-            val kind = if (known != null) known.second else fetchedKind(file).also { kindCache = file.name to it }
-            return BuddyFetch.Ready(file.size, kind)
-        }
+    private fun fetchStatus(snapshot: Snapshot): BuddyFetch {
+        snapshot.fetched?.let { return BuddyFetch.Ready(it.size) }
         val receiving = session?.receiving?.takeIf { it.slot == Slot.Fetch }
         if (receiving != null) {
             val done = minOf(receiving.next * TransferCodec.CHUNK_SIZE, receiving.pending.size)
@@ -1422,8 +1626,10 @@ class BuddyEngine(
         val blob = snapshot.blob
         val offerable = snapshot.own !is OwnState.On ||
             (blob != null && snapshot.view.refusedHash == blob.hash && held != blob.hash)
-        if (offerable && held != null && held != snapshot.restored) {
-            return BuddyFetch.Available(snapshot.view.heldSize, snapshot.view.storedAt)
+        // Asking needs the header the keeper described: the return token is derived against it.
+        val askable = held != null && snapshot.view.header != null
+        if (offerable && askable && held != snapshot.restored) {
+            return BuddyFetch.Available(snapshot.view.heldSize, snapshot.view.storedAt, snapshot.view.denied)
         }
         return BuddyFetch.None
     }
@@ -1449,6 +1655,9 @@ class BuddyEngine(
         /** Requests answered per served item and session; TransferEngine bounds attachments alike. */
         const val MAX_REQUESTS = 16
 
+        /** Fetches with a wrong token answered per session; later ones are ignored (security re-review M5). */
+        const val MAX_FETCH_DENIALS = 4
+
         /** Times a live offer that met silence goes again in one session. */
         const val MAX_REOFFERS = 3
 
@@ -1469,8 +1678,6 @@ class BuddyEngine(
         private const val MAX_TIME = BuddyCodec.MAX_TIME
         private const val PARTS_MARK = "f1:"
 
-        /** A blob with no pairing to bind (stored fields are never empty). */
-        private const val NO_BINDING = "-"
         private val TAG = LogTag.of("Buddy")
         private val FAULT = LogEvent.of("buddy.fault")
 

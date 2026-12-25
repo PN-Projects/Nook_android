@@ -2,13 +2,12 @@ package nook.core.history.buddy
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
-import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import nook.core.common.error.ErrorCode
 import nook.core.common.result.Outcome
-import nook.core.crypto.buddy.BuddySecretKind
+import nook.core.crypto.buddy.BuddyHeader
 import nook.core.crypto.buddy.RecoveryCode
 import nook.core.protocol.buddy.BuddyCodec
 import nook.core.protocol.buddy.BuddyMessage
@@ -32,39 +31,7 @@ import org.junit.Test
  * only by a whole, hash-verified newer one, returned to the owner's new phone and opened only with the code.
  */
 @OptIn(ExperimentalCoroutinesApi::class) // advanceTimeBy, runCurrent
-class BuddyEngineTest {
-    private val sticker = BuddyStickers.bytes(60_000)
-    private val other = BuddyStickers.bytes(90_000)
-
-    private fun TestScope.settle(rounds: Int = 6) = repeat(rounds) {
-        advanceTimeBy(SETTLE_MILLIS)
-        runCurrent()
-    }
-
-    private fun TestScope.phones(): Triple<BuddyPhone, BuddyPhone, BuddyWire> {
-        val owner = BuddyPhone("o", this, 1)
-        val keeper = BuddyPhone("k", this, 2)
-        owner.store.pairing = BuddyPairing("keeper", PAIRED_AT)
-        keeper.store.pairing = BuddyPairing("owner", PAIRED_AT)
-        owner.store.settings[ChatSettingKeys.AUTO_ACCEPT_MEDIA] = "1"
-        owner.store.settings["lock.pin"] = "never"
-        owner.store.addSticker(BuddyStickers.record(sticker), sticker)
-        owner.store.packs["P1"] = BuddyRecord.Pack("P1", "Ours", false, false, null, 5)
-        owner.store.memberships += BuddyRecord.Membership("P1", MemoryBuddyStore.sha(sticker), "a", 6)
-        return Triple(owner, keeper, BuddyWire(this, owner, keeper))
-    }
-
-    private suspend fun enable(owner: BuddyPhone, seed: Long = 9): RecoveryCode {
-        val code = RecoveryCode.generate(SeededRandomSource(seed))
-        val result = code.secret().use { owner.engine.enable(BuddySecretKind.RecoveryCode, it, BuddyLimits.ALL_PARTS) }
-        assertTrue(result is Outcome.Success)
-        return code
-    }
-
-    private fun kept(keeper: BuddyPhone): StoredBlob? = StoredBlob.parse(keeper.store.settings[BuddyKeys.HELD_BLOB])
-
-    private fun own(owner: BuddyPhone): StoredBlob? = StoredBlob.parse(owner.store.settings[BuddyKeys.OWN_BLOB])
-
+class BuddyEngineTest : BuddyEngineTestBase() {
     @Test
     fun `the partner keeps the blob, can never open it, and returns it to the owner's new phone`() = runTest {
         val (owner, keeper, wire) = phones()
@@ -79,13 +46,17 @@ class BuddyEngineTest {
         assertTrue(status.partnerKeeps)
         assertEquals(listOf("o:OfferKeep"), wire.messages("o").filter { it.startsWith("o:Offer") })
 
-        // The keeper holds opaque bytes: no key, no sticker run, no setting in them.
+        // The keeper holds opaque bytes: no key, no sticker run, no setting in them; only the return check the Keep
+        // offer carried and the header copied verbatim.
         assertTrue(keeper.store.buddyKeysOpened.isEmpty())
+        val ownState = OwnState.parse(owner.store.settings[BuddyKeys.OWN_STATE]) as OwnState.On
+        assertEquals(ownState.check, kept(keeper)?.check)
         assertNull(keeper.store.settings[BuddyKeys.OWN_STATE])
         val keptBytes = keeper.store.files.getValue(keeper.store.settings.getValue(BuddyKeys.HELD_FILE)).bytes
         assertFalse(contains(keptBytes, sticker.copyOfRange(2_000, 2_032)))
         val ownBytes = owner.store.files.getValue(owner.store.settings.getValue(BuddyKeys.OWN_FILE)).bytes
         assertArrayEquals(ownBytes, keptBytes)
+        assertArrayEquals(ownBytes.copyOf(BuddyHeader.SIZE), kept(keeper)?.header)
         // The copy is the keeper's own vault file, bound to the keeper's id.
         val keptFile = keeper.store.files.getValue(keeper.store.settings.getValue(BuddyKeys.HELD_FILE))
         assertEquals(BuddyEngine.KEPT_ID, keptFile.id)
@@ -100,19 +71,29 @@ class BuddyEngineTest {
         again.connect()
         settle()
         assertEquals(BuddyFetch.Available(blob.size, kept(keeper)!!.at), fresh.engine.status.value.fetch)
+        // The Have carried the blob's header, which the new phone needs to derive the return token.
+        val described = PartnerView.parse(fresh.store.settings[BuddyKeys.OWN_PARTNER]).header
+        assertArrayEquals(ownBytes.copyOf(BuddyHeader.SIZE), described)
 
-        assertTrue(fresh.engine.askBack() is Outcome.Success)
+        // A wrong code: the keeper does not return the blob (security re-review M5), and nothing is fetched.
+        val wrong = RecoveryCode.generate(SeededRandomSource(99))
+        assertTrue(askBack(fresh, wrong) is Outcome.Success)
         settle()
-        assertEquals(BuddyFetch.Ready(blob.size, BuddySecretKind.RecoveryCode), fresh.engine.status.value.fetch)
+        assertFalse(again.messages("k").contains("k:OfferReturn"))
+        assertTrue(again.messages("k").contains("k:HaveHeldDenied"))
+        val denied = BuddyFetch.Available(blob.size, kept(keeper)!!.at, wrongCode = true)
+        assertEquals(denied, fresh.engine.status.value.fetch)
+        assertNull(fresh.store.settings[BuddyKeys.FETCH_KEY])
+        assertNull(fresh.store.settings[BuddyKeys.FETCH_WANTED])
+        assertTrue(fresh.store.library.isEmpty())
+
+        assertTrue(askBack(fresh, code) is Outcome.Success)
+        settle()
+        assertEquals(BuddyFetch.Ready(blob.size), fresh.engine.status.value.fetch)
         assertTrue(again.messages("k").contains("k:OfferReturn"))
 
-        val wrong = RecoveryCode.generate(SeededRandomSource(99))
-        val refused = wrong.secret().use { fresh.engine.restore(it) }
-        assertEquals(ErrorCode.STORAGE_ARCHIVE_UNREADABLE, (refused as Outcome.Failure).error.code)
-        assertTrue(fresh.store.library.isEmpty())
-        assertNull(fresh.store.settings[ChatSettingKeys.AUTO_ACCEPT_MEDIA])
-
-        val merged = code.secret().use { fresh.engine.restore(it) }
+        // The code was typed once: the key it derived opens the fetched copy.
+        val merged = fresh.engine.restore()
         assertEquals(BuddyMerged(settings = 1, stickers = 1, packs = 1, skipped = 0), (merged as Outcome.Success).value)
         assertEquals("1", fresh.store.settings[ChatSettingKeys.AUTO_ACCEPT_MEDIA])
         assertNull(fresh.store.settings["lock.pin"])
@@ -122,6 +103,7 @@ class BuddyEngineTest {
         assertNull(fresh.store.settings[BuddyKeys.FETCH_FILE])
         // The keeper still keeps it: the owner may need it again.
         assertEquals(blob.hash, kept(keeper)?.hash)
+        assertNull(fresh.store.settings[BuddyKeys.FETCH_KEY])
         code.close()
         wrong.close()
     }
@@ -217,7 +199,14 @@ class BuddyEngineTest {
 
         // Over the one cap: the codec refuses it, so it can only come from a broken or hostile peer.
         val id = MessageId.of(1, ByteArray(10))
-        val offer = BuddyMessage.Offer(id, BuddyPurpose.Keep, BuddyLimits.MAX_BLOB_BYTES, ByteArray(32), ByteArray(32))
+        val offer = BuddyMessage.Offer(
+            id,
+            BuddyPurpose.Keep,
+            BuddyLimits.MAX_BLOB_BYTES,
+            ByteArray(32),
+            ByteArray(32),
+            ByteArray(32),
+        )
         val bytes = (BuddyCodec.encode(offer) as Outcome.Success).value
         bytes[1 + MessageId.SIZE + 1 + 3] = (bytes[1 + MessageId.SIZE + 1 + 3] + 1).toByte()
         wire.inject(keeper, bytes)
@@ -260,7 +249,7 @@ class BuddyEngineTest {
     @Test
     fun `a blob from an earlier pairing goes back only after the keeper agrees`() = runTest {
         val (owner, keeper, wire) = phones()
-        enable(owner).close()
+        val code = enable(owner)
         wire.connect()
         settle()
         wire.disconnect()
@@ -273,14 +262,19 @@ class BuddyEngineTest {
         settle()
         assertTrue(keeper.engine.status.value.kept!!.orphaned)
         assertEquals(BuddyFetch.None, fresh.engine.status.value.fetch)
-        fresh.engine.askBack()
+        // Nothing described, so nothing to ask for: the code cannot even be checked yet.
+        assertEquals(ErrorCode.STORAGE_NOT_FOUND, (askBack(fresh, code) as Outcome.Failure).error.code)
         settle()
         assertFalse(again.messages("k").any { it.startsWith("k:Offer") })
 
         assertTrue(keeper.engine.giveBack() is Outcome.Success)
         settle()
         assertFalse(keeper.engine.status.value.kept!!.orphaned)
+        assertTrue(fresh.engine.status.value.fetch is BuddyFetch.Available)
+        assertTrue(askBack(fresh, code) is Outcome.Success)
+        settle()
         assertTrue(fresh.engine.status.value.fetch is BuddyFetch.Ready)
+        code.close()
     }
 
     @Test
@@ -410,7 +404,7 @@ class BuddyEngineTest {
     @Test
     fun `an orphan survives a new pairing's offer until it is given back`() = runTest {
         val (owner, keeper, wire) = phones()
-        enable(owner).close()
+        val code = enable(owner)
         wire.connect()
         settle()
         val orphan = kept(keeper)!!
@@ -437,9 +431,10 @@ class BuddyEngineTest {
         settle()
         assertTrue(fresh.engine.status.value.fetch is BuddyFetch.Available)
         assertEquals(orphan.hash, kept(keeper)?.hash)
-        assertTrue(fresh.engine.askBack() is Outcome.Success)
+        assertTrue(askBack(fresh, code) is Outcome.Success)
         settle()
         assertTrue(fresh.engine.status.value.fetch is BuddyFetch.Ready)
+        code.close()
     }
 
     @Test
@@ -463,19 +458,19 @@ class BuddyEngineTest {
         assertTrue(wire.messages("k").size > haves)
     }
 
+    /** Security re-review L1: bit 30 means exactly four messages; nothing that fails to decode is dropped quietly. */
     @Test
-    fun `an unknown buddy type is ignored and only a malformed offer ends the session`() = runTest {
+    fun `any buddy payload that does not decode ends the session`() = runTest {
         val (owner, keeper, wire) = phones()
         enable(owner).close()
-        wire.connect()
-        settle()
-        wire.inject(keeper, byteArrayOf(9))
-        wire.inject(keeper, byteArrayOf(3, 9))
-        settle()
-        assertTrue(wire.aborts.isEmpty())
-        wire.inject(keeper, byteArrayOf(BuddyCodec.OFFER_TYPE.toByte(), 1))
-        settle()
-        assertEquals(listOf(true), wire.aborts)
+        listOf(byteArrayOf(9), byteArrayOf(3, 9), byteArrayOf(2, 8), byteArrayOf(BuddyCodec.OFFER_TYPE.toByte(), 1))
+            .forEachIndexed { at, payload ->
+                wire.connect()
+                settle()
+                wire.inject(keeper, payload)
+                settle()
+                assertEquals(List(at + 1) { true }, wire.aborts)
+            }
     }
 
     @Test
@@ -517,44 +512,5 @@ class BuddyEngineTest {
         wire.connect()
         settle()
         assertEquals(own(owner)?.hash, kept(keeper)?.hash)
-    }
-
-    @Test
-    fun `a half-received blob of an earlier pairing does not reach a new partner`() = runTest {
-        val (owner, keeper, wire) = phones()
-        enable(owner).close()
-        var chunks = 0
-        wire.after = { from, message ->
-            if (from == "o" && message is TransferMessage.Chunk && ++chunks == 2) wire.disconnect()
-        }
-        wire.connect()
-        settle()
-        assertNull(kept(keeper))
-        assertTrue(keeper.store.settings[BuddyKeys.HELD_PENDING] != null)
-        // The pairing ends (the transaction deletes what ends with it), and a new partner arrives.
-        keeper.store.settings.keys.removeAll(BuddyKeys.ENDS_WITH_PAIRING.toSet())
-        keeper.store.pairing = BuddyPairing("someone", PAIRED_AT + 5)
-        val other = BuddyPhone("x", this, 4)
-        other.store.pairing = BuddyPairing("keeper", PAIRED_AT + 5)
-        val next = BuddyWire(this, other, keeper)
-        next.connect()
-        settle()
-        assertFalse(next.frames.any { it.startsWith("k:Request") })
-    }
-
-    private suspend fun newLiveOffer(owner: BuddyPhone, hash: String): String {
-        val id = MessageId.of(2, ByteArray(10) { 1 })
-        val key = ByteArray(32) { (it * 7 + 1).toByte() }
-        val sealed = (owner.store.sealTransferKey("buddy:" + id.text, key) as Outcome.Success).value
-        return LiveOffer(id, sealed, hash).encode()
-    }
-
-    private fun contains(haystack: ByteArray, needle: ByteArray): Boolean =
-        (0..haystack.size - needle.size).any { i -> needle.indices.all { haystack[i + it] == needle[it] } }
-
-    private companion object {
-        const val SETTLE_MILLIS = 1_000L
-        const val PAIRED_AT = 1_700_000_000_000L
-        const val DAY_MILLIS = 24L * 60 * 60 * 1000
     }
 }

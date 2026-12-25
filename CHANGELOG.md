@@ -2,6 +2,18 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Shared Countdowns (2026-12-25)
+
+### Added
+- **Shared countdowns and special dates** (ADR-088, FR-LD-4, FR-LD-5): count down to a moment (a flight, a call), an all-day date, or a yearly date such as a birthday or anniversary, with the years counted if you like. Either of you can add, change or delete one, also while apart; the change reaches the other phone at your next connection, and if you both change the same one, the later change is kept.
+- **The next countdown in Our space:** a ring with the days left, the title and the date. Tap it to see and edit all of them. The ring's animation follows reduce motion.
+- **Your time zone stays yours:** a countdown shows your partner your local time only if you turn on "Show my time zone" for it. It is off by default.
+- Daylight-saving changes and different time zones are handled: a moment is the same instant on both phones; an all-day date begins at midnight wherever each of you is; February 29 falls on February 28 in other years.
+- Under the hood, features now register their shared collection types themselves (a Hilt set), so more shared features can follow.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones.
+
 ## Voice Notes (2026-12-25)
 
 ### Added

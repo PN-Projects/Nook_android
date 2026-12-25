@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Countdowns and special dates (COUPLE_FEATURES.md A5 and A6, UX_SPEC.md 3.10, ADR-088) -->
+    <string name="countdowns_title">Countdowns</string>
+    <string name="countdowns_back">Back</string>
+    <string name="countdowns_new">New</string>
+    <string name="countdowns_new_label">New countdown</string>
+    <string name="countdowns_empty_headline">Something to look forward to</string>
+    <string name="countdowns_empty_caption">Add a visit, a flight or a special date. You both see it, and either of you can change it.</string>
+    <string name="countdowns_empty_action">Add a countdown</string>
+    <string name="countdowns_empty_motif">The two of you</string>
+    <string name="countdowns_footer">Countdowns are shared with your partner and kept on both phones. If you both change one while apart, the later change is kept.</string>
+    <string name="countdowns_passed_header">Passed</string>
+
+    <!-- Our space card -->
+    <string name="countdowns_card_label">Next countdown</string>
+    <string name="countdowns_card_empty_title">Countdowns</string>
+    <string name="countdowns_card_empty_hint">Add a date to look forward to</string>
+    <string name="countdowns_card_open">Open countdowns</string>
+
+    <!-- Remaining time -->
+    <string name="countdowns_today">Today</string>
+    <string name="countdowns_tomorrow">Tomorrow</string>
+    <plurals name="countdowns_in_days">
+        <item quantity="one">In %1$d day</item>
+        <item quantity="other">In %1$d days</item>
+    </plurals>
+    <plurals name="countdowns_days_ago">
+        <item quantity="one">%1$d day ago</item>
+        <item quantity="other">%1$d days ago</item>
+    </plurals>
+    <plurals name="countdowns_days_unit">
+        <item quantity="one">day</item>
+        <item quantity="other">days</item>
+    </plurals>
+    <string name="countdowns_hours_minutes">%1$d h %2$d min</string>
+    <string name="countdowns_in_hours_minutes">In %1$d h %2$d min</string>
+    <string name="countdowns_days_hours">%1$s and %2$d h</string>
+    <string name="countdowns_passed_now">Just now</string>
+    <plurals name="countdowns_years">
+        <item quantity="one">%1$d year</item>
+        <item quantity="other">%1$d years</item>
+    </plurals>
+    <string name="countdowns_every_year">Every year on %1$s</string>
+    <string name="countdowns_in_zone">%1$s in %2$s</string>
+    <string name="countdowns_row_description">%1$s. %2$s. %3$s</string>
+
+    <!-- Editor -->
+    <string name="countdowns_edit_title">Edit countdown</string>
+    <string name="countdowns_field_title">Title</string>
+    <string name="countdowns_repeat">Every year</string>
+    <string name="countdowns_repeat_hint">For birthdays and anniversaries. On 29 February, it falls on 28 February in other years.</string>
+    <string name="countdowns_count_years">Count the years</string>
+    <string name="countdowns_count_years_hint">Shows how many years it has been, from the year of the date you pick.</string>
+    <string name="countdowns_all_day">All day</string>
+    <string name="countdowns_all_day_hint">Starts at midnight wherever each of you is.</string>
+    <string name="countdowns_share_zone">Show my time zone</string>
+    <string name="countdowns_share_zone_hint">Off: your partner sees this moment in their own time only. On: they also see it in your time, so your time zone is shared with this countdown.</string>
+    <string name="countdowns_date">Date</string>
+    <string name="countdowns_time">Time</string>
+    <string name="countdowns_pick_date">Choose the date</string>
+    <string name="countdowns_pick_time">Choose the time</string>
+    <string name="countdowns_ok">Done</string>
+    <string name="countdowns_cancel">Cancel</string>
+    <string name="countdowns_save">Save</string>
+    <string name="countdowns_delete">Delete</string>
+    <string name="countdowns_delete_title">Delete this countdown?</string>
+    <string name="countdowns_delete_body">It goes from both phones the next time they connect.</string>
+    <string name="countdowns_keep">Keep it</string>
+
+    <!-- Problems (calm copy, UX_SPEC.md section 6) -->
+    <string name="countdowns_problem_title_empty">Give it a title.</string>
+    <string name="countdowns_problem_title_long">Shorten the title a little.</string>
+    <string name="countdowns_problem_title_characters">The title has characters Nook cannot show. Try other words.</string>
+    <string name="countdowns_problem_date">Choose a date between 1900 and 2200.</string>
+    <string name="countdowns_problem_locked">Unlock Nook to change countdowns.</string>
+    <string name="countdowns_problem_full">You have the most countdowns Nook keeps. Remove one to add another.</string>
+    <string name="countdowns_problem_gone">Your partner removed this countdown.</string>
+    <string name="countdowns_problem_other">That did not save. Try again in a moment.</string>
+    <string name="countdowns_problem_dismiss">OK</string>
+</resources>

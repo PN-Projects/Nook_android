@@ -672,6 +672,22 @@ Other outcomes:
 
 Partner messages are paced at 1,000 operations a second with bursts of 2,000 (a Summary part counts one plus one per entry, an Ack one plus the operations of the batch it acknowledges), and at most 32 messages wait to be applied; a full inbox ends the session plainly.
 
+### 12.5 Registered Collection Types
+
+Each feature registers its types from its own Hilt module (ADR-088). Identifiers are stable forever; a phone is never sent operations of a type it did not list in its summary.
+
+| Type | Feature | Items | Value |
+|------|---------|-------|-------|
+| `0x0201` | feature:planner countdowns and special dates (ADR-088), one singleton collection | 1: countdown | below |
+
+**Countdown value** (version 1, big-endian, nothing may follow, at most 317 bytes):
+- version (u8, 1), kind (u8: 1 At, 2 OnDay, 3 Yearly), flags (u8: bit 0 a zone follows the title, At only; other bits zero);
+- title length (u8, 1 to 240) and title (strict UTF-8, 1 to 60 characters, trimmed, no control, direction-override, separator or lone surrogate characters);
+- with flag bit 0: zone length (u8, 1 to 64) and zone id (ASCII `A-Za-z0-9/_-+:`), present only when the setter chose to show their time zone;
+- At: epoch milliseconds (i64); OnDay: year (u16), month (u8), day (u8); Yearly: month (u8), day (u8, February 29 allowed), first year (u16, 0 when years are not counted). Years are 1900 to 2200.
+
+A value that breaks any of these rules, or has another version, is skipped by the receiver (never shown); a zone the receiver's time zone database does not know is dropped and the moment kept.
+
 ## 13. Sticker Messages and Pack Sharing
 
 - **Chat message kind Sticker:** content hash, format (static or animated), dimensions, frames, duration, up to three tags (chat type 11, section 6.2). The optional pack reference is not sent (ADR-070): which packs exist stays on each phone (STICKERS.md section 5 rule 3).

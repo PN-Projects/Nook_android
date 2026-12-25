@@ -684,6 +684,7 @@ Each feature registers its types from its own Hilt module (ADR-088). Identifiers
 | `0x5E01` | feature:sealed letters (ADR-089), one singleton collection | 1: letter | below |
 | `0x0202` | feature:planner shared lists (ADR-094), one singleton collection holding every list | 1: list header, 2: entry, 3: entry's checked state | below |
 | `0x0301` | feature:play daily question (ADR-095), one singleton collection | 1: one person's answer to one day | below |
+| `0x0302` | feature:play game move logs (ADR-099), one singleton collection holding every game | 1: game header, 2: move | below |
 
 **Countdown value** (version 1, big-endian, nothing may follow, at most 317 bytes):
 - version (u8, 1), kind (u8: 1 At, 2 OnDay, 3 Yearly), flags (u8: bit 0 a zone follows the title, At only; other bits zero);
@@ -755,6 +756,22 @@ A value that breaks any of these rules, or has another version, is skipped by th
 - Each phone removes only its own registers, once they are dated more than 60 days before its today. A receiver ignores partner registers outside its window (more than two days ahead, or more than 60 days old): it never pins, shows or removes them.
 - A phone writes its own register again only if it never landed (was never written successfully or seen) and was never removed. A register that landed and then went missing was removed on purpose and stays removed.
 - **Extension rule (frozen item types).** As for 0x5E01, the item-type set is frozen at {1}; changes use the version byte.
+
+**Game values (type 0x0302, ADR-099).** Every game's header and every move are items of one singleton collection; each is added once under a fresh identifier and never edited. Big-endian, version 1, nothing may follow:
+
+| Item type | Value |
+|-----------|-------|
+| 1, header | version (u8, 1), kind (u8: 1 tic-tac-toe, 2 "Would you rather"; 1 to 255), first (u8, the slot that moves first, 0 or 1), flags (u8: bit 0 a rematch identifier follows; other bits zero), [rematch of (16 bytes, the finished game's header identifier)], parameters length (u8, 0 to 64), parameters; at most 85 bytes |
+| 2, move | version (u8, 1), game (16 bytes, the header's identifier), slot (u8, 0 or 1), basis (u16, the accepted moves its author had seen, 0 to 128), parent (32 bytes, the state hash after `basis` accepted moves), payload length (u8, 1 to 64), payload; at most 117 bytes |
+
+- **Slots.** The header's author is slot 0 of that game, the other person slot 1, taken from the engine's authenticated author of each value, never from the bytes alone. A move whose claimed slot differs from its authenticated one is refused.
+- **Replay** (core:games `GameReplay`). Both phones sort a game's moves by (basis, identifier as unsigned bytes), drop duplicate identifiers, keep the first 128, and apply them in order. A move is refused when its basis exceeds the accepted count (it waits for moves not received yet), when its parent is not the state hash after `basis` accepted moves (diverged), past the game's move bound, or when the game's reducer refuses it. Refusals are the same on both phones; a waiting move applies once the missing ones arrive.
+- **State hash.** `SHA-256(u32 len(L) || L || kind (u8) || game (16) || canonical state)`, L = `nook/v1/game/state`.
+- **Tic-tac-toe payload:** one byte, the cell 0 to 8 row by row; no parameters. A move must come from the player whose turn it is and have basis equal to its position (made on the current board).
+- **"Would you rather" parameters:** 1 to 10 distinct card identifiers (u16, non-zero) of the bundled deck `decks/would_you_rather.tsv`. **Payloads:** commit = `1, round (u8), commitment (32)`, reveal = `2, round (u8), nonce (32), pick (u8, 0 or 1)`. The commitment is core:games `CommitReveal` (`nook/v1/game/commit`) over the context `2 || game (16) || round (u8) || slot (u8)` and the one-byte pick. A reveal is accepted only once both have committed in that round, only with a basis at least the accepted count when the second commitment landed, and only if it opens the author's commitment. Every commit payload is 34 bytes whatever the pick.
+- **Rematch.** Of several headers naming the same finished game, the smallest identifier is the rematch on both phones; its creator removes any other.
+- **Bounds.** A phone reads at most 4,096 items, considers the first 32 headers by identifier, refuses to start a ninth unfinished game, keeps the newest 12 finished games and removes older ones (headers first, then moves), and removes moves whose header is absent (never while its read was capped).
+- **Extension rule (frozen item types).** The item-type set is frozen at {1, 2}; changes use the version byte or a new kind.
 
 ## 13. Sticker Messages and Pack Sharing
 

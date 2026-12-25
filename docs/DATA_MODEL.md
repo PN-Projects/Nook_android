@@ -138,6 +138,8 @@ Held: opaque blob file reference, version, size, received time (content unreadab
 ### GameSession
 Game identifier, type, state, participants, move log reference (shared collection), state hash, started and ended times, result summary.
 
+Implementation (M9F, ADR-099): no table. A game is a header item of the singleton shared collection 0x0302 in `shared_item` (kind, who moves first, parameters, the game it rematches), and each move is another item of that collection naming its game, so both phones hold the log in the encrypted database. State, state hash and result are never stored: they are replayed from the log on each read (core:games `GameReplay`, O(m log m) for m ≤ 128 moves). Participants are the header's author (slot 0) and the partner. This phone's openings for "Would you rather" picks (game, round, nonce, pick) are one settings row, `games.openings`: base64 of a versioned binary layout, at most 32 entries, pairing-scoped, pruned once a round is revealed or its game ends. At most 8 unfinished and 12 finished games are kept; a read covers at most 4,096 items.
+
 ### DeckCard and DeckState
 Deck identifier, card identifier, level, text, origin (BuiltIn, Custom, Imported); state per game of seen, answered, committed hashes.
 

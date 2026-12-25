@@ -167,6 +167,17 @@ A card in Our space, under the next countdown, while the partner is verified.
 - **Problems** show as one calm line in the danger colour, with Dismiss: "This question is closed now.", "You have already answered this one.", "That did not go through. Please try again in a moment."
 - Every control is at least 48 dp. Headings are marked for TalkBack. No notification is posted for the daily question.
 
+### 3.14 Play: Games (ADR-099, FUN_ACTIVITIES.md section 3)
+A page over Our space, opened from its **Play** row (verified partner only, like the other shared features).
+- **Header.** "Play" with Back.
+- **Start a game.** Two rows: Tic-tac-toe ("Take turns. Three in a row wins.") and Would you rather ("Both pick in secret, then see each other's picks."). With eight unfinished games the rows are disabled and the group says "You have several games going. Finish or end one to start another."
+- **Your games.** Newest first: the game's name and its status ("Your turn", "Their turn", "Your pick", "Waiting for their pick", "Both picked. Opening when their pick arrives.", "You won", "Your partner won", "A draw", "You picked the same 3 of 5", "Catching up with your partner's moves", or "Something in this game did not add up, so it stopped here. You can end it and start again."), with a "Your turn" badge when this person is asked to act. Empty: "No games yet. Start one and it appears for your partner too." Footer: "Games travel only between your two phones, the same way as your messages."
+- **A game.** The turn indicator (a pill, read politely by TalkBack when it changes), then the board, then "Play again" once finished (or "Open the rematch" when one exists), and "End game", which asks "End this game for both of you?" with "Keep playing" and "End it".
+- **Tic-tac-toe board.** A legend (a cross or a ring for "You" in the person's accent and for "Your partner" in the partner accent), a 3 × 3 grid of 88 dp cells; empty cells are buttons only on this person's turn; each cell reads "Row 2, column 3, empty", "…, your mark" or "…, your partner's mark". The winning line sits on the raised tone. A new mark fades in over the medium duration, or appears at once with reduce motion (the theme's flag or an animator scale of 0).
+- **Would you rather board.** "Round 2 of 5", "Would you rather…", then the two options as full-width 64 dp buttons with "Your partner sees your pick only once they have picked too."; "Your partner has picked. Your turn." when they have. After picking: "You picked: …" (this phone only) until both are revealed. Revealed rounds below, newest first: the round, "Same pick" when both chose alike, and "You" and "Your partner" with each pick in their accents, fading in over the long duration or at once with reduce motion. A card missing from this phone's deck shows "This card is not on this phone." with neutral option labels.
+- **Problems** show as one calm line in the danger colour with Dismiss: "There are already enough games going. Finish or end one first.", "You have already picked this round.", "That did not go through. Please try again in a moment."
+- Every control is at least 48 dp. No notification is posted for games.
+
 ## 4. State and Feedback Principles
 
 - Every asynchronous action has four visible states: idle, working, success, failure.

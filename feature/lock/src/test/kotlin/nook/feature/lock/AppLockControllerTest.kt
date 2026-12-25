@@ -43,8 +43,9 @@ class AppLockControllerTest {
 
         override suspend fun lock() {
             locks++
+            // As StorageSession: closing clears the veil; a lock of closed storage changes nothing.
+            if (open) veiled = false
             open = false
-            veiled = false
         }
 
         var veiled = false

@@ -23,8 +23,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import nook.core.common.platform.DeliveryHold
+import nook.core.designsystem.secure.DiscreetMode
 import nook.core.designsystem.secure.DiscreetNotice
 import nook.core.designsystem.secure.NoticeText
+import nook.core.designsystem.secure.OwnedNotice
 import nook.core.storage.StorageSession
 import javax.inject.Inject
 
@@ -38,6 +40,8 @@ import javax.inject.Inject
  * - The wake lock carries a timeout just past the grace, so even a missed release cannot outlive the hold's bound;
  *   the hold's own deadline is boot-elapsed time, which the wake lock makes real time.
  * - Never restarted by the system: a hold cannot outlive the process whose keys it is about.
+ * - Discreet mode (ADR-102): this service alone posts its notification again in the neutral form when the mode turns
+ *   on, and only while it is in the foreground; post, re-post and stop all run on the main thread, in order.
  *
  * Security: not exported (manifest), so only Nook's own intents reach it.
  */
@@ -56,6 +60,14 @@ class DeliveryService : Service() {
     @Volatile
     private var latestStart = 0
     private var wakeLock: PowerManager.WakeLock? = null
+
+    /** Main thread only: whether the notification shows, and in which form (ADR-102). */
+    private val notice = OwnedNotice(NOTIFICATION_ID)
+
+    override fun onCreate() {
+        super.onCreate()
+        scope.launch { DiscreetMode.on.collect { repostIfNeeded() } }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -100,7 +112,11 @@ class DeliveryService : Service() {
         } else {
             0
         }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(), type)
+        val discreet = DiscreetMode.on.value
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(discreet), type)
+        notice.posted(discreet)
+        // The mode may have turned on after it was read: the notification then goes neutral at once.
+        repostIfNeeded()
         true
     } catch (_: IllegalStateException) {
         false
@@ -120,8 +136,32 @@ class DeliveryService : Service() {
             .isSuccess && lock.isHeld
     }
 
+    /**
+     * Main thread. Posts the notification again in place, neutral, only while this service still shows it (ADR-102):
+     * never after [stop] or [onDestroy]. A refused re-post is tried once more on the next main-loop turn (security
+     * review L4); if that fails too the ordinary words stay, which never name anyone, until the next post: a
+     * foreground-service notification cannot be withdrawn while its service runs.
+     */
+    private fun repostIfNeeded(retry: Boolean = true) {
+        if (!notice.needsRepost(DiscreetMode.on.value)) return
+        val posted = try {
+            getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification(discreet = true))
+            true
+        } catch (_: RuntimeException) {
+            false
+        }
+        if (posted) {
+            notice.posted(neutral = true)
+        } else if (retry) {
+            // Dispatched, not immediate: the next turn of the main loop, still ordered with stop() and onDestroy().
+            scope.launch(Dispatchers.Main) { repostIfNeeded(retry = false) }
+        }
+    }
+
     /** Stops only if no newer start arrived meanwhile (a new hold's start keeps the service). */
     private fun stop(startId: Int) {
+        // Before the notification goes: from here no re-post can bring it back; a newer start posts it again.
+        notice.ended()
         releaseWakeLock()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelfResult(startId)
@@ -133,8 +173,11 @@ class DeliveryService : Service() {
     }
 
     override fun onDestroy() {
-        releaseWakeLock()
+        notice.ended()
         scope.cancel()
+        // After the last possible re-post on this thread: nothing this service posted outlives it (ADR-102).
+        runCatching { getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID) }
+        releaseWakeLock()
         super.onDestroy()
     }
 
@@ -144,7 +187,7 @@ class DeliveryService : Service() {
         stop(startId)
     }
 
-    private fun notification(): Notification {
+    private fun notification(discreet: Boolean): Notification {
         getSystemService(NotificationManager::class.java)?.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_ID,
@@ -164,9 +207,11 @@ class DeliveryService : Service() {
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .let { builder ->
-                // Discreet mode (ADR-098): "New activity" instead of the delivery wording; secret either way.
+                // Discreet mode (ADR-098): "New activity" instead of the delivery wording; secret either way. Re-posted
+                // by this service when the mode turns on (ADR-102).
                 val ordinary = getString(R.string.delivery_notification_title)
-                DiscreetNotice.apply(builder, this, NoticeText(ordinary, null, NotificationCompat.VISIBILITY_SECRET))
+                val text = NoticeText(ordinary, null, NotificationCompat.VISIBILITY_SECRET)
+                DiscreetNotice.applyOwned(builder, this, text, discreet)
             }
             .setPriority(NotificationCompat.PRIORITY_MIN)
             // Shown at once, not after Android's 10-second deferral: a hold is always visible (security review M3).

@@ -5,7 +5,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
 import kotlin.random.Random
 
@@ -39,99 +38,168 @@ class DiscreetModeTest {
     }
 
     @Test
-    fun `turning the mode on re-posts ongoing notifications in place in the neutral form`() {
-        // Security review M: a notification posted before the switch keeps no ordinary wording.
-        val ongoing = listOf(
+    fun `turning the mode on leaves every owner-managed notification to its owner, quiet or not`() {
+        // ADR-102 (security review L-1): only the owner may post again, ordered with its own stop.
+        val owned = listOf(
             NoticeText("Nook can ring while closed", null, NotificationCompat.VISIBILITY_SECRET),
             NoticeText("Call in progress", null, NotificationCompat.VISIBILITY_SECRET),
             NoticeText("Keeping your messages safe", null, NotificationCompat.VISIBILITY_SECRET),
+            NoticeText("Incoming call", "Open Nook to answer", NotificationCompat.VISIBILITY_PRIVATE),
         )
-        ongoing.forEach { shown ->
-            val service = posted(shown, ongoing = true, foregroundService = true)
-            assertEquals(neutralRepost, DiscreetNotice.neutralize(true, service, quiet = false, neutralTitle = neutral))
-            val plain = posted(shown, ongoing = true, foregroundService = false)
-            assertEquals(neutralRepost, DiscreetNotice.neutralize(true, plain, quiet = false, neutralTitle = neutral))
+        owned.forEach { shown ->
+            listOf(false, true).forEach { publicVersion ->
+                val service = posted(shown, publicVersion, owner = true, foregroundService = true)
+                assertFalse(DiscreetNotice.withdraws(true, service, neutral))
+                val held = posted(shown, publicVersion, owner = true, ownerAlive = true)
+                assertFalse(DiscreetNotice.withdraws(true, held, neutral))
+            }
         }
     }
 
     @Test
-    fun `turning the mode on withdraws every notification that is not ongoing, never re-alerting it`() {
+    fun `the owner marker alone is not trusted - an orphan left by a dead process is withdrawn`() {
+        // Security review L1: a ring posted with notify() outlives its process; a new process holds no owner for it.
+        val ring = NoticeText("Incoming call", "Open Nook to answer", NotificationCompat.VISIBILITY_PRIVATE)
+        assertTrue(DiscreetNotice.withdraws(true, posted(ring, hasPublicVersion = true, owner = true), neutral))
+        assertTrue(
+            "a foreground-service flag without the marker is not enough either (fail closed)",
+            DiscreetNotice.withdraws(true, posted(ring, foregroundService = true), neutral),
+        )
+    }
+
+    @Test
+    fun `an owned notice is held in this process from its claim until it ends`() {
+        val id = 77_001
+        val notice = OwnedNotice(id)
+        assertFalse(OwnedNotice.isHeld(id))
+        notice.claim()
+        assertTrue("held before the post, so a snapshot between the two never withdraws it", OwnedNotice.isHeld(id))
+        notice.posted(neutral = false)
+        assertTrue(OwnedNotice.isHeld(id))
+        notice.ended()
+        assertFalse(OwnedNotice.isHeld(id))
+        notice.posted(neutral = true)
+        assertTrue(OwnedNotice.isHeld(id))
+        notice.ended()
+        notice.ended()
+        assertFalse(OwnedNotice.isHeld(id))
+    }
+
+    @Test
+    fun `turning the mode on withdraws every notification no owner re-posts, never posting one`() {
         // Integration review L5: re-posting one cancelled meanwhile on another thread would alert again.
         val alerts = listOf(
             NoticeText("New message", null, NotificationCompat.VISIBILITY_PRIVATE),
             NoticeText("Something for you", null, NotificationCompat.VISIBILITY_PRIVATE),
+            // An unmarked ongoing notice: withdrawn too (fail closed); Android keeps a service's own anyway.
+            NoticeText("Call in progress", null, NotificationCompat.VISIBILITY_SECRET),
         )
-        listOf(false, true).forEach { quiet ->
-            alerts.forEach { shown ->
-                assertEquals(NeutralizeAction.Cancel, DiscreetNotice.neutralize(true, posted(shown), quiet, neutral))
-            }
-            // The Companion ring: a call-category alert with a full-screen intent and a lock-screen version.
-            val ring = posted(
-                NoticeText("Incoming call", "Open Nook to answer", NotificationCompat.VISIBILITY_PRIVATE),
-                hasPublicVersion = true,
-            )
-            assertEquals(NeutralizeAction.Cancel, DiscreetNotice.neutralize(true, ring, quiet, neutral))
+        alerts.forEach { shown ->
+            assertTrue(DiscreetNotice.withdraws(true, posted(shown), neutral))
+            assertTrue(DiscreetNotice.withdraws(true, posted(shown, hasPublicVersion = true), neutral))
         }
-    }
-
-    @Test
-    fun `while quiet only a foreground-service notification is re-posted, any other ongoing one is withdrawn`() {
-        // ADR-096: a Private call posts nothing. Android keeps a foreground-service notice while its service runs.
-        val shown = NoticeText("Call in progress", null, NotificationCompat.VISIBILITY_SECRET)
-        assertEquals(
-            neutralRepost,
-            DiscreetNotice.neutralize(true, posted(shown, ongoing = true, foregroundService = true), true, neutral),
-        )
-        assertEquals(
-            "flag set without the ongoing flag still counts as a service notice",
-            neutralRepost,
-            DiscreetNotice.neutralize(true, posted(shown, foregroundService = true), true, neutral),
-        )
-        assertEquals(
-            NeutralizeAction.Cancel,
-            DiscreetNotice.neutralize(true, posted(shown, ongoing = true), quiet = true, neutralTitle = neutral),
-        )
     }
 
     @Test
     fun `nothing is touched when it is already neutral or the mode turns off`() {
         val neutralShown = NoticeText(neutral, null, NotificationCompat.VISIBILITY_SECRET)
-        allShapes(neutralShown).forEach { (shape, quiet) ->
-            assertEquals(NeutralizeAction.Keep, DiscreetNotice.neutralize(true, shape, quiet, neutral))
+        listOf(false, true).forEach { owner ->
+            val shape = posted(neutralShown, owner = owner, ownerAlive = owner)
+            assertFalse(DiscreetNotice.withdraws(true, shape, neutral))
         }
-        val withPublic = posted(neutralShown, hasPublicVersion = true, ongoing = true)
-        assertEquals(
+        assertTrue(
             "a separate lock-screen version is removed",
-            neutralRepost,
-            DiscreetNotice.neutralize(true, withPublic, quiet = false, neutralTitle = neutral),
+            DiscreetNotice.withdraws(true, posted(neutralShown, hasPublicVersion = true), neutral),
         )
         val ordinary = NoticeText("New message", null, NotificationCompat.VISIBILITY_PRIVATE)
-        allShapes(ordinary).forEach { (shape, quiet) ->
-            val action = DiscreetNotice.neutralize(false, shape, quiet, neutral)
-            assertEquals("off applies from the next post", NeutralizeAction.Keep, action)
+        listOf(false, true).forEach { publicVersion ->
+            listOf(false, true).forEach { owner ->
+                val shape = posted(ordinary, publicVersion, owner)
+                assertFalse("off applies from the next post", DiscreetNotice.withdraws(false, shape, neutral))
+            }
         }
     }
 
     @Test
-    fun `property - a re-post is neutral and only for an ongoing notice, never while quiet unless a service`() {
+    fun `property - a notice carrying a name is withdrawn unless a known owner re-posts it`() {
         val random = Random(SEED)
         repeat(RUNS) {
             val name = randomName(random)
             val shown = posted(
                 NoticeText("$name is calling", "From $name".takeIf { random.nextBoolean() }, random.nextInt(-1, 2)),
                 hasPublicVersion = random.nextBoolean(),
-                ongoing = random.nextBoolean(),
+                owner = random.nextBoolean(),
                 foregroundService = random.nextBoolean(),
+                ownerAlive = random.nextBoolean(),
             )
-            val quiet = random.nextBoolean()
-            when (val action = DiscreetNotice.neutralize(true, shown, quiet, neutral)) {
-                is NeutralizeAction.Repost -> {
-                    assertEquals(neutralRepost, action)
-                    assertFalse(action.toString().contains(name))
-                    assertTrue(shown.foregroundService || (shown.ongoing && !quiet))
+            val ownerKeeps = shown.ownerReposts && (shown.foregroundService || shown.ownerAlive)
+            assertEquals(!ownerKeeps, DiscreetNotice.withdraws(true, shown, neutral))
+        }
+    }
+
+    @Test
+    fun `an owner re-posts only with the mode on, while it still shows the notice, built ordinary`() {
+        // ADR-102: never after its stop, so a re-post never creates a notice nobody owns.
+        listOf(false, true).forEach { discreet ->
+            listOf(false, true).forEach { showing ->
+                listOf(false, true).forEach { shownNeutral ->
+                    assertEquals(
+                        discreet && showing && !shownNeutral,
+                        DiscreetNotice.ownerReposts(discreet, showing, shownNeutral),
+                    )
                 }
-                NeutralizeAction.Cancel -> assertFalse(shown.foregroundService || (shown.ongoing && !quiet))
-                NeutralizeAction.Keep -> fail("a notice carrying a name is never kept under discreet mode")
+            }
+        }
+    }
+
+    @Test
+    fun `an owned notice is re-posted once after the switch and never after its owner ended it`() {
+        val notice = OwnedNotice(77_002)
+        assertFalse("nothing posted yet", notice.needsRepost(discreet = true))
+        notice.posted(neutral = false)
+        assertFalse("mode off: nothing to do", notice.needsRepost(discreet = false))
+        assertTrue("the switch turned on after the post", notice.needsRepost(discreet = true))
+        notice.posted(neutral = true)
+        assertFalse("the re-post was neutral", notice.needsRepost(discreet = true))
+        notice.posted(neutral = false)
+        notice.ended()
+        assertFalse("the service stopped: never posted again", notice.needsRepost(discreet = true))
+        notice.ended()
+        assertFalse("ending twice is harmless", notice.isShowing)
+        notice.posted(neutral = true)
+        assertTrue(notice.isShowing)
+        assertTrue(notice.isNeutral)
+        assertFalse("built neutral: nothing to do", notice.needsRepost(discreet = true))
+    }
+
+    @Test
+    fun `property - over random post, end and switch sequences a re-post only ever follows a post`() {
+        val random = Random(SEED)
+        repeat(RUNS) {
+            val notice = OwnedNotice(77_003)
+            var showing = false
+            var neutralBuilt = false
+            var discreet = random.nextBoolean()
+            repeat(random.nextInt(1, 20)) {
+                when (random.nextInt(4)) {
+                    0 -> {
+                        notice.posted(discreet)
+                        showing = true
+                        neutralBuilt = discreet
+                    }
+                    1 -> {
+                        notice.ended()
+                        showing = false
+                    }
+                    2 -> discreet = !discreet
+                    else -> if (notice.needsRepost(discreet)) {
+                        assertTrue("a re-post only while the owner shows it", showing)
+                        assertTrue(discreet && !neutralBuilt)
+                        notice.posted(neutral = true)
+                        neutralBuilt = true
+                    }
+                }
+                if (!showing) assertFalse(notice.needsRepost(discreet))
             }
         }
     }
@@ -152,22 +220,13 @@ class DiscreetModeTest {
         assertFalse("off unless the person turns it on", DiscreetMode.DEFAULT_ON)
     }
 
-    private val neutralRepost = NeutralizeAction.Repost(NoticeText(neutral, null, NotificationCompat.VISIBILITY_SECRET))
-
     private fun posted(
         text: NoticeText,
         hasPublicVersion: Boolean = false,
-        ongoing: Boolean = false,
+        owner: Boolean = false,
         foregroundService: Boolean = false,
-    ) = PostedNotice(text, hasPublicVersion, ongoing, foregroundService)
-
-    /** Every flag combination, quiet or not, without a lock-screen version. */
-    private fun allShapes(text: NoticeText): List<Pair<PostedNotice, Boolean>> =
-        listOf(false, true).flatMap { ongoing ->
-            listOf(false, true).flatMap { service ->
-                listOf(false, true).map { quiet -> posted(text, false, ongoing, service) to quiet }
-            }
-        }
+        ownerAlive: Boolean = false,
+    ) = PostedNotice(text, hasPublicVersion, owner, foregroundService, ownerAlive)
 
     private fun randomName(random: Random): String {
         val letters = "abcdefghijklmnopqrstuvwxyzAÉØßżЖ李"

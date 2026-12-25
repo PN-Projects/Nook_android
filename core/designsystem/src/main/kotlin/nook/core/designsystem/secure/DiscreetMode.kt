@@ -4,7 +4,7 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
-import android.service.notification.StatusBarNotification
+import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,12 +24,13 @@ import nook.core.designsystem.R
  *
  * The launcher label and icon do not change (ADR-098 item 6: not built).
  *
- * Turning the mode on also reaches what is already showing (security review M, ADR-098 item 7, integration review L5):
- * an ongoing notification (the Companion Link, a call in progress, the delivery hold) is posted again at once in the
- * neutral form, in place (same id, no new alert); every other one (a message, something for you, the ring) is
- * withdrawn, and its owner posts it again, already neutral, on its next event. Withdrawing never races a cancel on
- * another thread into a fresh alert. Turning it off applies from the next notification posted; those showing keep
- * the neutral words until replaced (fail closed).
+ * Turning the mode on also reaches what is already showing (security review M, ADR-098 item 7, ADR-102): a
+ * notification whose owner keeps it on screen (the Companion Link and its ring, a call in progress, the delivery hold;
+ * marked through [DiscreetNotice.applyOwned]) is posted again in the neutral form by that owner, ordered with its own
+ * stop, through [OwnedNotice]; every other one (a message, something for you) is withdrawn here, and its owner posts it
+ * again, already neutral, on its next event. Nothing here ever posts, so nothing can come back once its owner removed
+ * it. Turning it off applies from the next notification posted; those showing keep the neutral words until replaced
+ * (fail closed).
  *
  * One switch, not personal data, so it lives in an app-private preferences file like [ScreenCapture]'s, read before
  * any notification can be posted (Application.onCreate) and written synchronously. Until [load] runs the mode counts
@@ -81,12 +82,12 @@ object DiscreetMode {
     }
 
     /**
-     * Brings every notification Nook shows now into the neutral form as [DiscreetNotice.neutralize] decides: an
-     * ongoing one is posted again in place, any other is withdrawn (integration review L5: re-posting one that its
-     * owner cancelled on another thread meanwhile, such as the ring at its timeout, would show it again as a fresh
-     * alert). One that cannot be rebuilt is withdrawn too (fail closed). [NotificationQuiet] is read for each one just
-     * before acting. Only Nook's own notifications are visible to it. O(n) for the n notifications Nook shows (a
-     * handful: one per kind, each replaced, never stacked).
+     * Withdraws every notification Nook shows now that [DiscreetNotice.withdraws] says must go (ADR-102): never posts,
+     * so it cannot race an owner's cancel into a fresh or orphaned notice, and needs no [NotificationQuiet] check.
+     * Owner-marked notifications are left to their owners, which watch [on], only while an owner is known to hold them
+     * (a running foreground service, or an [OwnedNotice] alive in this process); one left by an owner that died is
+     * withdrawn. Only Nook's own notifications are visible to it. O(n) for the n notifications Nook shows (a handful:
+     * one per kind, each replaced, never stacked).
      */
     private fun neutralizePosted(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -106,38 +107,11 @@ object DiscreetMode {
                     visibility = notification.visibility,
                 ),
                 hasPublicVersion = notification.publicVersion != null,
-                ongoing = (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0,
+                ownerReposts = extras.getBoolean(DiscreetNotice.EXTRA_OWNER_REPOSTS, false),
                 foregroundService = (notification.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0,
+                ownerAlive = posted.tag == null && OwnedNotice.isHeld(posted.id),
             )
-            when (val action = DiscreetNotice.neutralize(true, current, NotificationQuiet.quiet.value, neutralTitle)) {
-                NeutralizeAction.Keep -> Unit
-                NeutralizeAction.Cancel -> withdraw(manager, posted.tag, posted.id)
-                is NeutralizeAction.Repost -> repostInPlace(context, manager, posted, action.text)
-            }
-        }
-    }
-
-    @Suppress("TooGenericExceptionCaught") // A notification that cannot be rebuilt is withdrawn, never left as it was.
-    private fun repostInPlace(
-        context: Context,
-        manager: NotificationManager,
-        posted: StatusBarNotification,
-        wanted: NoticeText,
-    ) {
-        try {
-            val neutral = Notification.Builder.recoverBuilder(context, posted.notification)
-                .setContentTitle(wanted.title)
-                .setContentText(wanted.text)
-                .setSubText(null)
-                .setTicker(null)
-                .setVisibility(wanted.visibility)
-                .setPublicVersion(null)
-                // An update in place: no second sound or heads-up.
-                .setOnlyAlertOnce(true)
-                .build()
-            manager.notify(posted.tag, posted.id, neutral)
-        } catch (_: RuntimeException) {
-            withdraw(manager, posted.tag, posted.id)
+            if (DiscreetNotice.withdraws(true, current, neutralTitle)) withdraw(manager, posted.tag, posted.id)
         }
     }
 
@@ -171,29 +145,35 @@ object DiscreetNotice {
     fun content(discreet: Boolean, ordinary: NoticeText, neutralTitle: String): NoticeText =
         if (discreet) NoticeText(neutralTitle, null, NotificationCompat.VISIBILITY_SECRET) else ordinary
 
+    /** Notification extra marking a notification whose owner re-posts it under discreet mode (ADR-102). */
+    const val EXTRA_OWNER_REPOSTS = "nook.discreet.owner_reposts"
+
     /**
-     * What happens to a notification already showing ([posted]) now that the mode is [discreet] (ADR-098 item 7,
-     * integration review L5). Pure, O(1):
-     * - mode off, or already neutral with no separate lock-screen version: [NeutralizeAction.Keep] (turning the mode
-     *   off changes nothing already shown, fail closed; nothing is posted, so nothing can alert again);
-     * - a foreground-service notification: [NeutralizeAction.Repost] in place, even while [quiet], because Android
-     *   does not let it be withdrawn while its service runs and its words are already content-free;
-     * - another ongoing notification: [NeutralizeAction.Repost] in place unless [quiet] (a Private call, ADR-096),
-     *   then [NeutralizeAction.Cancel];
-     * - anything else (a message, something for you, the ring): [NeutralizeAction.Cancel]. Its owner may have
-     *   cancelled it on another thread since it was read, and posting it again would bring it back as a fresh alert;
-     *   the owner posts it again, already neutral, on its next event.
+     * Whether turning the mode on withdraws a notification already showing ([posted]) (ADR-098 item 7, ADR-102). Pure,
+     * O(1):
+     * - mode off, or already neutral with no separate lock-screen version: false (turning the mode off changes nothing
+     *   already shown, fail closed);
+     * - marked owner-managed ([applyOwned]) and held by a known owner (a running foreground service, or an
+     *   [OwnedNotice] alive in this process): false; its owner posts it again in the neutral form while it still shows
+     *   it, ordered with its own stop ([ownerReposts], [OwnedNotice]). The marker alone is not trusted: a ring posted
+     *   by a process that has since died has no owner left (security review L1);
+     * - anything else (a message, something for you, any unmarked ongoing notice, an orphan): true. Withdrawing never
+     *   creates a notification; its owner posts it again, already neutral, on its next event.
      */
-    fun neutralize(discreet: Boolean, posted: PostedNotice, quiet: Boolean, neutralTitle: String): NeutralizeAction {
-        if (!discreet) return NeutralizeAction.Keep
-        val wanted = content(true, posted.text, neutralTitle)
-        return when {
-            posted.text == wanted && !posted.hasPublicVersion -> NeutralizeAction.Keep
-            posted.foregroundService -> NeutralizeAction.Repost(wanted)
-            posted.ongoing && !quiet -> NeutralizeAction.Repost(wanted)
-            else -> NeutralizeAction.Cancel
-        }
+    fun withdraws(discreet: Boolean, posted: PostedNotice, neutralTitle: String): Boolean {
+        if (!discreet) return false
+        val alreadyNeutral = posted.text == content(true, posted.text, neutralTitle) && !posted.hasPublicVersion
+        val ownerKeeps = posted.ownerReposts && (posted.foregroundService || posted.ownerAlive)
+        return !alreadyNeutral && !ownerKeeps
     }
+
+    /**
+     * Whether an owner posts its own notification again in place, neutral, now (ADR-102). Pure, O(1): only with the
+     * mode [discreet], only while the owner still [showing] it (never after its stop or cancel, so a re-post can never
+     * create a notification nobody owns), and only when it was built in the ordinary form ([shownNeutral] false).
+     */
+    fun ownerReposts(discreet: Boolean, showing: Boolean, shownNeutral: Boolean): Boolean =
+        discreet && showing && !shownNeutral
 
     /**
      * Sets the title, text and visibility of [builder] from [ordinary] under the current mode. A notification that
@@ -203,27 +183,90 @@ object DiscreetNotice {
         val shown = content(DiscreetMode.on.value, ordinary, context.getString(R.string.discreet_notification_title))
         return builder.setContentTitle(shown.title).setContentText(shown.text).setVisibility(shown.visibility)
     }
+
+    /**
+     * [apply] for a notification its owner keeps on screen and re-posts itself (ADR-102), with the mode read once by
+     * the caller ([discreet]) so it can record what it built in its [OwnedNotice]. Marks the notification so that
+     * [DiscreetMode] leaves it to its owner, and sets onlyAlertOnce, so a re-post in place never alerts again.
+     */
+    fun applyOwned(
+        builder: NotificationCompat.Builder,
+        context: Context,
+        ordinary: NoticeText,
+        discreet: Boolean,
+    ): NotificationCompat.Builder {
+        val shown = content(discreet, ordinary, context.getString(R.string.discreet_notification_title))
+        return builder.setContentTitle(shown.title)
+            .setContentText(shown.text)
+            .setVisibility(shown.visibility)
+            .setOnlyAlertOnce(true)
+            .addExtras(Bundle().apply { putBoolean(EXTRA_OWNER_REPOSTS, true) })
+    }
 }
 
-/** A notification already showing, as [DiscreetNotice.neutralize] sees it (FR-SEC-5, ADR-098 item 7). */
+/**
+ * What an owner knows about one notification [id] (posted with no tag) that it keeps on screen, for re-posting it under
+ * discreet mode (ADR-102).
+ *
+ * Not thread-safe by itself: the owner calls every method under the one lock, or on the one thread, that also orders
+ * its post and its stop (stopForeground, cancel). [claim] (or [posted]) before or at each post, [ended] before each
+ * stop or cancel, and [needsRepost] just before a re-post: so a re-post can never follow the stop. While claimed, the
+ * id is held in a process-wide set that [DiscreetMode] reads to tell a living owner from a dead one (thread-safe).
+ * O(1), two booleans and one set entry.
+ */
+class OwnedNotice(private val id: Int) {
+    private var showing = false
+    private var shownNeutral = false
+
+    /** About to post it: from now [DiscreetMode] leaves it to this owner, even before [posted] (ADR-102). */
+    fun claim() {
+        hold(id, true)
+    }
+
+    /** The owner posted it (startForeground or notify), built with discreet mode [neutral]. */
+    fun posted(neutral: Boolean) {
+        hold(id, true)
+        showing = true
+        shownNeutral = neutral
+    }
+
+    /** The owner is about to remove it, or its service stops: no re-post from now on. Idempotent. */
+    fun ended() {
+        showing = false
+        hold(id, false)
+    }
+
+    /** Whether the owner still shows it. */
+    val isShowing: Boolean get() = showing
+
+    /** Whether it was last built in the neutral form. */
+    val isNeutral: Boolean get() = shownNeutral
+
+    /** Whether the owner must post it again now, neutral, in place ([DiscreetNotice.ownerReposts]). */
+    fun needsRepost(discreet: Boolean): Boolean = DiscreetNotice.ownerReposts(discreet, showing, shownNeutral)
+
+    companion object {
+        /** Ids an owner alive in this process holds; empty in a new process, so an orphan is never trusted. */
+        private val held = HashSet<Int>()
+
+        /** Whether an owner in this process holds notification [id]. O(1), thread-safe. */
+        fun isHeld(id: Int): Boolean = synchronized(held) { id in held }
+
+        private fun hold(id: Int, on: Boolean) {
+            synchronized(held) { if (on) held += id else held -= id }
+        }
+    }
+}
+
+/** A notification already showing, as [DiscreetNotice.withdraws] sees it (FR-SEC-5, ADR-098 item 7, ADR-102). */
 data class PostedNotice(
     val text: NoticeText,
     /** It carries a separate lock-screen version. */
     val hasPublicVersion: Boolean,
-    /** Notification.FLAG_ONGOING_EVENT. */
-    val ongoing: Boolean,
-    /** Notification.FLAG_FOREGROUND_SERVICE: Android keeps it while its service runs. */
-    val foregroundService: Boolean,
+    /** Marked [DiscreetNotice.EXTRA_OWNER_REPOSTS]: its owner re-posts it in the neutral form. */
+    val ownerReposts: Boolean,
+    /** Notification.FLAG_FOREGROUND_SERVICE: its service runs, so it has an owner. */
+    val foregroundService: Boolean = false,
+    /** An [OwnedNotice] in this process holds it ([OwnedNotice.isHeld]). */
+    val ownerAlive: Boolean = false,
 )
-
-/** What turning discreet mode on does to one notification already showing (integration review L5). */
-sealed interface NeutralizeAction {
-    /** Left as it is: nothing is posted. */
-    data object Keep : NeutralizeAction
-
-    /** Withdrawn; its owner posts it again, already neutral, on its next event. */
-    data object Cancel : NeutralizeAction
-
-    /** Posted again in place (same id, no new alert) with [text]. */
-    data class Repost(val text: NoticeText) : NeutralizeAction
-}

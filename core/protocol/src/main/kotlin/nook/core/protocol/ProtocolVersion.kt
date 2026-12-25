@@ -5,10 +5,14 @@ import nook.core.common.result.Outcome
 import nook.core.common.result.failure
 import nook.core.protocol.wire.WireWriter
 
-/** Protocol version (PROTOCOL.md sections 1 and 10). A major change breaks compatibility; minors add optional types. */
+/**
+ * Protocol version (PROTOCOL.md sections 1 and 10). A major change breaks compatibility; minors add optional types.
+ * Minor 1 (M5, ADR-065) added RoomHello and the chat channel; minor 2 (ADR-107) adds the Caps extension that carries
+ * feature bits 32 to 63, sent only to a partner whose authenticated handshake minor is at least 2.
+ */
 object ProtocolVersion {
     const val MAJOR = 1
-    const val MINOR = 1
+    const val MINOR = 2
 }
 
 /**

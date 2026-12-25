@@ -34,7 +34,16 @@ class HandshakeParameters(
     sessionNonce: ByteArray,
     initiatorDtlsFingerprint: ByteArray,
     responderDtlsFingerprint: ByteArray,
+    /**
+     * The protocol minor this phone states in its handshake (bound by TH or TH2). Always this build's
+     * [ProtocolVersion.MINOR]; only a test that models an older build passes a lower one (ADR-107), never a higher.
+     */
+    val localMinor: Int = ProtocolVersion.MINOR,
 ) : Closeable {
+    init {
+        require(localMinor in 0..ProtocolVersion.MINOR) { "Invariant: a phone never claims a newer minor" }
+    }
+
     val partnerSigningKey: ByteArray = partnerSigningKey.copyOf()
     val partnerAgreementKey: ByteArray = partnerAgreementKey.copyOf()
     val relationshipSecret: SecretBytes = relationshipSecret.copy()
@@ -145,7 +154,7 @@ class SessionHandshake(
         phase = Phase.AwaitingResponse
         val init = HandshakeMessage.Init(
             HandshakeCodec.MAJOR,
-            ProtocolVersion.MINOR,
+            params.localMinor,
             WireBytes.of(pair.publicKey),
             WireBytes.of(nonce),
             WireBytes.of(kemPair.encapsulationKey),
@@ -185,7 +194,7 @@ class SessionHandshake(
         phase = Phase.AwaitingFinish
         val response = HandshakeMessage.Response(
             HandshakeCodec.MAJOR,
-            ProtocolVersion.MINOR,
+            params.localMinor,
             WireBytes.of(pair.publicKey),
             WireBytes.of(nonce),
             WireBytes.of(ciphertext),
@@ -203,7 +212,7 @@ class SessionHandshake(
         kemKeyDigest = SessionKeySchedule.kemDigest(kemPair.encapsulationKey)
         kemCiphertextDigest = SessionKeySchedule.kemDigest(ciphertext)
         val th = SessionKeySchedule.transcript(
-            inputs(pair.publicKey, nonce, responderEphemeral, response.nonce.toByteArray(), ProtocolVersion.MINOR),
+            inputs(pair.publicKey, nonce, responderEphemeral, response.nonce.toByteArray(), params.localMinor),
         )
         val signature = response.signature.toByteArray()
         // The responder signed D(ct) inside TH: a tampered ciphertext fails here, before it is ever decapsulated
@@ -224,7 +233,7 @@ class SessionHandshake(
             th,
             responderSignature ?: return fail(),
             HandshakeCodec.MAJOR,
-            ProtocolVersion.MINOR,
+            params.localMinor,
         )
         if (!SessionKeySchedule.verifyInitiator(params.partnerSigningKey, th2, finish.signature.toByteArray())) {
             return fail()

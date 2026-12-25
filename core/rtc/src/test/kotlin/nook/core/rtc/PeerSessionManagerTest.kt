@@ -19,6 +19,7 @@ import nook.core.crypto.identity.LocalIdentityKeys
 import nook.core.protocol.ProtocolVersion
 import nook.core.protocol.WireBytes
 import nook.core.protocol.session.ChannelFrames
+import nook.core.protocol.session.ControlCodec
 import nook.core.protocol.session.SessionChannel
 import nook.core.protocol.shared.ProtocolFeatures
 import nook.core.protocol.signaling.DecodedSignal
@@ -80,6 +81,7 @@ class PeerSessionManagerTest {
         private val relationshipSeed: Long = RELATIONSHIP_SEED,
         features: Long = 0,
         announced: Long? = null,
+        minor: Int = ProtocolVersion.MINOR,
     ) {
         val engine = FakeRtcEngine(network)
         val device = MutableStateFlow(DeviceState(network = NetworkKind.Wifi))
@@ -120,6 +122,7 @@ class PeerSessionManagerTest {
             mailboxSeeds = { mailboxSeeds += it },
             placedCalls = { placedCalls += it },
             cancelledInvitations = { cancelledInvitations += it },
+            protocolMinor = minor,
         )
 
         val view get() = manager.view.value
@@ -139,6 +142,7 @@ class PeerSessionManagerTest {
         bFeatures: Long = 0,
         bAnnounced: Long? = null,
         aAnnounced: Long? = null,
+        bMinor: Int = ProtocolVersion.MINOR,
     ): World {
         val network = FakeNetwork()
         val (sa, sb) = FakeSignaling.pair()
@@ -164,6 +168,7 @@ class PeerSessionManagerTest {
             relationshipSeed = bRelationshipSeed,
             features = bFeatures,
             announced = bAnnounced,
+            minor = bMinor,
         )
         a.manager.start()
         b.manager.start()
@@ -584,6 +589,56 @@ class PeerSessionManagerTest {
         // The bits belong to the session: a later session must announce them again.
         world.both.forEach { assertNull(it.manager.partnerFeatures.value) }
     }
+
+    @Test
+    fun aMinorOnePartnerNeverReceivesTheLongCapsAndAMinorTwoPairExchangesBits32To63() = runTest {
+        // ADR-107: bit 40 stands for a future extension feature; both phones claim it in their local bits.
+        val extension = 1L shl EXTENSION_SAMPLE_BIT
+        val features = ProtocolFeatures.SHARED_SYNC or extension
+        for (bMinor in listOf(1, ProtocolVersion.MINOR)) {
+            val world = world(aFeatures = features, bFeatures = features, bMinor = bMinor)
+            val sealed = recordSealedControl(world)
+            connect(world, world.a, world.b)
+            val caps = { phone: Phone -> capsPlaintextSize(sealed.getValue(phone.engine)) }
+            val seenByA = checkNotNull(world.a.manager.partnerFeatures.value).features
+            val seenByB = checkNotNull(world.b.manager.partnerFeatures.value).features
+            assertEquals(bMinor, checkNotNull(world.a.manager.link.value).partnerMinor)
+            assertTrue("bits 0 to 31 always arrive", ProtocolFeatures.has(seenByA, ProtocolFeatures.SHARED_SYNC))
+            assertTrue("bits 0 to 31 always arrive", ProtocolFeatures.has(seenByB, ProtocolFeatures.SHARED_SYNC))
+            if (bMinor == 1) {
+                // The minor-1 phone sees exactly the short form on the wire, and nothing of bits 32 to 63.
+                assertEquals(ControlCodec.CAPS_SIZE, caps(world.a))
+                assertEquals(ControlCodec.CAPS_SIZE, caps(world.b))
+                assertFalse(ProtocolFeatures.has(seenByB, extension))
+                assertFalse(ProtocolFeatures.has(seenByA, extension))
+            } else {
+                assertEquals(ControlCodec.CAPS_EXTENDED_SIZE, caps(world.a))
+                assertEquals(ControlCodec.CAPS_EXTENDED_SIZE, caps(world.b))
+                assertTrue(ProtocolFeatures.has(seenByB, extension))
+                assertTrue(ProtocolFeatures.has(seenByA, extension))
+            }
+            world.a.manager.hangup()
+            settle()
+        }
+    }
+
+    /** The sizes of each sender's sealed control frames, in order; frames pass unchanged. */
+    private fun recordSealedControl(world: World): Map<FakeRtcEngine, List<Int>> {
+        val sealed = HashMap<FakeRtcEngine, MutableList<Int>>()
+        world.network.onFrame = { from, channel, frame ->
+            if (channel == SessionChannel.Control && frame[0].toInt() and LOW_NIBBLE == SEALED) {
+                sealed.getOrPut(from.engine) { ArrayList() } += frame.size
+            }
+            frame
+        }
+        return sealed
+    }
+
+    /**
+     * The plaintext size of a sender's Caps, its second sealed control frame after Ready. Ready's plaintext is one
+     * byte, so the sealing overhead is Ready's frame size less one.
+     */
+    private fun capsPlaintextSize(sizes: List<Int>): Int = sizes[1] - (sizes[0] - 1)
 
     @Test
     fun watchPayloadsFlowBetweenPhonesThatBothAnnouncedWatch() = runTest {
@@ -2801,6 +2856,7 @@ class PeerSessionManagerTest {
         /** 32 replays of a two-candidate batch: exactly enough stale candidates to fill the 64-entry buffer. */
         const val STALE_REPLAYS = 32
         const val LOW_NIBBLE = 0x0F
+        const val EXTENSION_SAMPLE_BIT = 40
         const val HANDSHAKE = 0
         const val SEALED = 1
         const val FLOOD = 1_100

@@ -124,7 +124,8 @@ class SessionCodecTest {
             ControlMessage.Pong(123),
         )
         messages.forEach { message ->
-            val decoded = ControlCodec.decode(ControlCodec.encode(message), ProtocolVersion.MINOR).value()
+            val encoded = ControlCodec.encode(message, ProtocolVersion.MINOR)
+            val decoded = ControlCodec.decode(encoded, ProtocolVersion.MINOR).value()
             assertEquals(DecodedControl.Message(message), decoded)
         }
     }
@@ -145,7 +146,7 @@ class SessionCodecTest {
     @Test
     fun aNewerMinorMayExtendKnownMessagesWithoutBreakingOlderPhones() {
         val newer = ProtocolVersion.MINOR + 1
-        val pingWithExtra = ControlCodec.encode(ControlMessage.Ping(7)) + byteArrayOf(9, 9, 9)
+        val pingWithExtra = ControlCodec.encode(ControlMessage.Ping(7), ProtocolVersion.MINOR) + byteArrayOf(9, 9, 9)
         assertEquals(DecodedControl.Message(ControlMessage.Ping(7)), ControlCodec.decode(pingWithExtra, newer).value())
         val sameMinor = ControlCodec.decode(pingWithExtra, ProtocolVersion.MINOR)
         assertEquals(ErrorCode.PROTOCOL_TRAILING_BYTES, sameMinor.code())

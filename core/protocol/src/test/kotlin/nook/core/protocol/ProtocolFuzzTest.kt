@@ -141,8 +141,14 @@ class ProtocolFuzzTest {
             ControlMessage.Caps(Capabilities(1, 0, 3)),
             ControlMessage.Media(CallMediaState(microphoneOn = true, cameraOn = true)),
             ControlMessage.Ping(5),
-        ).map(ControlCodec::encode)
+        ).map { ControlCodec.encode(it, ProtocolVersion.MINOR) }
         fuzz("control", controls) { input -> ControlCodec.decode(input, minorFor(input)) }
+        // ADR-107: both Caps forms, read by a minor-1 receiver as well as this build, from every sender minor.
+        val caps = ControlMessage.Caps(Capabilities(7, ProtocolVersion.MINOR, -1L))
+        val capsForms = listOf(ControlCodec.encode(caps, 1), ControlCodec.encode(caps, ProtocolVersion.MINOR))
+        fuzz("control-caps", capsForms) { input ->
+            ControlCodec.decode(input, minorFor(input), ownMinor = 1 + input.size % 2)
+        }
     }
 
     @Test

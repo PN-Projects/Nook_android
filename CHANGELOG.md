@@ -2,6 +2,18 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## More Room for Feature Bits (2026-12-25)
+
+### Changed
+- **Protocol minor 2** (ADR-107). Caps can now carry 64 feature bits: bits 32 to 63 ride a trailing u32 that is sent only to a partner whose Nook also speaks minor 2, so later features can be switched on per session without running out of bits. Nothing changes for people; a phone with an older Nook keeps working exactly as before.
+- The Caps encoder masks bits it may not send instead of clamping them, so it can never announce features by accident.
+
+### Added
+- Tests: Caps golden bytes for both forms and for a minor-1 Caps, refusals of wrong lengths and trailing bytes, a 64-bit round-trip property, fuzzing, and a two-phone session test (a minor-1 partner never receives the long form; a minor-2 pair exchanges bits 32 and up).
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones, and not against an installed older build (the older build is modelled in tests).
+
 ## Pinned and Starred Messages (2026-12-25)
 
 ### Added

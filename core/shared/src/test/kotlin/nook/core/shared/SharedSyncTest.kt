@@ -74,6 +74,25 @@ class SharedSyncTest {
     }
 
     @Test
+    fun `each phone sees who wrote an item's value (ADR-089)`() = runTest {
+        val (a, b) = phones(SEED)
+        val wire = TestWire(a, b)
+        val id = a.engine.newItemId()
+        SharedSet(a.engine, set, TestTypes.ENTRY, StringCodec).put(id, "from a")
+        wire.connect()
+        settle()
+        val onA = a.engine.items(set).first().single()
+        val onB = b.engine.items(set).first().single()
+        assertEquals(false, onA.valueByPartner)
+        assertEquals(true, onB.valueByPartner)
+        // B rewriting the value makes it B's on both phones.
+        SharedSet(b.engine, set, TestTypes.ENTRY, StringCodec).put(id, "from b")
+        settle()
+        assertEquals(true, a.engine.items(set).first().single().valueByPartner)
+        assertEquals(false, b.engine.items(set).first().single().valueByPartner)
+    }
+
+    @Test
     fun `sync sends exactly the operations the partner missed`() = runTest {
         val (a, b) = phones(SEED)
         val wire = TestWire(a, b)

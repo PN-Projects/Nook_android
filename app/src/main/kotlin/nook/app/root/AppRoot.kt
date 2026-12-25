@@ -79,6 +79,7 @@ import nook.feature.pairing.ui.PairingRoute
 import nook.feature.planner.countdown.CountdownScreen
 import nook.feature.planner.countdown.NextCountdownCard
 import nook.feature.planner.lists.ListsScreen
+import nook.feature.play.daily.DailyQuestionCard
 import nook.feature.qualitylab.QualityLabPanel
 import nook.feature.restore.ArchiveScreen
 import nook.feature.restore.RestoreBanner
@@ -409,6 +410,8 @@ private fun OurSpace(
         } else {
             null
         },
+        // ADR-095: the daily question rides the chat ratchet too, so only with a verified partner.
+        dailyQuestion = if (verified) ({ DailyQuestionCard(hiltViewModel()) }) else null,
     )
 }
 

@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Shared lists with templates (COUPLE_FEATURES.md D1, FR-LD-9, UX_SPEC.md 3.12, ADR-094) -->
+    <string name="lists_title">Lists</string>
+    <string name="lists_back">Back</string>
+    <string name="lists_new">New</string>
+    <string name="lists_empty_headline">Lists for the two of you</string>
+    <string name="lists_empty_caption">Packing for a visit, groceries, date ideas, films to watch. You both see them, and either of you can change them.</string>
+    <string name="lists_empty_action">Start a list</string>
+    <string name="lists_empty_motif">The two of you</string>
+    <string name="lists_footer">Lists are shared with your partner and kept on both phones. Changes made apart reach the other phone the next time you are both online.</string>
+    <plurals name="lists_progress">
+        <item quantity="one">%1$d of %2$d done</item>
+        <item quantity="other">%1$d of %2$d done</item>
+    </plurals>
+    <string name="lists_progress_empty">No items yet</string>
+
+    <!-- New list -->
+    <string name="lists_new_title">New list</string>
+    <string name="lists_new_name">Name</string>
+    <string name="lists_new_create">Create list</string>
+    <string name="lists_new_templates">Or start from a template</string>
+    <string name="lists_new_templates_footer">Templates are part of Nook. Their items are copied into the new list, and you can change them freely.</string>
+
+    <!-- Templates: local only, nothing is fetched. At most 20 items each (ListStore.MAX_TEMPLATE_ITEMS). -->
+    <string name="lists_template_packing">Packing for a visit</string>
+    <string name="lists_template_packing_hint">The things that are easy to forget</string>
+    <string-array name="lists_template_packing_items">
+        <item>Passport or ID</item>
+        <item>Tickets</item>
+        <item>Phone charger</item>
+        <item>Headphones</item>
+        <item>Toothbrush</item>
+        <item>Medicines</item>
+        <item>Something warm to wear</item>
+        <item>Comfortable shoes</item>
+        <item>A small gift</item>
+        <item>House keys</item>
+    </string-array>
+    <string name="lists_template_groceries">Groceries</string>
+    <string name="lists_template_groceries_hint">For cooking together when you meet</string>
+    <string-array name="lists_template_groceries_items">
+        <item>Bread</item>
+        <item>Milk</item>
+        <item>Eggs</item>
+        <item>Fruit</item>
+        <item>Vegetables</item>
+        <item>Rice or pasta</item>
+        <item>Coffee or tea</item>
+        <item>Something sweet</item>
+    </string-array>
+    <string name="lists_template_dates">Date ideas</string>
+    <string name="lists_template_dates_hint">Near or far, for the next time</string>
+    <string-array name="lists_template_dates_items">
+        <item>Cook a new recipe together</item>
+        <item>Watch the sunrise</item>
+        <item>Picnic in a park</item>
+        <item>Visit a museum</item>
+        <item>A night of stargazing</item>
+        <item>Board game evening</item>
+        <item>A long walk without phones</item>
+        <item>Try a new café</item>
+    </string-array>
+    <string name="lists_template_movies">Films to watch</string>
+    <string name="lists_template_movies_hint">Ideas to fill in with your own picks</string>
+    <string-array name="lists_template_movies_items">
+        <item>A film from the year we met</item>
+        <item>A comedy for a rainy evening</item>
+        <item>A classic one of us has never seen</item>
+        <item>A favourite from one of our childhoods</item>
+        <item>A film set somewhere we want to travel</item>
+        <item>A documentary we are both curious about</item>
+    </string-array>
+
+    <!-- A list -->
+    <string name="lists_options">List options</string>
+    <string name="lists_rename">Rename</string>
+    <string name="lists_rename_save">Save</string>
+    <string name="lists_rename_cancel">Cancel</string>
+    <string name="lists_delete">Delete list</string>
+    <string name="lists_delete_title">Delete this list?</string>
+    <string name="lists_delete_body">It is deleted from both phones, with everything in it.</string>
+    <string name="lists_delete_confirm">Delete</string>
+    <string name="lists_delete_cancel">Keep</string>
+    <string name="lists_list_empty_headline">Nothing here yet</string>
+    <string name="lists_list_empty_caption">Add the first item below.</string>
+    <plurals name="lists_truncated">
+        <item quantity="one">Showing the first %1$d item of this list.</item>
+        <item quantity="other">Showing the first %1$d items of this list.</item>
+    </plurals>
+    <string name="lists_add_label">Add an item</string>
+    <string name="lists_add">Add item</string>
+    <string name="lists_full">This list is full. Remove an item to add another.</string>
+    <string name="lists_edit_label">Change item</string>
+    <string name="lists_edit_save">Save item</string>
+    <string name="lists_edit_cancel">Stop changing item</string>
+
+    <!-- An item -->
+    <string name="lists_item_options">Item options</string>
+    <string name="lists_item_edit">Change</string>
+    <string name="lists_item_up">Move up</string>
+    <string name="lists_item_down">Move down</string>
+    <string name="lists_item_delete">Remove</string>
+    <string name="lists_item_checked">Done</string>
+    <string name="lists_item_unchecked">Not done</string>
+
+    <!-- Problems -->
+    <string name="lists_problem_empty">Write something first.</string>
+    <string name="lists_problem_text">That text cannot be used. Keep it shorter, on one line, without special characters.</string>
+    <string name="lists_problem_full">There is no room for more here. Remove something to add another.</string>
+    <string name="lists_problem_gone">Your partner just removed this.</string>
+    <string name="lists_problem_locked">Unlock Nook to change your lists.</string>
+    <string name="lists_problem_other">That did not save. Try again in a moment.</string>
+    <string name="lists_problem_dismiss">OK</string>
+</resources>

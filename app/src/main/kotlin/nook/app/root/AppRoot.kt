@@ -78,6 +78,7 @@ import nook.feature.pairing.PairingPhase
 import nook.feature.pairing.ui.PairingRoute
 import nook.feature.planner.countdown.CountdownScreen
 import nook.feature.planner.countdown.NextCountdownCard
+import nook.feature.planner.lists.ListsScreen
 import nook.feature.qualitylab.QualityLabPanel
 import nook.feature.restore.ArchiveScreen
 import nook.feature.restore.RestoreBanner
@@ -249,7 +250,14 @@ private fun RootContent(
  * The pages opened over home (the conversation, or Our space). [verified] pages need a verified partner and close when
  * the pairing is no longer verified.
  */
-private enum class Page(val verified: Boolean = false) { Settings, Archive, Vault, Countdowns(true), Sealed(true) }
+private enum class Page(val verified: Boolean = false) {
+    Settings,
+    Archive,
+    Vault,
+    Countdowns(true),
+    Sealed(true),
+    Lists(true),
+}
 
 /**
  * The open pages, newest last. Bounded by the number of pages: opening a page already open returns to it, dropping
@@ -324,6 +332,7 @@ private fun PairedScreens(
         Page.Archive -> ArchiveScreen(hiltViewModel(), onBack = pages::close)
         Page.Countdowns -> CountdownScreen(hiltViewModel(), onBack = pages::close)
         Page.Sealed -> SealedScreen(hiltViewModel(), onBack = pages::close)
+        Page.Lists -> ListsScreen(hiltViewModel(), onBack = pages::close)
         Page.Vault ->
             VaultScreen(hiltViewModel(), viewModel.lockFreshness, onBack = pages::close, makeSticker = vaultSticker)
         Page.Settings -> {
@@ -383,6 +392,7 @@ private fun OurSpace(
         onOpenVault = { pages.open(Page.Vault) },
         onWatch = if (verified) startWatch else null,
         onSealed = if (verified) ({ pages.open(Page.Sealed) }) else null,
+        onLists = if (verified) ({ pages.open(Page.Lists) }) else null,
         callPanel = { RoomCallPanel(call, enabled = verified) },
         // Pulses and "Can you talk?" ride the chat ratchet, which runs only with a verified partner. A partner's
         // "call me when you're free" calls through the same entry as the header's voice button (ADR-093).

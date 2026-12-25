@@ -35,6 +35,7 @@ class LiveReactionsTest {
         override val partnerFeatures = MutableStateFlow<PartnerFeatures?>(PartnerFeatures(EPOCH, features))
         val inbound = Channel<OverlayInbound>(Channel.UNLIMITED)
         override val overlayInbound: Flow<OverlayInbound> = inbound.receiveAsFlow()
+        override val overlayClosed = MutableStateFlow<Int?>(null)
         val sent = ArrayList<ByteArray>()
         var answer = ChatSend.Sent
 
@@ -133,14 +134,64 @@ class LiveReactionsTest {
     fun aMalformedPayloadTurnsReactionsOffForThatSession() = runTest {
         val transport = FakeOverlay()
         val (live, seen) = live(transport)
+        runCurrent()
+        assertTrue(live.available.value)
         assertFalse(live.accept(inbound(byteArrayOf(1, 9, 0))))
+        runCurrent()
+        assertFalse("the button and tray go (security review L4)", live.available.value)
         assertFalse("latched", live.accept(inbound(reaction(ReactionKind.Heart))))
         assertEquals(ReactionSend.Unavailable, live.send(ReactionKind.Heart))
         assertTrue(transport.sent.isEmpty())
         assertTrue(seen.isEmpty())
         transport.link.value = ChatLink(EPOCH + 1, offerer = true, partnerMinor = 1, call = true)
         transport.partnerFeatures.value = PartnerFeatures(EPOCH + 1, ProtocolFeatures.OVERLAY)
-        assertTrue("a new session starts clean", live.accept(inbound(reaction(ReactionKind.Heart), EPOCH + 1)))
+        runCurrent()
+        assertTrue("a new session starts clean", live.available.value)
+        assertTrue(live.accept(inbound(reaction(ReactionKind.Heart), EPOCH + 1)))
+    }
+
+    @Test
+    fun aClosedOverlayHidesReactionsForThatSessionOnly() = runTest {
+        val transport = FakeOverlay()
+        val (live, _) = live(transport)
+        runCurrent()
+        transport.overlayClosed.value = EPOCH
+        runCurrent()
+        assertFalse(live.available.value)
+        assertEquals(ReactionSend.Unavailable, live.send(ReactionKind.Heart))
+        assertTrue(transport.sent.isEmpty())
+        transport.link.value = ChatLink(EPOCH + 1, offerer = true, partnerMinor = 1, call = true)
+        transport.partnerFeatures.value = PartnerFeatures(EPOCH + 1, ProtocolFeatures.OVERLAY)
+        runCurrent()
+        assertTrue(live.available.value)
+    }
+
+    @Test
+    fun payloadsAreZeroedOnceReadWhateverBecameOfThem() = runTest {
+        // Security review L2: no plaintext copy of a reaction is left behind, sent, floated, refused or dropped.
+        val transport = FakeOverlay()
+        val (live, _) = live(transport)
+        val floated = inbound(reaction(ReactionKind.Fire, 30))
+        val stale = inbound(reaction(ReactionKind.Fire, 30), epoch = EPOCH + 1)
+        val malformed = inbound(byteArrayOf(1, 9, 9))
+        assertTrue(live.accept(floated))
+        assertFalse(live.accept(stale))
+        assertFalse(live.accept(malformed))
+        listOf(floated, stale, malformed).forEach { item -> assertTrue(item.payload.all { it.toInt() == 0 }) }
+    }
+
+    @Test
+    fun theSentPayloadIsZeroedOnceTheTransportHasIt() = runTest {
+        var handed: ByteArray? = null
+        val transport = object : OverlayTransport by FakeOverlay() {
+            override suspend fun sendOverlay(epoch: Int, payload: ByteArray): ChatSend {
+                handed = payload
+                return ChatSend.Sent
+            }
+        }
+        val (live, _) = live(transport)
+        assertEquals(ReactionSend.Sent, live.send(ReactionKind.Kiss))
+        assertTrue(checkNotNull(handed).all { it.toInt() == 0 })
     }
 
     @Test

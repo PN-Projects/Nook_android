@@ -382,6 +382,8 @@ class CallCoordinator(
 
     override val overlayInbound: Flow<OverlayInbound> get() = manager.overlayInbound
 
+    override val overlayClosed: StateFlow<Int?> get() = manager.overlayClosed
+
     override suspend fun sendOverlay(epoch: Int, payload: ByteArray): ChatSend = manager.sendOverlay(epoch, payload)
 
     override fun setStreaming(active: Boolean) = manager.setStreaming(active)

@@ -138,12 +138,22 @@ class PeerSessionManagerTest {
         aFeatures: Long = 0,
         bFeatures: Long = 0,
         bAnnounced: Long? = null,
+        aAnnounced: Long? = null,
     ): World {
         val network = FakeNetwork()
         val (sa, sb) = FakeSignaling.pair()
         sa.clock = SchedulerClock(testScheduler)
         sb.clock = SchedulerClock(testScheduler)
-        val a = Phone(backgroundScope, this, sa, network, seed = 1, partnerSeed = 2, features = aFeatures)
+        val a = Phone(
+            backgroundScope,
+            this,
+            sa,
+            network,
+            seed = 1,
+            partnerSeed = 2,
+            features = aFeatures,
+            announced = aAnnounced,
+        )
         val b = Phone(
             backgroundScope,
             this,
@@ -669,6 +679,7 @@ class PeerSessionManagerTest {
         val epoch = world.a.epoch()
         world.a.connection.closeChannel(SessionChannel.Overlay)
         runCurrent()
+        assertEquals("the reactions layer is told", epoch, world.a.manager.overlayClosed.value)
         assertEquals(ChatSend.Closed, world.a.manager.sendOverlay(epoch, byteArrayOf(1, 1, 0)))
         assertEquals(ChatSend.Sent, world.a.manager.sendChat(epoch, byteArrayOf(1)))
         assertEquals(PeerState.Connected, world.a.manager.room.value.state)
@@ -682,7 +693,141 @@ class PeerSessionManagerTest {
         openRoom(world)
         world.network.inject(world.b.engine, SessionChannel.Overlay, ByteArray(64) { 1 })
         settle()
+        assertTrue(world.b.manager.room.value.securityAlert)
         assertNull(world.b.manager.link.value)
+    }
+
+    @Test
+    fun aReplayedOverlayFrameEndsTheSessionAsASecurityFailure() = runTest {
+        // ADR-090 item 3: the overlay's sliding window refuses a frame it has already opened.
+        val world = world(aFeatures = ProtocolFeatures.OVERLAY, bFeatures = ProtocolFeatures.OVERLAY)
+        val toB = mutableListOf<OverlayInbound>()
+        backgroundScope.launch { world.b.manager.overlayInbound.collect { toB += it } }
+        var captured: ByteArray? = null
+        world.network.onFrame = { _, channel, frame ->
+            if (channel == SessionChannel.Overlay) captured = frame.copyOf()
+            frame
+        }
+        openRoom(world)
+        assertEquals(ChatSend.Sent, world.a.manager.sendOverlay(world.a.epoch(), byteArrayOf(1, 1, 0)))
+        runCurrent()
+        assertEquals(1, toB.size)
+        world.network.inject(world.b.engine, SessionChannel.Overlay, checkNotNull(captured))
+        settle()
+        assertEquals(1, toB.size)
+        assertTrue(world.b.manager.room.value.securityAlert)
+        assertNull(world.b.manager.link.value)
+    }
+
+    @Test
+    fun overlayFramesOutOfOrderInsideTheWindowAreAccepted() = runTest {
+        // The channel is unordered: a later frame may overtake an earlier one, and both still open.
+        val world = world(aFeatures = ProtocolFeatures.OVERLAY, bFeatures = ProtocolFeatures.OVERLAY)
+        val toB = mutableListOf<OverlayInbound>()
+        backgroundScope.launch { world.b.manager.overlayInbound.collect { toB += it } }
+        val held = ArrayList<ByteArray>()
+        world.network.onFrame = { _, channel, frame ->
+            if (channel == SessionChannel.Overlay) {
+                held += frame
+                null
+            } else {
+                frame
+            }
+        }
+        openRoom(world)
+        val epoch = world.a.epoch()
+        assertEquals(ChatSend.Sent, world.a.manager.sendOverlay(epoch, byteArrayOf(1, 1, 1)))
+        assertEquals(ChatSend.Sent, world.a.manager.sendOverlay(epoch, byteArrayOf(1, 2, 2)))
+        runCurrent()
+        assertEquals(2, held.size)
+        held.reversed().forEach { world.network.inject(world.b.engine, SessionChannel.Overlay, it) }
+        runCurrent()
+        assertEquals(listOf(listOf<Byte>(1, 2, 2), listOf<Byte>(1, 1, 1)), toB.map { it.payload.toList() })
+        assertFalse(world.b.manager.room.value.securityAlert)
+        assertNotNull(world.b.manager.link.value)
+    }
+
+    @Test
+    fun overlayToAPhoneThatDoesNotSpeakItIsASecurityFailure() = runTest {
+        // The second half of the agreement: A's Caps claim the bit but A itself has no overlay; B's frame is refused.
+        val world = world(aFeatures = 0, aAnnounced = ProtocolFeatures.OVERLAY, bFeatures = ProtocolFeatures.OVERLAY)
+        openRoom(world)
+        assertEquals(ChatSend.Sent, world.b.manager.sendOverlay(world.b.epoch(), byteArrayOf(1, 1, 0)))
+        settle()
+        assertTrue(world.a.manager.room.value.securityAlert)
+        assertNull(world.a.manager.link.value)
+    }
+
+    @Test
+    fun aClosedOverlayNeverHidesAFrameThePartnerHadNoRightToSend() = runTest {
+        // Security review L1: agreement first, as for the stream channel; closing never turns an attack into a drop.
+        val world = world(aFeatures = ProtocolFeatures.OVERLAY, bFeatures = ProtocolFeatures.OVERLAY, bAnnounced = 0)
+        openRoom(world)
+        world.a.connection.closeChannel(SessionChannel.Overlay)
+        runCurrent()
+        assertFalse(world.a.manager.room.value.securityAlert)
+        world.network.inject(world.a.engine, SessionChannel.Overlay, ByteArray(64) { 1 })
+        settle()
+        assertTrue(world.a.manager.room.value.securityAlert)
+        assertNull(world.a.manager.link.value)
+    }
+
+    @Test
+    fun anOverlayFrameBeforeCapsIsDroppedUnopenedAndLaterFramesStillOpen() = runTest {
+        // ADR-090: nothing is kept before Caps and no counter moves, so the next frame is inside the window.
+        val world = world(aFeatures = ProtocolFeatures.OVERLAY, bFeatures = ProtocolFeatures.OVERLAY)
+        val toA = mutableListOf<OverlayInbound>()
+        backgroundScope.launch { world.a.manager.overlayInbound.collect { toA += it } }
+        val held = holdCapsFrom(world, world.b)
+        wantRooms(world.b)
+        world.a.manager.connectRoom()
+        settle()
+        assertNotNull("A has B's Ready", world.a.manager.link.value)
+        assertEquals(ChatSend.Sent, world.b.manager.sendOverlay(world.b.epoch(), byteArrayOf(1, 1, 1)))
+        runCurrent()
+        assertTrue("dropped while Caps is unknown", toA.isEmpty())
+        world.network.onFrame = { _, _, frame -> frame }
+        held.toList().forEach { world.network.inject(world.a.engine, SessionChannel.Control, it) }
+        runCurrent()
+        assertEquals(ChatSend.Sent, world.b.manager.sendOverlay(world.b.epoch(), byteArrayOf(1, 2, 2)))
+        runCurrent()
+        assertEquals(listOf(listOf<Byte>(1, 2, 2)), toA.map { it.payload.toList() })
+        assertFalse(world.a.manager.room.value.securityAlert)
+        world.both.forEach { assertNotNull("the session stays up", it.manager.link.value) }
+    }
+
+    @Test
+    fun overlayBeforeCapsFromAPartnerWhoseCapsLackItIsASecurityFailure() = runTest {
+        // Security review L1: the early frames are judged when Caps arrives, as kept stream frames are.
+        val world = world(aFeatures = ProtocolFeatures.OVERLAY, bFeatures = ProtocolFeatures.OVERLAY, bAnnounced = 0)
+        val held = holdCapsFrom(world, world.b)
+        wantRooms(world.b)
+        world.a.manager.connectRoom()
+        settle()
+        assertEquals(ChatSend.Sent, world.b.manager.sendOverlay(world.b.epoch(), byteArrayOf(1, 1, 0)))
+        runCurrent()
+        assertFalse("not judged while Caps is unknown", world.a.manager.room.value.securityAlert)
+        world.network.onFrame = { _, _, frame -> frame }
+        held.toList().forEach { world.network.inject(world.a.engine, SessionChannel.Control, it) }
+        settle()
+        assertTrue(world.a.manager.room.value.securityAlert)
+        assertNull(world.a.manager.link.value)
+    }
+
+    /** Lets [sender]'s Ready pass and holds its later sealed control frames (Caps first) until the test injects. */
+    private fun holdCapsFrom(world: World, sender: Phone): ArrayList<ByteArray> {
+        val held = ArrayList<ByteArray>()
+        var sealed = 0
+        world.network.onFrame = { from, channel, frame ->
+            val sealedControl = channel == SessionChannel.Control && frame[0].toInt() and LOW_NIBBLE == SEALED
+            if (from.engine === sender.engine && sealedControl && sealed++ > 0) {
+                held += frame
+                null
+            } else {
+                frame
+            }
+        }
+        return held
     }
 
     @Test

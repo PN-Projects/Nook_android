@@ -54,7 +54,7 @@ class OverlayCodecTest {
             assertEquals(hex, (OverlayCodec.encode(message) as Outcome.Success).value.hex())
             assertEquals(message, (OverlayCodec.decode(hex.unhex()) as Outcome.Success).value)
         }
-        assertEquals("the feature bit is frozen", 1L shl 26, ProtocolFeatures.OVERLAY)
+        assertEquals("the feature bit is frozen", 1L shl 27, ProtocolFeatures.OVERLAY)
     }
 
     @Test

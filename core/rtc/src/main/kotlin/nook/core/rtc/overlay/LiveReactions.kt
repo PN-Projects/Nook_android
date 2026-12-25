@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -60,20 +61,26 @@ class LiveReactions(
     /** Mine as they leave, the partner's as they arrive. Hot; nothing is replayed to a late screen. */
     val reactions: SharedFlow<LiveReaction> = events.asSharedFlow()
 
-    /** Whether a reaction sent now could be seen: a confirmed session whose partner announced the overlay. */
-    val available: StateFlow<Boolean> =
-        combine(transport.link, transport.partnerFeatures) { link, features -> agreed(link, features) }
-            .stateIn(scope, SharingStarted.Eagerly, false)
+    /** The session whose partner sent a malformed overlay message: no more reactions in it, either way. */
+    private val refusedEpoch = MutableStateFlow<Int?>(null)
+
+    /**
+     * Whether a reaction sent now could be seen: a confirmed session whose partner announced the overlay, whose overlay
+     * is still open, and whose partner has not sent a malformed message (ADR-090 item 9: no button nor tray otherwise).
+     */
+    val available: StateFlow<Boolean> = combine(
+        transport.link,
+        transport.partnerFeatures,
+        refusedEpoch,
+        transport.overlayClosed,
+    ) { link, features, refused, closed -> usable(link, features, refused, closed) }
+        .stateIn(scope, SharingStarted.Eagerly, false)
 
     private val sendLock = Any()
     private val sendBucket = TokenBucket(SEND_RATE_PER_SECOND, SEND_BURST, clock.monotonicNanos())
 
     /** Touched only by [accept], which one collector calls in order. */
     private val receiveBucket = TokenBucket(RECEIVE_RATE_PER_SECOND, RECEIVE_BURST, clock.monotonicNanos())
-
-    /** The session whose partner sent a malformed overlay message: no more reactions in it, either way. */
-    @Volatile
-    private var refusedEpoch: Int? = null
 
     init {
         scope.launch { transport.overlayInbound.collect { accept(it) } }
@@ -82,7 +89,9 @@ class LiveReactions(
     /** Sends one reaction and floats it here too. Never throws; waits at most the session loop's send timeout. */
     suspend fun send(kind: ReactionKind): ReactionSend {
         val link = transport.link.value
-        if (link == null || !agreed(link, transport.partnerFeatures.value) || refusedEpoch == link.epoch) {
+        if (link == null ||
+            !usable(link, transport.partnerFeatures.value, refusedEpoch.value, transport.overlayClosed.value)
+        ) {
             return ReactionSend.Unavailable
         }
         val allowed = synchronized(sendLock) { sendBucket.tryAcquire(clock.monotonicNanos()) }
@@ -90,7 +99,12 @@ class LiveReactions(
         val position = position()
         val payload = (OverlayCodec.encode(OverlayMessage.Reaction(kind, position)) as? Outcome.Success)?.value
             ?: return ReactionSend.Unavailable
-        return when (transport.sendOverlay(link.epoch, payload)) {
+        val sent = try {
+            transport.sendOverlay(link.epoch, payload)
+        } finally {
+            payload.fill(0)
+        }
+        return when (sent) {
             ChatSend.Sent -> {
                 events.tryEmit(LiveReaction(kind, mine = true, position = position))
                 ReactionSend.Sent
@@ -114,17 +128,24 @@ class LiveReactions(
     /**
      * One opened overlay payload; true when it became a reaction on screen. O(1): every check before the decode is
      * constant time, and the decode reads at most [OverlayCodec.REACTION_SIZE] bytes of a refused-if-longer input.
+     * The payload is zeroed once read, whatever became of it (security review L2).
      */
-    internal fun accept(item: OverlayInbound): Boolean {
+    internal fun accept(item: OverlayInbound): Boolean = try {
+        decodeAndFloat(item)
+    } finally {
+        item.payload.fill(0)
+    }
+
+    private fun decodeAndFloat(item: OverlayInbound): Boolean {
         val link = transport.link.value
         val now = clock.monotonicNanos()
-        val usable = link != null && link.epoch == item.epoch && refusedEpoch != item.epoch &&
+        val fresh = link != null && link.epoch == item.epoch && refusedEpoch.value != item.epoch &&
             now - item.receivedAtNanos <= STALE_NANOS
-        if (!usable || !receiveBucket.tryAcquire(now)) return false
+        if (!fresh || !receiveBucket.tryAcquire(now)) return false
         val message = when (val decoded = OverlayCodec.decode(item.payload)) {
             is Outcome.Success -> decoded.value
             is Outcome.Failure -> {
-                refusedEpoch = item.epoch
+                refusedEpoch.value = item.epoch
                 return false
             }
         }
@@ -150,7 +171,10 @@ class LiveReactions(
         private const val MIN_POSITION = 12
         private const val MAX_POSITION = 88
 
-        private fun agreed(link: ChatLink?, features: PartnerFeatures?): Boolean = link != null &&
-            features?.epoch == link.epoch && ProtocolFeatures.has(features.features, ProtocolFeatures.OVERLAY)
+        /** O(1): the session's partner announced the overlay, which is neither closed nor refused in it. */
+        private fun usable(link: ChatLink?, features: PartnerFeatures?, refused: Int?, closed: Int?): Boolean =
+            link != null && features?.epoch == link.epoch &&
+                ProtocolFeatures.has(features.features, ProtocolFeatures.OVERLAY) &&
+                refused != link.epoch && closed != link.epoch
     }
 }

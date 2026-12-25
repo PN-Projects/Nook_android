@@ -607,6 +607,12 @@ class PeerSessionManager(
         /** The overlay channel closed: live reactions wait for the next session, chat and the call go on (ADR-090). */
         var overlayClosed = false
 
+        /**
+         * An overlay frame arrived before the partner's Caps (dropped unopened): judged when Caps arrives, so a partner
+         * that leaves the overlay bit out cannot hide its traffic in that window (security review L1, ADR-090).
+         */
+        var earlyOverlay = false
+
         /** The probe was started by a quiet Hello: if it fails, this phone joins that session instead of ringing. */
         var probeRoom = false
 
@@ -823,6 +829,11 @@ class PeerSessionManager(
     /** See [WatchTransport.streamClosed]. */
     val streamClosed: StateFlow<Int?> = streamClosedState.asStateFlow()
 
+    private val overlayClosedState = MutableStateFlow<Int?>(null)
+
+    /** See [OverlayTransport.overlayClosed]. */
+    val overlayClosed: StateFlow<Int?> = overlayClosedState.asStateFlow()
+
     /**
      * The Quality Lab's live view (CALL_QUALITY.md section 6): the current call's last minute of statistics and the
      * adaptation's decisions, kept after the call until the next one starts (the replay). Memory only; nothing here
@@ -955,9 +966,14 @@ class PeerSessionManager(
         if (payload.isEmpty() || payload.size > OverlayTransport.OVERLAY_PAYLOAD_MAX) return ChatSend.Closed
         val reply = CompletableDeferred<ChatSend>()
         val event = Event.ChatOut(epoch, payload.copyOf(), reply, SessionChannel.Overlay)
-        if (!chatOut.trySend(event).isSuccess) return ChatSend.Busy
-        return withTimeoutOrNull(CHAT_SEND_TIMEOUT) { reply.await() }
-            ?: if (event.claim()) timedOut(epoch) else reply.await()
+        try {
+            if (!chatOut.trySend(event).isSuccess) return ChatSend.Busy
+            return withTimeoutOrNull(CHAT_SEND_TIMEOUT) { reply.await() }
+                ?: if (event.claim()) timedOut(epoch) else reply.await()
+        } finally {
+            // Sealed or dropped by now, as in [sendStream]: the plaintext copy is not left behind (review L2).
+            event.payload.fill(0)
+        }
     }
 
     private fun timedOut(epoch: Int): ChatSend = if (linkState.value?.epoch == epoch) ChatSend.Busy else ChatSend.Closed
@@ -2052,7 +2068,7 @@ class PeerSessionManager(
             is EngineEvent.ChannelClosed -> when {
                 // Live reactions wait for the next session, before or after confirmation; nothing depends on them, so
                 // a lossy, optional channel closing never ends a session (ADR-090).
-                event.channel == SessionChannel.Overlay -> current.overlayClosed = true
+                event.channel == SessionChannel.Overlay -> closeOverlay(current)
                 // Chat alone closing (protocol review L1): a call goes on without it; a quiet session, which exists
                 // only for chat, has failed and backs off rather than being renewed at once.
                 event.channel == SessionChannel.Chat && current.confirmed ->
@@ -2249,6 +2265,7 @@ class PeerSessionManager(
                 partnerVideo = current.peer.partnerSigningKey.copyOf() to video
                 val decoded = video.filterValues { it.hardwareDecode }.keys
                 current.quality?.onPartnerVideo(decoded)?.let { target -> applyTarget(current, target) }
+                if (alive(current)) checkEarlyOverlay(current)
                 if (alive(current)) flushStream(current)
             }
             is ControlMessage.Media -> if (!current.room) viewState.update { it.copy(partner = message.state) }
@@ -2476,7 +2493,8 @@ class PeerSessionManager(
         while (alive(current) && current.earlyTransfer.isNotEmpty()) {
             deliverTransfer(current, current.earlyTransfer.removeFirst())
         }
-        flushStream(current)
+        checkEarlyOverlay(current)
+        if (alive(current)) flushStream(current)
     }
 
     /**
@@ -2598,23 +2616,58 @@ class PeerSessionManager(
     }
 
     /**
-     * An overlay frame (ADR-090). Lossy by design, so nothing is kept: before the partner's Ready and Caps, or after
-     * the channel closed, it is dropped unopened (no counter moves). Once Caps is known, a frame from a partner that
-     * did not announce the overlay, or to a phone that did not, is a broken or hostile sender (as for Watch). A frame
-     * that fails to open, forged or replayed, ends the session (section 4: authentication first, then the 64-entry
-     * window); the sender's bound keeps honest traffic far inside that window. A full inbound queue drops the newest.
+     * An overlay frame (ADR-090). Lossy by design, so nothing is kept: before the partner's Ready and Caps it is
+     * dropped unopened (no counter moves) and only remembered, so [checkEarlyOverlay] can judge it once Caps is known.
+     * After that, agreement comes first, as for the stream channel (security review L1): a frame from a partner that
+     * did not announce the overlay, or to a phone that did not, is a broken or hostile sender (as for Watch), even
+     * when the channel is closed for this session. A frame that fails to open, forged or replayed, ends the session
+     * (section 4: authentication first, then the 64-entry window); the sender's bound keeps honest traffic far inside
+     * that window.
      */
     private fun onOverlayFrame(current: Attempt, bytes: ByteArray) {
         val session = current.session ?: return fail(current, ErrorCode.CRYPTO_HANDSHAKE_FAILED, security = true)
-        if (!current.confirmed || current.partnerCaps == null || current.overlayClosed) return
+        if (!current.confirmed || current.partnerCaps == null) {
+            current.earlyOverlay = true
+            return
+        }
         if (!overlayAgreed(current)) return fail(current, ErrorCode.PROTOCOL_UNKNOWN_TYPE, security = true)
+        if (current.overlayClosed) return
         when (val opened = session.cipher.open(SessionChannel.Overlay, bytes)) {
             is Outcome.Failure -> fail(current, opened.error.code, security = true)
-            is Outcome.Success -> {
-                overlayIn.trySend(OverlayInbound(current.id, opened.value, clock.monotonicNanos()))
-                opened.value.fill(0)
-            }
+            is Outcome.Success -> deliverOverlay(current, opened.value)
         }
+    }
+
+    /**
+     * Bounded to [OverlayTransport.OVERLAY_PAYLOAD_MAX], far above every message this build defines: a longer payload
+     * from the authenticated partner is malformed and turns the overlay off for this session (PROTOCOL.md 9.1), before
+     * any copy is made. Every plaintext copy is zeroed once handed on or dropped (security review L2). A full inbound
+     * queue drops the newest.
+     */
+    private fun deliverOverlay(current: Attempt, plaintext: ByteArray) {
+        if (plaintext.size > OverlayTransport.OVERLAY_PAYLOAD_MAX) {
+            plaintext.fill(0)
+            closeOverlay(current)
+            return
+        }
+        val inbound = OverlayInbound(current.id, plaintext, clock.monotonicNanos())
+        plaintext.fill(0)
+        if (!overlayIn.trySend(inbound).isSuccess) inbound.payload.fill(0)
+    }
+
+    /**
+     * Overlay frames that arrived before the partner's Caps were dropped unopened; a partner whose Caps then leave the
+     * overlay out had no right to send them (security review L1, matching [flushStream] for the stream channel).
+     */
+    private fun checkEarlyOverlay(current: Attempt) {
+        if (!current.confirmed || current.partnerCaps == null || !current.earlyOverlay) return
+        current.earlyOverlay = false
+        if (!overlayAgreed(current)) fail(current, ErrorCode.PROTOCOL_UNKNOWN_TYPE, security = true)
+    }
+
+    private fun closeOverlay(current: Attempt) {
+        current.overlayClosed = true
+        overlayClosedState.value = current.id
     }
 
     private fun overlayAgreed(current: Attempt): Boolean {

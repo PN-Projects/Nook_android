@@ -23,8 +23,17 @@ interface OverlayTransport {
     val link: StateFlow<ChatLink?>
     val partnerFeatures: StateFlow<PartnerFeatures?>
 
-    /** Bounded: when the consumer falls [OVERLAY_INBOUND_CAPACITY] behind, newer payloads are dropped (lossy). */
+    /**
+     * Bounded: when the consumer falls [OVERLAY_INBOUND_CAPACITY] behind, newer payloads are dropped (lossy). The
+     * consumer zeroes each payload once it has read it.
+     */
     val overlayInbound: Flow<OverlayInbound>
+
+    /**
+     * The session whose overlay closed while the session went on (the channel closed, or the partner sent a payload
+     * longer than [OVERLAY_PAYLOAD_MAX]): reactions cannot be sent or received in it. Null until that happens.
+     */
+    val overlayClosed: StateFlow<Int?>
 
     /**
      * 1 to [OVERLAY_PAYLOAD_MAX] bytes. Never throws, never queues: Busy when the channel's buffer is full or the
@@ -34,7 +43,12 @@ interface OverlayTransport {
     suspend fun sendOverlay(epoch: Int, payload: ByteArray): ChatSend
 
     companion object {
-        const val OVERLAY_PAYLOAD_MAX = OverlayCodec.MAX_PAYLOAD
+        /**
+         * The session's own ceiling for one overlay payload, either way: above every message this build defines (a
+         * reaction is [OverlayCodec.REACTION_SIZE] bytes) and far below the wire's [OverlayCodec.MAX_PAYLOAD], so the
+         * inbound queue holds at most 32 x 16 bytes of partner-chosen plaintext (security review L2).
+         */
+        const val OVERLAY_PAYLOAD_MAX = 16
 
         /** A reaction is shown for at most 2 seconds: 32 waiting is more than a screen can show. */
         const val OVERLAY_INBOUND_CAPACITY = 32

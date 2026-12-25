@@ -35,7 +35,10 @@ data class SealedLocalState(val records: Map<MessageId, LetterRecord>, val clock
  * records both ways (plus O(n log n) to order them).
  */
 object LocalStateCodec {
-    /** Twice the letters the collection may hold: records of deleted letters age out by identifier. */
+    /**
+     * Twice the letters the collection may hold. [SealedLedger.evaluate] drops records of deleted letters first, so
+     * this bound is only a backstop for stored text and never pushes out a present letter's record.
+     */
     const val MAX_RECORDS = 512
     private const val MAX_TEXT = 64 * 1024
     private const val VERSION = "1"

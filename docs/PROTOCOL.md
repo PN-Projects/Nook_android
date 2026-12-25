@@ -703,6 +703,7 @@ A value that breaks any of these rules, or has another version, is skipped by th
 - The sender is never on the wire: the engine knows which phone wrote the value.
 - A local minute opens at that wall-clock time in the receiving phone's current zone, and never earlier than in the zone it was in when the letter arrived. The partner's zone is never sent.
 - Each phone keeps when a letter opens and whether it was opened, locally, never shared. Either phone may remove a letter (the sender's take-back, or the receiver's delete after opening), which removes it on both.
+- **Extension rule (frozen item types).** The item-type set of 0x5E01 is frozen at {1}: a build refuses an Add operation with any other item type for this collection (PROTOCOL_INVALID_FIELD), which stops the collection's sync for the session. New letter kinds (photo, voice, sticker) must therefore use the value's kind byte under item type 1, which older builds skip without stalling. Adding an item type needs a new collection type.
 
 ## 13. Sticker Messages and Pack Sharing
 

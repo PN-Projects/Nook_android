@@ -17,7 +17,8 @@ import nook.core.storage.notice.NoticeMirror
  * "Something for you" (COUPLE_FEATURES.md C1): the same words for every letter, never its text, the sender's name or
  * a count; private on a secure lock screen; none while Nook is on screen; none when the person chose to hide Nook's
  * notifications (the choice mirrored outside the database, ADR-083), or before that choice was ever read (fail
- * closed). One notification, replaced, never stacked.
+ * closed). One notification, replaced, never stacked; withdrawn on the next pass once notifications are hidden. The
+ * channel has a neutral name, since system settings show it.
  */
 class AndroidRevealNotifier(context: Context) : RevealNotifier {
     private val context = context.applicationContext
@@ -52,6 +53,12 @@ class AndroidRevealNotifier(context: Context) : RevealNotifier {
 
     override fun clear() {
         NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
+    }
+
+    /** One preference read (cached by the platform) and, when hidden or never read, one cancel. O(1). */
+    override fun clearIfHidden() {
+        val choice = NoticeMirror(context)
+        if (!choice.known() || choice.hidden()) clear()
     }
 
     private fun inForeground(): Boolean {

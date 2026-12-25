@@ -99,9 +99,77 @@ class SealedLedgerTest {
         val sent = Letter(id(1), SealedLetter(RevealAt.Moment(START + HOUR), "mine"), received = false)
         val result = SealedLedger.evaluate(listOf(sent), emptyMap(), ClockVerdict.Trusted(START + DAY), utc)
         assertEquals("mine", result.sent.single().text)
+        assertTrue("its time has passed", result.sent.single().mayBeOpen)
         assertTrue(result.received.isEmpty())
         assertTrue(result.records.isEmpty())
         assertTrue(result.upcoming.isEmpty())
+    }
+
+    @Test
+    fun `a sent letter may have been read once its time could have come anywhere`() {
+        // Security review M2: the take-back copy may promise nothing once the partner could have opened the letter.
+        val moment = Letter(id(1), SealedLetter(RevealAt.Moment(START + DAY), "moment"), received = false)
+        val minute = RevealAt.LocalMinute((START + DAY) / MINUTE)
+        val local = Letter(id(2), SealedLetter(minute, "local"), received = false)
+        fun mayBeOpen(verdict: ClockVerdict): Map<String, Boolean> {
+            val result = SealedLedger.evaluate(listOf(moment, local), emptyMap(), verdict, utc)
+            return result.sent.associate { it.text to it.mayBeOpen }
+        }
+
+        assertEquals(mapOf("moment" to false, "local" to false), mayBeOpen(ClockVerdict.Trusted(START)))
+        // A local time comes first in UTC+14, fourteen hours before it does in UTC.
+        val east = START + DAY - 14 * HOUR
+        assertEquals(
+            mapOf("moment" to false, "local" to true),
+            mayBeOpen(ClockVerdict.Trusted(east - SealedLedger.MAY_BE_OPEN_MARGIN_MILLIS)),
+        )
+        assertEquals(
+            mapOf("moment" to false, "local" to false),
+            mayBeOpen(ClockVerdict.Trusted(east - SealedLedger.MAY_BE_OPEN_MARGIN_MILLIS - 1)),
+        )
+        assertEquals(mapOf("moment" to true, "local" to true), mayBeOpen(ClockVerdict.Trusted(START + DAY)))
+        // The monotonic estimate counts, not a clock moved ahead.
+        assertEquals(mapOf("moment" to false, "local" to false), mayBeOpen(ClockVerdict.Ahead(START, 2 * DAY)))
+        // A rewound clock does not know the time: no promise.
+        assertEquals(mapOf("moment" to true, "local" to true), mayBeOpen(ClockVerdict.Rewound(DAY)))
+    }
+
+    @Test
+    fun `an opened letter stays opened after 600 other letters come and go`() {
+        // Security review L1: records of deleted letters must not push out those of letters still present.
+        val kept = received(0, START + HOUR, "kept")
+        var records = SealedLedger.evaluate(listOf(kept), emptyMap(), ClockVerdict.Trusted(START + HOUR), utc).records
+        records = SealedLedger.open(records, kept.id)!!
+        for (n in 1..600) {
+            val other = received(n, START + 2 * HOUR)
+            val withOther = SealedLedger.evaluate(listOf(kept, other), records, ClockVerdict.Trusted(START), utc)
+            records = LocalStateCodec.decodeRecords(LocalStateCodec.encodeRecords(withOther.records))
+            val gone = SealedLedger.evaluate(listOf(kept), records, ClockVerdict.Trusted(START), utc)
+            records = LocalStateCodec.decodeRecords(LocalStateCodec.encodeRecords(gone.records))
+        }
+        assertEquals(setOf(kept.id), records.keys)
+        val letter = SealedLedger.evaluate(listOf(kept), records, ClockVerdict.Trusted(START), utc).received.single()
+        assertEquals(LetterPhase.Opened, letter.phase)
+        assertEquals("kept", letter.text)
+    }
+
+    @Test
+    fun `a cut-off list prunes only absent records, and only over the bound`() {
+        val present = (0 until 10).map { received(it, START + HOUR) }
+        val stale = (1_000 until 1_000 + LocalStateCodec.MAX_RECORDS).associate {
+            id(it) to LetterRecord(LetterPhase.Opened, START)
+        }
+        val first = SealedLedger.evaluate(present, stale, ClockVerdict.Trusted(START), utc, complete = false)
+        assertEquals(LocalStateCodec.MAX_RECORDS, first.records.size)
+        present.forEach { assertTrue(it.id in first.records) }
+        // Under the bound with a cut-off list nothing absent is dropped (it may only be past the read limit).
+        val few = mapOf(id(2_000) to LetterRecord(LetterPhase.Opened, START))
+        val second = SealedLedger.evaluate(present, few, ClockVerdict.Trusted(START), utc, complete = false)
+        assertTrue(id(2_000) in second.records)
+        // With the whole collection in hand it goes.
+        val third = SealedLedger.evaluate(present, few, ClockVerdict.Trusted(START), utc)
+        assertFalse(id(2_000) in third.records)
+        assertTrue(third.changed)
     }
 
     @Test
@@ -137,6 +205,7 @@ class SealedLedgerTest {
 
     private companion object {
         const val START = 1_767_225_600_000L
+        const val MINUTE = 60_000L
         const val HOUR = 3_600_000L
         const val DAY = 24 * HOUR
         const val SEED = 89L

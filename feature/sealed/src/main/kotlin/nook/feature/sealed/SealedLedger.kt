@@ -24,8 +24,18 @@ class ReceivedLetter(
     override fun toString(): String = "ReceivedLetter($phase, redacted)"
 }
 
-/** A letter this phone sent; [dueHere]: when it would open in this phone's zone (exact for a moment). */
-class SentLetter(val id: MessageId, val revealAt: RevealAt, val dueHere: Long, val text: String) {
+/**
+ * A letter this phone sent; [dueHere]: when it would open in this phone's zone (exact for a moment). [mayBeOpen]: its
+ * time may have come somewhere, so the partner may already have read it (also true while this phone's clock is
+ * rewound, when the time is not known). The sender's phone never learns whether it was opened.
+ */
+class SentLetter(
+    val id: MessageId,
+    val revealAt: RevealAt,
+    val dueHere: Long,
+    val text: String,
+    val mayBeOpen: Boolean,
+) {
     override fun toString(): String = "SentLetter(redacted)"
 }
 
@@ -48,19 +58,32 @@ class LedgerResult(
  * - a received letter with no record gets one, Sealed, pinned at its opening instant in the current zone;
  * - Sealed becomes Ready when the clock guard allows a time at or after [RevealRule.due] (never while rewound);
  * - Ready becomes Opened only when the person opens it ([open]);
- * - a phase never goes back, so a letter already ready or opened stays so whatever the clock does later.
+ * - a phase never goes back, so a letter already ready or opened stays so whatever the clock does later;
+ * - records of letters no longer in the collection are dropped when [letters] is the whole collection ([complete]),
+ *   so records of deleted letters never push out those of letters still present (security review L1).
  *
- * O(n log n) for n letters (the sort); n is bounded by the collection's limit.
+ * O(n log n) for n letters (the sort) plus O(r) for r records; both are bounded.
  */
 object SealedLedger {
     /** Opening instants handed to the alarm at most. */
     const val MAX_UPCOMING = 16
 
+    /**
+     * A sent letter counts as possibly read this long before its earliest opening instant: the partner's clock may
+     * run ahead within the clock guard's tolerance, and this phone's screen refreshes about once a minute.
+     */
+    const val MAY_BE_OPEN_MARGIN_MILLIS = 5L * 60 * 1000
+
+    /**
+     * [complete]: [letters] is every letter of the collection (fewer than the read limit), so a record whose letter
+     * is absent belongs to a deleted letter.
+     */
     fun evaluate(
         letters: List<Letter>,
         records: Map<MessageId, LetterRecord>,
         verdict: ClockVerdict,
         zone: ZoneId,
+        complete: Boolean = letters.size < SealedCollection.MAX_LETTERS,
     ): LedgerResult {
         val openBy = verdict.openBy
         val kept = HashMap(records)
@@ -71,7 +94,8 @@ object SealedLedger {
         for (item in letters) {
             val at = item.letter.revealAt
             if (!item.received) {
-                sent += SentLetter(item.id, at, RevealRule.instant(at, zone), item.letter.text)
+                val mayBeOpen = openBy == null || openBy >= RevealRule.earliest(at) - MAY_BE_OPEN_MARGIN_MILLIS
+                sent += SentLetter(item.id, at, RevealRule.instant(at, zone), item.letter.text, mayBeOpen)
                 continue
             }
             val before = kept[item.id]
@@ -90,11 +114,32 @@ object SealedLedger {
             val text = item.letter.text.takeIf { now.phase == LetterPhase.Opened }
             received += ReceivedLetter(item.id, now.phase, due, at, text)
         }
+        // After the new records are in, so the bound counts them too.
+        if (prune(kept, letters, complete)) changed = true
         received.sortWith(RECEIVED_ORDER)
         sent.sortBy { it.dueHere }
         val upcoming = received.asSequence().filter { it.phase == LetterPhase.Sealed }.map { it.dueAt }
             .take(MAX_UPCOMING).toList()
         return LedgerResult(kept, received, sent, upcoming, newlyReady, changed)
+    }
+
+    /**
+     * Drops records of letters that are gone. With the whole collection in hand, every absent one goes. Otherwise only
+     * when over [LocalStateCodec.MAX_RECORDS], absent ones oldest first, so a present letter's record is never the
+     * one pushed out (present ones number at most [SealedCollection.MAX_LETTERS], half the bound). A cut-off read
+     * is told by the number of letters decoded, so letters skipped as unreadable could make a read past the limit
+     * look whole; honest builds never hold more than the limit (each phone at most half), so only a misbehaving
+     * partner could cause that, and then only records of its own letters reset. True when anything was dropped.
+     * O(r + n), plus O(r log r) when over the bound.
+     */
+    private fun prune(kept: HashMap<MessageId, LetterRecord>, letters: List<Letter>, complete: Boolean): Boolean {
+        val present = letters.mapTo(HashSet(letters.size * 2)) { it.id }
+        if (complete) return kept.keys.retainAll(present)
+        if (kept.size <= LocalStateCodec.MAX_RECORDS) return false
+        val absent = kept.keys.filter { it !in present }.sorted()
+        val excess = kept.size - LocalStateCodec.MAX_RECORDS
+        absent.take(excess).forEach(kept::remove)
+        return true
     }
 
     /** The records after the person opened [id]: only a Ready letter opens; anything else leaves them as they are. */

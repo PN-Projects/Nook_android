@@ -115,6 +115,28 @@ class ClockGuardTest {
     }
 
     @Test
+    fun `a clock moved forward stays held past the release time and opens nothing early`() {
+        // Security review M1: the 24-hour release applies to rewinds only; a year ahead for a day of real time must
+        // not become the truth within the boot.
+        val phone = Phone()
+        phone.read()
+        phone.pass(HOUR)
+        val real = phone.wall
+        phone.wall += 365 * DAY
+        assertTrue(phone.read() is ClockVerdict.Ahead)
+        phone.pass(ClockGuard.RELEASE_AFTER_MILLIS + MINUTE)
+        val verdict = phone.read()
+        assertTrue(verdict is ClockVerdict.Ahead)
+        assertEquals(real + ClockGuard.RELEASE_AFTER_MILLIS + MINUTE, verdict.openBy)
+        // Days later, still the monotonic estimate.
+        phone.pass(3 * DAY)
+        assertEquals(real + ClockGuard.RELEASE_AFTER_MILLIS + MINUTE + 3 * DAY, phone.read().openBy)
+        // Putting it right ends the hold at once.
+        phone.wall -= 365 * DAY
+        assertEquals(ClockVerdict.Trusted(phone.wall), phone.read())
+    }
+
+    @Test
     fun `creeping forward under the tolerance gains nothing in one boot`() {
         val phone = Phone()
         phone.read()

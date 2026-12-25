@@ -3,6 +3,7 @@ package nook.feature.sealed
 import nook.core.common.result.Outcome
 import nook.core.storage.StorageSession
 import nook.core.storage.db.SettingEntity
+import nook.core.storage.db.SharedSettingKeys
 
 /** Where [SealedLocalState] is kept. STORAGE_LOCKED while storage is locked. */
 interface SealedLocalStore {
@@ -34,7 +35,8 @@ class RoomSealedLocalStore(private val session: StorageSession) : SealedLocalSto
     }
 
     private companion object {
-        const val RECORDS = "sealed.records"
+        /** Pairing-scoped: an unpairing deletes it with the shared collections (security review L1). */
+        const val RECORDS = SharedSettingKeys.SEALED_RECORDS
         const val CLOCK = "sealed.clock"
     }
 }

@@ -133,10 +133,17 @@ private fun Letters(state: SealedSnapshot, problem: SealedProblem?, viewModel: S
         }
     }
     confirming?.let { id ->
-        val sent = state.sent.any { it.id == id }
+        val sent = state.sent.firstOrNull { it.id == id }
+        // Honest copy (rule 20, security review M2): the sender never learns whether a letter was opened, and a take
+        // back reaches the partner's phone only when both are next online.
+        val (title, body) = when {
+            sent == null -> R.string.sealed_delete_title to R.string.sealed_delete_body
+            sent.mayBeOpen -> R.string.sealed_delete_title to R.string.sealed_delete_sent_body
+            else -> R.string.sealed_take_back_title to R.string.sealed_take_back_body
+        }
         NookConfirmDialog(
-            title = stringResource(if (sent) R.string.sealed_take_back_title else R.string.sealed_delete_title),
-            body = stringResource(if (sent) R.string.sealed_take_back_body else R.string.sealed_delete_body),
+            title = stringResource(title),
+            body = stringResource(body),
             confirmText = stringResource(R.string.sealed_confirm_delete),
             dismissText = stringResource(R.string.sealed_cancel),
             onConfirm = {
@@ -234,7 +241,10 @@ private fun OpenedCard(letter: ReceivedLetter, onDelete: () -> Unit) {
     }
 }
 
-/** A letter this person sent: when it opens, its words (theirs to read), and Take back. */
+/**
+ * A letter this person sent: when it opens, its words (theirs to read), and Take back; once its time may have come
+ * anywhere, the same action reads "Delete from both phones", since the partner may already have read it.
+ */
 @Composable
 private fun SentCard(letter: SentLetter, onTakeBack: () -> Unit) {
     Card {
@@ -252,7 +262,8 @@ private fun SentCard(letter: SentLetter, onTakeBack: () -> Unit) {
                 color = Nook.colors.textSecondary,
             )
         }
-        NookIconButton(NookIcons.Delete, stringResource(R.string.sealed_take_back), onClick = onTakeBack)
+        val label = if (letter.mayBeOpen) R.string.sealed_delete else R.string.sealed_take_back
+        NookIconButton(NookIcons.Delete, stringResource(label), onClick = onTakeBack)
     }
 }
 

@@ -79,7 +79,16 @@ class SealedRevealsTest {
             announced++
         }
 
-        override fun clear() = Unit
+        var hidden = false
+        var cleared = 0
+
+        override fun clear() {
+            cleared++
+        }
+
+        override fun clearIfHidden() {
+            if (hidden) clear()
+        }
     }
 
     private class Phone(val test: TestScope, val rank: Int, val zone: ZoneId) {
@@ -384,6 +393,35 @@ class SealedRevealsTest {
         assertTrue(bob.snapshot.received.isEmpty())
         assertTrue(alice.snapshot.sent.isEmpty())
         assertEquals(ErrorCode.STORAGE_NOT_FOUND, bob.reveals.delete(kept).code())
+    }
+
+    @Test
+    fun `a sent letter offers take back before its time and an honest delete after it`() = runTest {
+        val (alice, _, wire) = pair()
+        settle()
+        val (at, _) = nineTomorrow(KOLKATA)
+        alice.reveals.send("for later", at)
+        wire.connect()
+        settle()
+        assertEquals(false, alice.snapshot.sent.single().mayBeOpen)
+        // 09:00 local comes first in UTC+14, fourteen hours before it does in UTC: past that, they may have read it.
+        val earliest = RevealRule.earliest(at)
+        settle(earliest - SealedLedger.MAY_BE_OPEN_MARGIN_MILLIS - alice.time.nowEpochMillis() - MINUTE)
+        assertEquals(false, alice.snapshot.sent.single().mayBeOpen)
+        settle(2 * MINUTE)
+        assertEquals(true, alice.snapshot.sent.single().mayBeOpen)
+        // Still removable from both phones.
+        assertTrue(alice.reveals.delete(alice.snapshot.sent.single().id) is Outcome.Success)
+    }
+
+    @Test
+    fun `hiding notifications withdraws one already posted on the next pass`() = runTest {
+        val (_, bob, _) = pair()
+        settle()
+        assertEquals(0, bob.notifier.cleared)
+        bob.notifier.hidden = true
+        settle(MINUTE + SECOND)
+        assertTrue(bob.notifier.cleared > 0)
     }
 
     private fun Outcome<*>.code(): ErrorCode? = (this as? Outcome.Failure)?.error?.code

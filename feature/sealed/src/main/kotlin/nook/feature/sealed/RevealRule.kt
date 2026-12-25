@@ -24,6 +24,16 @@ object RevealRule {
      */
     fun due(at: RevealAt, zone: ZoneId, pinned: Long): Long = maxOf(pinned, instant(at, zone))
 
+    /**
+     * The earliest instant [at] can open on any phone: a moment itself; a local minute where it comes first, in the
+     * farthest east zone on Earth (UTC+14). The sender uses it to tell whether the partner may already have read a
+     * letter (security review M2). O(1).
+     */
+    fun earliest(at: RevealAt): Long = when (at) {
+        is RevealAt.Moment -> at.epochMillis
+        is RevealAt.LocalMinute -> at.minute * MILLIS_PER_MINUTE - EAST_MILLIS
+    }
+
     /** The local date and time of a [RevealAt.LocalMinute], for display. */
     fun localMinuteDate(minute: Long): LocalDateTime =
         LocalDateTime.ofEpochSecond(minute * SECONDS_PER_MINUTE, 0, ZoneOffset.UTC)
@@ -32,4 +42,8 @@ object RevealRule {
     fun localMinuteOf(date: LocalDateTime): Long = date.toEpochSecond(ZoneOffset.UTC) / SECONDS_PER_MINUTE
 
     private const val SECONDS_PER_MINUTE = 60L
+    private const val MILLIS_PER_MINUTE = 60_000L
+
+    /** UTC+14, the widest offset east. */
+    private const val EAST_MILLIS = 14L * 60 * 60 * 1000
 }

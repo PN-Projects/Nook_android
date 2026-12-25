@@ -58,8 +58,12 @@ val ClockVerdict.openBy: Long?
  * - same boot (same boot count, elapsed time not gone back): time can run at most the monotonic estimate plus the
  *   tolerance; a wall clock beyond that is [ClockVerdict.Ahead] and the estimate is used;
  * - any boot: a time more than the tolerance below the high-water mark is [ClockVerdict.Rewound];
- * - an inconsistency that lasts [RELEASE_AFTER_MILLIS] of real time in one boot is accepted as the new truth (a phone
- *   whose clock was genuinely wrong is not stuck for ever); a reboot restarts that count.
+ * - a rewind that lasts [RELEASE_AFTER_MILLIS] of real time in one boot is accepted as the new truth (a phone whose
+ *   clock was genuinely wrong is not stuck for ever); a reboot restarts that count. Releasing a rewind can only make
+ *   letters open later, never earlier;
+ * - a clock ahead is never released within the boot: letters keep opening by the monotonic estimate, late by at most
+ *   the old clock error and never early, until the clock is put right or the phone restarts (security review M1:
+ *   releasing it would let a clock moved forward for a day open every letter in between early).
  *
  * O(1) time and space per reading.
  */
@@ -67,7 +71,7 @@ object ClockGuard {
     /** Network time corrections and small drift are not tampering. */
     const val TOLERANCE_MILLIS = 2L * 60 * 1000
 
-    /** An inconsistency this old (in real time, one boot) is accepted. */
+    /** A rewind this old (in real time, one boot) is accepted. */
     const val RELEASE_AFTER_MILLIS = 24L * 60 * 60 * 1000
 
     /** The verdict for [reading] and the state to remember after it. [state] null: the first reading ever. */
@@ -92,8 +96,9 @@ object ClockGuard {
             return ClockVerdict.Trusted(wall) to kept
         }
         val heldSince = state.heldSinceElapsed?.takeIf { sameBoot } ?: elapsed
-        if (elapsed - heldSince >= RELEASE_AFTER_MILLIS) {
-            // Long enough: the wall clock is the truth again, and the high-water mark follows it down if need be.
+        if (!ahead && elapsed - heldSince >= RELEASE_AFTER_MILLIS) {
+            // A rewind held long enough: the wall clock is the truth again, and the high-water mark follows it down.
+            // Only a rewind: this makes letters open later, never earlier. A clock ahead is never released here.
             return ClockVerdict.Trusted(wall) to fresh(wall, reading)
         }
         // Keep the anchor on the best estimate of real time, so putting the clock right ends the hold at once.

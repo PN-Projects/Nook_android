@@ -99,6 +99,9 @@ enum class DomainLabel(val value: String) {
     EarlyInboxTag("nook/v1/early-inbox/tag"),
     EarlyInboxPairing("nook/v1/early-inbox/pairing"),
 
+    /** The sealed-letter alarm mirror: opening instants wrapped under their own no-auth Keystore key (ADR-089). */
+    WrapSealedAlarm("nook/v1/wrap/sealed-alarm"),
+
     // Attachment transfer chunks (ADR-068, PROTOCOL.md section 7).
     TransferChunk("nook/v1/transfer/chunk"),
 

@@ -45,7 +45,10 @@ class SealedSnapshot(
     }
 }
 
-/** Arms the reveal alarm for the soonest of [upcoming] (wall instants), [now] being the trusted time. */
+/**
+ * Arms the reveal alarm for the soonest of [upcoming] (wall instants), [now] being the trusted time. Called on every
+ * pass; an implementation skips work when nothing changed.
+ */
 fun interface RevealScheduler {
     fun plan(upcoming: List<Long>, now: Long)
 }
@@ -55,6 +58,9 @@ interface RevealNotifier {
     fun announce()
 
     fun clear()
+
+    /** Clears a posted notification once the person chose to hide Nook's notifications (security review L3). */
+    fun clearIfHidden()
 }
 
 /**
@@ -124,9 +130,6 @@ class SealedReveals(
     @Volatile
     private var latest: List<Letter>? = null
 
-    /** What the alarm was last armed for (guarded by [lock]): re-arming the same list is skipped. */
-    private var planned: List<Long>? = null
-
     val state: StateFlow<SealedSnapshot> = snapshotState.asStateFlow()
 
     fun start() {
@@ -171,9 +174,10 @@ class SealedReveals(
     }
 
     /**
-     * Removes a letter from both phones: one this phone sent, at any time (taking it back before it opens), or a
-     * received one once opened. STORAGE_NOT_FOUND for an unknown letter, PROTOCOL_INVALID_FIELD for a received letter
-     * not opened yet.
+     * Removes a letter from this phone now and from the partner's at the next session: one this phone sent, at any
+     * time (a take-back before its time; after it, the partner may already have read it, [SentLetter.mayBeOpen]), or
+     * a received one once opened. STORAGE_NOT_FOUND for an unknown letter, PROTOCOL_INVALID_FIELD for a received
+     * letter not opened yet.
      */
     suspend fun delete(id: MessageId): Outcome<Unit> {
         val letters = latest ?: return failure(ErrorCode.STORAGE_LOCKED)
@@ -225,11 +229,11 @@ class SealedReveals(
         val saved = store.save(SealedLocalState(result.records, clockState))
         if (saved is Outcome.Failure) return retry(saved)
         val now = verdict.openBy ?: reading.wallMillis
-        if (result.upcoming != planned) {
-            scheduler.plan(result.upcoming, now)
-            planned = result.upcoming
-        }
+        // Every pass: the alarm receiver rewrites the mirror while Nook is closed, so an in-memory "already planned"
+        // could leave it wrong; the scheduler compares with the mirror itself (security review L2).
+        scheduler.plan(result.upcoming, now)
         if (result.newlyReady > 0) notifier.announce()
+        notifier.clearIfHidden()
         snapshotState.value = SealedSnapshot(true, result.received, result.sent, notice(verdict))
         val next = result.upcoming.firstOrNull()
         return if (next == null || verdict.openBy == null) {

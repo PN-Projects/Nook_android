@@ -2,10 +2,14 @@ package nook.feature.sealed
 
 import nook.core.protocol.chat.MessageId
 import nook.core.protocol.sealed.SealedCodec
+import nook.core.testing.FakeKeyWrapper
+import nook.core.testing.SeededRandomSource
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Base64
 import kotlin.random.Random
 
 /** The text forms kept in settings and in the alarm mirror (ADR-089): round trips, bounds, total parsers. */
@@ -74,6 +78,32 @@ class LocalStateCodecTest {
         assertTrue(RevealDues.decode("a,b,,${SealedCodec.MAX_EPOCH_MILLIS * 2}").isEmpty())
         assertTrue(RevealDues.decode(null).isEmpty())
         assertTrue(RevealDues.decode("1".repeat(600)).isEmpty())
+    }
+
+    @Test
+    fun `the alarm mirror is sealed, never readable in the clear, and fails closed`() {
+        // Security review M3: the stored text reveals no instant without the Keystore key.
+        val wrapper = FakeKeyWrapper()
+        val dues = listOf(START + 1_000, START + 2_000)
+        val stored = SealedDues.seal(dues, wrapper)!!
+        val raw = String(Base64.getDecoder().decode(stored), Charsets.ISO_8859_1)
+        assertFalse(raw.contains(START.toString().take(6)))
+        assertEquals(dues, SealedDues.open(stored, wrapper))
+        // Nothing to keep is nothing stored.
+        assertNull(SealedDues.seal(emptyList(), wrapper))
+        // Tampered, malformed, oversized, plain (an older build's form) or from another key: no instants.
+        val flipped = stored.toCharArray().also { it[it.size / 2] = if (it[it.size / 2] == 'A') 'B' else 'A' }
+        assertTrue(SealedDues.open(String(flipped), wrapper).isEmpty())
+        assertTrue(SealedDues.open("not base64 !", wrapper).isEmpty())
+        assertTrue(SealedDues.open("A".repeat(2_000), wrapper).isEmpty())
+        assertTrue(SealedDues.open(RevealDues.encode(dues), wrapper).isEmpty())
+        assertTrue(SealedDues.open(stored, FakeKeyWrapper(SeededRandomSource(7))).isEmpty())
+        // A key that cannot be used stores nothing rather than the clear text; a destroyed key opens nothing.
+        wrapper.unavailable = true
+        assertNull(SealedDues.seal(dues, wrapper))
+        wrapper.unavailable = false
+        wrapper.destroy()
+        assertTrue(SealedDues.open(stored, wrapper).isEmpty())
     }
 
     private companion object {

@@ -26,7 +26,8 @@
     <string name="sealed_delete_title">Delete this letter?</string>
     <string name="sealed_delete_body">It goes from both phones.</string>
     <string name="sealed_take_back_title">Take this letter back?</string>
-    <string name="sealed_take_back_body">It goes from both phones, and they never see it.</string>
+    <string name="sealed_take_back_body">It goes from your phone now and from theirs the next time you are both online. If its time comes before then, they may read it.</string>
+    <string name="sealed_delete_sent_body">It goes from your phone now and from theirs the next time you are both online. Its time may have come, so they may already have read it.</string>
     <string name="sealed_confirm_delete">Delete</string>
     <string name="sealed_cancel">Cancel</string>
     <plurals name="sealed_days">
@@ -66,5 +67,6 @@
     <string name="sealed_problem_failed">That did not work. Try again in a moment.</string>
 
     <string name="sealed_notification">Something for you</string>
-    <string name="sealed_channel_name">Sealed letters</string>
+    <!-- Neutral on purpose: the channel name shows in system settings and on a long press (security review L3). -->
+    <string name="sealed_channel_name">Reminders</string>
 </resources>

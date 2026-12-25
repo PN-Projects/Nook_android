@@ -9,7 +9,13 @@ import android.content.Intent
 import android.os.Build
 import android.os.SystemClock
 import androidx.core.content.edit
+import nook.core.common.result.Outcome
+import nook.core.crypto.DomainLabel
+import nook.core.crypto.SecretBytes
+import nook.core.crypto.keystore.AndroidKeystoreKeyWrapper
+import nook.core.crypto.keystore.KeyWrapper
 import nook.core.protocol.sealed.SealedCodec
+import java.util.Base64
 
 /**
  * The opening instants waiting for an alarm, as text (ADR-089): sorted, distinct, at most
@@ -19,14 +25,15 @@ object RevealDues {
     private const val SEPARATOR = ','
     private const val MAX_TEXT = 512
 
-    fun encode(dues: List<Long>): String = clean(dues).joinToString(SEPARATOR.toString())
+    fun encode(dues: List<Long>): String = normalize(dues).joinToString(SEPARATOR.toString())
 
     fun decode(text: String?): List<Long> {
         if (text.isNullOrEmpty() || text.length > MAX_TEXT) return emptyList()
-        return clean(text.split(SEPARATOR).mapNotNull(String::toLongOrNull))
+        return normalize(text.split(SEPARATOR).mapNotNull(String::toLongOrNull))
     }
 
-    private fun clean(dues: List<Long>): List<Long> = dues
+    /** What the mirror would hold for [dues]: in range, distinct, sorted, at most [SealedLedger.MAX_UPCOMING]. */
+    fun normalize(dues: List<Long>): List<Long> = dues
         .filter { it in SealedCodec.MIN_EPOCH_MILLIS..SealedCodec.MAX_EPOCH_MILLIS + DAY_MILLIS }
         .distinct()
         .sorted()
@@ -37,22 +44,70 @@ object RevealDues {
 }
 
 /**
- * The opening instants of sealed letters, outside the encrypted database so that a reboot, or the alarm itself, can
- * arm the next alarm while Nook is closed and locked (ADR-089). Times only: no text, no names, no identifiers. In
- * app-private preferences, excluded from backup like every Nook file, deleted by the phone wipe.
+ * The mirror's stored form (ADR-089 item 7, security review M3): the instants' text wrapped (AES-256-GCM in the
+ * Keystore, through [KeyWrapper]) under associated data that binds it to this purpose, then Base64. A copy of the
+ * preferences file alone reveals nothing. Total: anything that does not open reads as no instants (the letters then
+ * open at the next unlock instead of by the alarm). O(k) for k ≤ [SealedLedger.MAX_UPCOMING] instants.
  */
-class RevealMirror(context: Context) {
+object SealedDues {
+    private val AD = DomainLabel.WrapSealedAlarm.associatedData()
+
+    /** The largest stored text accepted: 16 instants, the wrapping and Base64 fit well inside. */
+    private const val MAX_STORED = 1_024
+
+    /** [dues] sealed for storage, or null when there is nothing to keep or the key cannot be used. */
+    fun seal(dues: List<Long>, wrapper: KeyWrapper): String? {
+        val text = RevealDues.encode(dues)
+        if (text.isEmpty()) return null
+        return SecretBytes.adopt(text.toByteArray(Charsets.UTF_8)).use { plain ->
+            when (val wrapped = wrapper.wrap(plain, AD)) {
+                is Outcome.Failure -> null
+                is Outcome.Success -> Base64.getEncoder().encodeToString(wrapped.value)
+            }
+        }
+    }
+
+    /** The instants in [stored], or none when it is missing, malformed, tampered with or its key is gone. */
+    fun open(stored: String?, wrapper: KeyWrapper): List<Long> {
+        if (stored.isNullOrEmpty() || stored.length > MAX_STORED) return emptyList()
+        val blob = try {
+            Base64.getDecoder().decode(stored)
+        } catch (_: IllegalArgumentException) {
+            return emptyList()
+        }
+        return when (val opened = wrapper.unwrap(blob, AD)) {
+            is Outcome.Failure -> emptyList()
+            is Outcome.Success -> opened.value.use { plain ->
+                plain.read { RevealDues.decode(String(it, Charsets.UTF_8)) }
+            }
+        }
+    }
+}
+
+/**
+ * The opening instants of sealed letters, outside the encrypted database so that a reboot, or the alarm itself, can
+ * arm the next alarm while Nook is closed and locked (ADR-089). Times only: no text, no names, no identifiers, and
+ * those sealed ([SealedDues]) under a Keystore key of their own. It needs no user authentication and no unlocked
+ * device, since the alarm and the boot receiver run while the phone is locked; a wipe deletes it with every Nook key
+ * and the preferences file with every other. In app-private preferences, excluded from backup like every Nook file.
+ * Never written in the clear: when the key cannot be used the entry is removed instead.
+ */
+class RevealMirror(context: Context, private val wrapper: KeyWrapper = AndroidKeystoreKeyWrapper(ALIAS)) {
     private val preferences = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
-    fun dues(): List<Long> = RevealDues.decode(preferences.getString(KEY, null))
+    fun dues(): List<Long> = SealedDues.open(preferences.getString(KEY, null), wrapper)
 
     fun write(dues: List<Long>) {
-        preferences.edit { putString(KEY, RevealDues.encode(dues)) }
+        val sealed = SealedDues.seal(dues, wrapper)
+        preferences.edit { if (sealed == null) remove(KEY) else putString(KEY, sealed) }
     }
 
     private companion object {
         const val FILE = "nook_sealed_alarm"
         const val KEY = "dues"
+
+        /** Keystore alias base; the wrapper adds the "nook." prefix (wiped with every Nook key) and the policy. */
+        const val ALIAS = "sealed-alarm"
     }
 }
 
@@ -98,14 +153,25 @@ object RevealAlarms {
     }
 }
 
-/** [RevealScheduler] for the app: remembers the instants and arms the alarm for the soonest. */
+/**
+ * [RevealScheduler] for the app: remembers the instants and arms the alarm for the soonest. Skips the work only when
+ * this process already armed the alarm and the mirror still holds the same instants: the alarm receiver rewrites the
+ * mirror while Nook is closed, and a force stop clears alarms but not the mirror, so either way the next pass re-arms
+ * (security review L2). One Keystore unwrap per pass when nothing changed.
+ */
 class AlarmRevealScheduler(context: Context) : RevealScheduler {
     private val context = context.applicationContext
     private val mirror = RevealMirror(this.context)
 
+    @Volatile
+    private var armed = false
+
     override fun plan(upcoming: List<Long>, now: Long) {
-        mirror.write(upcoming)
-        RevealAlarms.arm(context, upcoming.minOrNull(), now)
+        val wanted = RevealDues.normalize(upcoming)
+        if (armed && mirror.dues() == wanted) return
+        mirror.write(wanted)
+        RevealAlarms.arm(context, wanted.firstOrNull(), now)
+        armed = true
     }
 }
 

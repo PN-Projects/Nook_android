@@ -12,7 +12,14 @@ object SharedSettingKeys {
     /** This phone's author rank in the pairing (0 or 1): breaks ties between equal Lamport clocks (ADR-066). */
     const val RANK = "shared.rank"
 
-    val PAIRING_SCOPED = listOf(RANK)
+    /**
+     * This phone's records of received sealed letters (phase and pinned opening instant, ADR-089): identifiers of the
+     * pairing's letters, so they end with it. The sealed clock guard's state (`sealed.clock`) is the phone's own and
+     * stays.
+     */
+    const val SEALED_RECORDS = "sealed.records"
+
+    val PAIRING_SCOPED = listOf(RANK, SEALED_RECORDS)
 }
 
 /**

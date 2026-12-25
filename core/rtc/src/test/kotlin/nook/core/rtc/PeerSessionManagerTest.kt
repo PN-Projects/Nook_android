@@ -663,6 +663,29 @@ class PeerSessionManagerTest {
     }
 
     @Test
+    fun aClosedOverlayChannelStopsReactionsButNeitherChatNorTheSession() = runTest {
+        val world = world(aFeatures = ProtocolFeatures.OVERLAY, bFeatures = ProtocolFeatures.OVERLAY)
+        openRoom(world)
+        val epoch = world.a.epoch()
+        world.a.connection.closeChannel(SessionChannel.Overlay)
+        runCurrent()
+        assertEquals(ChatSend.Closed, world.a.manager.sendOverlay(epoch, byteArrayOf(1, 1, 0)))
+        assertEquals(ChatSend.Sent, world.a.manager.sendChat(epoch, byteArrayOf(1)))
+        assertEquals(PeerState.Connected, world.a.manager.room.value.state)
+        assertNotNull(world.a.manager.link.value)
+    }
+
+    @Test
+    fun aForgedOverlayFrameEndsTheSessionAsASecurityFailure() = runTest {
+        // Fail closed (ADR-090 item 3): the lossy channel is authenticated like every other.
+        val world = world(aFeatures = ProtocolFeatures.OVERLAY, bFeatures = ProtocolFeatures.OVERLAY)
+        openRoom(world)
+        world.network.inject(world.b.engine, SessionChannel.Overlay, ByteArray(64) { 1 })
+        settle()
+        assertNull(world.b.manager.link.value)
+    }
+
+    @Test
     fun streamPayloadsFlowBetweenPhonesThatBothAnnouncedStreamMode() = runTest {
         val both = ProtocolFeatures.WATCH or ProtocolFeatures.WATCH_STREAM
         val world = world(aFeatures = both, bFeatures = both)

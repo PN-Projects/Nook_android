@@ -2050,6 +2050,9 @@ class PeerSessionManager(
             is EngineEvent.Transport -> onTransport(current, event.state)
             is EngineEvent.ChannelOpen -> startHandshake(current)
             is EngineEvent.ChannelClosed -> when {
+                // Live reactions wait for the next session, before or after confirmation; nothing depends on them, so
+                // a lossy, optional channel closing never ends a session (ADR-090).
+                event.channel == SessionChannel.Overlay -> current.overlayClosed = true
                 // Chat alone closing (protocol review L1): a call goes on without it; a quiet session, which exists
                 // only for chat, has failed and backs off rather than being renewed at once.
                 event.channel == SessionChannel.Chat && current.confirmed ->
@@ -2058,8 +2061,6 @@ class PeerSessionManager(
                 event.channel == SessionChannel.Transfer && current.confirmed -> current.transferClosed = true
                 // Stream mode waits for the next session; the watch session has its own reconnect wait (ADR-076).
                 event.channel == SessionChannel.Stream && current.confirmed -> closeStream(current)
-                // Live reactions wait for the next session; nothing else depends on them (ADR-090).
-                event.channel == SessionChannel.Overlay && current.confirmed -> current.overlayClosed = true
                 current.confirmed -> end(current, CallEnd.PartnerHungUp)
                 else -> fail(current, ErrorCode.PEER_CONNECTION_FAILED)
             }

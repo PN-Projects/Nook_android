@@ -7,8 +7,10 @@ import java.time.ZoneId
 
 /**
  * What the editor holds while the person types (ADR-088): plain values, so it survives configuration changes and is
- * tested without a screen. [shareZone] is off unless the person turns it on for this countdown (CLAUDE.md rule 11):
- * only then does [toCountdown] attach this phone's zone, and only to a moment ([CountdownWhen.At]).
+ * tested without a screen. [shareZone] starts off in every editing session, for a new countdown and an edit alike,
+ * and is on only once the person turns it on in this session (CLAUDE.md rule 11): only then does [toCountdown] attach
+ * this phone's zone, and only to a moment ([CountdownWhen.At]). It never starts from the stored zone or from this
+ * phone's zone, so whether a zone survives an edit says nothing about where the editor is.
  */
 data class CountdownDraft(
     val yearly: Boolean,
@@ -31,8 +33,12 @@ data class CountdownDraft(
      * The countdown this draft describes, with [title], in this phone's [zone]. A local time that a daylight-saving
      * gap skips moves forward by the gap's length, and one an overlap repeats takes the earlier offset (java.time's
      * rules for ZonedDateTime.of).
+     *
+     * [zoneSharingAllowed] is the hook for the person's global sharing controls (COUPLE_FEATURES.md "Sharing with
+     * [partner]": the "Local time and time zone" toggle and "Pause all sharing", not built yet, ADR-088 item 4): when
+     * false, no zone is attached whatever [shareZone] says. Until those controls exist the editor passes true.
      */
-    fun toCountdown(title: String, zone: ZoneId): CountdownCheck {
+    fun toCountdown(title: String, zone: ZoneId, zoneSharingAllowed: Boolean = true): CountdownCheck {
         val whenever = when {
             yearly -> CountdownWhen.Yearly(date.monthValue, date.dayOfMonth, if (countYears) date.year else null)
             allDay -> CountdownWhen.OnDay(date)
@@ -40,7 +46,7 @@ data class CountdownDraft(
                 date.atTime(LocalTime.of(hour, minute)).atZone(zone).toInstant().toEpochMilli(),
             )
         }
-        return Countdown.of(title, whenever, if (isMoment && shareZone) zone else null)
+        return Countdown.of(title, whenever, if (isMoment && shareZone && zoneSharingAllowed) zone else null)
     }
 
     companion object {
@@ -49,7 +55,9 @@ data class CountdownDraft(
 
         /**
          * A draft for [existing], seen from this phone ([zone] at [nowMillis]), or a new one: tomorrow, all day. The
-         * zone switch starts on only when the countdown already carries this phone's own zone.
+         * zone switch always starts off (ADR-088 item 4): countdowns do not record who set them, so a stored zone
+         * equal to this phone's may be the partner's, and starting from it would share this person's zone without
+         * their choice. An edit therefore drops a stored zone unless the person turns the switch on again.
          */
         fun from(existing: Countdown?, nowMillis: Long, zone: ZoneId): CountdownDraft {
             val today = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
@@ -67,7 +75,6 @@ data class CountdownDraft(
                     val local = Instant.ofEpochMilli(whenever.epochMillis).atZone(zone)
                     fresh.copy(
                         allDay = false,
-                        shareZone = existing.zone == zone,
                         epochDay = local.toLocalDate().toEpochDay(),
                         minuteOfDay = local.hour * MINUTES_PER_HOUR + local.minute,
                     )

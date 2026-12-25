@@ -86,7 +86,6 @@ class CountdownModelTest {
             (Countdown.of("Day", day) as CountdownCheck.Valid).countdown,
             (Countdown.of("Leap", CountdownWhen.Yearly(2, 29, 2024)) as CountdownCheck.Valid).countdown,
             (Countdown.of("Leap", CountdownWhen.Yearly(2, 29, null)) as CountdownCheck.Valid).countdown,
-            (Countdown.of("Mine", CountdownWhen.At(at), newYork) as CountdownCheck.Valid).countdown,
         )) {
             val draft = CountdownDraft.from(countdown, now, newYork)
             assertEquals(countdown, (draft.toCountdown(countdown.title, newYork) as CountdownCheck.Valid).countdown)
@@ -96,5 +95,43 @@ class CountdownModelTest {
         val edited = CountdownDraft.from(theirs.countdown, now, newYork)
         assertEquals(false, edited.shareZone)
         assertEquals(null, (edited.toCountdown("Theirs", newYork) as CountdownCheck.Valid).countdown.zone)
+    }
+
+    @Test
+    fun `the zone switch never starts from the stored zone or this phone's zone`() {
+        val kolkata = ZoneId.of("Asia/Kolkata")
+        val now = LocalDateTime.parse("2027-03-01T09:00").atZone(kolkata).toInstant().toEpochMilli()
+        val at = LocalDateTime.parse("2027-04-01T20:00").atZone(kolkata).toInstant().toEpochMilli()
+        val stored = (Countdown.of("Visit", CountdownWhen.At(at), kolkata) as CountdownCheck.Valid).countdown
+        // The editor may be in the stored zone (it may be theirs or the partner's: countdowns carry no author) or
+        // anywhere else: what an untouched edit saves must be the same, so the bytes say nothing about the editor.
+        val saved = listOf(kolkata, ZoneId.of("America/New_York"), ZoneId.of("UTC")).map { editorZone ->
+            val draft = CountdownDraft.from(stored, now, editorZone)
+            assertEquals(false, draft.shareZone)
+            val countdown = (draft.toCountdown("Visit", editorZone) as CountdownCheck.Valid).countdown
+            assertEquals(null, countdown.zone)
+            CountdownCodec.encode(countdown).toList()
+        }
+        assertEquals(1, saved.distinct().size)
+        // Only turning the switch on in this session attaches this phone's zone.
+        val on = CountdownDraft.from(stored, now, kolkata).copy(shareZone = true)
+        assertEquals(kolkata, (on.toCountdown("Visit", kolkata) as CountdownCheck.Valid).countdown.zone)
+    }
+
+    @Test
+    fun `global sharing controls remove the zone whatever the switch says`() {
+        val kolkata = ZoneId.of("Asia/Kolkata")
+        val draft = CountdownDraft(
+            yearly = false,
+            allDay = false,
+            countYears = false,
+            shareZone = true,
+            epochDay = LocalDate.of(2027, 4, 1).toEpochDay(),
+            minuteOfDay = 20 * 60,
+        )
+        val paused = draft.toCountdown("Visit", kolkata, zoneSharingAllowed = false) as CountdownCheck.Valid
+        assertEquals(null, paused.countdown.zone)
+        val allowed = draft.toCountdown("Visit", kolkata, zoneSharingAllowed = true) as CountdownCheck.Valid
+        assertEquals(kolkata, allowed.countdown.zone)
     }
 }

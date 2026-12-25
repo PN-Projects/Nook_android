@@ -123,6 +123,49 @@ class CountdownSyncTest {
     }
 
     @Test
+    fun `the limit counts both phones' countdowns and unreadable ones, and the listing agrees`() = runTest {
+        val (a, b, wire) = phones(SEED)
+        // The partner set one this phone cannot read (a newer version), and the rest up to the limit.
+        val newer = CountdownCodec.encode(countdown("Future")).also { it[0] = 2 }
+        val unreadable = b.engine.newItemId()
+        b.engine.change(PlannerCollections.countdowns) {
+            add(unreadable, PlannerCollections.ITEM_COUNTDOWN)
+            setValue(unreadable, newer)
+        }
+        repeat(CountdownLimits.MAX_COUNTDOWNS - 1) { assertTrue(b.countdowns.add(countdown("B $it")).isSuccess) }
+        wire.connect()
+        settle()
+        val listing = a.countdowns.listing.first()
+        assertEquals(CountdownLimits.MAX_COUNTDOWNS - 1, listing.entries.size)
+        assertEquals(CountdownLimits.MAX_COUNTDOWNS, listing.present)
+        // New is hidden exactly when an add would be refused.
+        assertEquals(false, listing.canAdd)
+        assertEquals(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED, a.countdowns.add(countdown("Mine")).code())
+        b.countdowns.remove(b.countdowns.countdowns.first().first().id)
+        settle()
+        assertTrue(a.countdowns.listing.first().canAdd)
+        assertTrue(a.countdowns.add(countdown("Mine")).isSuccess)
+    }
+
+    @Test
+    fun `retrying an add with the same identifier adds it once`() = runTest {
+        val (a, b, wire) = phones(SEED)
+        val id = a.countdowns.newId()
+        // The first attempt committed (although its caller may have been told it timed out); the retry is a no-op.
+        assertEquals(id, a.countdowns.add(id, countdown("Visit")).value())
+        assertEquals(id, a.countdowns.add(id, countdown("Visit")).value())
+        assertEquals(listOf(id), a.countdowns.countdowns.first().map { it.id })
+        // A retry succeeds even when the collection is now at the limit, since nothing new is added.
+        repeat(CountdownLimits.MAX_COUNTDOWNS - 1) { assertTrue(a.countdowns.add(countdown("A $it")).isSuccess) }
+        assertEquals(id, a.countdowns.add(id, countdown("Visit")).value())
+        assertEquals(CountdownLimits.MAX_COUNTDOWNS, a.countdowns.listing.first().present)
+        wire.connect()
+        settle()
+        assertEquals(CountdownLimits.MAX_COUNTDOWNS, b.countdowns.listing.first().present)
+        assertEquals(a.snapshot(), b.snapshot())
+    }
+
+    @Test
     fun `a value this phone cannot read is skipped, not shown wrong`() = runTest {
         val (a, _, _) = phones(SEED)
         val id = a.engine.newItemId()

@@ -78,6 +78,9 @@ internal fun CountdownEditor(
     var picking by rememberSaveable { mutableStateOf(Picking.None) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     val isNew = id == null
+    // One identifier per editing session for a new countdown, kept across configuration changes, so a Save retried
+    // after a write that committed but was reported failed does not add the countdown twice.
+    val newIdText = rememberSaveable { if (isNew) viewModel.newId().text else "" }
     Column(Modifier.fillMaxSize().background(Nook.colors.background)) {
         NookTopBar(
             title = stringResource(if (isNew) R.string.countdowns_new_label else R.string.countdowns_edit_title),
@@ -122,12 +125,21 @@ internal fun CountdownEditor(
                     text = stringResource(R.string.countdowns_save),
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
-                        when (val checked = draft.toCountdown(title.text.toString(), viewModel.zoneNow())) {
-                            is CountdownCheck.Invalid -> invalid = checked.problem
-                            is CountdownCheck.Valid -> {
+                        // zoneSharingAllowed becomes the global "Local time and time zone" and "Pause all sharing"
+                        // controls once they exist (ADR-088 item 4); until then only this countdown's switch decides.
+                        val checked = draft.toCountdown(
+                            title.text.toString(),
+                            viewModel.zoneNow(),
+                            zoneSharingAllowed = true,
+                        )
+                        val target = id ?: MessageId.parse(newIdText)
+                        when {
+                            checked is CountdownCheck.Invalid -> invalid = checked.problem
+                            checked is CountdownCheck.Valid && target != null -> {
                                 invalid = null
-                                viewModel.save(id, checked.countdown, onClose)
+                                viewModel.save(target, isNew, checked.countdown, onClose)
                             }
+                            else -> Unit
                         }
                     },
                 )

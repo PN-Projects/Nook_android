@@ -33,6 +33,15 @@ object PlannerCollections {
 }
 
 /**
+ * What the countdown list reads: the readable [entries], and [present], every present item counted (both phones'
+ * and unreadable ones too), which is what [CountdownStore.add] checks against [CountdownLimits.MAX_COUNTDOWNS].
+ */
+class CountdownListing(val entries: List<Entry<Countdown>>, val present: Int) {
+    /** True when [CountdownStore.add] would not refuse for the count. */
+    val canAdd: Boolean get() = present < CountdownLimits.MAX_COUNTDOWNS
+}
+
+/**
  * Countdowns as an add-wins set of last-writer-wins registers over core:shared (CLAUDE.md rule 12, ADR-088): each
  * countdown is one item whose whole value is one register, so concurrent edits of one countdown resolve to the later
  * write (ties by author rank, PROTOCOL.md section 12.4), and an edit concurrent with a deletion keeps the countdown.
@@ -44,34 +53,57 @@ object PlannerCollections {
 class CountdownStore(private val engine: SharedEngine) {
     private val writes = Mutex()
 
-    /** Readable countdowns with their identifiers; unreadable values (a newer version) are skipped. */
-    val countdowns: Flow<List<Entry<Countdown>>> =
+    /** Readable countdowns and the present count; unreadable values (a newer version) are skipped, but counted. */
+    val listing: Flow<CountdownListing> =
         engine.items(PlannerCollections.countdowns, CountdownLimits.MAX_SHOWN).map { items ->
-            items.mapNotNull { item ->
-                item.value?.let(CountdownCodec::decode)?.let { Entry(item.id, it) }
-            }
+            CountdownListing(
+                entries = items.mapNotNull { item ->
+                    item.value?.let(CountdownCodec::decode)?.let { Entry(item.id, it) }
+                },
+                present = items.size,
+            )
         }
 
+    /** Readable countdowns with their identifiers; unreadable values (a newer version) are skipped. */
+    val countdowns: Flow<List<Entry<Countdown>>> = listing.map { it.entries }
+
     /**
-     * Adds a countdown and returns its identifier. PLATFORM_RESOURCE_EXHAUSTED at [CountdownLimits.MAX_COUNTDOWNS],
-     * STORAGE_LOCKED while locked, STORAGE_IO when storage does not answer within [WRITE_TIMEOUT_MILLIS].
+     * A fresh identifier for a countdown not yet added. The editor takes one per editing session and passes it to
+     * every attempt to [add], so a retry after a write that committed but was reported failed adds nothing twice.
      */
-    suspend fun add(countdown: Countdown): Outcome<MessageId> = bounded {
+    fun newId(): MessageId = engine.newItemId()
+
+    /** Adds a countdown under a fresh identifier; see the other [add]. */
+    suspend fun add(countdown: Countdown): Outcome<MessageId> = add(newId(), countdown)
+
+    /**
+     * Adds a countdown as [id] and returns [id]. Idempotent: when [id] is already present (an earlier attempt that
+     * committed although it was reported failed) nothing is written and the add succeeds. The limit counts every
+     * present countdown, both phones' together (ADR-088 item 7): PLATFORM_RESOURCE_EXHAUSTED at
+     * [CountdownLimits.MAX_COUNTDOWNS], STORAGE_LOCKED while locked, STORAGE_IO when storage does not answer within
+     * [WRITE_TIMEOUT_MILLIS] (the write may still have committed; a retry with the same [id] is safe).
+     */
+    suspend fun add(id: MessageId, countdown: Countdown): Outcome<MessageId> = bounded {
         writes.withLock {
-            val present = engine.items(PlannerCollections.countdowns, CountdownLimits.MAX_COUNTDOWNS).first().size
-            if (present >= CountdownLimits.MAX_COUNTDOWNS) {
-                return@withLock failure(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED)
-            }
-            val id = engine.newItemId()
+            val full =
+                engine.items(PlannerCollections.countdowns, CountdownLimits.MAX_COUNTDOWNS).first().size >=
+                    CountdownLimits.MAX_COUNTDOWNS
             val bytes = CountdownCodec.encode(countdown)
-            when (
-                val written = engine.change(PlannerCollections.countdowns) {
-                    add(id, PlannerCollections.ITEM_COUNTDOWN)
-                    setValue(id, bytes)
+            var refused = false
+            val written = engine.change(PlannerCollections.countdowns) {
+                when {
+                    item(id) != null -> Unit
+                    full -> refused = true
+                    else -> {
+                        add(id, PlannerCollections.ITEM_COUNTDOWN)
+                        setValue(id, bytes)
+                    }
                 }
-            ) {
-                is Outcome.Failure -> written
-                is Outcome.Success -> Outcome.Success(id)
+            }
+            when {
+                written is Outcome.Failure -> written
+                refused -> failure(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED)
+                else -> Outcome.Success(id)
             }
         }
     }

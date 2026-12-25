@@ -27,16 +27,18 @@ fun interface LocalZone {
 /** One countdown as the list shows it. */
 data class CountdownRow(val id: MessageId, val countdown: Countdown, val remaining: Remaining)
 
-/** The countdown screens' state: rows in reading order, this phone's zone, and whether a new one may be added. */
+/**
+ * The countdown screens' state: rows in reading order, this phone's zone, and whether a new one may be added.
+ * [canAdd] comes from the same present count the store checks (unreadable items included), not from [rows].
+ */
 data class CountdownsUi(
     val rows: List<CountdownRow> = emptyList(),
     val zone: ZoneId = ZoneId.of("UTC"),
     val loaded: Boolean = false,
+    val canAdd: Boolean = false,
 ) {
     /** The next one to look forward to (today's or upcoming), for Our space; null when there is none. */
     val next: CountdownRow? get() = rows.firstOrNull { it.remaining.phase != Phase.Passed }
-
-    val canAdd: Boolean get() = rows.size < CountdownLimits.MAX_COUNTDOWNS
 }
 
 /**
@@ -57,9 +59,14 @@ class CountdownViewModel @Inject constructor(
         }
     }
 
-    val state: StateFlow<CountdownsUi> = combine(store.countdowns, ticks) { entries, (now, zone) ->
-        val arranged = CountdownMath.arrange(entries, { it.value.whenever }, { it.id }, now, zone)
-        CountdownsUi(arranged.map { (entry, left) -> CountdownRow(entry.id, entry.value, left) }, zone, loaded = true)
+    val state: StateFlow<CountdownsUi> = combine(store.listing, ticks) { listing, (now, zone) ->
+        val arranged = CountdownMath.arrange(listing.entries, { it.value.whenever }, { it.id }, now, zone)
+        CountdownsUi(
+            rows = arranged.map { (entry, left) -> CountdownRow(entry.id, entry.value, left) },
+            zone = zone,
+            loaded = true,
+            canAdd = listing.canAdd,
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), CountdownsUi())
 
     private val problemState = MutableStateFlow<ErrorCode?>(null)
@@ -67,13 +74,19 @@ class CountdownViewModel @Inject constructor(
     /** The last write that failed, as a code for calm copy; cleared by [dismissProblem] or the next success. */
     val problem: StateFlow<ErrorCode?> = problemState.asStateFlow()
 
-    /** Saves a new countdown ([id] null) or an edit; [onDone] runs only when it was saved. */
-    fun save(id: MessageId?, countdown: Countdown, onDone: () -> Unit = {}) {
+    /**
+     * Saves a new countdown ([isNew], under the editor session's [id] from [newId], so a retry never adds it twice)
+     * or an edit of [id]; [onDone] runs only when it was saved.
+     */
+    fun save(id: MessageId, isNew: Boolean, countdown: Countdown, onDone: () -> Unit = {}) {
         viewModelScope.launch {
-            val outcome = if (id == null) store.add(countdown) else store.update(id, countdown)
+            val outcome = if (isNew) store.add(id, countdown) else store.update(id, countdown)
             settle(outcome, onDone)
         }
     }
+
+    /** A fresh identifier for one new-countdown editing session. */
+    fun newId(): MessageId = store.newId()
 
     fun delete(id: MessageId, onDone: () -> Unit = {}) {
         viewModelScope.launch { settle(store.remove(id), onDone) }

@@ -122,7 +122,11 @@ object CountdownLimits {
     /** Encoded bytes of a title: [MAX_TITLE_CHARS] code points of at most 4 bytes each. */
     const val MAX_TITLE_BYTES = MAX_TITLE_CHARS * 4
 
-    /** Countdowns this phone lets the person keep; adding past it fails with PLATFORM_RESOURCE_EXHAUSTED. */
+    /**
+     * Present countdowns, both phones' together as this phone sees them (unreadable ones included), at which this
+     * phone refuses another add with PLATFORM_RESOURCE_EXHAUSTED. Countdowns do not record who set them, so the
+     * limit is shared, not per phone.
+     */
     const val MAX_COUNTDOWNS = 100
 
     /**

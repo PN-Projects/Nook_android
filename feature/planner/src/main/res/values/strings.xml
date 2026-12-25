@@ -74,7 +74,7 @@
     <string name="countdowns_problem_title_characters">The title has characters Nook cannot show. Try other words.</string>
     <string name="countdowns_problem_date">Choose a date between 1900 and 2200.</string>
     <string name="countdowns_problem_locked">Unlock Nook to change countdowns.</string>
-    <string name="countdowns_problem_full">You have the most countdowns Nook keeps. Remove one to add another.</string>
+    <string name="countdowns_problem_full">You two have the most countdowns Nook keeps. Remove one to add another.</string>
     <string name="countdowns_problem_gone">Your partner removed this countdown.</string>
     <string name="countdowns_problem_other">That did not save. Try again in a moment.</string>
     <string name="countdowns_problem_dismiss">OK</string>

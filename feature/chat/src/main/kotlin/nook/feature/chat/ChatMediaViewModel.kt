@@ -6,8 +6,11 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import nook.core.common.error.ErrorCode
 import nook.core.common.result.Outcome
@@ -215,6 +218,16 @@ class ChatMediaViewModel @Inject constructor(
     fun cancelSending(id: String) {
         viewModelScope.launch { transfers.cancel(id) }
     }
+
+    /**
+     * The live progress of message [id] as 0..1 (ADR-100), at most one value per [PROGRESS_PERIOD_MILLIS] and always
+     * the latest; null while neither running transfer is its own. Cold: a bubble collects it only while it is on
+     * screen. O(1) per transfer update.
+     */
+    fun progress(id: String): Flow<Float?> =
+        combine(transfers.incoming, transfers.outgoing) { incoming, outgoing -> liveFraction(id, incoming, outgoing) }
+            .distinctUntilChanged()
+            .throttleLatest(PROGRESS_PERIOD_MILLIS)
 
     /** Consumes a partner's view-once item as it opens; true when it may be shown now (FR-MEDIA-7). */
     suspend fun openViewOnce(id: String): Boolean = engine.consumeViewOnce(id) is Outcome.Success

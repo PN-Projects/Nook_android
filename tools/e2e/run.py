@@ -322,7 +322,8 @@ class Run:
         self.r.check("A's send screen names the verified partner (FR-MEDIA-5)",
                      self.wait_text(a, "Encrypted for", 20) is not None)
         a.tap_text("Send")
-        offer = self.wait_text(b, "Download", 60)
+        # ADR-100: the offer's download arrow is an icon button labelled "Download".
+        offer = self.wait_desc(b, "Download", 60)
         self.r.check("B sees the offer and fetches nothing before the tap (FR-MEDIA-6)", offer is not None)
         if offer is None:
             return

@@ -364,6 +364,7 @@ private fun PairedScreens(
                     watch,
                     onSpace = { space = true },
                     onVault = { pages.open(Page.Vault) },
+                    onSealed = { pages.open(Page.Sealed) },
                 ) {
                     pages.open(Page.Settings)
                 },
@@ -447,6 +448,7 @@ private fun chatChrome(
     watch: WatchViewModel,
     onSpace: () -> Unit,
     onVault: () -> Unit,
+    onSealed: () -> Unit,
     onSettings: () -> Unit,
 ): ChatChrome {
     var microphoneDenied by rememberSaveable { mutableStateOf(false) }
@@ -455,6 +457,7 @@ private fun chatChrome(
     val space = stringResource(R.string.home_our_space)
     val vault = stringResource(R.string.home_vault)
     val settings = stringResource(R.string.home_settings)
+    val sealed = stringResource(R.string.chat_attach_sealed)
     return ChatChrome(
         calls = {
             CallHeaderButtons(
@@ -479,6 +482,8 @@ private fun chatChrome(
             ChatMenuEntry(vault, NookIcons.Vault, onVault),
             ChatMenuEntry(settings, NookIcons.Settings, onSettings),
         ),
+        // ADR-100: a sealed letter from the attach sheet opens the sealed letters page (ADR-089).
+        attach = listOf(ChatMenuEntry(sealed, NookIcons.Envelope, onSealed)),
     )
 }
 

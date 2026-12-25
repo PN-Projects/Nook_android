@@ -126,12 +126,14 @@ class ChatMenuEntry(val label: String, val icon: ImageVector, val onClick: () ->
 
 /**
  * What the app puts into the conversation from features chat may not import (ARCHITECTURE.md section 3): the call
- * buttons of the header, the banners under it (a ringing call, a restore), and overflow entries.
+ * buttons of the header, the banners under it (a ringing call, a restore), overflow entries, and extra choices at
+ * the end of the attach sheet (ADR-100: a sealed letter).
  */
 class ChatChrome(
     val calls: @Composable RowScope.() -> Unit = {},
     val banners: @Composable () -> Unit = {},
     val menu: List<ChatMenuEntry> = emptyList(),
+    val attach: List<ChatMenuEntry> = emptyList(),
 )
 
 /**
@@ -234,6 +236,7 @@ fun ChatScreen(
             onCamera = { camera = true },
             voice = voiceNotes,
             onStickers = { flow.tray = !flow.tray }.takeIf { stickers != null },
+            extras = chrome.attach,
         )
     }
     viewing?.let { opened ->
@@ -711,6 +714,8 @@ private fun Bubble(
     var menu by remember { mutableStateOf(false) }
     var revealed by remember(item.id) { mutableStateOf(false) }
     val shownSticker = item.sticker?.takeIf { !item.deleted }
+    // ADR-100: a bare picture keeps its time on the picture and drops the tonal bubble. O(1).
+    val layout = mediaLayout(item)
     BubbleRow(
         item = item,
         shape = shape,
@@ -718,10 +723,11 @@ private fun Bubble(
         onTap = { if (shownSticker?.sensitive == true && !revealed) revealed = true else menu = true },
         onLongPress = { menu = true },
         highlighted = highlighted,
+        surface = layout.surface,
     ) {
         item.reply?.let { reply -> ReplyQuote(reply, onShow = { reply.id?.let(onQuote) }) }
         val attachment = item.attachment
-        if (attachment != null && !item.deleted) AttachmentContent(item, attachment, media, onOpen = onView)
+        MediaPart(item, layout, media, onView)
         if (shownSticker != null) {
             StickerContent(shownSticker, sticker.cache, revealed, onRestore = { media.accept(item.id) })
         }
@@ -740,7 +746,7 @@ private fun Bubble(
                 },
                 meta = { BubbleMeta(item) },
             )
-        } else {
+        } else if (!layout.metaOnMedia) {
             // A bare sticker keeps its time on its author's side; a media bubble at the bubble's end.
             val side = if (shownSticker != null && !item.mine) Alignment.Start else Alignment.End
             Box(Modifier.align(side).padding(top = Nook.spacing.xxs)) {
@@ -757,6 +763,20 @@ private fun Bubble(
             sticker = sticker
         )
     }
+}
+
+/** The attachment of a message that was not deleted; its time rides on the picture when [layout] says so. */
+@Composable
+private fun MediaPart(item: ChatItem, layout: MediaLayout, media: ChatMediaViewModel, onView: () -> Unit) {
+    val attachment = item.attachment
+    if (attachment == null || item.deleted) return
+    AttachmentContent(
+        item,
+        attachment,
+        media,
+        onOpen = onView,
+        meta = if (layout.metaOnMedia) ({ BubbleMeta(item, overMedia = true) }) else null,
+    )
 }
 
 @Composable
@@ -897,8 +917,13 @@ private fun Composer(
     onCamera: () -> Unit,
     voice: VoiceNoteViewModel,
     onStickers: (() -> Unit)?,
+    extras: List<ChatMenuEntry> = emptyList(),
 ) {
     val state = rememberTextFieldState()
+    var sheet by remember { mutableStateOf(false) }
+    val attach = rememberAttachActions(media, onCamera)
+    // Editing a message closes the attach sheet; it does not come back by itself afterwards.
+    LaunchedEffect(editing) { if (editing != null) sheet = false }
     var protect by rememberSaveable { mutableStateOf(false) }
     // What is typed into a protected message is protected before it is sent too (security review L7).
     if (protect || editing?.protectsWindow == true) ProtectFromCapture()
@@ -939,11 +964,22 @@ private fun Composer(
         // A held note skips the send preview, so what it said is on screen before the release (FR-MEDIA-5).
         if (shown.verified) RecordingDisclosure(partnerName, bestEffort = shown.bestEffort)
         if (recorder.hint) HoldToRecordHint()
+        AttachSheet(
+            visible = sheet && editing == null && !recorder.recording,
+            options = attachOptions(attach, onCamera, { recorder.startLocked() }, onStickers, extras),
+            onDismiss = { sheet = false },
+        )
         Row(verticalAlignment = Alignment.Bottom) {
             if (recorder.recording) {
                 RecordingStrip(recorder, Modifier.weight(1f))
             } else {
-                if (editing == null) AttachButton(media, onCamera = onCamera, onVoice = { recorder.startLocked() })
+                if (editing == null) {
+                    NookIconButton(
+                        NookIcons.Attach,
+                        stringResource(R.string.media_attach),
+                        onClick = { sheet = !sheet },
+                    )
+                }
                 NookMessageField(
                     state = state,
                     label = stringResource(R.string.chat_composer),
@@ -970,6 +1006,34 @@ private fun Composer(
                 onSend = send
             )
         }
+    }
+}
+
+/**
+ * The attach sheet's choices (ADR-100): Nook's camera, the gallery, a voice note, a sticker when the app provides
+ * the tray, a file, then what the app adds (a sealed letter).
+ */
+@Composable
+private fun attachOptions(
+    attach: AttachActions,
+    onCamera: () -> Unit,
+    onVoice: () -> Unit,
+    onStickers: (() -> Unit)?,
+    extras: List<ChatMenuEntry>,
+): List<AttachOption> {
+    val camera = stringResource(R.string.media_camera)
+    val gallery = stringResource(R.string.media_gallery)
+    val voice = stringResource(R.string.media_record_voice)
+    val sticker = stringResource(R.string.media_sticker)
+    val file = stringResource(R.string.media_document)
+    // A handful of entries, rebuilt only when the composer recomposes: O(entries).
+    return buildList {
+        add(AttachOption(camera, NookIcons.Camera, onCamera))
+        add(AttachOption(gallery, NookIcons.Image, attach.gallery))
+        add(AttachOption(voice, NookIcons.Mic, onVoice))
+        onStickers?.let { add(AttachOption(sticker, NookIcons.Sticker, it)) }
+        add(AttachOption(file, NookIcons.File, attach.document))
+        extras.forEach { add(AttachOption(it.label, it.icon, it.onClick)) }
     }
 }
 

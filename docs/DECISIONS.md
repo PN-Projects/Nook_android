@@ -2431,3 +2431,39 @@ Status: Accepted (2026-12-25). It builds the P0 Date Modes of COUPLE_FEATURES.md
 - No security control is weakened: the secure flag is only ever added, DTX stays off, encryption is untouched.
 - Not built: Sleep's optional video thumbnail, the gentle end sound, Do Not Disturb awareness and the good-night sticker; Private's blurred partner tile and a separate cover gesture; withdrawing notices already posted when a Private call starts; the P1 modes; starting a mode from the date planner.
 - **Not verified on real phones or emulators.** Checked in JVM tests only: the state machine (examples and a seeded property over random sequences), the secure-flag decision (Private is always secure), the protection handle held exactly while a Private call runs, the notification's words (no name, no format argument), the Opus profile choice and its restoration, and the Sleep timer (lengths, "until morning" across midnight and both daylight-saving changes, the cap, firing at its time and never before). The dimming, the proximity lock and the screens themselves have not been seen on a device; there is no Compose UI test yet.
+
+## ADR-100 — Messenger-grade media bubbles and the attach sheet (UI only)
+
+Status: Accepted (2026-12-25). Context: ADR-085 planned media bubbles as one of its follow-up UI PRs. Photos, videos and files still showed as a fixed 180 dp blurred square with a text label, a linear bar with "Sending, 42%", and full-width Download and Decline buttons; the attach button opened a plain dropdown. This decision covers only the conversation's rendering. No wire message, Caps bit, storage schema, transfer rule or dependency changes.
+
+**Decision.**
+1. **Picture tiles.** A photo or video is a rounded tile (the card shape), sized before any byte arrives from the pixel size the offer already states (PROTOCOL.md section 7, `width` and `height`). The chat window query now also selects the attachment row's existing `width` and `height` columns. This is a query projection only: no migration and no new column.
+   - The aspect ratio is clamped to 9:16..2:1, so a forged size cannot make a sliver or a wall. The tile is at most 260 by 320 dp, at most 66 percent of the window wide, and at least 120 dp on each side (`mediaTileSize`, O(1), total for any input).
+   - An unknown size is square. **A view-once item is always square**: its stated size is dropped when the bubble is built, so nothing of it shows before it is opened.
+2. **Nothing new is decoded.** The tile draws only the tiny blurred thumbnail the encrypted database already holds (FR-MEDIA-3, FR-MEDIA-6, INTIMATE_MEDIA_PROTECTION.md leak path 7), or a tinted placeholder when there is none (always for view-once). No full image is decoded inline. Tapping a ready tile opens the same in-memory viewer as before.
+3. **States drawn over the tile:**
+   - **offered:** a download arrow in a scrim circle, with the size ("2.4 MB", plus the length for a video) on a pill;
+   - **moving:** a percentage-free progress ring with a cancel (X) in its centre;
+   - **ready:** a "Tap to view" pill, or for a video a play glyph and its length;
+   - **failed:** an alert glyph, with the reason under the tile.
+
+   A bare ready or moving picture with no caption, quote or note drops the tonal bubble. Its time and ticks sit on a scrim pill in the bottom corner, in the on-media ink (`mediaLayout`). Anything with words or buttons under the tile keeps the bubble.
+4. **File rows.** A file, or a voice note not yet on this phone, is a row: a round badge that is the action (download, or the ring with a cancel), the name on one ellipsized line, and the size (with the length for a voice note). A held voice note still plays inline (ADR-091).
+5. **The phase mapping is one pure function** (`mediaPhase`): Gone, Failed, Offered, Moving or Ready, with the same rules as before (an offer waits for the tap; a restored item is fetched like an offer, ADR-073). It is tested by example and as a property over random rows.
+6. **What the controls do, using only existing engine commands:**
+   - **The sender's X** cancels, as before.
+   - **The receiver's X** ("Stop download") declines the item. TransferEngine has no per-item pause, and adding one would change the transfer protocol, so a stopped download is final and says "Declined".
+   - **Retry:** the only retry the engine has is accepting again an offer that stopped because the phone was full. Its arrow becomes "Try again". A terminal failure has no retry: it would need the sender to offer the file again, which is out of scope here.
+7. **Progress is throttled.** The bubble reads the engine's live progress (`TransferEngine.incoming` and `outgoing`) through `ChatMediaViewModel.progress(id)`. This flow is conflated and passes at most one value per 100 ms, always the latest (`throttleLatest`, tested under virtual time). The bubble falls back to the stored count when no transfer of that item runs. The value is a derived state read only inside the ring, so a moving transfer recomposes the ring, not the list. The ring eases between values and does not animate with reduced motion.
+8. **Albums are not built.** Each attachment is its own message with its own id, reply, reactions and delete. Nothing in the model groups photos sent together, so grouping them in the list would invent a grouping the data does not have. A grid needs a group identifier in the offer first, which would be a protocol change.
+9. **The attach sheet** replaces the dropdown. It is a panel that rises above the composer with round choices, each at least 48 dp: Camera (Nook's own; the system camera is never launched, rule 10), Gallery (the system photo picker, FR-MEDIA-9, with the once-only gallery notice), Voice note, Sticker (when the app provides the tray), File, then entries the app adds through `ChatChrome.attach`. The app adds "Sealed letter", which opens the sealed letters page (ADR-089), so feature:chat imports no other feature.
+   - The sheet is drawn in the chat's own window, like the sticker tray, so the conversation's capture protection and the Cover tab cover it. No separate sheet window is created.
+   - Back closes it. With reduced motion (the theme's flag, or the system animator scale at 0) it appears without animating.
+   - The pickers are registered with the composer, not inside the sheet, so a result that returns after the sheet closed still arrives.
+
+**Consequences.**
+- No protocol, schema, Caps or dependency change; core:storage changes only the chat window query's projection and its result class.
+- The E2E harness waits for the offer's "Download" by its accessibility label instead of visible text (tools/e2e/run.py); "Tap to view" remains visible text on a ready photo.
+- **Over a picture, every tick is in the on-media ink.** The accent colour has no contrast guarantee there, so read and delivered look alike on a picture tile. The spoken phrase still tells them apart.
+- Not built: albums (item 8), a pause and resume for a download, a retry for a terminal failure, a bytes-of-total label.
+- **Not verified on real phones or emulators.** Checked in JVM tests only: size and length labels, the progress fraction and live pick, the throttle, the tile sizing (examples and a seeded property), the phase mapping (examples and a property), the layout rule, and the view-once size rule. The tiles, the ring, the sheet and their touch targets have not been seen on a device, and there is no Compose UI test yet.

@@ -369,6 +369,12 @@ data class ChatRow(
     @ColumnInfo(name = "att_hash") val attachmentHash: ByteArray? = null,
     /** Restored marks an item fetched from the partner's phone only when the person chooses (ADR-073 item 4). */
     @ColumnInfo(name = "att_source") val attachmentSource: AttachmentSource? = null,
+    /**
+     * The pixel size the offer stated (ADR-100): media bubbles are sized to it before any bytes arrive. Null when
+     * unknown or not media.
+     */
+    @ColumnInfo(name = "att_width") val attachmentWidth: Int? = null,
+    @ColumnInfo(name = "att_height") val attachmentHeight: Int? = null,
     /** A sticker message's library row (ADR-070): null for anything else or before its bytes are known. */
     @ColumnInfo(name = "sticker_animated") val stickerAnimated: Boolean? = null,
     @ColumnInfo(name = "sticker_sensitive") val stickerSensitive: Boolean? = null,

@@ -60,9 +60,9 @@
     <string name="media_restore_unavailable">Not on your partner\'s phone any more.</string>
     <string name="media_restore_skipped">Not restored.</string>
     <string name="media_restore_failed">Could not restore this. Your partner\'s phone may have stopped sharing it.</string>
-    <string name="media_sending">Sending, %1$d%%</string>
-    <string name="media_receiving">Receiving, %1$d%%</string>
     <string name="media_cancel">Cancel</string>
+    <string name="media_stop_download">Stop download</string>
+    <string name="media_retry">Try again</string>
     <string name="media_tap_to_view">Tap to view</string>
     <string name="media_photo">Photo</string>
     <string name="media_video">Video</string>
@@ -82,8 +82,9 @@
     <string name="media_pause">Pause</string>
     <string name="media_file_in_vault">This file is kept encrypted in your vault.</string>
     <string name="media_attach">Attach</string>
-    <string name="media_pick">Photo or video</string>
     <string name="media_camera">Camera</string>
+    <string name="media_gallery">Gallery</string>
+    <string name="media_sticker">Sticker</string>
     <string name="media_record_voice">Voice note</string>
     <string name="media_document">File</string>
     <string name="media_preparing">Preparing</string>

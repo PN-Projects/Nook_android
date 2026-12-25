@@ -162,10 +162,11 @@ internal fun TextWithMeta(
 
 /**
  * The time, "edited" and, on my messages, the delivery ticks; one TalkBack phrase for all of them, which also speaks
- * the reactions shown in the chip under the bubble ([ReactionChip]).
+ * the reactions shown in the chip under the bubble ([ReactionChip]). [overMedia]: on a scrim pill in a picture
+ * tile's corner, in the on-media ink (ADR-100).
  */
 @Composable
-internal fun BubbleMeta(item: ChatItem, onBubble: Boolean = true) {
+internal fun BubbleMeta(item: ChatItem, onBubble: Boolean = true, overMedia: Boolean = false) {
     // Formatted once per message, not on every recomposition.
     val time = remember(item.timeMillis) { DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(item.timeMillis)) }
     val edited = if (item.edited && !item.deleted) stringResource(R.string.chat_edited) else null
@@ -173,17 +174,22 @@ internal fun BubbleMeta(item: ChatItem, onBubble: Boolean = true) {
     val reactions = listOfNotNull(item.myReaction, item.partnerReaction)
     val spoken = listOfNotNull(edited, time, state).joinToString(", ") +
         reactions.joinToString(prefix = if (reactions.isEmpty()) "" else ", ", separator = " ")
-    val color = Nook.colors.textSecondary
+    val color = if (overMedia) Nook.colors.onMedia else Nook.colors.textSecondary
+    val pill = when {
+        overMedia -> Nook.colors.scrim
+        onBubble -> null
+        else -> Nook.colors.surface
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(META_SPACING),
         modifier = Modifier
             .then(
-                if (onBubble) {
+                if (pill == null) {
                     Modifier
                 } else {
                     Modifier
-                        .background(Nook.colors.surface, Nook.shapes.pill)
+                        .background(pill, Nook.shapes.pill)
                         .padding(horizontal = Nook.spacing.xs, vertical = 2.dp)
                 },
             )
@@ -191,12 +197,23 @@ internal fun BubbleMeta(item: ChatItem, onBubble: Boolean = true) {
     ) {
         if (edited != null) Text(edited, style = Nook.type.caption, color = color)
         Text(time, style = Nook.type.caption, color = color)
-        if (item.mine) Ticks(item.state)
+        if (item.mine) Ticks(item.state, overMedia)
     }
 }
 
 @Composable
-private fun Ticks(state: MessageState) {
+private fun Ticks(state: MessageState, overMedia: Boolean) {
+    // Over a picture every tick is in the on-media ink: an accent there has no contrast guarantee (ADR-100). The
+    // spoken phrase still tells read from delivered.
+    if (overMedia && state != MessageState.Failed) {
+        val icon = when (state) {
+            MessageState.Queued, MessageState.Sending -> NookIcons.Clock
+            MessageState.Sent -> NookIcons.Check
+            else -> NookIcons.DoubleCheck
+        }
+        NookIcon(icon, tint = Nook.colors.onMedia, size = TICK_SIZE)
+        return
+    }
     val (icon, tint) = when (state) {
         MessageState.Queued, MessageState.Sending -> NookIcons.Clock to Nook.colors.textSecondary
         MessageState.Sent -> NookIcons.Check to Nook.colors.textSecondary
@@ -250,10 +267,12 @@ internal fun BubbleRow(
     onTap: () -> Unit,
     onLongPress: () -> Unit,
     highlighted: Boolean = false,
+    /** The tonal bubble behind the content; a sticker or a bare picture tile has none (ADR-100). */
+    surface: Boolean = item.sticker == null || item.deleted,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val swipe = rememberSwipeToReply(item.id, enabled = !item.deleted, onReply = onReply)
-    val bubble = item.sticker == null || item.deleted
+    val bubble = surface
     // A shown original (a tapped quote) lights its row up briefly.
     val flash by animateColorAsState(
         if (highlighted) Nook.colors.us.copy(alpha = HIGHLIGHT_ALPHA) else Color.Transparent,

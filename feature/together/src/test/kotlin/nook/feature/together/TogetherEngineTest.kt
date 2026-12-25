@@ -80,6 +80,7 @@ class TogetherEngineTest {
 
     private inner class Phone(val test: TestScope, seed: Long, val store: MemoryStore = MemoryStore()) {
         val unlocked = MutableStateFlow(true)
+        val pairing = MutableStateFlow<String?>("partner")
         var presence = false
         var inFront = true
         val effects = Effects()
@@ -89,6 +90,7 @@ class TogetherEngineTest {
             clock = SchedulerClock(test.testScheduler, START),
             scope = test.backgroundScope,
             unlocked = unlocked,
+            pairing = pairing,
             presenceShared = { presence },
             foreground = { inFront },
             effects = effects,
@@ -225,6 +227,84 @@ class TogetherEngineTest {
         assertTrue(world.ba.sent.filterIsInstance<TogetherMessage.TalkReply>().single().freeToTalk)
         val free = world.a.engine.ui.value.free!!
         assertTrue(free.covers(START + 1))
+    }
+
+    @Test
+    fun `an answer queued while sharing presence loses free to talk once sharing is off`() = runTest {
+        val world = world()
+        world.connect()
+        world.a.send { askToTalk() }
+        runCurrent()
+        val question = world.b.engine.ui.value.cards.single()
+        world.disconnect()
+        world.b.presence = true
+        assertEquals(SendResult.Queued, world.b.send { answer(question.id, TalkAnswer.Now) })
+        val kept = TogetherStateCodec.decode(world.b.store.bytes!!)!!
+        assertTrue((kept.outbox.single().message as TogetherMessage.TalkReply).freeToTalk)
+        world.b.presence = false
+        world.connect()
+        runCurrent()
+        val reply = world.ba.sent.filterIsInstance<TogetherMessage.TalkReply>().single()
+        assertFalse("sharing is off when it leaves: the flag never goes", reply.freeToTalk)
+        assertNull(world.a.engine.ui.value.free)
+        assertEquals(TalkAnswer.Now, (world.a.engine.ui.value.cards.single() as TogetherCard.Reply).answer)
+    }
+
+    @Test
+    fun `an answer to no open question is acknowledged and shows nothing`() = runTest {
+        val world = world()
+        world.connect()
+        val stray = TogetherMessage.TalkReply(testId(START, 1), testId(START, 2), START, TalkAnswer.Now, true)
+        world.a.engine.receive(world.epoch, (TogetherCodec.encode(stray) as Outcome.Success).value)
+        runCurrent()
+        assertTrue(world.a.engine.ui.value.cards.isEmpty())
+        assertNull(world.a.engine.ui.value.free)
+        assertEquals(listOf(stray.id), (world.ab.sent.single() as TogetherMessage.Ack).ids)
+    }
+
+    @Test
+    fun `dismissing the partner's answer ends its free to talk`() = runTest {
+        val world = world()
+        world.connect()
+        world.a.send { askToTalk() }
+        runCurrent()
+        world.b.presence = true
+        world.b.send { answer(world.b.engine.ui.value.cards.single().id, TalkAnswer.Now) }
+        runCurrent()
+        val card = world.a.engine.ui.value.cards.single()
+        assertTrue(world.a.engine.ui.value.free != null)
+        world.a.engine.dismiss(card.id)
+        runCurrent()
+        assertNull(world.a.engine.ui.value.free)
+        assertTrue(world.a.engine.ui.value.cards.isEmpty())
+    }
+
+    @Test
+    fun `a pairing change drops a former partner's cards from memory at once`() = runTest {
+        val world = world()
+        world.connect()
+        world.a.send { pulse(PulsePattern.Hug) }
+        runCurrent()
+        assertEquals(1, world.b.engine.ui.value.cards.size)
+        world.disconnect()
+        // Unpairing deleted the row in the same transaction; the engine still holds the old state in memory.
+        world.b.store.bytes = null
+        world.b.pairing.value = "next partner"
+        runCurrent()
+        assertTrue(world.b.engine.ui.value.ready)
+        assertTrue("nothing of the former partner shows", world.b.engine.ui.value.cards.isEmpty())
+    }
+
+    @Test
+    fun `taps faster than the actor drains are refused, never queued without bound`() = runTest {
+        val world = world()
+        val results = mutableListOf<SendResult>()
+        repeat(TAPS * 3) { backgroundScope.launch { results += world.a.engine.pulse(PulsePattern.Tap) } }
+        runCurrent()
+        assertEquals(TAPS * 3, results.size)
+        assertEquals(TogetherEngine.LOCAL_SLOTS, results.count { it == SendResult.Queued })
+        assertEquals(TAPS * 3 - TogetherEngine.LOCAL_SLOTS, results.count { it == SendResult.Slow })
+        assertEquals("the refused taps never reached the outbox", 1, world.a.engine.ui.value.waiting)
     }
 
     @Test

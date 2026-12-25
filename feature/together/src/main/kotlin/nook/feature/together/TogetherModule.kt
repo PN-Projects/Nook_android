@@ -16,6 +16,8 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 import nook.core.common.log.LogEvent
 import nook.core.common.log.LogTag
 import nook.core.common.log.NookLogger
@@ -26,6 +28,8 @@ import nook.core.common.platform.SecureRandomSource
 import nook.core.protocol.together.PulsePattern
 import nook.core.shared.TogetherSyncPort
 import nook.core.storage.StorageSession
+import nook.core.storage.partner.PartnerStatus
+import nook.core.storage.partner.PartnerTrust
 import nook.core.storage.sharing.SharedItem
 import nook.core.storage.sharing.SharingSettings
 import javax.inject.Singleton
@@ -78,6 +82,7 @@ object TogetherModule {
         @ApplicationContext context: Context,
         session: StorageSession,
         sharing: SharingSettings,
+        trust: PartnerTrust,
         notice: TogetherAwayNotice,
         random: SecureRandomSource,
         clock: NookClock,
@@ -99,6 +104,11 @@ object TogetherModule {
             clock = clock,
             scope = scope,
             unlocked = session.isUnlocked,
+            // The partner the state belongs to; a change (unpairing, a new partner, a restore swap) reads it again.
+            // Unknown only means locked, which the unlocked flow already covers.
+            pairing = trust.status
+                .filter { it !is PartnerStatus.Unknown }
+                .map { (it as? PartnerStatus.Paired)?.identityHash },
             // Read on every answer: off means the answer never says "Free to talk" (CLAUDE.md rule 11).
             presenceShared = { sharing.shared(SharedItem.Presence).value },
             foreground = {

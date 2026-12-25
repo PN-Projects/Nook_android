@@ -272,7 +272,11 @@ interface PairingDao {
         deleteHistoryDirty()
         deleteRatchetRecords()
         failUnsentMessages(ErrorCode.PEER_REVOKED.stableId)
-        deleteSettings(ChatSettingKeys.PAIRING_SCOPED + SharedSettingKeys.PAIRING_SCOPED + RestoreKeys.PAIRING_SCOPED)
+        // Together (ADR-087 item 7): the former partner's cards and own unsent signals go now, not at the next read.
+        deleteSettings(
+            ChatSettingKeys.PAIRING_SCOPED + SharedSettingKeys.PAIRING_SCOPED + RestoreKeys.PAIRING_SCOPED +
+                TogetherKeys.PAIRING_SCOPED,
+        )
         upsertSetting(SettingEntity(ChatSettingKeys.CHANGES_SENT_AT, now.toString()))
         deleteSharedOps()
         deleteSharedItems()

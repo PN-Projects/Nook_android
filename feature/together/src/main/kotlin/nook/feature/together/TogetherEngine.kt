@@ -90,11 +90,16 @@ interface TogetherEffects {
  *   stored", CLAUDE.md rule 17); one already seen is acknowledged again and changes nothing.
  * - **Bounds.** Sending: pulses [PULSE_BURST] at once then one per [PULSE_REFILL_SECONDS] s, questions
  *   [ASK_BURST] then one per [ASK_REFILL_SECONDS] s; taps on a pulse that has not left yet only raise its count.
- *   Receiving: [INBOUND_BURST] signals at once then [INBOUND_PER_SECOND] a second (more are dropped unacknowledged;
- *   an honest partner never reaches it); a flood of pulses joins one card ([TogetherLimits.COALESCE_MILLIS]); at most
- *   [LIVE_BURST] haptics at once then one per [LIVE_REFILL_SECONDS] s; at most one notice a minute.
+ *   Receiving: [INBOUND_BURST] signals at once then [INBOUND_PER_SECOND] a second (more are dropped unacknowledged
+ *   and come again; a session's resend plus one resync fit the burst); a flood of pulses joins one card
+ *   ([TogetherLimits.COALESCE_MILLIS]); at most [LIVE_BURST] haptics at once then one per [LIVE_REFILL_SECONDS] s; at
+ *   most one notice a minute. The person's own taps hold at most [LOCAL_SLOTS] places in the inbox (more are refused
+ *   as [SendResult.Slow]), so they never take the places the chat port relies on.
  * - **Sharing (CLAUDE.md rule 11).** An answer says "Free to talk" only while this person shares presence
- *   ([presenceShared], read when answering); otherwise the flag is never set on the wire.
+ *   ([presenceShared], read when answering and again before every send: an answer queued while sharing was on loses
+ *   the flag once it is off); otherwise the flag is never set on the wire.
+ * - **Pairing.** The state belongs to one pairing: unpairing deletes it at rest, and a change of [pairing] drops what
+ *   is in memory and reads it again, so a new partner never sees the last one's cards.
  * - **Failures.** A payload that does not decode can only come from a broken or hostile partner: the chat session
  *   ends as a security failure (ADR-060). A storage failure drops what was not kept, unacknowledged, so the partner
  *   sends it again.
@@ -110,7 +115,9 @@ class TogetherEngine(
     private val scope: CoroutineScope,
     /** Storage unlocked; while false nothing is kept, shown or acknowledged. */
     private val unlocked: Flow<Boolean>,
-    /** Whether this person shares presence now (COUPLE_FEATURES.md section 4). Read on every answer. */
+    /** The partner the state belongs to (an identity hash; null for none). A change reads the state again. */
+    private val pairing: Flow<String?>,
+    /** Whether this person shares presence now (COUPLE_FEATURES.md section 4). Read on every answer and send. */
     private val presenceShared: () -> Boolean,
     /** Whether Nook is in front now. */
     private val foreground: () -> Boolean,
@@ -130,6 +137,8 @@ class TogetherEngine(
 
         class Storage(val unlocked: Boolean) : Event
 
+        data object Pairing : Event
+
         class Act(val action: Action, val reply: CompletableDeferred<SendResult>) : Event
 
         class Dismiss(val id: MessageId) : Event
@@ -146,6 +155,9 @@ class TogetherEngine(
 
     private val events = Channel<Event>(INBOX + EVENT_SLACK)
     private val inboundPending = AtomicInteger(0)
+
+    /** The person's acts and dismissals waiting for the actor, at most [LOCAL_SLOTS]. */
+    private val localPending = AtomicInteger(0)
     private val uiState = MutableStateFlow(TogetherUi())
     private val liveEvents = MutableSharedFlow<LiveEffect>(
         extraBufferCapacity = LIVE_BUFFER,
@@ -178,6 +190,7 @@ class TogetherEngine(
         scope.launch {
             unlocked.distinctUntilChanged().collect { open -> events.send(Event.Storage(open)) }
         }
+        scope.launch { pairing.distinctUntilChanged().collect { events.send(Event.Pairing) } }
     }
 
     // ---- The person's actions -----------------------------------------------------------------------------------
@@ -190,15 +203,26 @@ class TogetherEngine(
 
     /** Removes a card. Never blocks; a full inbox drops it (the card stays and can be dismissed again). */
     fun dismiss(card: MessageId) {
-        events.trySend(Event.Dismiss(card))
+        if (admitLocal()) {
+            if (events.trySend(Event.Dismiss(card)).isFailure) localPending.decrementAndGet()
+        }
     }
 
+    /** Never waits for room: taps faster than the actor drains are refused, not queued without bound. */
     private suspend fun act(action: Action): SendResult {
+        if (!admitLocal()) return SendResult.Slow
         val reply = CompletableDeferred<SendResult>()
-        return withTimeoutOrNull(ACT_TIMEOUT_MILLIS) {
-            events.send(Event.Act(action, reply))
-            reply.await()
-        } ?: SendResult.Unavailable
+        if (events.trySend(Event.Act(action, reply)).isFailure) {
+            localPending.decrementAndGet()
+            return SendResult.Slow
+        }
+        return withTimeoutOrNull(ACT_TIMEOUT_MILLIS) { reply.await() } ?: SendResult.Unavailable
+    }
+
+    private fun admitLocal(): Boolean {
+        if (localPending.incrementAndGet() <= LOCAL_SLOTS) return true
+        localPending.decrementAndGet()
+        return false
     }
 
     // ---- The chat port (never blocks, never throws) -------------------------------------------------------------
@@ -243,6 +267,13 @@ class TogetherEngine(
     private suspend fun handle(event: Event) {
         when (event) {
             is Event.Storage -> onStorage(event.unlocked)
+            Event.Pairing -> if (book != null) {
+                // Unpaired, paired again or swapped by a restore: what memory holds may be a former partner's. The
+                // reset deleted it at rest, so reading again shows nothing of theirs.
+                book = reload()
+                handed.clear()
+                flush()
+            }
             is Event.Up -> {
                 link = event.link
                 handed.clear()
@@ -261,8 +292,14 @@ class TogetherEngine(
                 inboundPending.decrementAndGet()
                 if (link?.epoch == event.epoch) onInbound(event.payload)
             }
-            is Event.Act -> event.reply.complete(onAct(event.action))
-            is Event.Dismiss -> book?.let { current -> if (current.dismiss(event.id)) persist(current) }
+            is Event.Act -> {
+                localPending.decrementAndGet()
+                event.reply.complete(onAct(event.action))
+            }
+            is Event.Dismiss -> {
+                localPending.decrementAndGet()
+                book?.let { current -> if (current.dismiss(event.id)) persist(current) }
+            }
         }
         publish()
     }
@@ -345,7 +382,7 @@ class TogetherEngine(
         // Over the receive bound: dropped unacknowledged, so an honest partner sends it again later.
         if (!inbound.tryAcquire(clock.monotonicNanos())) return
         when (val applied = current.receive(message, clock.nowEpochMillis())) {
-            Applied.Duplicate -> acknowledge(message)
+            Applied.Duplicate, Applied.Ignored -> acknowledge(message)
             is Applied.Stored -> if (persist(current)) {
                 acknowledge(message)
                 arrived(applied.card)
@@ -385,19 +422,20 @@ class TogetherEngine(
 
     /**
      * Sends every own signal not yet handed to this link, oldest first. Each is marked as left (and kept) before it
-     * goes, so a tap after a crash never joins a message the partner may already hold. Busy: tried again shortly;
+     * goes, so a tap after a crash never joins a message the partner may already hold. With presence sharing off, every
+     * waiting answer loses "Free to talk" (kept) before anything goes (CLAUDE.md rule 11). Busy: tried again shortly;
      * Closed: waits for the next link.
      */
     private suspend fun flush() {
         val current = book ?: return
         val open = link ?: return
+        if (current.outbox.none { it.id !in handed }) return
+        val withdrawn = !presenceShared() && current.withdrawFree()
+        val fresh = current.outbox.filter { it.id !in handed && !it.left }.map { it.id }
+        if (fresh.isNotEmpty()) current.left(fresh)
+        if ((withdrawn || fresh.isNotEmpty()) && !persist(current)) return
+        // Read after the changes above, so what goes is exactly what is kept.
         val due = current.outbox.filter { it.id !in handed }
-        if (due.isEmpty()) return
-        val fresh = due.filter { !it.left }.map { it.id }
-        if (fresh.isNotEmpty()) {
-            current.left(fresh)
-            if (!persist(current)) return
-        }
         for (out in due) {
             val bytes = (TogetherCodec.encode(out.message) as Outcome.Success).value
             when (open.send(bytes)) {
@@ -441,14 +479,26 @@ class TogetherEngine(
     private fun newId(): MessageId = MessageId.of(clock.nowEpochMillis(), random.nextBytes(MessageId.SIZE - TIME_BYTES))
 
     companion object {
-        /** Partner signals waiting for the actor; more means a sender ignoring every bound (the session ends). */
-        const val INBOX = 32
+        /**
+         * Partner messages waiting for the actor; more means a sender ignoring every bound (the session ends). An
+         * honest partner sends at most its outbox on a new session and again on a resync, plus one Ack per signal of
+         * ours: 3 × [TogetherLimits.MAX_OUTBOX] = 48, below this.
+         */
+        const val INBOX = 64
+
+        /** The person's acts and dismissals waiting for the actor; more taps are refused ([SendResult.Slow]). */
+        const val LOCAL_SLOTS = 8
+
+        /** Room above [INBOX]: [LOCAL_SLOTS], plus a handful of link, storage, pairing and retry events. */
         private const val EVENT_SLACK = 32
+
         const val PULSE_BURST = 6
         const val PULSE_REFILL_SECONDS = 10.0
         const val ASK_BURST = 2
         const val ASK_REFILL_SECONDS = 60.0
-        const val INBOUND_BURST = 30
+
+        /** A session's resend plus one resync of an honest partner's full outbox. */
+        const val INBOUND_BURST = 2 * TogetherLimits.MAX_OUTBOX
         const val INBOUND_PER_SECOND = 1.0
         const val LIVE_BURST = 3
         const val LIVE_REFILL_SECONDS = 5.0

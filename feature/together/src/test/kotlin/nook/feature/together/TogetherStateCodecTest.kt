@@ -15,8 +15,12 @@ class TogetherStateCodecTest {
 
     private fun full(): TogetherBook {
         val book = TogetherBook()
-        repeat(TogetherLimits.MAX_OUTBOX - 2) { book.addPulse(PulsePattern.entries[it % 5], NOW, testId(NOW, next++)) }
-        book.addAsk(NOW, testId(NOW, next++))
+        repeat(TogetherLimits.MAX_OUTBOX - 4) { book.addPulse(PulsePattern.entries[it % 5], NOW, testId(NOW, next++)) }
+        val answered = testId(NOW, next++)
+        book.addAsk(NOW, answered)
+        book.receive(TogetherMessage.Ack(listOf(answered)), NOW)
+        repeat(TogetherLimits.MAX_OPEN_ASKS) { book.addAsk(NOW, testId(NOW, next++)) }
+        book.receive(TogetherMessage.Ack(book.outbox.takeLast(TogetherLimits.MAX_OPEN_ASKS - 1).map { it.id }), NOW)
         book.left(listOf(book.outbox.first().id))
         repeat(TogetherLimits.MAX_CARDS) { index ->
             book.receive(
@@ -25,7 +29,7 @@ class TogetherStateCodecTest {
             )
         }
         book.receive(TogetherMessage.TalkAsk(testId(NOW, next++), NOW), NOW)
-        book.receive(TogetherMessage.TalkReply(testId(NOW, next++), testId(NOW, 0), NOW, TalkAnswer.Now, true), NOW)
+        book.receive(TogetherMessage.TalkReply(testId(NOW, next++), answered, NOW, TalkAnswer.Now, true), NOW)
         repeat(TogetherLimits.MAX_SEEN) { book.receive(TogetherMessage.Ack(listOf(testId(NOW, next++))), NOW) }
         return book
     }
@@ -39,6 +43,9 @@ class TogetherStateCodecTest {
         assertEquals(book.seen, back.seen)
         assertEquals(book.free, back.free)
         assertEquals(book.asking, back.asking)
+        assertEquals(TogetherLimits.MAX_OPEN_ASKS - 1, book.asked.size)
+        assertEquals(book.asked, back.asked)
+        assertTrue("the answer opened its window", back.free != null)
         assertEquals(book.outbox.map { it.message }, back.outbox.map { it.message })
         assertEquals(book.outbox.map { it.left }, back.outbox.map { it.left })
         assertTrue("stays small", bytes.size < MAX_EXPECTED_BYTES)

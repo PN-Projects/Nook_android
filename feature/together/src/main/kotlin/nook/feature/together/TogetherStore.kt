@@ -8,6 +8,7 @@ import nook.core.common.result.failure
 import nook.core.storage.StorageSession
 import nook.core.storage.db.HistoryKeys
 import nook.core.storage.db.SettingEntity
+import nook.core.storage.db.TogetherKeys
 import java.util.Base64
 
 /** Where Together state is kept between runs (ADR-087). Implemented over the encrypted database; faked in tests. */
@@ -25,9 +26,10 @@ interface TogetherStore {
 /**
  * Together state as one row of the encrypted database's setting table (SQLCipher at rest, never in a backup), so this
  * slice needs no schema migration. The value is the pairing epoch the state belongs to, a colon, and the state in
- * Base64. Unpairing advances that epoch (`resetPairingData`), so a new partner never sees the last one's pulses or
- * questions: a value of another epoch reads as none and is deleted. One row of at most about 5 KiB; O(n) to read or
- * write.
+ * Base64. Unpairing deletes the row and advances that epoch in one transaction (`resetPairingData`), so a new partner
+ * never sees the last one's pulses or questions; the epoch check is a second guard: a value of another epoch reads as
+ * none and is deleted, and a save under a stale epoch deletes instead of writing. One row of at most about 5 KiB;
+ * O(n) to read or write.
  */
 class RoomTogetherStore(
     private val session: StorageSession,
@@ -83,7 +85,7 @@ class RoomTogetherStore(
     }
 
     private companion object {
-        const val KEY = "together.state"
+        const val KEY = TogetherKeys.STATE
         const val SEPARATOR = ':'
         const val NO_EPOCH = "0"
         const val MAX_STATE_BYTES = 8 * 1024

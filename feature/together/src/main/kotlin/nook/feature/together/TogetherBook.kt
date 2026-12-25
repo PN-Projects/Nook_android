@@ -64,6 +64,9 @@ internal sealed interface Applied {
     /** Seen before: acknowledge again, change nothing. */
     data object Duplicate : Applied
 
+    /** An answer to no question this phone has open: acknowledged so it is not sent again, nothing kept. */
+    data object Ignored : Applied
+
     /** Stored (a new card, or merged into the newest pulse card when [merged]). */
     data class Stored(val card: TogetherCard, val merged: Boolean) : Applied
 
@@ -82,6 +85,9 @@ object TogetherLimits {
     /** Partner signal identifiers remembered for de-duplication (insertion order). */
     const val MAX_SEEN = 64
 
+    /** Own questions the partner stored and has not answered; an answer must name one (or a waiting question). */
+    const val MAX_OPEN_ASKS = 4
+
     /** The count a merged pulse card shows at most ("99+" is not needed: a card says "many"). */
     const val MAX_CARD_COUNT = 999
 
@@ -97,12 +103,13 @@ object TogetherLimits {
 }
 
 /**
- * Together state of one pairing (ADR-087): own signals waiting for the partner's Ack, the cards Our space shows, the
- * partner's recent signal identifiers, and the partner's "Free to talk" window. Pure and single-owner (the engine's
- * actor), so every rule is tested on the JVM without coroutines.
+ * Together state of one pairing (ADR-087): own signals waiting for the partner's Ack, own questions the partner stored
+ * and has not answered, the cards Our space shows, the partner's recent signal identifiers, and the partner's "Free to
+ * talk" window. Pure and single-owner (the engine's actor), so every rule is tested on the JVM without coroutines.
  *
  * Cost: every operation is O(1) amortized or O(k) over a bounded list (k ≤ [TogetherLimits.MAX_OUTBOX],
- * [TogetherLimits.MAX_CARDS] or [TogetherLimits.MAX_SEEN]); memory is bounded by the same constants.
+ * [TogetherLimits.MAX_CARDS], [TogetherLimits.MAX_SEEN] or [TogetherLimits.MAX_OPEN_ASKS]); memory is bounded by the
+ * same constants.
  */
 internal class TogetherBook(
     outbox: List<Outgoing> = emptyList(),
@@ -110,12 +117,13 @@ internal class TogetherBook(
     seen: List<MessageId> = emptyList(),
     /** The partner's latest "Free to talk" window, if shared. */
     free: FreeWindow? = null,
-    /** An own question is open: it waits to leave, or the partner stored it and has not answered yet. */
-    asking: Boolean = false,
+    /** Own questions the partner stored (acknowledged) and has not answered yet, oldest first. */
+    asked: List<MessageId> = emptyList(),
 ) {
     private val queue = ArrayDeque(outbox.takeLast(TogetherLimits.MAX_OUTBOX))
     private val shown = ArrayDeque(cards.takeLast(TogetherLimits.MAX_CARDS))
     private val recent = LinkedHashSet(seen.takeLast(TogetherLimits.MAX_SEEN))
+    private val open = LinkedHashSet(asked.takeLast(TogetherLimits.MAX_OPEN_ASKS))
 
     var free: FreeWindow? = free
         private set
@@ -130,9 +138,11 @@ internal class TogetherBook(
 
     val waiting: Int get() = queue.size
 
-    /** An own question not yet answered (it waits, or it was stored and no answer came yet). */
-    var asking: Boolean = asking || outbox.any { it.message is TogetherMessage.TalkAsk }
-        private set
+    /** Own questions the partner stored and has not answered, oldest first. */
+    val asked: List<MessageId> get() = open.toList()
+
+    /** An own question not yet answered (it waits, or it was stored and no answer came yet). O(k). */
+    val asking: Boolean get() = open.isNotEmpty() || queue.any { it.message is TogetherMessage.TalkAsk }
 
     // ---- Own signals ---------------------------------------------------------------------------------------------
 
@@ -175,7 +185,6 @@ internal class TogetherBook(
     fun addAsk(nowMillis: Long, id: MessageId): Outcome<Unit> {
         if (queue.size >= TogetherLimits.MAX_OUTBOX) return failure(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED)
         queue.addLast(Outgoing(TogetherMessage.TalkAsk(id, nowMillis.wire()), left = false))
-        asking = true
         return Outcome.Success(Unit)
     }
 
@@ -205,6 +214,25 @@ internal class TogetherBook(
         return Outcome.Success(Unit)
     }
 
+    /**
+     * Takes "Free to talk" off every answer still waiting (CLAUDE.md rule 11): presence sharing is off now, so the
+     * flag must not leave the phone, even on an answer queued while it was on. The answer keeps its id, so a partner
+     * that already holds it changes nothing. True when one changed (the caller keeps the change before sending). O(k).
+     */
+    fun withdrawFree(): Boolean {
+        var changed = false
+        for (i in queue.indices) {
+            val out = queue[i]
+            val reply = out.message
+            if (reply is TogetherMessage.TalkReply && reply.freeToTalk) {
+                val plain = TogetherMessage.TalkReply(reply.id, reply.question, reply.sentAtMillis, reply.answer, false)
+                queue[i] = Outgoing(plain, out.left)
+                changed = true
+            }
+        }
+        return changed
+    }
+
     /** Marks [ids] as handed to a link: never merged into again, whatever the partner received. O(k). */
     fun left(ids: Collection<MessageId>) {
         for (i in queue.indices) {
@@ -224,7 +252,20 @@ internal class TogetherBook(
             shown.removeAll { it is TogetherCard.Ask }
             add(TogetherCard.Ask(message.id, clamp(message.sentAtMillis, nowMillis), nowMillis))
         }
-        is TogetherMessage.TalkReply -> fresh(message.id) { receiveReply(message, nowMillis) }
+        is TogetherMessage.TalkReply -> if (answers(message.question)) {
+            fresh(message.id) { receiveReply(message, nowMillis) }
+        } else {
+            // Not an answer to anything this phone asked: no card and no "Free to talk" window. O(k).
+            if (message.id in recent) Applied.Duplicate else Applied.Ignored
+        }
+    }
+
+    /** [question] is an own question that waits or that the partner stored and has not answered. O(k). */
+    private fun answers(question: MessageId): Boolean = question in open || queue.any { it.isAsk(question) }
+
+    private fun Outgoing.isAsk(question: MessageId): Boolean {
+        val ask = message
+        return ask is TogetherMessage.TalkAsk && ask.id == question
     }
 
     private fun receivePulse(message: TogetherMessage.Pulse, nowMillis: Long): Applied {
@@ -246,7 +287,17 @@ internal class TogetherBook(
     }
 
     private fun receiveReply(message: TogetherMessage.TalkReply, nowMillis: Long): Applied {
-        asking = queue.any { it.message is TogetherMessage.TalkAsk }
+        // Answered: that question and every older one are done (the partner shows only the newest), and a waiting
+        // copy needs no Ack any more, since the partner could only answer what it stored.
+        if (message.question in open) {
+            val iterator = open.iterator()
+            while (iterator.hasNext()) {
+                val done = iterator.next()
+                iterator.remove()
+                if (done == message.question) break
+            }
+        }
+        queue.removeAll { it.isAsk(message.question) }
         shown.removeAll { it is TogetherCard.Reply }
         val at = clamp(message.sentAtMillis, nowMillis)
         free = when {
@@ -265,8 +316,11 @@ internal class TogetherBook(
         val acked = ids.toHashSet()
         queue.removeAll { out ->
             val gone = out.id in acked
-            // A question the partner stored stays open until its answer comes.
-            if (gone && out.message is TogetherMessage.TalkAsk) asking = true
+            // A question the partner stored stays open until its answer comes; only the newest few are remembered.
+            if (gone && out.message is TogetherMessage.TalkAsk) {
+                open.add(out.id)
+                if (open.size > TogetherLimits.MAX_OPEN_ASKS) open.remove(open.first())
+            }
             gone
         }
         return Applied.Acknowledged(before - queue.size)
@@ -287,12 +341,12 @@ internal class TogetherBook(
 
     // ---- Person's actions ----------------------------------------------------------------------------------------
 
-    /** Removes a card (read, or dismissed). True when it was there. O(k). */
-    fun dismiss(id: MessageId): Boolean = shown.removeAll { it.id == id }
-
-    /** The partner's "Free to talk" ends early (they answered again without it, or the person dismissed it). */
-    fun clearFree() {
-        free = null
+    /** Removes a card (read, or dismissed); dismissing the partner's answer also ends its "Free to talk". O(k). */
+    fun dismiss(id: MessageId): Boolean {
+        val answer = shown.any { it is TogetherCard.Reply && it.id == id }
+        val removed = shown.removeAll { it.id == id }
+        if (answer) free = null
+        return removed
     }
 
     private fun clamp(partnerMillis: Long, nowMillis: Long): Long =

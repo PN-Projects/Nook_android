@@ -109,11 +109,16 @@ class TogetherBookTest {
     @Test
     fun `free to talk shows only when the partner shared it`() {
         val book = TogetherBook()
-        book.addAsk(NOW, id())
+        val first = id()
+        book.addAsk(NOW, first)
         assertTrue(book.asking)
-        book.receive(TogetherMessage.TalkReply(id(), id(), NOW, TalkAnswer.Now, freeToTalk = false), NOW)
+        book.receive(TogetherMessage.TalkReply(id(), first, NOW, TalkAnswer.Now, freeToTalk = false), NOW)
         assertNull(book.free)
-        book.receive(TogetherMessage.TalkReply(id(), id(), NOW, TalkAnswer.InTenMinutes, freeToTalk = true), NOW)
+        assertFalse("answered", book.asking)
+        val second = id()
+        book.addAsk(NOW, second)
+        book.receive(TogetherMessage.Ack(listOf(second)), NOW)
+        book.receive(TogetherMessage.TalkReply(id(), second, NOW, TalkAnswer.InTenMinutes, freeToTalk = true), NOW)
         val free = book.free!!
         assertFalse(free.covers(NOW))
         assertTrue(free.covers(NOW + TogetherLimits.SOON_MILLIS))
@@ -132,6 +137,65 @@ class TogetherBookTest {
         assertEquals(listOf(b), book.outbox.map { it.id })
         book.receive(TogetherMessage.Ack(listOf(b)), NOW)
         assertTrue("the stored question stays open until answered", book.asking)
+    }
+
+    @Test
+    fun `an answer to no open question shows no card and no free window`() {
+        val book = TogetherBook()
+        val stray = TogetherMessage.TalkReply(id(), id(), NOW, TalkAnswer.Now, freeToTalk = true)
+        assertEquals(Applied.Ignored, book.receive(stray, NOW))
+        assertTrue(book.cards.isEmpty())
+        assertNull(book.free)
+        val asked = id()
+        book.addAsk(NOW, asked)
+        book.receive(TogetherMessage.Ack(listOf(asked)), NOW)
+        assertEquals(listOf(asked), book.asked)
+        val answer = TogetherMessage.TalkReply(id(), asked, NOW, TalkAnswer.Now, freeToTalk = true)
+        assertTrue(book.receive(answer, NOW) is Applied.Stored)
+        assertTrue(book.asked.isEmpty())
+        val again = TogetherMessage.TalkReply(id(), asked, NOW, TalkAnswer.Now, freeToTalk = true)
+        assertEquals("an answered question takes no second answer", Applied.Ignored, book.receive(again, NOW))
+    }
+
+    @Test
+    fun `open questions are bounded`() {
+        val book = TogetherBook()
+        repeat(TogetherLimits.MAX_OPEN_ASKS * 2) {
+            val ask = id()
+            book.addAsk(NOW, ask)
+            book.receive(TogetherMessage.Ack(listOf(ask)), NOW)
+        }
+        assertEquals(TogetherLimits.MAX_OPEN_ASKS, book.asked.size)
+    }
+
+    @Test
+    fun `dismissing the partner's answer ends free to talk, other cards leave it`() {
+        val book = TogetherBook()
+        val asked = id()
+        book.addAsk(NOW, asked)
+        val reply = TogetherMessage.TalkReply(id(), asked, NOW, TalkAnswer.Now, freeToTalk = true)
+        book.receive(reply, NOW)
+        book.receive(pulse(id()), NOW)
+        assertTrue(book.dismiss(book.cards.last().id))
+        assertTrue("a pulse card is not the answer", book.free != null)
+        assertTrue(book.dismiss(reply.id))
+        assertNull(book.free)
+    }
+
+    @Test
+    fun `withdrawing free to talk clears it from every waiting answer and keeps their ids`() {
+        val book = TogetherBook()
+        val question = id()
+        book.receive(TogetherMessage.TalkAsk(question, NOW), NOW)
+        book.queueReply(question, TalkAnswer.Now, freeToTalk = true, NOW, id())
+        book.left(book.outbox.map { it.id })
+        val before = book.outbox.single()
+        assertTrue(book.withdrawFree())
+        val after = book.outbox.single()
+        assertEquals(before.id, after.id)
+        assertTrue(after.left)
+        assertFalse((after.message as TogetherMessage.TalkReply).freeToTalk)
+        assertFalse("nothing left to withdraw", book.withdrawFree())
     }
 
     @Test

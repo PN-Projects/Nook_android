@@ -20,6 +20,7 @@ import nook.core.storage.db.RestoreKeys
 import nook.core.storage.db.StickerEntity
 import nook.core.storage.db.StickerSource
 import nook.core.storage.db.SystemLines
+import nook.core.storage.db.TogetherKeys
 import nook.core.storage.db.TransferState
 import nook.core.storage.db.VerificationState
 import org.junit.After
@@ -249,6 +250,14 @@ class RestoreDaoTest {
         }
         pairing.resetPairingData(now = 5)
         RestoreKeys.PAIRING_SCOPED.forEach { assertNull(it, dao.setting(it)) }
+    }
+
+    @Test
+    fun anUnpairingDeletesTogetherStateAtOnce() = runBlocking {
+        // ADR-087 item 7: a former partner's cards and own unsent signals go in the unpairing's transaction.
+        db.execSQL("INSERT INTO setting (`key`, value) VALUES ('${TogetherKeys.STATE}', '0:AQ==')")
+        pairing.resetPairingData(now = 5)
+        assertNull(dao.setting(TogetherKeys.STATE))
     }
 
     private fun partner(hash: String, pairedAt: Long) = PartnerEntity(

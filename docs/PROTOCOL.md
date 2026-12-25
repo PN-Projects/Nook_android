@@ -682,6 +682,7 @@ Each feature registers its types from its own Hilt module (ADR-088). Identifiers
 | `0x0401` | feature:together Two Skies shares (ADR-092), one singleton collection, one register per author | 1: share | below |
 | `0x5E01` | feature:sealed letters (ADR-089), one singleton collection | 1: letter | below |
 | `0x0202` | feature:planner shared lists (ADR-094), one singleton collection holding every list | 1: list header, 2: entry, 3: entry's checked state | below |
+| `0x0301` | feature:play daily question (ADR-095), one singleton collection | 1: one person's answer to one day | below |
 
 **Countdown value** (version 1, big-endian, nothing may follow, at most 317 bytes):
 - version (u8, 1), kind (u8: 1 At, 2 OnDay, 3 Yearly), flags (u8: bit 0 a zone follows the title, At only; other bits zero);
@@ -735,6 +736,23 @@ A value that breaks any of these rules, or has another version, is skipped by th
 - A field is in the bytes only while its own sharing toggle is on ("Local time and time zone", "Sleep hours") and sharing is not paused; with local time off nothing is written at all, and a value written before is removed (the item's Remove clears the value on both phones). This covers the 0x0401 share only: a countdown (0x0201) saved with "Show my time zone" keeps its zone until it is edited (ADR-092 Consequences). A sleep window is never sent without the zone (ADR-092 item 3). Both toggles end with the pairing, so nothing is written for a new partner until the person turns them on again (ADR-092 item 10).
 - A value that breaks any rule, has another version, or names a zone the receiver's time zone database does not know reads as "not shared", never shown wrong.
 - **Extension rule (frozen item types).** As for 0x5E01, the item-type set of 0x0401 is frozen at {1}; new fields (mood, battery band, home city) go in a new value version or a new collection type, never a new item type.
+
+**Daily answer value (type 0x0301, item type 1).** The SetValue register of one person's answer to one date's question (COUPLE_FEATURES.md E1), written only by its author. Big-endian, nothing may follow, at most 1,194 bytes:
+
+| Field | Size | Meaning |
+|-------|------|---------|
+| version | u8 | 1; anything else is skipped |
+| phase | u8 | 1 = commit, 2 = reveal |
+| day | i32 | the date as an epoch day, 2020-01-01 to 2200-01-01 |
+| question | u16 | the deck card id, 1 to 65535 |
+| commitment | 32 bytes | `SHA-256(u32 len(L) \|\| L \|\| u32 len(ctx) \|\| ctx \|\| nonce \|\| answer)`, L = `nook/v1/game/commit`, ctx = `1 \|\| day (i32) \|\| question (u16) \|\| the register's item id (16)` |
+| nonce | 32 bytes | reveal only |
+| answer length, answer | u16, n | reveal only: 1 to 1,120 bytes of strict UTF-8, trimmed, 1 to 280 characters, at most 10 lines, no other control, direction-override, isolate or separator characters |
+
+- A commit is always 40 bytes: it carries nothing about the answer but the hash.
+- A phone writes its reveal only after its own commit and after it has pinned the partner's first-seen commitment for that day. A receiver shows a reveal only if its commitment equals the one it pinned and it opens it; otherwise "Could not verify", never the text.
+- Registers dated more than 60 days before the remover's today are removed by either phone.
+- **Extension rule (frozen item types).** As for 0x5E01, the item-type set is frozen at {1}; changes use the version byte.
 
 ## 13. Sticker Messages and Pack Sharing
 

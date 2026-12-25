@@ -149,6 +149,18 @@ Reached from Our space ("Lists: Packing, groceries and plans you both can change
 - **Problems** show as a calm banner with OK: "That text cannot be used…", "There is no room for more here…", "Your partner just removed this.", "Unlock Nook to change your lists." A list deleted on the other phone while open returns to the overview.
 - Items move into place with the medium motion; with reduce motion they appear in place.
 
+### 3.13 Daily Question (ADR-095, COUPLE_FEATURES.md E1)
+A card in Our space, under the next countdown, while the partner is verified.
+- **Header.** The chat icon and "Daily question" in the couple accent, with "Today" or "Yesterday" on the right.
+- **The question,** in title type.
+- **Unanswered.** If the partner has answered: "Your partner has answered. Your turn." Then the answer field (no keyboard learning, no autofill, at most 280 characters), one line, "Your partner sees it only once they have answered too.", and Answer (enabled only for a valid answer, disabled while saving).
+- **Answered.** "You" and the answer, then "Waiting for your partner" (clock icon). Once both have answered: "Both answered. Opening when their answer arrives." (lock icon), then a full-width "Both answered — tap to reveal".
+- **Revealed.** Two tiles side by side: "You" in the person's accent and "Your partner" in the partner's accent, each with its answer. They fade in over the long motion duration, or appear at once with reduce motion. An answer that failed verification reads "Could not verify", with "Their answer did not match what they first sent, so it is not shown." If the partner's phone answered a different card (another deck edition): "They answered: …".
+- **Yesterday.** "Yesterday's question is still open" appears when the partner answered yesterday's question and this person has not. It switches the card to yesterday, and "Back to today" returns.
+- **Earlier.** Past days, most recent first: the date, the question (two lines), and both answers, "Tap to reveal", "Waiting for your partner", "Both answered", "Your partner answered" or "Not answered". Five rows show, and "Show all" lists the rest (at most 60 days).
+- **Problems** show as one calm line in the danger colour, with Dismiss: "This question is closed now.", "You have already answered this one.", "That did not go through. Please try again in a moment."
+- Every control is at least 48 dp. Headings are marked for TalkBack. No notification is posted for the daily question.
+
 ## 4. State and Feedback Principles
 
 - Every asynchronous action has four visible states: idle, working, success, failure.

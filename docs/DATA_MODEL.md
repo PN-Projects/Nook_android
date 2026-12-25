@@ -90,6 +90,8 @@ Implementation (M9A, ADR-092): the time zone and sleep window are not a row of t
 ### DeckProgress
 Deck identifier, card identifier, my committed answer hash, my answer (sealed until reveal), partner commit hash, revealed answer, state.
 
+Implementation (M9C, daily question only, ADR-095): no table. Each answer is a register of the singleton shared collection type 0x0301 in `shared_item` (commit, then reveal), so both phones hold it in the encrypted database. This phone's openings and pins are in one settings row, `daily.records`: per answered day, the day, card id, own item id, nonce, answer, the partner's pinned item id and commitment, and the revealed-here flag. It is base64 of a versioned binary layout, at most 64 records, and pairing-scoped. Days older than 60 are dropped from both. Evaluation is O(n log n) for n ≤ 256 items.
+
 ### StatCounter
 Local-only counters (call seconds, watch seconds, messages, stickers) keyed by day for the stats feature, retained for a bounded number of days then rolled into monthly totals.
 

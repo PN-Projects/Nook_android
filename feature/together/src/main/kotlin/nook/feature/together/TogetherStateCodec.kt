@@ -67,16 +67,26 @@ internal object TogetherStateCodec {
     }
 
     private fun read(input: ByteBuffer): TogetherBook? {
-        if (input.u8() != VERSION) return null
-        val flags = input.u8()
-        if (flags and (ASKING or HAS_FREE).inv() != 0) return null
+        val flags = readHeader(input) ?: return null
         val free = if (flags and HAS_FREE != 0) FreeWindow(input.long, input.long) else null
-        val outbox = List(input.count(TogetherLimits.MAX_OUTBOX) ?: return null) {
-            readOutgoing(input) ?: return null
-        }
-        val cards = List(input.count(TogetherLimits.MAX_CARDS) ?: return null) { readCard(input) ?: return null }
-        val seen = List(input.count(TogetherLimits.MAX_SEEN) ?: return null) { input.id() }
+        val outbox = input.list(TogetherLimits.MAX_OUTBOX) { readOutgoing(it) } ?: return null
+        val cards = input.list(TogetherLimits.MAX_CARDS) { readCard(it) } ?: return null
+        val seen = input.list(TogetherLimits.MAX_SEEN) { it.id() } ?: return null
         return TogetherBook(outbox, cards, seen, free, asking = flags and ASKING != 0)
+    }
+
+    /** Reads the version byte and the flags; null for another version or an unknown flag bit. */
+    private fun readHeader(input: ByteBuffer): Int? {
+        if (input.u8() != VERSION) return null
+        return input.u8().takeIf { it and (ASKING or HAS_FREE).inv() == 0 }
+    }
+
+    /** Reads a count (at most [max]) then that many items; null when the count or any item is invalid. O(count). */
+    private inline fun <T : Any> ByteBuffer.list(max: Int, item: (ByteBuffer) -> T?): List<T>? {
+        val size = count(max) ?: return null
+        val items = ArrayList<T>(size)
+        repeat(size) { items += item(this) ?: return null }
+        return items
     }
 
     private fun readOutgoing(input: ByteBuffer): Outgoing? {

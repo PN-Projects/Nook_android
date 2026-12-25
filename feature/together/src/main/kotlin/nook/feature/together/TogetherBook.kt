@@ -230,9 +230,9 @@ internal class TogetherBook(
     private fun receivePulse(message: TogetherMessage.Pulse, nowMillis: Long): Applied {
         val newest = shown.lastOrNull()
         val at = clamp(message.sentAtMillis, nowMillis)
-        val joinable = newest is TogetherCard.Pulse &&
+        if (newest is TogetherCard.Pulse &&
             nowMillis - newest.receivedAtMillis in 0..TogetherLimits.COALESCE_MILLIS
-        if (joinable) {
+        ) {
             val merged = newest.copy(
                 atMillis = maxOf(newest.atMillis, at),
                 receivedAtMillis = nowMillis,

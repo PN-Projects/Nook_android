@@ -108,6 +108,11 @@ enum class DomainLabel(val value: String) {
     /** One restored item's transfer key, derived from the restore secret (ADR-073 item 2). */
     RestoreTransferKey("nook/v1/restore/transfer-key"),
 
+    // Games and activities (core:games, ADR-095): commit-reveal commitments, the per-pairing seed and seeded orders.
+    GameCommit("nook/v1/game/commit"),
+    GamePairSeed("nook/v1/game/pair-seed"),
+    GameOrder("nook/v1/game/order"),
+
     /** The archive key, Argon2id over the passphrase, bound to the archive header (ADR-082 item 2). */
     ArchiveKey("nook/v1/archive/key"),
 

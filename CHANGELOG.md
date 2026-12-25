@@ -2,6 +2,20 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Daily Question (2026-12-25)
+
+### Added
+- **Daily question** (ADR-095, COUPLE_FEATURES.md E1): a card in Our space asks you both the same question each day, from a bundled deck of 90 original questions (fun, deep, memories, future, values, long distance).
+  - Both phones pick the same question for the same date without talking: the order comes from your pairing, and every question comes once every 90 days, never two days running.
+  - Answer whenever suits you. Your partner sees your answer only once they have answered too. Until then their phone holds only a fingerprint (a commitment) of it, not even its length.
+  - When you have both answered, the answers are exchanged and checked against those fingerprints. Tap "Both answered — tap to reveal" to see them side by side. An answer that does not match what was first sent shows as "Could not verify" and is never displayed.
+  - A day is your phone's local date. You can still answer yesterday's question, so partners in different time zones always share a window to answer the same date.
+  - Earlier days stay in a short history for 60 days, then leave both phones.
+- **Commit-reveal, seeded orders and the deck schema** in core:games, ready for later games (FR-FUN-2, FR-FUN-3).
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The card has no Compose UI test, and the security review of this change is still owed.
+
 ## Shared Lists (2026-12-25)
 
 ### Added

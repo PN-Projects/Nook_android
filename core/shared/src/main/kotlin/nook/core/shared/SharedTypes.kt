@@ -69,6 +69,9 @@ object SharedLimits {
      */
     const val PARTNER_HEADROOM = 2
 
+    /** Identifiers one [SharedEngine.lookup] may read. */
+    const val MAX_LOOKUP = 256
+
     /** Operations one local change may write (an insert is three). */
     const val MAX_CHANGE_OPS = 64
 

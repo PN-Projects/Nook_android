@@ -161,6 +161,7 @@ dependencies {
     implementation(project(":feature:onboarding"))
     implementation(project(":feature:pairing"))
     implementation(project(":feature:planner"))
+    implementation(project(":feature:play"))
     implementation(project(":feature:qualitylab"))
     implementation(project(":feature:room"))
     implementation(project(":feature:sealed"))

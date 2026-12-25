@@ -61,6 +61,9 @@ fun RoomScreen(
     countdown: (@Composable () -> Unit)? = null,
     /** The Two Skies hero (ADR-092), from feature:together through the app; nothing when not given. */
     skies: (@Composable () -> Unit)? = null,
+
+    /** The daily question card (ADR-095), from feature:play through the app; nothing when not given. */
+    dailyQuestion: (@Composable () -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier
@@ -117,6 +120,10 @@ fun RoomScreen(
                 banners()
                 Spacer(Modifier.height(Nook.spacing.md))
                 countdown?.let {
+                    it()
+                    Spacer(Modifier.height(Nook.spacing.md))
+                }
+                dailyQuestion?.let {
                     it()
                     Spacer(Modifier.height(Nook.spacing.md))
                 }

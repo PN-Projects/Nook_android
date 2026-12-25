@@ -1,0 +1,93 @@
+# Nook daily question deck, edition 1 (ADR-095). Original work written for Nook; see assets/LICENSES.tsv.
+# Schema (core:games DeckFormat): id<TAB>category<TAB>text. Identifiers are stable forever: never renumber or
+# reuse one. Edition 1 is ids 1 to 90; the daily pick draws from exactly these, so both phones agree.
+1	fun	If we could spend one lazy Sunday anywhere in the world, where would you pick?
+2	fun	What snack would you bring me if you could teleport over right now?
+3	fun	Which song would be the theme tune of our relationship?
+4	fun	If our life together were a film, what would its title be?
+5	fun	What is a silly habit of mine that you secretly like?
+6	fun	Which fictional couple do you think we are most like?
+7	fun	If you could swap lives with me for a day, what would you do first?
+8	fun	What is the funniest thing that happened to you this week?
+9	fun	Which animal do you think I would be, and why?
+10	fun	What would our perfect pizza have on it?
+11	fun	If we opened a tiny shop together, what would it sell?
+12	fun	What is the most useless talent you have?
+13	fun	Which emoji describes your day so far?
+14	fun	If you had to describe me using only three foods, which would they be?
+15	fun	What would you name a pet we adopted together?
+16	deep	What is something you have never told anyone but would like me to know?
+17	deep	When do you feel most like yourself?
+18	deep	What is one thing you are quietly proud of?
+19	deep	What does feeling at home mean to you?
+20	deep	Which small moment with me do you replay in your head?
+21	deep	What is a fear you would like to let go of this year?
+22	deep	How do you like to be comforted when you are sad?
+23	deep	What is something you are still learning about yourself?
+24	deep	When did you last feel truly understood?
+25	deep	What do you wish more people knew about you?
+26	deep	What is a lesson you learned the hard way?
+27	deep	What makes you feel calm when everything is busy?
+28	deep	Which part of your day do you look forward to the most?
+29	deep	What is a kindness someone showed you that you still remember?
+30	deep	What would you tell your younger self about love?
+31	memories	What was your very first impression of me?
+32	memories	Which of our conversations do you remember best?
+33	memories	What is your favourite photo of us, and why?
+34	memories	When did you first realise you really liked me?
+35	memories	What is a meal we shared that you still think about?
+36	memories	Which trip or outing together would you happily repeat?
+37	memories	What is the sweetest message I ever sent you?
+38	memories	What was the best surprise anyone ever gave you?
+39	memories	What is a childhood memory that still makes you smile?
+40	memories	Which song reminds you of a moment with me?
+41	memories	What is a time we laughed so hard we could not stop?
+42	memories	What was a small thing I did that meant a lot to you?
+43	memories	What did your favourite room look like when you were little?
+44	memories	What is the best birthday you have had so far?
+45	memories	Which of our inside jokes is your favourite?
+46	future	Where would you like us to be five years from now?
+47	future	What is one adventure you want us to have together?
+48	future	What would our ideal weekend morning look like when we live together?
+49	future	Which skill would you like us to learn side by side?
+50	future	What tradition would you like us to start?
+51	future	What is a place you want to show me one day?
+52	future	How would you like to celebrate our next anniversary?
+53	future	What does a cosy evening at home look like in our future?
+54	future	What is one goal you want me to cheer you on for this month?
+55	future	If we planned a dream holiday, what would be on day one?
+56	future	What is something small you want us to do more often?
+57	future	Which room in our future home would be your favourite?
+58	future	What would you like us to be known for as a couple?
+59	future	What is a book or film you want us to enjoy together soon?
+60	future	What are you most looking forward to this year?
+61	values	What does a good apology look like to you?
+62	values	Which matters more to you: adventure or comfort?
+63	values	What is one thing you never want us to stop doing?
+64	values	How do you like to spend money you have saved up?
+65	values	What does respect look like in a relationship?
+66	values	What is something you believe that many people do not?
+67	values	How do you recharge after a long week?
+68	values	What makes a friendship last, in your view?
+69	values	What is a promise you would like us to make to each other?
+70	values	Which matters more to you: words, time, gifts, help or touch?
+71	values	What is a way I could support you better?
+72	values	What does trust mean to you in one sentence?
+73	values	How do you like to handle disagreements?
+74	values	What is a cause or idea you care deeply about?
+75	values	What would a perfectly balanced week look like for you?
+76	long-distance	What do you miss most about being in the same room as me?
+77	long-distance	What is the first thing you want to do when we see each other next?
+78	long-distance	What helps you feel close to me when we are apart?
+79	long-distance	Which time of day do you think about me most?
+80	long-distance	What is something from your day you wish I had seen?
+81	long-distance	What would you put in a care package for me?
+82	long-distance	Which of our calls do you remember fondly?
+83	long-distance	What could we do together tonight even though we are apart?
+84	long-distance	What is the view from your window like right now?
+85	long-distance	What sound from your day would you send me if you could?
+86	long-distance	What is a little ritual you would like us to keep while apart?
+87	long-distance	What do you want to cook for me when we are together?
+88	long-distance	What is the hardest part of distance for you, and what helps?
+89	long-distance	Which place in your town would you take me to first?
+90	long-distance	What is a message you would like to wake up to tomorrow?

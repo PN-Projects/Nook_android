@@ -96,7 +96,7 @@ The full catalog, engine design and requirements for games, dates and challenges
 
 All content ships in the app; games use the shared collections engine or the overlay channel.
 
-**E1. Daily question (P0).** A question per day from a bundled deck. Each partner answers privately; answers are revealed to both only after both have answered (a commit-reveal exchange so the second answer cannot be influenced by the first). Offline-friendly: answers can be made at different times.
+**E1. Daily question (P0).** A question per day from a bundled deck. Each partner answers privately; answers are revealed to both only after both have answered (a commit-reveal exchange so the second answer cannot be influenced by the first). Offline-friendly: answers can be made at different times. *Status (2026-12-25, ADR-095): built as a card in Our space over shared collection 0x0301. It has a bundled deck of 90 original questions, the same pick on both phones from the pairing and the date, and commit-reveal with pinning and "Could not verify". Today or yesterday can be answered, and history is kept for 60 days. JVM tests only. The other decks and the Play tab are not built yet.*
 
 **E2. Decks (P1).** Themed decks: Daily, Deep talk, Funny, Future plans, Memories, Long-distance, and an optional private adult deck that is off by default and sits behind the vault lock. Decks are plain content files that can be extended later.
 

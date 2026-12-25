@@ -19,7 +19,13 @@ object SharedSettingKeys {
      */
     const val SEALED_RECORDS = "sealed.records"
 
-    val PAIRING_SCOPED = listOf(RANK, SEALED_RECORDS)
+    /**
+     * This phone's daily question records (ADR-095): the opening (nonce and answer) of each of its commitments and the
+     * partner's pinned commitment. Personal content of the pairing, so it ends with it.
+     */
+    const val DAILY_RECORDS = "daily.records"
+
+    val PAIRING_SCOPED = listOf(RANK, SEALED_RECORDS, DAILY_RECORDS)
 }
 
 /**
@@ -130,6 +136,18 @@ interface SharedDao {
         """,
     )
     fun visibleItems(collection: String, limit: Int): Flow<List<SharedItemEntity>>
+
+    /**
+     * The present items of a collection in reverse list order: for a collection without position keys, the newest
+     * identifier first (identifiers start with their creation time). The order index read backwards, O(limit + log n).
+     */
+    @Query(
+        """
+        SELECT * FROM shared_item INDEXED BY index_shared_item_order
+        WHERE collection = :collection AND deleted = 0 ORDER BY position DESC, item DESC LIMIT :limit
+        """,
+    )
+    fun latestItems(collection: String, limit: Int): Flow<List<SharedItemEntity>>
 
     @Query("SELECT value FROM setting WHERE `key` = :key")
     fun setting(key: String): String?

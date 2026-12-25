@@ -66,6 +66,8 @@ class KnownAnswerTest {
 
     @Test
     fun `the frozen frame is the one the independent implementation verified`() {
+        // The input tools/vectors/signaling_m2.py checks (signaling_m2_inputs.txt, "frame"); seeded, test-only keys.
+        println("frame=${frozenFrame().hex()}")
         assertEquals(FRAME_SHA256, nook.core.crypto.primitive.Sha256.digest(frozenFrame()).hex())
         assertEquals(WireBytes.of(TAG.fromHex()), SignalingEnvelope.parse(frozenFrame()).value().header.senderTag)
     }
@@ -78,12 +80,12 @@ class KnownAnswerTest {
         const val DAY = 20_454L
         const val TAG = "0a40039f25af84531f928362a6b25095"
         const val SEAL_KEY = "efeb9858bbe3470319a5ff54f9abe6db5506e1dc2bf21aab1e3672adfcb05440"
-        const val MASK = "cda1c13d9b07c49e84333562931c361d0fa8dfa58a873d70f342e46e0f5ed3da" +
-            "14f3dca91ee98e434acb1f6b8988db4b5df3edc8f35701e35c5088cee04913d9"
+        const val MASK = "2923dfa13cfc25622dab4178390662ea6a79cfe7faf22f7266efe2f1e63776ff" +
+            "81ac190485187269ba21123492b5009a25d25940b3be5c2c57096c526c1dbbaf"
         const val ROOM_ALICE_TO_BOB = "4646vmx4gad6jbeaccs5gioq57zt77tu"
         const val ROOM_BOB_TO_ALICE = "dhv26fomco2qd33gczwwbspkpzi2iz62"
         const val PAIR_TOPIC = "equf4stwhhmc5xcxctz24ntp2viwkft6"
-        const val FRAME_SHA256 = "0fbe97651cc7ab8aa4085999e5b0ca846e38f4e23f6427221ecd1544a680b002"
+        const val FRAME_SHA256 = "037fd611c22cdd46792de750e2f04044453503d7e5090ba5d76d31823b5f044a"
         const val PAIR_FRAME = "01001000066de5b75800000000019b796dd6000128" +
             "424242424242424242424242424242424242424242424242" +
             "ce9756f97382ac4311708d4d804ffc5ce6601e929cd83fcea54b80236ea8738a1a66750a92a3d2ac492f564f1b5fb269fff0" +

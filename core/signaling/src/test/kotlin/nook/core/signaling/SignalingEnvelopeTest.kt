@@ -314,7 +314,7 @@ class SignalingEnvelopeTest {
     /**
      * Regression vector: fixed identities, clock and random source produce exactly this frame, which
      * tools/vectors/signaling_m2.py decrypts and verifies independently. Changing any label, layout, padding or
-     * derivation changes the hash; update it only with a new protocol version.
+     * derivation changes the hash; update it only with a new protocol version (last: minor 2, ADR-107).
      */
     @Test
     fun `frozen signaling frame`() {
@@ -330,6 +330,6 @@ class SignalingEnvelopeTest {
     }
 
     private companion object {
-        const val FROZEN_FRAME_SHA256 = "0fbe97651cc7ab8aa4085999e5b0ca846e38f4e23f6427221ecd1544a680b002"
+        const val FROZEN_FRAME_SHA256 = "037fd611c22cdd46792de750e2f04044453503d7e5090ba5d76d31823b5f044a"
     }
 }

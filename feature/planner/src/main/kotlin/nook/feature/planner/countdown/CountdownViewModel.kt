@@ -24,6 +24,15 @@ fun interface LocalZone {
     fun current(): ZoneId
 }
 
+/**
+ * Whether the person's global sharing controls allow their time zone to leave the phone now ("Local time and time
+ * zone" on and sharing not paused, ADR-092). Read at save time; a countdown carries a zone only when this and the
+ * countdown's own switch both say so (ADR-088 item 4).
+ */
+fun interface ZoneSharing {
+    fun allowed(): Boolean
+}
+
 /** One countdown as the list shows it. */
 data class CountdownRow(val id: MessageId, val countdown: Countdown, val remaining: Remaining)
 
@@ -51,6 +60,7 @@ class CountdownViewModel @Inject constructor(
     private val store: CountdownStore,
     private val clock: NookClock,
     private val zones: LocalZone,
+    private val zoneSharing: ZoneSharing,
 ) : ViewModel() {
     private val ticks = flow {
         while (true) {
@@ -95,6 +105,9 @@ class CountdownViewModel @Inject constructor(
     fun dismissProblem() {
         problemState.value = null
     }
+
+    /** The global controls allow the time zone to be shared now (ADR-092). */
+    fun zoneSharingAllowed(): Boolean = zoneSharing.allowed()
 
     /** This phone's zone now, for the editor's defaults. */
     fun zoneNow(): ZoneId = zones.current()

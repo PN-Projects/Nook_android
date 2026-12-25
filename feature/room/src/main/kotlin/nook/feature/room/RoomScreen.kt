@@ -37,9 +37,9 @@ import nook.core.designsystem.theme.Nook
 /**
  * Our space (UX_SPEC.md 3.3, ADR-074 item 2), reached from the conversation header, or the home screen while the
  * partner is unverified: who is paired, whether the pairing is verified, the call panel, "Thinking of you" and "Can you
- * talk?" ([together], ADR-087), any restore banner ([banners]), the next countdown ([countdown], ADR-088), and the ways
- * to the vault and Settings. The panel, together, banners and card come from the app, because features never import
- * each other. The amber banner shows while unverified (UX_SPEC.md 3.2).
+ * talk?" ([together], ADR-087), any restore banner ([banners]), the next countdown ([countdown], ADR-088), the Two
+ * Skies hero ([skies], ADR-092), and the ways to the vault and Settings. The panel, together, banners and cards come
+ * from the app, because features never import each other. The amber banner shows while unverified (UX_SPEC.md 3.2).
  */
 @Composable
 fun RoomScreen(
@@ -57,6 +57,8 @@ fun RoomScreen(
     banners: @Composable () -> Unit = {},
     /** The next countdown card (ADR-088), from feature:planner through the app; nothing when not given. */
     countdown: (@Composable () -> Unit)? = null,
+    /** The Two Skies hero (ADR-092), from feature:together through the app; nothing when not given. */
+    skies: (@Composable () -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier
@@ -102,6 +104,10 @@ fun RoomScreen(
                     size = 120.dp
                 )
                 Spacer(Modifier.height(Nook.spacing.lg))
+                skies?.let {
+                    it()
+                    Spacer(Modifier.height(Nook.spacing.md))
+                }
                 callPanel()
                 Spacer(Modifier.height(Nook.spacing.md))
                 together()

@@ -14,6 +14,7 @@ import nook.core.storage.db.PairingSessionEntity
 import nook.core.storage.db.PartnerEntity
 import nook.core.storage.db.RestoreKeys
 import nook.core.storage.db.SystemLines
+import nook.core.storage.sharing.SharingSettings
 
 /** The pending pairing row: an opaque wrapped blob and its deadline (ADR-043 item 11). */
 class PendingPairing(wrappedState: ByteArray, val deadline: Long) {
@@ -112,8 +113,17 @@ interface PartnerRecords {
     suspend fun markInvitationUsed(topic: String, expiresAt: Long, nowMillis: Long): Outcome<Unit>
 }
 
-/** [PartnerRecords] over the encrypted database. Each call takes one storage lease; transactions are in the DAO. */
-class RoomPartnerRecords(private val session: StorageSession) : PartnerRecords {
+/**
+ * [PartnerRecords] over the encrypted database. Each call takes one storage lease; transactions are in the DAO.
+ *
+ * Every call that ends a pairing runs inside [SharingSettings.resettingPairing] when [sharing] is given (ADR-092 item
+ * 10): the choices consented to for the old partner read off before the transaction deletes them, so no sender acts
+ * on them in between, and they are read again after it.
+ */
+class RoomPartnerRecords(
+    private val session: StorageSession,
+    private val sharing: SharingSettings? = null,
+) : PartnerRecords {
     override suspend fun localIdentity(): Outcome<WrappedIdentity?> = session.withStorage { storage ->
         storage.database.identityDao().localIdentity()?.let { row ->
             WrappedIdentity(
@@ -244,15 +254,25 @@ class RoomPartnerRecords(private val session: StorageSession) : PartnerRecords {
         invitationExpiry: Long,
         wrappedState: ByteArray,
         deadline: Long,
-    ): Outcome<Unit> = session.withStorage {
-        val pending = PairingSessionEntity(wrappedState = wrappedState, deadline = deadline)
-        it.database.pairingDao().beginJoin(replacedHash, nowMillis, topic, invitationExpiry, pending)
+    ): Outcome<Unit> {
+        val join: suspend () -> Outcome<Unit> = {
+            session.withStorage {
+                val pending = PairingSessionEntity(wrappedState = wrappedState, deadline = deadline)
+                it.database.pairingDao().beginJoin(replacedHash, nowMillis, topic, invitationExpiry, pending)
+            }
+        }
+        // Only a join that replaces a partner ends a pairing.
+        return if (replacedHash != null) endingPairing(join) else join()
     }
 
     override suspend fun discardUnverified(identityHash: String?): Outcome<Unit> =
         session.withStorage { it.database.pairingDao().discardUnverified(identityHash) }
 
-    override suspend fun revokePartner(nowMillis: Long, block: Boolean): Outcome<Unit> = flatten {
+    override suspend fun revokePartner(nowMillis: Long, block: Boolean): Outcome<Unit> = endingPairing {
+        revoke(nowMillis, block)
+    }
+
+    private suspend fun revoke(nowMillis: Long, block: Boolean): Outcome<Unit> = flatten {
         session.withStorage { storage ->
             val partner = storage.database.identityDao().partner()
             if (partner == null) {
@@ -264,8 +284,12 @@ class RoomPartnerRecords(private val session: StorageSession) : PartnerRecords {
         }
     }
 
-    override suspend fun rollBackVerification(identityHash: String, nowMillis: Long): Outcome<Unit> =
+    override suspend fun rollBackVerification(identityHash: String, nowMillis: Long): Outcome<Unit> = endingPairing {
         session.withStorage { it.database.pairingDao().rollBackVerification(identityHash, nowMillis) }
+    }
+
+    private suspend fun <T> endingPairing(reset: suspend () -> Outcome<T>): Outcome<T> =
+        sharing?.resettingPairing(reset) ?: reset()
 
     override suspend fun isRevoked(identityHash: String): Outcome<Boolean> =
         session.withStorage { it.database.pairingDao().isRevoked(identityHash) }

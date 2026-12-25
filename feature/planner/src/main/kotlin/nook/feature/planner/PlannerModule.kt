@@ -7,9 +7,12 @@ import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.IntoSet
 import nook.core.shared.SharedEngine
 import nook.core.shared.SharedType
+import nook.core.storage.sharing.SharedItem
+import nook.core.storage.sharing.SharingSettings
 import nook.feature.planner.countdown.CountdownStore
 import nook.feature.planner.countdown.LocalZone
 import nook.feature.planner.countdown.PlannerCollections
+import nook.feature.planner.countdown.ZoneSharing
 import java.time.ZoneId
 import javax.inject.Singleton
 
@@ -27,6 +30,11 @@ object PlannerModule {
     @Provides
     @Singleton
     fun countdownStore(engine: SharedEngine): CountdownStore = CountdownStore(engine)
+
+    /** ADR-092: "Local time and time zone" on and sharing not paused; read at save time. */
+    @Provides
+    fun zoneSharing(sharing: SharingSettings): ZoneSharing =
+        ZoneSharing { sharing.shared(SharedItem.LocalTime).value }
 
     /** Read at every tick, so a time-zone change while travelling shows at once. */
     @Provides

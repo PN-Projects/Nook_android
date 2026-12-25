@@ -112,12 +112,18 @@ internal fun CountdownEditor(
                 )
                 WhenGroup(draft, onChange = { draft = it }, onPick = { picking = it })
                 if (draft.isMoment) {
+                    // ADR-092: with the global "Local time and time zone" off (or sharing paused) no zone is sent,
+                    // whatever this switch says; it then reads off and says where to change that.
+                    val allowed = viewModel.zoneSharingAllowed()
+                    val zoneHint =
+                        if (allowed) R.string.countdowns_share_zone_hint else R.string.countdowns_share_zone_off
                     NookGroup {
                         NookSwitchRow(
                             title = stringResource(R.string.countdowns_share_zone),
-                            supporting = stringResource(R.string.countdowns_share_zone_hint),
-                            checked = draft.shareZone,
+                            supporting = stringResource(zoneHint),
+                            checked = draft.shareZone && allowed,
                             onCheckedChange = { draft = draft.copy(shareZone = it) },
+                            enabled = allowed,
                         )
                     }
                 }
@@ -125,12 +131,12 @@ internal fun CountdownEditor(
                     text = stringResource(R.string.countdowns_save),
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
-                        // zoneSharingAllowed becomes the global "Local time and time zone" and "Pause all sharing"
-                        // controls once they exist (ADR-088 item 4); until then only this countdown's switch decides.
+                        // The global "Local time and time zone" and "Pause all sharing" controls (ADR-088 item 4,
+                        // ADR-092), read at the moment of saving.
                         val checked = draft.toCountdown(
                             title.text.toString(),
                             viewModel.zoneNow(),
-                            zoneSharingAllowed = true,
+                            zoneSharingAllowed = viewModel.zoneSharingAllowed(),
                         )
                         val target = id ?: MessageId.parse(newIdText)
                         when {

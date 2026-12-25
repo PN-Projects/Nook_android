@@ -10,4 +10,6 @@ dependencies {
     implementation(project(":core:storage"))
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.lifecycle.process)
+    // Two Skies (ADR-092): ContextCompat registers the non-exported time-zone receiver.
+    implementation(libs.androidx.core.ktx)
 }

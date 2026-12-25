@@ -24,6 +24,15 @@ data class PrivacySettings(
     /** ADR-086: short plain texts themselves to the partner's closed Nook; off by default, only with the alerts. */
     val earlyTextsShared: Boolean = false,
     val onEarlyTextsSharedChange: (Boolean) -> Unit = {},
+    /** ADR-092: this phone's time zone, for the partner's Two Skies; off by default. */
+    val localTimeShared: Boolean = false,
+    val onLocalTimeSharedChange: (Boolean) -> Unit = {},
+    /** ADR-092: the usual sleep hours, sent only together with the local time; off by default. */
+    val sleepHoursShared: Boolean = false,
+    val onSleepHoursSharedChange: (Boolean) -> Unit = {},
+    /** FR-LD-13: "Pause all sharing" turns every item below off at once and keeps the choices for later. */
+    val sharingPaused: Boolean = false,
+    val onSharingPausedChange: (Boolean) -> Unit = {},
 )
 
 @Composable
@@ -46,34 +55,70 @@ internal fun PrivacySection(privacy: PrivacySettings) {
     }
     NookGroup(header = stringResource(R.string.settings_sharing_section)) {
         NookSwitchRow(
-            title = stringResource(R.string.settings_sharing_typing),
-            supporting = stringResource(R.string.settings_sharing_typing_help),
-            icon = NookIcons.Edit,
-            checked = privacy.typingAndReadShared,
-            onCheckedChange = privacy.onTypingAndReadSharedChange,
+            title = stringResource(R.string.settings_sharing_pause),
+            supporting = stringResource(R.string.settings_sharing_pause_help),
+            icon = NookIcons.Pause,
+            checked = privacy.sharingPaused,
+            onCheckedChange = privacy.onSharingPausedChange,
         )
+        SharedItemRows(privacy, enabled = !privacy.sharingPaused)
+    }
+}
+
+/**
+ * One row per shared item, showing the person's kept choice; while sharing is paused the rows are greyed out and cannot
+ * be changed, so the person sees what turning the pause off shares again.
+ */
+@Composable
+private fun SharedItemRows(privacy: PrivacySettings, enabled: Boolean) {
+    NookSwitchRow(
+        title = stringResource(R.string.settings_sharing_local_time),
+        supporting = stringResource(R.string.settings_sharing_local_time_help),
+        icon = NookIcons.Clock,
+        checked = privacy.localTimeShared,
+        onCheckedChange = privacy.onLocalTimeSharedChange,
+        enabled = enabled,
+    )
+    NookSwitchRow(
+        title = stringResource(R.string.settings_sharing_sleep),
+        supporting = stringResource(R.string.settings_sharing_sleep_help),
+        icon = NookIcons.Timer,
+        checked = privacy.sleepHoursShared,
+        onCheckedChange = privacy.onSleepHoursSharedChange,
+        enabled = enabled,
+    )
+    NookSwitchRow(
+        title = stringResource(R.string.settings_sharing_typing),
+        supporting = stringResource(R.string.settings_sharing_typing_help),
+        icon = NookIcons.Edit,
+        checked = privacy.typingAndReadShared,
+        onCheckedChange = privacy.onTypingAndReadSharedChange,
+        enabled = enabled,
+    )
+    NookSwitchRow(
+        title = stringResource(R.string.settings_sharing_presence),
+        supporting = stringResource(R.string.settings_sharing_presence_help),
+        icon = NookIcons.Heart,
+        checked = privacy.presenceShared,
+        onCheckedChange = privacy.onPresenceSharedChange,
+        enabled = enabled,
+    )
+    NookSwitchRow(
+        title = stringResource(R.string.settings_sharing_alerts),
+        supporting = stringResource(R.string.settings_sharing_alerts_help),
+        icon = NookIcons.Send,
+        checked = privacy.writeAlertsShared,
+        onCheckedChange = privacy.onWriteAlertsSharedChange,
+        enabled = enabled,
+    )
+    if (privacy.writeAlertsShared) {
         NookSwitchRow(
-            title = stringResource(R.string.settings_sharing_presence),
-            supporting = stringResource(R.string.settings_sharing_presence_help),
-            icon = NookIcons.Heart,
-            checked = privacy.presenceShared,
-            onCheckedChange = privacy.onPresenceSharedChange,
+            title = stringResource(R.string.settings_sharing_texts),
+            supporting = stringResource(R.string.settings_sharing_texts_help),
+            icon = NookIcons.Chat,
+            checked = privacy.earlyTextsShared,
+            onCheckedChange = privacy.onEarlyTextsSharedChange,
+            enabled = enabled,
         )
-        NookSwitchRow(
-            title = stringResource(R.string.settings_sharing_alerts),
-            supporting = stringResource(R.string.settings_sharing_alerts_help),
-            icon = NookIcons.Send,
-            checked = privacy.writeAlertsShared,
-            onCheckedChange = privacy.onWriteAlertsSharedChange,
-        )
-        if (privacy.writeAlertsShared) {
-            NookSwitchRow(
-                title = stringResource(R.string.settings_sharing_texts),
-                supporting = stringResource(R.string.settings_sharing_texts_help),
-                icon = NookIcons.Chat,
-                checked = privacy.earlyTextsShared,
-                onCheckedChange = privacy.onEarlyTextsSharedChange,
-            )
-        }
     }
 }

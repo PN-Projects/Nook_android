@@ -85,6 +85,8 @@ Implementation (M9B, text only, ADR-089): sealed letters are items of the single
 ### PresenceSnapshot
 Partner's last shared presence fields (time zone, sleep window, mood, battery band, city, activity) with the time received. Single row.
 
+Implementation (M9A, ADR-092): the time zone and sleep window are not a row of their own. Each person's share is one item of the singleton shared collection 0x0401 in `shared_item`, at most one per phone (one register per author), stored in the encrypted database on both phones; a withdrawal removes the item and the value with it. This person's own sleep hours are the setting row `skies.sleepHours` (the phone's own, not pairing-scoped); the sharing choices are the setting rows `share.localTime`, `share.sleepWindow` and `share.pausedAll`. O(1) to read and write.
+
 ### DeckProgress
 Deck identifier, card identifier, my committed answer hash, my answer (sealed until reveal), partner commit hash, revealed answer, state.
 

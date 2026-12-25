@@ -55,6 +55,7 @@
     <string name="countdowns_all_day">All day</string>
     <string name="countdowns_all_day_hint">Starts at midnight wherever each of you is.</string>
     <string name="countdowns_share_zone">Show my time zone</string>
+    <string name="countdowns_share_zone_off">Your local time is not shared (Settings, Sharing with your partner), so your partner sees this moment in their own time only.</string>
     <string name="countdowns_share_zone_hint">Off: your partner sees this moment in their own time only. On: they also see it in your time, so your time zone is shared with this countdown.</string>
     <string name="countdowns_date">Date</string>
     <string name="countdowns_time">Time</string>

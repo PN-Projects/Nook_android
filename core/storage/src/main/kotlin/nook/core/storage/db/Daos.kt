@@ -7,6 +7,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
 import nook.core.common.error.ErrorCode
+import nook.core.storage.sharing.SharedItem
 
 /** Complexity targets from DATA_MODEL.md section 2 are stated on each query. */
 @Dao
@@ -273,9 +274,10 @@ interface PairingDao {
         deleteRatchetRecords()
         failUnsentMessages(ErrorCode.PEER_REVOKED.stableId)
         // Together (ADR-087 item 7): the former partner's cards and own unsent signals go now, not at the next read.
+        // Sharing (ADR-092 item 10): consent to share local time and sleep hours was given to this partner only.
         deleteSettings(
             ChatSettingKeys.PAIRING_SCOPED + SharedSettingKeys.PAIRING_SCOPED + RestoreKeys.PAIRING_SCOPED +
-                TogetherKeys.PAIRING_SCOPED,
+                TogetherKeys.PAIRING_SCOPED + SharedItem.PAIRING_SCOPED_KEYS,
         )
         upsertSetting(SettingEntity(ChatSettingKeys.CHANGES_SENT_AT, now.toString()))
         deleteSharedOps()

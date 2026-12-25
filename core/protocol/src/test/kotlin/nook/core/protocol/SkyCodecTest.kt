@@ -91,6 +91,8 @@ class SkyCodecTest {
     fun `malformed values are refused with typed errors`() {
         val good = SkyCodec.encode(SkyShare("UTC", night))!!
         fun with(index: Int, value: Int) = good.copyOf().also { it[index] = value.toByte() }
+        // The wake minute set to the sleep minute (0x0564).
+        val equal = with(8, 0x05).also { it[9] = 0x64 }
         val cases = mapOf(
             "empty" to (ByteArray(0) to ErrorCode.PROTOCOL_TRUNCATED),
             "version 2" to (with(0, 2) to ErrorCode.PROTOCOL_UNSUPPORTED_VERSION),
@@ -103,7 +105,7 @@ class SkyCodecTest {
             "zone has a space" to (with(4, ' '.code) to ErrorCode.PROTOCOL_INVALID_FIELD),
             "zone has a high byte" to (with(4, 0xC3) to ErrorCode.PROTOCOL_INVALID_FIELD),
             "sleep minute past the day" to (with(6, 0x06) to ErrorCode.PROTOCOL_INVALID_FIELD),
-            "equal minutes" to (good.copyOf().also { it[8] = 0x05; it[9] = 0x64 } to ErrorCode.PROTOCOL_INVALID_FIELD),
+            "equal minutes" to (equal to ErrorCode.PROTOCOL_INVALID_FIELD),
             "window cut" to (good.copyOf(good.size - 1) to ErrorCode.PROTOCOL_TRUNCATED),
             "trailing byte" to (good + 0 to ErrorCode.PROTOCOL_TRAILING_BYTES),
             "oversize" to (ByteArray(SkyCodec.MAX_SIZE + 1) to ErrorCode.PROTOCOL_OVERSIZE),

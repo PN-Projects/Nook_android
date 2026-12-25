@@ -63,6 +63,9 @@ object SkyCodec {
     const val FLAG_SLEEP = 0x02
     private const val KNOWN_FLAGS = FLAG_ZONE or FLAG_SLEEP
 
+    /** Version, flags and the zone length. */
+    private const val HEADER = 3
+
     /** The longest IANA identifiers are about 30 characters; 64 leaves room and bounds the value. */
     const val MAX_ZONE_BYTES = 64
     const val MAX_SIZE = 1 + 1 + 1 + MAX_ZONE_BYTES + 2 * Short.SIZE_BYTES
@@ -77,7 +80,7 @@ object SkyCodec {
         val sleep = share.sleep
         if (sleep != null && !sleep.isValid) return null
         val zoneBytes = zone.toByteArray(Charsets.US_ASCII)
-        val size = 3 + zoneBytes.size + if (sleep != null) 2 * Short.SIZE_BYTES else 0
+        val size = HEADER + zoneBytes.size + if (sleep != null) 2 * Short.SIZE_BYTES else 0
         val writer = WireWriter(size)
             .u8(VERSION)
             .u8(if (sleep != null) FLAG_ZONE or FLAG_SLEEP else FLAG_ZONE)
@@ -97,15 +100,17 @@ object SkyCodec {
         return parseWire(bytes) { reader ->
             if (reader.u8() != VERSION) throw WireException(ErrorCode.PROTOCOL_UNSUPPORTED_VERSION)
             val flags = reader.u8()
-            if ((flags and KNOWN_FLAGS.inv()) != 0 || (flags and FLAG_ZONE) == 0) {
-                throw WireException(ErrorCode.PROTOCOL_INVALID_FIELD)
-            }
+            valid((flags and KNOWN_FLAGS.inv()) == 0 && (flags and FLAG_ZONE) != 0)
             val zone = String(reader.bytes(reader.u8(), 1, MAX_ZONE_BYTES), Charsets.ISO_8859_1)
-            if (!isZoneId(zone)) throw WireException(ErrorCode.PROTOCOL_INVALID_FIELD)
+            valid(isZoneId(zone))
             val sleep = if ((flags and FLAG_SLEEP) != 0) SleepWindow(reader.u16(), reader.u16()) else null
-            if (sleep != null && !sleep.isValid) throw WireException(ErrorCode.PROTOCOL_INVALID_FIELD)
+            valid(sleep == null || sleep.isValid)
             SkyShare(zone, sleep)
         }
+    }
+
+    private fun valid(condition: Boolean) {
+        if (!condition) throw WireException(ErrorCode.PROTOCOL_INVALID_FIELD)
     }
 
     /** The identifier form this codec carries: 1 to [MAX_ZONE_BYTES] ASCII characters, a letter first. O(n). */

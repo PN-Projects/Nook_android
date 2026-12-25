@@ -52,10 +52,12 @@ object SkyPalette {
     /** True from 20:30 to 6:00, when the sky shows a moon and a few stars instead of the sun. */
     fun isNight(minuteOfDay: Int): Boolean {
         val minute = Math.floorMod(minuteOfDay, DAY_MINUTES)
-        return minute >= hour(20, 30) || minute < hour(6, 0)
+        return minute >= NIGHT_FROM || minute < NIGHT_UNTIL
     }
 
     private fun hour(hours: Int, minutes: Int) = hours * MINUTES_PER_HOUR + minutes
 
     private const val MINUTES_PER_HOUR = 60
+    private const val NIGHT_FROM = 20 * MINUTES_PER_HOUR + 30
+    private const val NIGHT_UNTIL = 6 * MINUTES_PER_HOUR
 }

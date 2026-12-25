@@ -81,8 +81,9 @@ class SkiesModelTest {
         val now = Instant.parse("2026-06-01T23:30:00Z")
         val ui = SkiesModel.build(now, newYork, null, SkyShare("Asia/Tokyo", null), true, false)
         assertEquals(19 * 60 + 30, ui.mine.minuteOfDay)
-        assertEquals(8 * 60 + 30, ui.partner!!.minuteOfDay)
-        assertEquals(ui.mine.epochDay + 1, ui.partner!!.epochDay)
+        val partner = checkNotNull(ui.partner)
+        assertEquals(8 * 60 + 30, partner.minuteOfDay)
+        assertEquals(ui.mine.epochDay + 1, partner.epochDay)
     }
 
     @Test

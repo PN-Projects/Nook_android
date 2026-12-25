@@ -152,7 +152,13 @@ class OverlapFinderTest {
     @Test
     fun `results are sorted, disjoint, inside the horizon and awake for both, for any zones and windows`() = runTest {
         val zones = listOf(
-            utc, newYork, london, sydney, kolkata, ZoneId.of("Asia/Kathmandu"), ZoneId.of("Pacific/Chatham"),
+            utc,
+            newYork,
+            london,
+            sydney,
+            kolkata,
+            ZoneId.of("Asia/Kathmandu"),
+            ZoneId.of("Pacific/Chatham"),
         )
         checkAll(
             PropTestConfig(iterations = 500),

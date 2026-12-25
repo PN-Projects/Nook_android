@@ -115,12 +115,12 @@ internal fun CountdownEditor(
                     // ADR-092: with the global "Local time and time zone" off (or sharing paused) no zone is sent,
                     // whatever this switch says; it then reads off and says where to change that.
                     val allowed = viewModel.zoneSharingAllowed()
+                    val zoneHint =
+                        if (allowed) R.string.countdowns_share_zone_hint else R.string.countdowns_share_zone_off
                     NookGroup {
                         NookSwitchRow(
                             title = stringResource(R.string.countdowns_share_zone),
-                            supporting = stringResource(
-                                if (allowed) R.string.countdowns_share_zone_hint else R.string.countdowns_share_zone_off,
-                            ),
+                            supporting = stringResource(zoneHint),
                             checked = draft.shareZone && allowed,
                             onCheckedChange = { draft = draft.copy(shareZone = it) },
                             enabled = allowed,

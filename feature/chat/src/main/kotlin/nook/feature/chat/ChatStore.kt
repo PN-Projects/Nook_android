@@ -69,6 +69,9 @@ interface ChatTx {
 
     fun delete(id: String, direction: Direction, at: Long): Boolean
 
+    /** ADR-086: the ratchet's copy of a partner's text ([row]) replaces an early copy that differs. O(log n). */
+    fun confirmText(row: MessageEntity): Boolean
+
     /** This phone's edits and deletions after [at]. O(limit + log n). */
     fun changedSince(at: Long, limit: Int): List<MessageEntity>
 
@@ -228,6 +231,16 @@ private class RoomChatTx(database: NookDatabase) : ChatTx {
     override fun edit(id: String, direction: Direction, body: String, at: Long) = chat.edit(id, direction, body, at) > 0
 
     override fun delete(id: String, direction: Direction, at: Long) = chat.deleteForBoth(id, direction, at) > 0
+
+    override fun confirmText(row: MessageEntity) = chat.confirmIncomingText(
+        row.id,
+        row.body,
+        row.replyTo,
+        row.sentAt,
+        row.captureProtected,
+        row.disappearAfterSeconds,
+        row.disappearDeadline,
+    ) > 0
 
     override fun changedSince(at: Long, limit: Int) = chat.changedSince(at, limit)
 

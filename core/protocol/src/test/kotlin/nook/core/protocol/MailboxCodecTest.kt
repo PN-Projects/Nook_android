@@ -65,6 +65,27 @@ class MailboxCodecTest {
         val waiting = MailboxCodec.encodeMessage(MailboxMessage.Waiting(1_700_000_000_000))
         assertEquals("0c0000018bcfe5680000000000000000", waiting.copyOf(16).toHex())
         assertArrayEquals(ByteArray(MailboxCodec.PLAINTEXT_SIZE - 16), waiting.copyOfRange(16, waiting.size))
+        // ADR-086: id 00..0f, part 0 of 1, payload flags 0 and "hi".
+        val small = MailboxCodec.encodeMessage(
+            MailboxMessage.SmallChat(1, ByteArray(16) { it.toByte() }, 0, 1, byteArrayOf(0, 0x68, 0x69)),
+        )
+        assertEquals("0d00000000000000010015000102030405060708090a0b0c0d0e0f0001006869", small.copyOf(32).toHex())
+        assertArrayEquals(ByteArray(MailboxCodec.PLAINTEXT_SIZE - 32), small.copyOfRange(32, small.size))
+    }
+
+    @Test
+    fun `smallchat parts are bounded by their invariants`() {
+        val id = ByteArray(MailboxCodec.MESSAGE_ID_SIZE)
+        val full = ByteArray(MailboxCodec.MAX_CHUNK)
+        assertEquals(227, MailboxCodec.MAX_CHUNK)
+        listOf(
+            { MailboxMessage.SmallChat(0, id, 0, 0, full) },
+            { MailboxMessage.SmallChat(0, id, 0, MailboxCodec.MAX_PARTS + 1, full) },
+            { MailboxMessage.SmallChat(0, id, 2, 2, full) },
+            { MailboxMessage.SmallChat(0, id, 0, 2, ByteArray(5)) },
+            { MailboxMessage.SmallChat(0, id, 0, 1, ByteArray(0)) },
+            { MailboxMessage.SmallChat(0, ByteArray(15), 0, 1, ByteArray(1)) },
+        ).forEach { build -> assertThrows(IllegalArgumentException::class.java) { build() } }
     }
 
     @Test
@@ -79,7 +100,13 @@ class MailboxCodecTest {
         bytes[0] = 200.toByte() // a kind from a newer version decodes the same way
         assertEquals(MailboxMessage.Reserved(200, 0), MailboxCodec.decodeMessage(bytes).value())
         // Defined kinds have their own bodies: a Reserved of their kind would encode to bytes that never decode.
-        val defined = listOf(MailboxCodec.HELLO, MailboxCodec.NUDGE, MailboxCodec.CANCEL, MailboxCodec.WAITING)
+        val defined = listOf(
+            MailboxCodec.HELLO,
+            MailboxCodec.NUDGE,
+            MailboxCodec.CANCEL,
+            MailboxCodec.WAITING,
+            MailboxCodec.SMALL_CHAT,
+        )
         (listOf(0, 256) + defined).forEach { kind ->
             assertThrows(IllegalArgumentException::class.java) { MailboxMessage.Reserved(kind, 0) }
         }
@@ -110,6 +137,12 @@ class MailboxCodecTest {
                     ErrorCode.PROTOCOL_MALFORMED
                 ),
             "body past the bucket" to (valid.copyOf().also { it[9] = 1 } to bad),
+            "smallchat without a chunk" to (smallChat(length = 18) to bad),
+            "smallchat shorter than its header" to (smallChat(length = 17) to bad),
+            "smallchat with no parts" to (smallChat(parts = 0) to bad),
+            "smallchat with too many parts" to (smallChat(parts = 4) to bad),
+            "smallchat part past its parts" to (smallChat(part = 1, parts = 1) to bad),
+            "smallchat short part before the last" to (smallChat(part = 0, parts = 2, length = 21) to bad),
             "nonzero padding" to (valid.copyOf().also { it[255] = 1 } to ErrorCode.PROTOCOL_MALFORMED),
         )
         cases.forEach { (name, case) ->
@@ -140,6 +173,18 @@ class MailboxCodecTest {
         }
     }
 
+    /** A SmallChat message's bytes with its header fields set directly, for refusals the type cannot build. */
+    private fun smallChat(part: Int = 0, parts: Int = 1, length: Int = 21): ByteArray {
+        val bytes = MailboxCodec.encodeMessage(
+            MailboxMessage.SmallChat(1, ByteArray(16), 0, 1, byteArrayOf(0, 0x68, 0x69)),
+        )
+        bytes[9] = (length shr 8).toByte()
+        bytes[10] = length.toByte()
+        bytes[27] = part.toByte()
+        bytes[28] = parts.toByte()
+        return bytes
+    }
+
     private fun <T> Outcome<T>.value(): T = (this as Outcome.Success).value
 }
 
@@ -155,6 +200,13 @@ internal object MailboxGenerators {
         Arb.byteArray(Arb.constant(MailboxCodec.NONCE_SIZE), Arb.int().map { it.toByte() })
             .map { MailboxMessage.Cancel(1, it) },
         Arb.int(MailboxCodec.RESERVED).map { MailboxMessage.Reserved(it, 0) },
+        Arb.long().map { seed ->
+            val random = kotlin.random.Random(seed)
+            val parts = random.nextInt(1, MailboxCodec.MAX_PARTS + 1)
+            val part = random.nextInt(parts)
+            val size = if (part == parts - 1) random.nextInt(1, MailboxCodec.MAX_CHUNK + 1) else MailboxCodec.MAX_CHUNK
+            MailboxMessage.SmallChat(seed, random.nextBytes(16), part, parts, random.nextBytes(size))
+        },
     )
 
     val frame: Arb<MailboxFrame> = Arb.long().map { seed ->
@@ -178,5 +230,6 @@ internal object MailboxGenerators {
         add(MailboxCodec.encodeMessage(MailboxMessage.Hello(1, ByteArray(16) { 3 })))
         add(MailboxCodec.encodeMessage(MailboxMessage.Nudge(2)))
         add(MailboxCodec.encodeMessage(MailboxMessage.Waiting(3)))
+        add(MailboxCodec.encodeMessage(MailboxMessage.SmallChat(5, ByteArray(16) { 6 }, 1, 2, ByteArray(9) { 7 })))
     }
 }

@@ -37,16 +37,20 @@ class KeystoreMailboxVault(
     private val file: File,
     private val wrapper: KeyWrapper,
     private val dispatchers: DispatcherProvider,
+    /** What the wrapping binds the record to: a record of one kind never opens as another's. */
+    private val associatedData: ByteArray = AD,
+    /** The largest blob accepted, read or written. */
+    private val maxBlob: Long = MAX_BLOB,
 ) : MailboxVault {
     override suspend fun load(): Outcome<SecretBytes?> = withContext(dispatchers.io) {
         if (!file.exists()) return@withContext Outcome.Success(null)
         val blob = try {
-            if (file.length() !in 1..MAX_BLOB) return@withContext none()
+            if (file.length() !in 1..maxBlob) return@withContext none()
             file.readBytes()
         } catch (io: IOException) {
             return@withContext failure(ErrorCode.STORAGE_IO, cause = io)
         }
-        when (val unwrapped = wrapper.unwrap(blob, AD)) {
+        when (val unwrapped = wrapper.unwrap(blob, associatedData)) {
             is Outcome.Success -> unwrapped
             // A record that can never open again (key destroyed, file damaged) is as good as none: the next session
             // reseeds. Anything else (the device is locked, the Keystore is busy) is temporary.
@@ -55,11 +59,11 @@ class KeystoreMailboxVault(
     }
 
     override suspend fun save(record: SecretBytes): Outcome<Unit> = withContext(dispatchers.io) {
-        val blob = when (val wrapped = wrapper.wrap(record, AD)) {
+        val blob = when (val wrapped = wrapper.wrap(record, associatedData)) {
             is Outcome.Failure -> return@withContext wrapped
             is Outcome.Success -> wrapped.value
         }
-        if (blob.size > MAX_BLOB) return@withContext failure(ErrorCode.STORAGE_CORRUPT)
+        if (blob.size > maxBlob) return@withContext failure(ErrorCode.STORAGE_CORRUPT)
         val temp = File(file.parentFile, file.name + TEMP_SUFFIX)
         try {
             file.parentFile?.mkdirs()
@@ -101,12 +105,15 @@ class KeystoreMailboxVault(
         }
     }
 
-    private companion object {
-        val AD = DomainLabel.WrapMailbox.associatedData()
-        const val TEMP_SUFFIX = ".tmp"
-        val PERMANENT = setOf(ErrorCode.CRYPTO_AUTHENTICATION_FAILED, ErrorCode.CRYPTO_KEY_UNAVAILABLE)
+    companion object {
+        /** Room for the Keystore wrapping around a record. */
+        const val WRAP_OVERHEAD = 64
+
+        private val AD = DomainLabel.WrapMailbox.associatedData()
+        private const val TEMP_SUFFIX = ".tmp"
+        private val PERMANENT = setOf(ErrorCode.CRYPTO_AUTHENTICATION_FAILED, ErrorCode.CRYPTO_KEY_UNAVAILABLE)
 
         /** The largest record (version and the largest state) plus the wrapping. */
-        const val MAX_BLOB = 1L + MailboxStateCodec.MAX_SIZE + 64
+        private const val MAX_BLOB = 1L + MailboxStateCodec.MAX_SIZE + WRAP_OVERHEAD
     }
 }

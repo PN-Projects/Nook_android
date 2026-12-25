@@ -14,8 +14,11 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import nook.core.common.egress.EgressPolicy
 import nook.core.common.log.LogEvent
@@ -26,6 +29,7 @@ import nook.core.common.platform.DeliveryHold
 import nook.core.common.platform.DispatcherProvider
 import nook.core.common.platform.NookClock
 import nook.core.common.platform.SecureRandomSource
+import nook.core.crypto.DomainLabel
 import nook.core.crypto.keystore.AndroidKeystoreKeyWrapper
 import nook.core.crypto.keystore.WrappingPolicy
 import nook.core.rtc.ChatTransport
@@ -35,6 +39,7 @@ import nook.core.rtc.quality.QualityControls
 import nook.core.rtc.webrtc.CallVideo
 import nook.core.rtc.webrtc.WebRtcEngine
 import nook.core.signaling.BrokerFanout
+import nook.core.signaling.mailbox.EarlyInbox
 import nook.core.signaling.mailbox.Mailbox
 import nook.core.storage.StorageLayout
 import nook.core.storage.StorageSession
@@ -101,6 +106,7 @@ object CallModule {
         dispatchers: DispatcherProvider,
         logger: NookLogger,
         companion: CompanionSettings,
+        early: EarlyInbox,
     ): Mailbox {
         val keys = StorageLayout.of(context).keyDirectory
         val sending = KeystoreMailboxVault(
@@ -116,7 +122,48 @@ object CallModule {
         val scope = CoroutineScope(
             SupervisorJob() + dispatchers.default + CoroutineExceptionHandler { _, _ -> logger.debug(TAG, FAULT) },
         )
-        return Mailbox(sending, receiving, companion.enabled, fanout, clock, random, scope, logger)
+        return Mailbox(sending, receiving, companion.enabled, fanout, clock, random, scope, logger, early = early)
+    }
+
+    /**
+     * Short messages kept for the chat while Nook is closed (ADR-086), write-only while closed: the sealed box under a
+     * Keystore key with no user authentication (the service appends to it in the background), the private key that
+     * opens it under a second key usable only while the device is unlocked. On only while the Companion Link and
+     * "Receive short messages while Nook is closed" are both on; turned off, both records are crypto-shredded. The
+     * chat moves the messages in after an unlock.
+     */
+    @Provides
+    @Singleton
+    fun earlyInbox(
+        @ApplicationContext context: Context,
+        clock: NookClock,
+        dispatchers: DispatcherProvider,
+        logger: NookLogger,
+        random: SecureRandomSource,
+        companion: CompanionSettings,
+    ): EarlyInbox {
+        val directory = StorageLayout.of(context).keyDirectory
+        val box = KeystoreMailboxVault(
+            File(directory, EARLY_INBOX_FILE),
+            AndroidKeystoreKeyWrapper(EARLY_INBOX_ALIAS, WrappingPolicy()),
+            dispatchers,
+            associatedData = DomainLabel.WrapEarlyInbox.associatedData(),
+            maxBlob = EarlyInbox.MAX_BOX.toLong() + KeystoreMailboxVault.WRAP_OVERHEAD,
+        )
+        // Security review M2: what is kept cannot be read back while the device is locked.
+        val keys = KeystoreMailboxVault(
+            File(directory, EARLY_KEYS_FILE),
+            AndroidKeystoreKeyWrapper(EARLY_KEYS_ALIAS, WrappingPolicy(unlockedDeviceRequired = true)),
+            dispatchers,
+            associatedData = DomainLabel.WrapEarlyKeys.associatedData(),
+            maxBlob = EarlyInbox.KEYS_SIZE.toLong() + KeystoreMailboxVault.WRAP_OVERHEAD,
+        )
+        val scope = CoroutineScope(
+            SupervisorJob() + dispatchers.default + CoroutineExceptionHandler { _, _ -> logger.debug(TAG, FAULT) },
+        )
+        val on = combine(companion.enabled, companion.earlyTexts) { link, texts -> link && texts }
+            .stateIn(scope, SharingStarted.Eagerly, companion.enabled.value && companion.earlyTexts.value)
+        return EarlyInbox(box, keys, on, clock, random, scope, logger)
     }
 
     @Provides
@@ -179,6 +226,8 @@ object CallModule {
                 companion.enabled.value && CompanionState.status.value.running &&
                     NotificationManagerCompat.from(context).areNotificationsEnabled() && !notices.hidden()
             },
+            // ADR-086: only with the alerts above (the coordinator never announces it alone).
+            textsOn = { companion.earlyTexts.value },
             delivery = delivery,
         ).also { coordinator ->
             coordinator.start()
@@ -202,6 +251,10 @@ object CallModule {
     private const val MAILBOX_SEND_ALIAS = "mailbox.send"
     private const val MAILBOX_RECEIVE_FILE = "mailbox-receive.key"
     private const val MAILBOX_RECEIVE_ALIAS = "mailbox.receive"
+    private const val EARLY_INBOX_FILE = "early-inbox.key"
+    private const val EARLY_INBOX_ALIAS = "early.inbox"
+    private const val EARLY_KEYS_FILE = "early-keys.key"
+    private const val EARLY_KEYS_ALIAS = "early.keys"
     private val TAG = LogTag.of("RoomConnection")
     private val FAULT = LogEvent.of("room.fault")
 }

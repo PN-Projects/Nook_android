@@ -49,6 +49,12 @@ object ProtocolFeatures {
      */
     const val ALERTS = 1L shl 24
 
+    /**
+     * A choice, not code (ADR-086): announced only with [ALERTS] and while this person keeps "Receive short messages
+     * while Nook is closed" on. A partner sends SmallChat only to a phone whose last session announced it.
+     */
+    const val SMALL_CHAT = 1L shl 25
+
     fun has(features: Long, feature: Long): Boolean = features and feature == feature
 }
 

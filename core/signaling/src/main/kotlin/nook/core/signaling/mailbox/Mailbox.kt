@@ -124,6 +124,8 @@ class Mailbox(
     private val scope: CoroutineScope,
     private val logger: NookLogger = NoOpLogger(),
     private val config: MailboxConfig = MailboxConfig(),
+    /** Short messages kept for the chat (ADR-086): shredded with the receiving tier, whatever shreds it. */
+    private val early: EarlyInbox? = null,
 ) {
     private class Listening(val topics: Set<Topic>, val subscription: BrokerFanout.Subscription, val job: Job) {
         fun close() {
@@ -385,7 +387,12 @@ class Mailbox(
                 dropHeld()
                 val sent = sendVault.wipe()
                 val received = receiveVault.wipe()
-                if (sent is Outcome.Failure) sent else received
+                val kept = early?.wipe() ?: Outcome.Unit
+                when {
+                    sent is Outcome.Failure -> sent
+                    received is Outcome.Failure -> received
+                    else -> kept
+                }
             }
         }
         healthState.update { MailboxHealth(refused = it.refused) }
@@ -397,7 +404,9 @@ class Mailbox(
         val result = mutex.withLock {
             withContext(NonCancellable) {
                 dropHeld()
-                receiveVault.wipe()
+                val received = receiveVault.wipe()
+                val kept = early?.wipe() ?: Outcome.Unit
+                if (received is Outcome.Failure) received else kept
             }
         }
         if (result is Outcome.Failure) logger.debug(TAG, SHRED_FAILED)

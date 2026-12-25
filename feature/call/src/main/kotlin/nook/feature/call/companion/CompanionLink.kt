@@ -3,6 +3,7 @@ package nook.feature.call.companion
 import android.content.Context
 import android.content.Intent
 import android.os.BatteryManager
+import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -23,6 +24,7 @@ class CompanionSettings(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
     private val state = MutableStateFlow(preferences.getBoolean(ENABLED, false))
     private val dismissed = MutableStateFlow(preferences.getBoolean(OFFER_DISMISSED, false))
+    private val texts = MutableStateFlow(earlyTextsSupported && preferences.getBoolean(EARLY_TEXTS, false))
 
     val enabled: StateFlow<Boolean> = state.asStateFlow()
 
@@ -34,15 +36,35 @@ class CompanionSettings(context: Context) {
         state.value = on
     }
 
+    /**
+     * "Receive short messages while Nook is closed" (ADR-086): off by default, because kept messages wait under a key
+     * that needs no unlock. Read with [enabled]: it does nothing while the link is off.
+     */
+    val earlyTexts: StateFlow<Boolean> = texts.asStateFlow()
+
+    fun setEarlyTexts(on: Boolean) {
+        val kept = on && earlyTextsSupported
+        preferences.edit { putBoolean(EARLY_TEXTS, kept) }
+        texts.value = kept
+    }
+
     fun dismissOffer() {
         preferences.edit { putBoolean(OFFER_DISMISSED, true) }
         dismissed.value = true
     }
 
-    private companion object {
-        const val FILE = "nook_companion"
-        const val ENABLED = "enabled"
-        const val OFFER_DISMISSED = "offer_dismissed"
+    companion object {
+        private const val FILE = "nook_companion"
+        private const val ENABLED = "enabled"
+        private const val OFFER_DISMISSED = "offer_dismissed"
+        private const val EARLY_TEXTS = "early_texts"
+
+        /**
+         * ADR-086: the kept messages' private key must be unusable while the device is locked, which Android offers
+         * from API 28. Below it the switch is never shown and never on: no weaker fallback (security review round 2,
+         * M-3).
+         */
+        val earlyTextsSupported: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
     }
 }
 

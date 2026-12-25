@@ -53,6 +53,7 @@ import nook.core.designsystem.component.NookTextField
 import nook.core.designsystem.theme.Nook
 import nook.core.rtc.TurnServer
 import nook.core.rtc.TurnUri
+import nook.core.signaling.mailbox.EarlyInbox
 import nook.feature.call.companion.CompanionLink
 import nook.feature.call.companion.CompanionSettings
 import nook.feature.call.companion.CompanionState
@@ -79,6 +80,7 @@ class ConnectionViewModel @Inject constructor(
     private val store: ConnectionSettingsStore,
     private val coordinator: CallCoordinator,
     private val companionSettings: CompanionSettings,
+    private val early: EarlyInbox,
 ) : ViewModel() {
     private val state = MutableStateFlow(ConnectionUi())
     val ui: StateFlow<ConnectionUi> = state.asStateFlow()
@@ -87,6 +89,15 @@ class ConnectionViewModel @Inject constructor(
     /** The Companion Link (ADR-067): off by default. */
     val companionEnabled: StateFlow<Boolean> = companionSettings.enabled
     val companion: StateFlow<CompanionStatus> = CompanionState.status
+
+    /** "Receive short messages while Nook is closed" (ADR-086): off by default; off shreds what is kept. */
+    val earlyTexts: StateFlow<Boolean> = companionSettings.earlyTexts
+
+    fun setEarlyTexts(on: Boolean) {
+        companionSettings.setEarlyTexts(on)
+        // Off shreds what is kept now, not only when a flow observes the switch (protocol review M2).
+        if (!on) early.shredNow()
+    }
 
     fun setCompanion(on: Boolean) {
         CompanionLink.setEnabled(context, companionSettings, on)
@@ -279,6 +290,7 @@ private fun CompanionLinkSettings(viewModel: ConnectionViewModel) {
     }
     Secondary(stringResource(R.string.companion_note))
     if (!enabled) return
+    if (CompanionSettings.earlyTextsSupported) EarlyTextsSwitch(viewModel)
     Spacer(Modifier.height(Nook.spacing.xs))
     CompanionStatusLines(status, context)
     NookQuietButton(
@@ -289,6 +301,28 @@ private fun CompanionLinkSettings(viewModel: ConnectionViewModel) {
             runCatching { context.startActivity(intent) }
         },
     )
+}
+
+/** ADR-086: shown only while the link is on, with its cost said where the choice is made. */
+@Composable
+private fun EarlyTextsSwitch(viewModel: ConnectionViewModel) {
+    val on by viewModel.earlyTexts.collectAsStateWithLifecycle()
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .toggleable(value = on, role = Role.Switch, onValueChange = viewModel::setEarlyTexts),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Nook.spacing.sm),
+    ) {
+        Text(
+            text = stringResource(R.string.companion_texts_title),
+            style = Nook.type.body,
+            color = Nook.colors.textPrimary,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(checked = on, onCheckedChange = null)
+    }
+    Secondary(stringResource(R.string.companion_texts_note))
 }
 
 @Composable

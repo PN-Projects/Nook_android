@@ -35,6 +35,9 @@ data class PrivacySettings(
     /** ADR-083: a content-free alert to the partner's closed Nook when this person writes while apart. */
     val writeAlertsShared: Boolean = false,
     val onWriteAlertsSharedChange: (Boolean) -> Unit = {},
+    /** ADR-086: short plain texts themselves to the partner's closed Nook; off by default, only with the alerts. */
+    val earlyTextsShared: Boolean = false,
+    val onEarlyTextsSharedChange: (Boolean) -> Unit = {},
 )
 
 @Composable
@@ -93,6 +96,15 @@ internal fun PrivacySection(privacy: PrivacySettings) {
             value = privacy.writeAlertsShared,
             onChange = privacy.onWriteAlertsSharedChange,
         )
+        if (privacy.writeAlertsShared) {
+            Spacer(Modifier.height(Nook.spacing.md))
+            Toggle(
+                label = stringResource(R.string.settings_sharing_texts),
+                help = stringResource(R.string.settings_sharing_texts_help),
+                value = privacy.earlyTextsShared,
+                onChange = privacy.onEarlyTextsSharedChange,
+            )
+        }
     }
 }
 

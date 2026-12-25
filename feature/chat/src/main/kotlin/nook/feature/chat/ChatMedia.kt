@@ -12,8 +12,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -35,19 +38,25 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import nook.core.common.error.ErrorCode
 import nook.core.designsystem.component.CoverAndLockInWindow
 import nook.core.designsystem.component.NookConfirmDialog
@@ -75,6 +84,7 @@ import nook.core.storage.db.MessageKind
 import nook.core.storage.db.TransferState
 import java.io.File
 import java.io.FileNotFoundException
+import kotlin.math.roundToInt
 
 /** The media choices that live on this phone (FR-MEDIA-6) and the chat's disappearing timer. */
 data class MediaSettings(
@@ -278,34 +288,53 @@ internal fun MediaViewer(item: ChatItem, viewModel: ChatMediaViewModel, onClose:
         onDispose { if (consumeOnClose) viewModel.shredViewOnce(item.id) }
     }
     val close = onClose
+    // Swipe down to close, as photo viewers do (ADR-085): the picture follows the finger and the backdrop fades;
+    // let go past [DISMISS_DRAG] and it closes through the same path as Close (so view-once still shreds).
+    val drag = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val dismissAt = with(LocalDensity.current) { DISMISS_DRAG.toPx() }
     Dialog(
         onDismissRequest = close,
         properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.Inherit),
     ) {
         if (item.captureProtected || attachment.viewOnce) ProtectFromCapture()
+        val fade = (1f - drag.value / (dismissAt * BACKDROP_FADE_SPAN)).coerceIn(MIN_BACKDROP, 1f)
         Column(
             Modifier
                 .fillMaxSize()
-                .background(Nook.colors.background)
+                .background(Color.Black.copy(alpha = fade))
                 .safeDrawingPadding()
                 .padding(Nook.spacing.sm),
             verticalArrangement = Arrangement.spacedBy(Nook.spacing.sm),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                NookIconButton(NookIcons.Close, stringResource(R.string.media_close), onClick = close)
                 Text(
                     stringResource(if (consumeOnClose) R.string.media_view_once_closing else R.string.media_viewer),
                     style = Nook.type.caption,
-                    color = Nook.colors.textSecondary,
+                    color = Nook.colors.onMedia,
                     modifier = Modifier.weight(1f),
                 )
-                NookQuietButton(text = stringResource(R.string.media_close), onClick = close)
             }
             val failed = stringResource(R.string.media_open_failed)
             val content = Modifier
                 .fillMaxWidth()
                 .weight(1f)
+                .offset { IntOffset(0, drag.value.roundToInt()) }
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragEnd = { if (drag.value > dismissAt) close() else scope.launch { drag.animateTo(0f) } },
+                        onDragCancel = { scope.launch { drag.animateTo(0f) } },
+                    ) { change, dy ->
+                        val next = (drag.value + dy).coerceAtLeast(0f)
+                        if (next != drag.value) {
+                            change.consume()
+                            scope.launch { drag.snapTo(next) }
+                        }
+                    }
+                }
             when (attachment.kind) {
-                MessageKind.Photo -> VaultImage(viewModel.media, ref, failed, content)
+                MessageKind.Photo -> VaultImage(viewModel.media, ref, failed, content, zoomable = true)
                 MessageKind.Video, MessageKind.VoiceNote -> VaultPlayer(
                     media = viewModel.media,
                     ref = ref,
@@ -318,10 +347,10 @@ internal fun MediaViewer(item: ChatItem, viewModel: ChatMediaViewModel, onClose:
                 else -> Text(
                     stringResource(R.string.media_file_in_vault),
                     style = Nook.type.body,
-                    color = Nook.colors.textPrimary
+                    color = Nook.colors.onMedia,
                 )
             }
-            item.body?.let { Text(it, style = Nook.type.body, color = Nook.colors.textPrimary) }
+            item.body?.let { Text(it, style = Nook.type.body, color = Nook.colors.onMedia) }
         }
         // A dialog is a window of its own: the tab must be here to be reachable (FR-MEDIA-16, security M5).
         CoverAndLockInWindow()
@@ -739,3 +768,7 @@ private val DISAPPEAR_CHOICES = listOf(
     86_400 to R.string.media_disappear_day,
     604_800 to R.string.media_disappear_week,
 )
+
+private val DISMISS_DRAG = 120.dp
+private const val BACKDROP_FADE_SPAN = 3f
+private const val MIN_BACKDROP = 0.4f

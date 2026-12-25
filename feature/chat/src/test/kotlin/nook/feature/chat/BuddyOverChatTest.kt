@@ -31,6 +31,9 @@ class BuddyOverChatTest {
         var link: SharedLink? = null
         val received = mutableListOf<ByteArray>()
 
+        /** The arrays chat handed over, kept by reference: chat zeroes them once received (ADR-104 L6). */
+        val handed = mutableListOf<ByteArray>()
+
         override fun linkUp(link: SharedLink) {
             this.link = link
         }
@@ -40,7 +43,9 @@ class BuddyOverChatTest {
         }
 
         override fun receive(epoch: Int, payload: ByteArray): Boolean {
-            received += payload
+            // The contract of the buddy port: copy what is kept, the array is zeroed when this returns.
+            received += payload.copyOf()
+            handed += payload
             return true
         }
 
@@ -83,6 +88,10 @@ class BuddyOverChatTest {
         backgroundScope.launch { bLink.send(ACK) }
         settle()
         assertArrayEquals(ACK, a.port.received.single())
+        // Chat's own copies may hold a transfer key or a return token: zeroed once the port has them; the sender's
+        // array is the sender's and stays untouched.
+        assertTrue((a.port.handed + b.port.handed).all { copy -> copy.all { it == 0.toByte() } })
+        assertArrayEquals(byteArrayOf(4), PULSE)
         assertTrue(pipe.offerer.aborted.isEmpty() && pipe.responder.aborted.isEmpty())
 
         pipe.disconnect()

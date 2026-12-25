@@ -68,6 +68,9 @@ sealed interface BuddyMessage {
         /** A copy the caller zeroes after use. */
         val transferKey: ByteArray get() = keyBytes.copyOf()
 
+        /** The transfer key's length, read without copying the key (security re-review L6). */
+        internal val transferKeySize: Int get() = keyBytes.size
+
         /** Keep offers only: SHA-256 of the return token (not secret: guessing against it costs Argon2id). */
         val returnCheck: ByteArray? get() = checkBytes?.copyOf()
 
@@ -255,7 +258,7 @@ object BuddyCodec {
         val check = message.returnCheck
         val keep = message.purpose == BuddyPurpose.Keep
         val checked = (check != null) == keep && (check?.size ?: HASH_SIZE) == HASH_SIZE
-        val sized = message.hash.size == HASH_SIZE && message.transferKey.size == KEY_SIZE
+        val sized = message.hash.size == HASH_SIZE && message.transferKeySize == KEY_SIZE
         return message.size in SIZES && sized && checked
     }
 
@@ -282,6 +285,8 @@ object BuddyCodec {
         val key = reader.fixed(KEY_SIZE)
         return try {
             val check = if (purpose == BuddyPurpose.Keep) reader.fixed(HASH_SIZE) else null
+            // Nothing may follow: checked before the offer copies the key, so a refused one leaves no copy behind.
+            reader.expectEnd()
             BuddyMessage.Offer(id, purpose, size, hash, key, check)
         } finally {
             key.fill(0)
@@ -291,6 +296,7 @@ object BuddyCodec {
     private fun readFetch(reader: WireReader): BuddyMessage.Fetch {
         val token = reader.fixed(TOKEN_SIZE)
         return try {
+            reader.expectEnd() // before the token is copied into a message (security re-review L6)
             BuddyMessage.Fetch(token)
         } finally {
             token.fill(0)

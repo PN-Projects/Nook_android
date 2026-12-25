@@ -737,7 +737,7 @@ object ChatCodec {
         } catch (invalid: WireException) {
             return failure(invalid.code)
         }
-        return BUCKETS.pad(body)
+        return BUCKETS.pad(body).also { if (message is ChatMessage.Buddy) body.fill(0) } // ADR-104 L6
     }
 
     @Suppress("CyclomaticComplexMethod") // One branch per message type, each with its own bounds.
@@ -821,6 +821,13 @@ object ChatCodec {
     }
 
     /** An opaque payload of 1 to [max] bytes behind its type and a u16 length (chat type 16, ADR-104). */
+    /** A buddy message over [raw], which is zeroed: it may hold a transfer key or a return token (ADR-104 L6). */
+    private fun buddy(raw: ByteArray): ChatMessage.Buddy = try {
+        ChatMessage.Buddy(raw)
+    } finally {
+        raw.fill(0)
+    }
+
     private fun opaque(type: Int, payload: ByteArray, max: Int): ByteArray {
         if (payload.isEmpty()) throw fieldError()
         if (payload.size > max) throw WireException(ErrorCode.PROTOCOL_OVERSIZE)
@@ -956,7 +963,12 @@ object ChatCodec {
             is Outcome.Success -> unpadded.value
         }
         val newer = senderMinor > ProtocolVersion.MINOR
-        return parseWire(body) { reader ->
+        // A buddy body may hold a transfer key or a return token: zeroed once read, accepted or not (ADR-104 L6).
+        return decodeBody(body, newer).also { if (body.firstOrNull()?.toInt() == BUDDY) body.fill(0) }
+    }
+
+    private fun decodeBody(body: ByteArray, newer: Boolean): Outcome<DecodedChat> =
+        parseWire(body) { reader ->
             val decoded = when (val type = reader.u8()) {
                 TEXT -> DecodedChat.Message(readText(reader, newer))
                 EDIT -> DecodedChat.Message(
@@ -977,7 +989,7 @@ object ChatCodec {
                 TOGETHER -> DecodedChat.Message(
                     ChatMessage.Together(reader.bytes(reader.u16(), 1, MAX_TOGETHER_BYTES)),
                 )
-                BUDDY -> DecodedChat.Message(ChatMessage.Buddy(reader.bytes(reader.u16(), 1, MAX_BUDDY_BYTES)))
+                BUDDY -> DecodedChat.Message(buddy(reader.bytes(reader.u16(), 1, MAX_BUDDY_BYTES)))
                 // ADR-101: the kind is a closed set, refused from any minor when unknown (a new kind needs a new bit).
                 CAPTURE_NOTICE -> DecodedChat.Message(
                     ChatMessage.CaptureNotice(
@@ -1000,7 +1012,6 @@ object ChatCodec {
             if (newer) reader.skip(reader.remaining)
             decoded
         }
-    }
 
     private fun readText(reader: WireReader, newer: Boolean): ChatMessage.Text {
         val id = reader.id()

@@ -46,7 +46,11 @@ import nook.core.storage.db.BuddyKeys
 import java.io.InputStream
 import java.security.MessageDigest
 
-/** What feature:chat links buddy backup through: chat type 16 inside the ratchet, behind Caps bit 30 (ADR-104). */
+/**
+ * What feature:chat links buddy backup through: chat type 16 inside the ratchet, behind Caps bit 30 (ADR-104). Chat
+ * zeroes the array it hands to [receive] once that returns (it may hold a transfer key or a return token, L6): a port
+ * copies what it keeps.
+ */
 interface BuddySyncPort : SharedSyncPort
 
 /**
@@ -205,12 +209,6 @@ class BuddyEngine(
         /** Requests per served id in this session (bounded by [MAX_REQUESTS]; at most two ids are ever served). */
         val requests = HashMap<MessageId, Int>()
 
-        /**
-         * The pairing is ending: nothing is offered, served, received or returned on this session any more (security
-         * re-review M1: chunks still queued must not store a blob after the pairing is gone).
-         */
-        var ending = false
-
         /** Fetches refused for a wrong token in this session (bounded by [MAX_FETCH_DENIALS]). */
         var denials = 0
 
@@ -237,6 +235,14 @@ class BuddyEngine(
      * just started and may have missed one. Checked at the next refresh (security re-review L4).
      */
     private var removalPending = true
+
+    /**
+     * The pairing is ending ([beforePairingEnds] ran): nothing is offered, served, received, fetched or returned, on
+     * this session or on any session that comes up before the pairing is gone (security re-review M1, third review).
+     * Engine-wide, in memory: cleared at the first refresh that reads no pairing, and by a process start (a removal
+     * that did not happen leaves the pairing, and buddy backup resumes then).
+     */
+    private var ending = false
 
     @Volatile
     private var claimed: Set<MessageId> = emptySet()
@@ -304,11 +310,12 @@ class BuddyEngine(
         val told = withTimeoutOrNull(PAIRING_END_NOTICE_MILLIS) {
             command {
                 val current = session
-                // Whatever else happens, this session neither offers, serves, receives nor returns again: no new offer
-                // may follow the Delete, and chunks still queued must not store a blob once the pairing is gone (the
-                // transaction deletes the pending key; security re-review M1). Always safe, so even when late.
+                // Whatever else happens, nothing offers, serves, receives, fetches or returns again, on this session or
+                // on one that comes up before the pairing is gone: no new offer may follow the Delete, and chunks still
+                // queued must not store a blob once the pairing is gone (the transaction deletes the pending key;
+                // security re-review M1, third review). Always safe, so even when late.
+                ending = true
                 current?.let {
-                    it.ending = true
                     stopServing(it)
                     stopReceiving(it)
                 }
@@ -567,6 +574,7 @@ class BuddyEngine(
             is Input.Call -> onCall(input.active)
             is Input.Resync -> session?.takeIf { it.epoch == input.epoch }?.let { onResync(it) }
             Input.Refresh -> {
+                if (ending && store.transaction { it.pairing() == null }.getOrNull() == true) ending = false
                 housekeep()
                 if (removalPending) onRemoved()
                 session?.let { owner(it) }
@@ -691,9 +699,10 @@ class BuddyEngine(
             val refused = if (have.refused) own?.hash else view.refusedHash
             val waiting = tx.get(BuddyKeys.FETCH_WANTED) != null && tx.get(BuddyKeys.FETCH_FILE) == null &&
                 tx.get(BuddyKeys.FETCH_PENDING) == null
-            // The typed code did not match: the wish and its key go, and the person may type it again.
+            // The typed code did not match: the wish and its key go, and the person may type it again. So do they when
+            // the keeper has nothing to give: the sealed key never outlives a fetch that can no longer happen.
             val denied = have.denied && waiting
-            if (denied) tx.remove(listOf(BuddyKeys.FETCH_WANTED, BuddyKeys.FETCH_KEY))
+            if (denied || (waiting && held == null)) tx.remove(listOf(BuddyKeys.FETCH_WANTED, BuddyKeys.FETCH_KEY))
             tx.put(
                 BuddyKeys.OWN_PARTNER,
                 PartnerView(
@@ -708,7 +717,7 @@ class BuddyEngine(
             )
             waiting && !denied
         }.getOrNull() == true
-        // A wish to fetch that met "nothing here" asks again once the keeper has something (after "Give it back").
+        // A wish to fetch meets the keeper's blob (a session start, or after "Give it back"): asked again, once more.
         if (waiting && have.held != null) sendFetch(current)
         owner(current)
     }
@@ -728,6 +737,10 @@ class BuddyEngine(
                 store.transaction { tx ->
                     val view = PartnerView.parse(tx.get(BuddyKeys.OWN_PARTNER))
                     tx.put(BuddyKeys.OWN_PARTNER, view.copy(heldHash = null, heldSize = 0, deleted = true).encode())
+                    // A wish to fetch that nothing answered yet can no longer be met: it and its sealed key go.
+                    if (tx.get(BuddyKeys.FETCH_FILE) == null && tx.get(BuddyKeys.FETCH_PENDING) == null) {
+                        tx.remove(listOf(BuddyKeys.FETCH_WANTED, BuddyKeys.FETCH_KEY))
+                    }
                 }
             }
         }
@@ -740,7 +753,7 @@ class BuddyEngine(
      * [MAX_FETCH_DENIALS] times a session; later Fetches of the session are ignored.
      */
     private suspend fun onFetch(current: Session, fetch: BuddyMessage.Fetch) {
-        if (current.ending || current.denials >= MAX_FETCH_DENIALS) return
+        if (ending || current.denials >= MAX_FETCH_DENIALS) return
         val offer = store.transaction { tx ->
             val pairing = tx.pairing() ?: return@transaction null
             val name = tx.get(BuddyKeys.HELD_FILE) ?: return@transaction null
@@ -776,6 +789,7 @@ class BuddyEngine(
 
     /** Sends the Fetch: the return token derived from the sealed key the typed code made. False when it cannot. */
     private suspend fun sendFetch(current: Session): Boolean {
+        if (ending) return false // Nothing is asked of a pairing that is ending (third review).
         val wish = store.transaction { FetchKey.parse(it.get(BuddyKeys.FETCH_KEY)) }.getOrNull() ?: return false
         val header = BuddyHeader.parse(wish.header).getOrNull() ?: return false
         val key = store.openBuddyKey(wish.header, wish.sealedKey).getOrNull() ?: return false
@@ -790,7 +804,7 @@ class BuddyEngine(
 
     /** An offered blob: fetched into the slot its purpose names, after every bound is checked. */
     private suspend fun onOffer(current: Session, offer: BuddyMessage.Offer) {
-        if (current.ending) return
+        if (ending) return
         val slot = if (offer.purpose == BuddyPurpose.Keep) Slot.Held else Slot.Fetch
         val accepted = store.transaction { tx ->
             val pairing = tx.pairing()
@@ -850,7 +864,7 @@ class BuddyEngine(
 
     /** Builds when due and offers when the partner does not keep the newest blob. Never during a call. */
     private suspend fun owner(current: Session) {
-        if (callNow || current.ending) return
+        if (callNow || ending) return
         val own = store.transaction { OwnState.parse(it.get(BuddyKeys.OWN_STATE)) as? OwnState.On }.getOrNull()
             ?: return
         if (!current.built) {
@@ -1098,7 +1112,7 @@ class BuddyEngine(
     /** A Request for an offer this phone holds: serving starts (or restarts) at the asked chunk. */
     private suspend fun onRequest(current: Session, request: TransferMessage.Request) {
         if (callNow) return // No answer: the partner asks again after the call (rule 16).
-        if (current.ending) return abortServing(current, request.id, AbortReason.Unavailable)
+        if (ending) return abortServing(current, request.id, AbortReason.Unavailable)
         val found = store.transaction { tx ->
             LiveOffer.parse(tx.get(BuddyKeys.OWN_OFFER))?.takeIf { it.id == request.id }?.let { offer ->
                 tx.get(BuddyKeys.OWN_FILE)?.let { name ->
@@ -1254,7 +1268,7 @@ class BuddyEngine(
 
     /** One blob at a time per phone: a new start replaces the running one (its partial file stays for later). */
     private suspend fun startReceiving(current: Session, slot: Slot, pending: Pending) {
-        if (callNow || current.ending) return
+        if (callNow || ending) return
         current.receiving?.let { stopReceiving(current) }
         val key = store.openTransferKey(label(pending.id), pending.sealedKey).getOrNull() ?: return
         val held = store.partialHeld(pending.partial, pending.size).getOrNull()

@@ -239,4 +239,102 @@ class BuddyHardeningTest : BuddyEngineTestBase() {
     fun `the wire's header size is the blob header's`() {
         assertEquals(BuddyHeader.SIZE, BuddyCodec.HEADER_SIZE)
     }
+
+    @Test
+    fun `a fetch that can no longer happen forgets the wish and its sealed key`() = runTest {
+        val (owner, keeper, wire) = phones()
+        val code = enable(owner)
+        wire.connect()
+        settle()
+        wire.disconnect()
+        keeper.store.pairing = BuddyPairing("stranger", PAIRED_AT + 1)
+        val asker = BuddyPhone("x", this, 4)
+        asker.store.pairing = BuddyPairing("keeper", PAIRED_AT + 1)
+        val next = BuddyWire(this, asker, keeper)
+        next.connect()
+        settle()
+        assertTrue(keeper.engine.giveBack() is Outcome.Success)
+        settle()
+        assertTrue(asker.engine.status.value.fetch is BuddyFetch.Available)
+        // The asker's Fetch is lost, so nothing is fetching or fetched when the keeper's answer comes.
+        next.lose = { from, _ -> from == "x" }
+        // The keeper's delete first: "nothing here" also forgets the described header, so no code can be typed after.
+        val answers = listOf(
+            BuddyMessage.Delete(BuddyDeleteReason.KeeperDeleted),
+            BuddyMessage.Have(null, refused = false),
+        )
+        for (answer in answers) {
+            assertTrue(askBack(asker, code) is Outcome.Success)
+            settle()
+            assertNotNull(asker.store.settings[BuddyKeys.FETCH_KEY])
+            assertNotNull(asker.store.settings[BuddyKeys.FETCH_WANTED])
+            next.inject(asker, encoded(answer))
+            settle()
+            assertNull("$answer", asker.store.settings[BuddyKeys.FETCH_KEY])
+            assertNull("$answer", asker.store.settings[BuddyKeys.FETCH_WANTED])
+        }
+
+        // A pairing that is ending is asked for nothing, whatever is typed (third review). A new session first: the
+        // keeper describes its blob again, so a code can be typed.
+        next.lose = { _, _ -> false }
+        next.disconnect()
+        next.connect()
+        settle()
+        assertTrue(asker.engine.status.value.fetch is BuddyFetch.Available)
+        val told = async { asker.engine.beforePairingEnds() }
+        settle(rounds = 2)
+        told.await()
+        val fetches = next.messages("x").count { it.startsWith("x:Fetch") }
+        assertTrue(fetches > 0)
+        assertTrue(askBack(asker, code) is Outcome.Success)
+        settle()
+        assertEquals(fetches, next.messages("x").count { it.startsWith("x:Fetch") })
+        code.close()
+    }
+
+    @Test
+    fun `a session that comes up while the pairing is ending neither offers nor receives`() = runTest {
+        val (owner, keeper, wire) = phones()
+        enable(owner).close()
+        var chunks = 0
+        wire.after = { from, message ->
+            if (from == "o" && message is TransferMessage.Chunk && ++chunks == 2) wire.disconnect()
+        }
+        wire.connect()
+        settle()
+        wire.after = { _, _ -> }
+        assertNotNull(keeper.store.settings[BuddyKeys.HELD_PENDING])
+
+        // Both phones were told the pairing ends; apart, so neither notice reached the other.
+        val ownerTold = async { owner.engine.beforePairingEnds() }
+        val keeperTold = async { keeper.engine.beforePairingEnds() }
+        advanceTimeBy(BuddyEngine.PAIRING_END_NOTICE_MILLIS + SETTLE_MILLIS)
+        runCurrent()
+        assertFalse(ownerTold.await())
+        keeperTold.await()
+        // A new session comes up before the pairing-end transaction runs.
+        val sent = wire.trace.size
+        val framed = wire.frames.size
+        wire.connect()
+        settle()
+        val later = wire.trace.drop(sent)
+        val laterFrames = wire.frames.drop(framed)
+        assertFalse(later.toString(), later.any { it.startsWith("o:Offer") })
+        assertFalse(laterFrames.toString(), laterFrames.any { it == "k:Request" || it == "o:Chunk" })
+        assertNull(kept(keeper))
+
+        // A refresh that still reads the pairing keeps it ending; the first one after the pairing is gone clears it.
+        owner.engine.refresh()
+        settle()
+        assertFalse(wire.trace.drop(sent).any { it.startsWith("o:Offer") })
+        wire.disconnect()
+        owner.store.pairing = null
+        owner.engine.refresh()
+        settle()
+        owner.store.pairing = BuddyPairing("keeper", PAIRED_AT + 9)
+        val resumed = wire.trace.size
+        wire.connect()
+        settle()
+        assertTrue(wire.trace.drop(resumed).any { it.startsWith("o:OfferKeep") })
+    }
 }

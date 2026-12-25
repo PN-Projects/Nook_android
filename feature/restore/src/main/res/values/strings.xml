@@ -111,7 +111,7 @@
     <string name="buddy_kept_title">Your partner\'s backup on this phone</string>
     <string name="buddy_kept_body">%1$s, encrypted. This phone cannot open it without your partner\'s recovery code.</string>
     <string name="buddy_kept_limit">It is deleted if your partner\'s phone has not connected to this one for 90 days.</string>
-    <string name="buddy_kept_orphaned">This backup is from before your partner paired again. It is deleted after 30 days unless you give it back. Giving it back lets it go only to the same person\'s new phone: it is sent only to a phone that enters its recovery code. Until then, this phone does not take a newer backup from your partner.</string>
+    <string name="buddy_kept_orphaned">This backup is from before your partner paired again. It is deleted after 30 days unless you give it back. Giving it back lets it go only to a phone that enters its recovery code, so whoever has the code can bring it back. Until then, this phone does not take a newer backup from your partner.</string>
     <string name="buddy_give_back">Give it back</string>
     <string name="buddy_kept_delete">Delete</string>
     <string name="buddy_kept_delete_title">Delete your partner\'s backup?</string>

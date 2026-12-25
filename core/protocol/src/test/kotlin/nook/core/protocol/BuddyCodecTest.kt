@@ -25,8 +25,10 @@ import nook.core.protocol.chat.ChatMessage
 import nook.core.protocol.chat.DecodedChat
 import nook.core.protocol.chat.MessageId
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import kotlin.random.Random
 
 /**
@@ -175,6 +177,26 @@ class BuddyCodecTest {
         assertTrue(fetch.token.all { it == 0.toByte() })
         // The caller's arrays are copies, untouched.
         assertTrue(key.all { it == 0x22.toByte() } && token.all { it == 0x66.toByte() })
+    }
+
+    @Test
+    fun `a refused offer or fetch leaves no copy of its secret behind`() {
+        // Trailing bytes after a Return offer (a Keep offer with one more byte is over the bound) and after a Fetch.
+        val returnOffer = "01${idHex}020000000000000033${"11".repeat(32)}${"22".repeat(32)}"
+        assertEquals(ErrorCode.PROTOCOL_TRAILING_BYTES, refusal(returnOffer + "00"))
+        assertEquals(ErrorCode.PROTOCOL_TRAILING_BYTES, refusal("04${"66".repeat(32)}00"))
+        // What the codec does with them, read from its source (third review): the end is checked before an Offer or a
+        // Fetch copies the key or token, and the encoder reads the key's length without copying the key.
+        val source = File("src/main/kotlin/nook/core/protocol/buddy/BuddyWire.kt").readText().replace("\r", "")
+        assertFalse(source.contains(".transferKey.size"))
+        val readers = listOf("fun readOffer(" to "BuddyMessage.Offer(", "fun readFetch(" to "BuddyMessage.Fetch(")
+        for ((reader, built) in readers) {
+            val body = source.substringAfter(reader).substringBefore("\n    }\n")
+            val end = body.indexOf("reader.expectEnd()")
+            assertTrue(reader, end >= 0 && end < body.indexOf(built))
+        }
+        val offer = BuddyMessage.Offer(id, BuddyPurpose.Return, BuddyCodec.MIN_BLOB_BYTES, hash, key)
+        assertEquals(BuddyCodec.KEY_SIZE, offer.transferKeySize)
     }
 
     @Test

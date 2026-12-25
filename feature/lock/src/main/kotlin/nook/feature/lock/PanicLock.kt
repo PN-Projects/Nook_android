@@ -55,14 +55,15 @@ enum class PanicTrigger { LongPress, Shake, Tile }
 /**
  * Panic lock (FR-SEC-6, FR-MEDIA-16, INTIMATE_MEDIA_PROTECTION.md row 14, ADR-098).
  *
- * The sequence, all of it synchronous on the caller's thread up to the key zeroing, so nothing private is drawn in
- * between:
+ * The sequence, all of it synchronous on the caller's thread up to the key zeroing, so the next frame drawn is the
+ * lock screen:
  * 1. [PanicStage.Cover] participants: a running call's camera and microphone go off first.
  * 2. [PanicStage.Media] participants: a film pauses, a recording stops.
  * 3. [PanicStage.Memory] participants: decrypted caches are dropped.
  * 4. The app lock hides content ([PanicTarget.hideNow]); then keys are zeroed in order ([PanicTarget.lockInOrder]).
  *    Locking ends a running call, as every app lock does (ADR-061 item 2).
- * 5. Nook leaves the screen (the bound [bindLeave] handler moves the task to the back).
+ * 5. Nook leaves the screen: the bound [bindLeave] handler ([PanicLeave]) forces the secure flag below Android 13,
+ *    so the recents thumbnail is blank, and moves the task to the back once the lock screen has been drawn.
  *
  * Fail closed: a participant that throws is skipped and counted, never allowed to stop the lock; the lock and the
  * leave always run. Idempotent: a trigger while one runs is coalesced into it (participants run once), and a

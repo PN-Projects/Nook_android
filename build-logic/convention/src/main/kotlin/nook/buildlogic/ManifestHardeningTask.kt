@@ -178,9 +178,17 @@ abstract class ManifestHardeningTask : DefaultTask() {
         }
     }
 
+    /**
+     * Exported components must be allow-listed. An entry is `name` or `name permission`; with a permission, the
+     * component must declare exactly that android:permission, and an exported service must always have one (security
+     * review L: a service that loses its permission would be bindable by any app, so the gate fails instead).
+     */
     private fun checkComponents(document: Document, violations: MutableList<String>) {
         val appId = applicationId.get()
-        val allowedExported = exportedAllowLists.files.flatMap(::readList).toSet()
+        val allowedExported = exportedAllowLists.files.flatMap(::readList).associate { entry ->
+            val parts = entry.split(WHITESPACE)
+            parts.first() to parts.getOrNull(1)
+        }
         COMPONENT_TAGS.forEach { tag ->
             document.getElementsByTagName(tag).elements().forEach { component ->
                 val name = attr(component, "name").orEmpty().let { if (it.startsWith(".")) appId + it else it }
@@ -193,6 +201,16 @@ abstract class ManifestHardeningTask : DefaultTask() {
                         violations += "$tag exported but not allow-listed: $name"
                     exported == null && hasFilter ->
                         violations += "$tag has an intent filter without explicit exported: $name"
+                }
+                if (exported == "true" && name in allowedExported) {
+                    val required = allowedExported[name]
+                    val declared = attr(component, "permission")
+                    when {
+                        required == null && tag == "service" ->
+                            violations += "exported service must be allow-listed with its required permission: $name"
+                        required != null && declared != required ->
+                            violations += "$tag must require android:permission=\"$required\": $name (has $declared)"
+                    }
                 }
                 if (attr(component, "grantUriPermissions") == "true" ||
                     component.getElementsByTagName("grant-uri-permission").length > 0
@@ -265,6 +283,7 @@ abstract class ManifestHardeningTask : DefaultTask() {
         val COMPONENT_TAGS = listOf("activity", "activity-alias", "service", "receiver", "provider")
         val PERMISSION_TAGS = listOf("uses-permission", "uses-permission-sdk-23", "uses-permission-sdk-m")
         val XML_DIR = Regex("xml(-.+)?")
+        val WHITESPACE = Regex("\\s+")
         val BACKUP_DOMAINS = setOf(
             "root", "file", "database", "sharedpref", "external",
             "device_root", "device_file", "device_database", "device_sharedpref",

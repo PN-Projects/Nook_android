@@ -38,8 +38,12 @@ class AppLockPanicTest {
             veiled = false
         }
 
+        /** When set, runs inside veil(false): the moment an unlock shows content again. */
+        var onUnveil: (() -> Unit)? = null
+
         override fun veil(on: Boolean) {
             veiled = on
+            if (!on) onUnveil?.invoke()
         }
 
         override suspend fun afterFirstUnlock() = Unit
@@ -124,11 +128,72 @@ class AppLockPanicTest {
     }
 
     @Test
+    fun `after a panic the lock screen does not open the prompt by itself until Nook is back`() = runTest {
+        val lock = controller()
+        lock.open()
+        assertFalse(lock.promptHeld.value)
+        lock.hideNow()
+        assertTrue("held from the panic on", lock.promptHeld.value)
+        // What the lock screen decides on its first composition after the panic: no beginAuthentication().
+        assertFalse(shouldAutoPrompt(lock.state.value, promptedThisVisit = false, promptHeld = lock.promptHeld.value))
+        lock.lockInOrder()
+        runCurrent()
+        assertFalse(
+            "recomposition after the lock still opens no prompt",
+            shouldAutoPrompt(lock.state.value, promptedThisVisit = false, promptHeld = lock.promptHeld.value),
+        )
+        lock.processStopped()
+        runCurrent()
+        lock.processStarted()
+        runCurrent()
+        assertFalse("back in Nook: the prompt opens by itself again", lock.promptHeld.value)
+        assertTrue(shouldAutoPrompt(lock.state.value, promptedThisVisit = false, promptHeld = lock.promptHeld.value))
+    }
+
+    @Test
+    fun `a successful unlock clears the held prompt`() = runTest {
+        val lock = controller()
+        lock.hideNow()
+        assertTrue(lock.promptHeld.value)
+        lock.open()
+        assertEquals(LockState.Unlocked, lock.state.value)
+        assertFalse(lock.promptHeld.value)
+    }
+
+    @Test
+    fun `a panic can never land between showing content and publishing Unlocked`() = runTest {
+        val lock = controller()
+        var stateWhileShowing: LockState? = null
+        var hideFinishedWhileShowing = true
+        var panic: Thread? = null
+        storage.onUnveil = {
+            storage.onUnveil = null
+            // The panic arrives on another thread exactly while the unlock shows content again.
+            val racing = Thread { lock.hideNow() }.apply { start() }
+            panic = racing
+            racing.join(RACE_WAIT_MILLIS)
+            hideFinishedWhileShowing = !racing.isAlive
+            stateWhileShowing = lock.state.value
+        }
+        lock.open()
+        checkNotNull(panic) { "the unlock showed content" }.join()
+        assertFalse("the panic waited for the unlock's last step", hideFinishedWhileShowing)
+        assertEquals("never Locked while content is shown", LockState.Opening, stateWhileShowing)
+        assertEquals("then the panic hid it", LockState.Locked, lock.state.value)
+        assertTrue("content veiled again", storage.veiled)
+    }
+
+    @Test
     fun `hiding a locked app does nothing`() = runTest {
         val lock = controller()
         lock.hideNow()
         assertEquals(LockState.Locked, lock.state.value)
         assertFalse(storage.veiled)
         assertFalse(lock.contentMayShow())
+    }
+
+    private companion object {
+        /** How long the race test lets the panic try to get in; with the fix it never can. */
+        const val RACE_WAIT_MILLIS = 200L
     }
 }

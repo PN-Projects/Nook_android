@@ -1,5 +1,7 @@
 package nook.core.designsystem.secure
 
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
 import androidx.core.app.NotificationCompat
@@ -19,6 +21,10 @@ import nook.core.designsystem.R
  *   13 and later never take one, ADR-059), so on those phones screenshots of Nook are blocked too while it is on.
  *
  * The launcher label and icon do not change (ADR-098 item 6: not built).
+ *
+ * Turning the mode on also reaches what is already showing (security review M, ADR-098 item 7): every notification
+ * Nook has posted is posted again at once in the neutral form, in place (same id, no new alert). Turning it off
+ * applies from the next notification posted; those showing keep the neutral words until replaced (fail closed).
  *
  * One switch, not personal data, so it lives in an app-private preferences file like [ScreenCapture]'s, read before
  * any notification can be posted (Application.onCreate) and written synchronously. Until [load] runs the mode counts
@@ -51,6 +57,7 @@ object DiscreetMode {
         // commit, not apply: a lost write must not turn the mode back off silently.
         prefs(context).edit(commit = true) { putBoolean(KEY, on) }
         publish(on)
+        if (on) neutralizePosted(context)
     }
 
     /** Pure, unit-tested: the window flag is needed to hide the recents thumbnail only below Android 13. */
@@ -65,6 +72,48 @@ object DiscreetMode {
         if (!guard) {
             recentsGuard?.close()
             recentsGuard = null
+        }
+    }
+
+    /**
+     * Posts every notification Nook shows now again in the neutral form ([DiscreetNotice.repost]); one that cannot
+     * be posted again is withdrawn instead (fail closed). Only Nook's own notifications are visible to it. O(n) for
+     * the n notifications Nook shows (a handful: one per kind, each replaced, never stacked).
+     */
+    @Suppress("TooGenericExceptionCaught") // A notification that cannot be rebuilt is withdrawn, never left as it was.
+    private fun neutralizePosted(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val neutralTitle = context.getString(R.string.discreet_notification_title)
+        val showing = try {
+            manager.activeNotifications
+        } catch (_: RuntimeException) {
+            return
+        }
+        showing.forEach { posted ->
+            val notification = posted.notification
+            val extras = notification.extras
+            val current = NoticeText(
+                title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty(),
+                text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+                visibility = notification.visibility,
+            )
+            val wanted = DiscreetNotice.repost(true, current, notification.publicVersion != null, neutralTitle)
+                ?: return@forEach
+            try {
+                val neutral = Notification.Builder.recoverBuilder(context, notification)
+                    .setContentTitle(wanted.title)
+                    .setContentText(wanted.text)
+                    .setSubText(null)
+                    .setTicker(null)
+                    .setVisibility(wanted.visibility)
+                    .setPublicVersion(null)
+                    // An update in place: no second sound or heads-up.
+                    .setOnlyAlertOnce(true)
+                    .build()
+                manager.notify(posted.tag, posted.id, neutral)
+            } catch (_: RuntimeException) {
+                manager.cancel(posted.tag, posted.id)
+            }
         }
     }
 
@@ -89,6 +138,17 @@ data class NoticeText(
 object DiscreetNotice {
     fun content(discreet: Boolean, ordinary: NoticeText, neutralTitle: String): NoticeText =
         if (discreet) NoticeText(neutralTitle, null, NotificationCompat.VISIBILITY_SECRET) else ordinary
+
+    /**
+     * What a notification already showing ([posted], with or without a separate lock-screen version) must become
+     * now that the mode is [discreet]; null when it may stay as it is. Turning the mode off changes nothing already
+     * shown (fail closed). Pure, O(1).
+     */
+    fun repost(discreet: Boolean, posted: NoticeText, hasPublicVersion: Boolean, neutralTitle: String): NoticeText? {
+        if (!discreet) return null
+        val wanted = content(true, posted, neutralTitle)
+        return if (posted == wanted && !hasPublicVersion) null else wanted
+    }
 
     /**
      * Sets the title, text and visibility of [builder] from [ordinary] under the current mode. A notification that

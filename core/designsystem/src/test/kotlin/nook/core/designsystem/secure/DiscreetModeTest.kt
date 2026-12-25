@@ -38,6 +38,39 @@ class DiscreetModeTest {
     }
 
     @Test
+    fun `turning the mode on re-posts what is already showing in the neutral form`() {
+        // Security review M: a notification posted before the switch keeps no ordinary wording.
+        val posted = listOf(
+            NoticeText("Nook can ring while closed", null, NotificationCompat.VISIBILITY_SECRET),
+            NoticeText("Call in progress", null, NotificationCompat.VISIBILITY_SECRET),
+            NoticeText("New message", null, NotificationCompat.VISIBILITY_PRIVATE),
+            NoticeText("Something for you", null, NotificationCompat.VISIBILITY_PRIVATE),
+        )
+        posted.forEach { shown ->
+            val again = DiscreetNotice.repost(true, shown, hasPublicVersion = false, neutralTitle = neutral)
+            assertEquals(NoticeText(neutral, null, NotificationCompat.VISIBILITY_SECRET), again)
+        }
+        val ring = NoticeText("Incoming call", "Open Nook to answer", NotificationCompat.VISIBILITY_PRIVATE)
+        assertEquals(
+            NoticeText(neutral, null, NotificationCompat.VISIBILITY_SECRET),
+            DiscreetNotice.repost(true, ring, hasPublicVersion = true, neutralTitle = neutral),
+        )
+    }
+
+    @Test
+    fun `nothing is re-posted when it is already neutral or the mode turns off`() {
+        val neutralShown = NoticeText(neutral, null, NotificationCompat.VISIBILITY_SECRET)
+        assertNull(DiscreetNotice.repost(true, neutralShown, hasPublicVersion = false, neutralTitle = neutral))
+        assertEquals(
+            "a separate lock-screen version is removed",
+            neutralShown,
+            DiscreetNotice.repost(true, neutralShown, hasPublicVersion = true, neutralTitle = neutral),
+        )
+        val ordinary = NoticeText("New message", null, NotificationCompat.VISIBILITY_PRIVATE)
+        assertNull("off applies from the next post", DiscreetNotice.repost(false, ordinary, false, neutral))
+    }
+
+    @Test
     fun `the secure flag is needed for the recents thumbnail only below Android 13`() {
         assertTrue(DiscreetMode.hidesRecentsWithSecureFlag(discreet = true, sdk = 26))
         assertTrue(DiscreetMode.hidesRecentsWithSecureFlag(discreet = true, sdk = 32))

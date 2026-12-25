@@ -1,6 +1,8 @@
 # Components that may be exported. Everything else must declare android:exported="false".
+# Format: "name" or "name permission". With a permission, the component must declare exactly that
+# android:permission; an exported service must always name one (ManifestHardeningTask).
 # The launcher activity (and, from M10, the discreet-mode launcher alias).
 nook.app.MainActivity
 # The "Lock Nook" Quick Settings tile (ADR-098). Exported because the system UI binds it; android:permission
 # BIND_QUICK_SETTINGS_TILE (system only) keeps every other app out.
-nook.feature.lock.LockTileService
+nook.feature.lock.LockTileService android.permission.BIND_QUICK_SETTINGS_TILE

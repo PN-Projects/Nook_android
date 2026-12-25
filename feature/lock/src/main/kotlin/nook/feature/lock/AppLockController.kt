@@ -80,6 +80,22 @@ class AppLockController(
     private val transitions = Mutex()
     private val mutableState = MutableStateFlow(initialState())
 
+    /**
+     * Orders [hideNow] against [open]'s last step (security review L, ADR-098 item 5): the re-check that nothing hid
+     * the content, showing it again and publishing Unlocked happen as one step, so a panic can never land between
+     * them and leave content shown behind a Locked state. Held only for O(1) work that never suspends.
+     */
+    private val hideLock = Any()
+
+    private val promptHeldFlow = MutableStateFlow(false)
+
+    /**
+     * True from a panic until Nook next comes back to the foreground ([processStarted]) or opens (ADR-098 item 2):
+     * the lock screen then must not open the system prompt by itself, since Nook is leaving the screen and a prompt
+     * would show (or bring Nook back) in front of the person the panic hides from. Unlock still works on a tap.
+     */
+    val promptHeld: StateFlow<Boolean> = promptHeldFlow.asStateFlow()
+
     @Volatile
     private var lockDelay = LockDelay.DEFAULT
 
@@ -139,6 +155,8 @@ class AppLockController(
     fun processStarted() {
         // Synchronous part: hide content now if the delay has passed; keys are zeroed in order just below.
         if (mutableState.value == LockState.Unlocked && delayElapsed()) mutableState.value = LockState.Locked
+        // Back in Nook after a panic: the lock screen may offer the prompt by itself again.
+        promptHeldFlow.value = false
         // Back in Nook: the hold ends here, synchronously, so a queued foreground step can never end a hold that a
         // quick leave started after it (protocol review round 3, L2). A lock that already hid content then closes
         // storage below, as without a hold.
@@ -202,8 +220,18 @@ class AppLockController(
      * never publish Unlocked over it. The keys are zeroed by [lockInOrder] right after. O(1); idempotent.
      */
     override fun hideNow() {
-        authenticatedAt = null
-        pickerUntil = null
+        synchronized(hideLock) {
+            authenticatedAt = null
+            pickerUntil = null
+            // Before the state changes, so the lock screen this composes never opens the prompt by itself; under
+            // hideLock, so an unlock finishing at this moment cannot clear it after the panic set it.
+            promptHeldFlow.value = true
+            hideLocked()
+        }
+    }
+
+    /** Caller holds [hideLock]. */
+    private fun hideLocked() {
         // Bounded: each failed compare-and-set means another transition won, and there are only so many states.
         repeat(HIDE_ATTEMPTS) {
             val current = mutableState.value
@@ -306,17 +334,32 @@ class AppLockController(
                 }
                 storage.afterUnlock()
                 lockDelay = LockDelay.parse(storage.storedLockDelay())
+                // One step against a panic (hideLock): either the panic came first and nothing shows, or the
+                // content shows and Unlocked is published before the panic can hide it again.
+                val shown = synchronized(hideLock) { showIfStillOpening() }
                 // A panic while opening (ADR-098) abandoned this unlock: close again, show nothing.
-                if (mutableState.value != LockState.Opening) return lockLocked()
-                authenticatedAt = clock.bootElapsedMillis()
-                // Content shows again only after the unlock sweep (view-once, temporary files): security review L1.
-                storage.veil(false)
-                if (!mutableState.compareAndSet(LockState.Opening, LockState.Unlocked)) {
-                    storage.veil(true)
-                    lockLocked()
-                }
+                if (!shown) return lockLocked()
             }
         }
+    }
+
+    /**
+     * Caller holds [transitions] and [hideLock]. Content shows again only after the unlock sweep (view-once, temporary
+     * files: security review L1) and only while nothing hid it meanwhile. O(1), never suspends.
+     */
+    private fun showIfStillOpening(): Boolean {
+        if (mutableState.value != LockState.Opening) return false
+        authenticatedAt = clock.bootElapsedMillis()
+        storage.veil(false)
+        val shown = mutableState.compareAndSet(LockState.Opening, LockState.Unlocked)
+        if (shown) {
+            promptHeldFlow.value = false
+        } else {
+            // Unreachable while hideLock orders every hide; kept fail closed.
+            authenticatedAt = null
+            storage.veil(true)
+        }
+        return shown
     }
 
     /**

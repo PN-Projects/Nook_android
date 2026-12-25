@@ -58,6 +58,11 @@ object LockModule {
         CoroutineScope(SupervisorJob() + dispatchers.default),
         logger,
     )
+
+    /** One per process: the panic's secure flag below Android 13 outlives a recreated activity (ADR-098 item 2f). */
+    @Provides
+    @Singleton
+    fun panicRecentsGuard(): PanicRecentsGuard = PanicRecentsGuard.forThisPhone()
 }
 
 /** An empty set is valid: with no participant a panic still hides, locks and leaves. */

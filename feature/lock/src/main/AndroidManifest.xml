@@ -6,7 +6,8 @@
 
     <application>
         <!--
-          Security (ADR-098): the "Lock Nook" Quick Settings tile. Android binds tile services from the system UI
+          Security (ADR-098): the "Quick lock" Quick Settings tile. Its manifest label is neutral, since the system
+          shows it in the tile list and before the service first binds (after a reboot), whatever discreet mode says. Android binds tile services from the system UI
           process, so the platform requires exported="true"; android:permission restricts binding to holders of
           BIND_QUICK_SETTINGS_TILE, a signature permission only the system has, so no other app can reach it. It has
           no other intent filter, reads nothing private and can only lock. Allow-listed in
@@ -16,7 +17,7 @@
             android:name="nook.feature.lock.LockTileService"
             android:exported="true"
             android:icon="@drawable/ic_tile_lock"
-            android:label="@string/panic_tile_label"
+            android:label="@string/panic_tile_label_discreet"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />

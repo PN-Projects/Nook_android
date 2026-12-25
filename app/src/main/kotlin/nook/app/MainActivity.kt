@@ -4,7 +4,9 @@ import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.launch
 import nook.app.root.AppRoot
 import nook.core.designsystem.secure.CaptureWatch
 import nook.core.designsystem.secure.SecureWindow
@@ -13,7 +15,10 @@ import nook.core.designsystem.theme.NookTheme
 import nook.feature.lock.AppLockController
 import nook.feature.lock.BiometricAuthenticator
 import nook.feature.lock.LockGate
+import nook.feature.lock.LockState
+import nook.feature.lock.PanicLeave
 import nook.feature.lock.PanicLock
+import nook.feature.lock.PanicRecentsGuard
 import nook.feature.lock.PanicSettings
 import nook.feature.lock.ShakeToLock
 import javax.inject.Inject
@@ -36,6 +41,9 @@ class MainActivity : FragmentActivity() {
     @Inject
     lateinit var panicSettings: PanicSettings
 
+    @Inject
+    lateinit var recentsGuard: PanicRecentsGuard
+
     /** The panic lock's way off the screen while this activity lives (ADR-098); unbound in onDestroy. */
     private var leave: AutoCloseable? = null
 
@@ -45,8 +53,17 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         // Created in onCreate, as androidx.biometric requires, so prompt results survive configuration changes.
         val authenticator = BiometricAuthenticator(this, lockController::authenticationFinished)
-        // A panic ends by moving Nook's task behind whatever was open before (the home screen, usually).
-        leave = panicLock.bindLeave { moveTaskToBack(true) }
+        // A panic ends by moving Nook's task behind whatever was open before (the home screen, usually). Below
+        // Android 13 the secure flag goes on first and the task leaves only after the next frames were drawn, so the
+        // recents thumbnail is blank, never the content the person was hiding (ADR-098 item 2f).
+        val panicLeave = PanicLeave(recentsGuard, PanicLeave::afterTwoFrames)
+        leave = panicLock.bindLeave {
+            panicLeave.leave { if (!isFinishing && !isDestroyed) moveTaskToBack(true) }
+        }
+        // The panic's secure flag lasts until the person is back and has unlocked; then the ordinary policy applies.
+        lifecycleScope.launch {
+            lockController.state.collect { state -> if (state == LockState.Unlocked) recentsGuard.release() }
+        }
         setContent {
             NookTheme {
                 LockGate(lockController, authenticator) {

@@ -1,5 +1,6 @@
 package nook.feature.planner.lists
 
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -229,12 +230,17 @@ private fun RenameRow(list: SharedListView, viewModel: ListsViewModel, onDone: (
 @Composable
 private fun Entries(list: SharedListView, actions: EntryActions) {
     val reduceMotion = rememberReduceMotion()
+    val millis = Nook.motion.mediumMillis
     LazyColumn(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         itemsIndexed(list.entries, key = { _, entry -> entry.id.text }) { index, entry ->
             val motion = if (reduceMotion) {
                 Modifier.animateItem(fadeInSpec = null, placementSpec = null, fadeOutSpec = null)
             } else {
-                Modifier.animateItem()
+                Modifier.animateItem(
+                    fadeInSpec = tween(millis),
+                    placementSpec = tween(millis),
+                    fadeOutSpec = tween(millis),
+                )
             }
             EntryRow(
                 entry = entry,

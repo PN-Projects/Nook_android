@@ -80,4 +80,36 @@
     <string name="watch_subtitles_off">Off</string>
     <string name="watch_track_n">Track %1$d</string>
     <string name="watch_done">Done</string>
+
+    <!-- Resume where you left off (ADR-105). -->
+    <string name="watch_resume_title">Pick up where you left off?</string>
+    <string name="watch_resume_body">You stopped this film partway through last time. Your partner\'s phone will start at the same place.</string>
+    <string name="watch_resume_from">Resume from %1$s</string>
+    <string name="watch_start_over">Start over</string>
+
+    <!-- Your own subtitle file (ADR-105). -->
+    <string name="watch_subtitles_add">Add a subtitle file</string>
+    <string name="watch_subtitles_reading">Reading the subtitle file…</string>
+    <string name="watch_subtitles_own">Your subtitle file</string>
+    <string name="watch_subtitle_delay">Subtitle delay %1$s</string>
+    <string name="watch_subtitle_step_earlier">−0.1 s</string>
+    <string name="watch_subtitle_step_later">+0.1 s</string>
+    <string name="watch_subtitles_earlier">Show subtitles 0.1 seconds earlier</string>
+    <string name="watch_subtitles_later">Show subtitles 0.1 seconds later</string>
+    <string name="watch_subtitles_unreadable">Nook could not read that file.</string>
+    <string name="watch_subtitles_no_cues">That file has no subtitles Nook can read. Nook reads SRT and WebVTT files.</string>
+    <string name="watch_subtitles_too_large">That subtitle file is larger than 2 MB.</string>
+    <string name="watch_subtitles_not_text">That doesn\'t look like a subtitle file. Nook reads SRT and WebVTT files.</string>
+    <string name="watch_subtitles_too_many">That subtitle file has more lines than Nook shows.</string>
+
+    <!-- Settings (ADR-105). -->
+    <string name="watch_settings_section">Watch together</string>
+    <string name="watch_settings_footer">Nook remembers where the last 50 films you watched together stopped, on this phone only, so it can offer to resume. Film names are not kept.</string>
+    <string name="watch_forget_positions">Forget watch positions</string>
+    <string name="watch_forget_title">Forget watch positions?</string>
+    <string name="watch_forget_body">Films you start again will start from the beginning. This only changes this phone.</string>
+    <string name="watch_forget_confirm">Forget</string>
+    <string name="watch_keep_positions">Keep</string>
+    <string name="watch_forget_done">Watch positions forgotten.</string>
+    <string name="watch_forget_failed">Nook could not forget watch positions right now. Try again after unlocking Nook.</string>
 </resources>

@@ -44,7 +44,8 @@ enum class PartnerSummary { None, Unverified, Verified }
  * choice and returns true when the partner was removed. [helpRestore] (ADR-072 item 2), offered with a verified
  * partner after a warning: it asks for the device credential and makes a restore code; true when the code is out.
  * [archive] opens Backup and archive (ADR-082). [quickLock] is the panic lock and discreet mode group (ADR-098),
- * supplied by the app from feature:lock and shown under Privacy.
+ * supplied by the app from feature:lock and shown under Privacy. [watch] is Watch together's group ("Forget watch
+ * positions", ADR-105), supplied by the app from feature:watch and shown after it.
  */
 @Composable
 fun SettingsScreen(
@@ -57,6 +58,7 @@ fun SettingsScreen(
     helpRestore: (suspend () -> Boolean)? = null,
     archive: (() -> Unit)? = null,
     quickLock: (@Composable () -> Unit)? = null,
+    watch: (@Composable () -> Unit)? = null,
 ) {
     BackHandler(onBack = onBack)
     var confirming by remember { mutableStateOf(false) }
@@ -96,6 +98,7 @@ fun SettingsScreen(
                 archive?.let { open -> ArchiveGroup(open) }
                 PrivacySection(privacy)
                 quickLock?.invoke()
+                watch?.invoke()
                 Spacer(Modifier.height(Nook.spacing.md))
                 UpdatesSection(updates)
                 Spacer(Modifier.height(Nook.spacing.md))

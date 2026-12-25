@@ -107,6 +107,7 @@ import nook.feature.vault.MakeSticker
 import nook.feature.vault.VaultScreen
 import nook.feature.watch.WatchBanner
 import nook.feature.watch.WatchScreen
+import nook.feature.watch.WatchSettingsSection
 import nook.feature.watch.WatchViewModel
 import nook.feature.watch.fullScreen
 import nook.feature.watch.rememberWatchStarter
@@ -385,6 +386,7 @@ private fun PairedScreens(
                 helpRestore = { viewModel.helpRestore(context, reauthTitle) },
                 archive = { pages.open(Page.Archive) },
                 quickLock = { PanicSettingsSection(viewModel.panicSettings) },
+                watch = { WatchSettingsSection(hiltViewModel()) },
             )
         }
         null -> if (verified && !space) {

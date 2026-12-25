@@ -47,6 +47,13 @@ import nook.core.rtc.ChatSend
 import nook.core.rtc.StreamInbound
 import nook.core.rtc.WatchInbound
 import nook.core.rtc.WatchTransport
+import nook.feature.watch.resume.FilmIdentity
+import nook.feature.watch.resume.FilmPosition
+import nook.feature.watch.resume.ResumeKeeper
+import nook.feature.watch.resume.WatchResume
+import nook.feature.watch.subtitle.OwnSubtitles
+import nook.feature.watch.subtitle.SubtitleFiles
+import nook.feature.watch.subtitle.SubtitleUi
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -81,6 +88,11 @@ data class WatchUi(
     val streamed: Boolean = false,
     /** Stream mode, as the guest: the link carries less than the film needs, so it may pause to load. */
     val tooSlow: Boolean = false,
+    /**
+     * The film just picked to propose was watched here before (ADR-105): where it stopped, offered as "Resume from"
+     * or "Start over" before the invitation goes. Null when there is nothing to offer.
+     */
+    val resumeOffer: Long? = null,
 ) {
     // The title is the partner's file name: never in a log line or crash text (security review L10).
     override fun toString(): String = "WatchUi(phase=$phase, role=$role, playerOpen=$playerOpen)"
@@ -102,6 +114,7 @@ class WatchCoordinator @Inject constructor(
     private val random: SecureRandomSource,
     private val dispatchers: DispatcherProvider,
     private val trips: PickerTrips,
+    resume: WatchResume,
 ) : WatchPlayerEvents {
     // A last resort only: every handler below catches its own failure and ends the watch session (review M7).
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.main + CoroutineExceptionHandler { _, _ -> })
@@ -110,6 +123,16 @@ class WatchCoordinator @Inject constructor(
     private val outbox = Channel<WatchMessage>(OUTBOX_CAPACITY)
     private val state = MutableStateFlow(WatchUi())
     val ui: StateFlow<WatchUi> = state.asStateFlow()
+
+    /** Remembered positions (ADR-105): offered when proposing a film again, written while one plays. */
+    private val keeper = ResumeKeeper(resume, scope, dispatchers.io)
+
+    /** The person's own subtitle file for this session (ADR-105); memory only. */
+    private val subtitles = OwnSubtitles(scope, dispatchers.io)
+    val subtitleUi: StateFlow<SubtitleUi> = subtitles.ui
+
+    /** A picked film waiting for "Resume from" or "Start over" before its invitation goes (ADR-105). */
+    private var pendingStart: PendingStart? = null
 
     // Read by the stream threads too.
     @Volatile
@@ -213,14 +236,45 @@ class WatchCoordinator @Inject constructor(
      * Propose [uri], the person's copy, to the partner: in Sync mode, or in Stream mode ([stream]) when the partner's
      * phone supports it, where only this phone needs the file.
      */
-    fun propose(uri: Uri, stream: Boolean = false) = pick(uri) { file ->
+    fun propose(uri: Uri, stream: Boolean = false) = pick(uri, offerResume = true) { file, offered ->
         if (session.active) {
             notice = WatchNotice.PartnerInvitedFirst
             return@pick
         }
+        // Watched here before: the person chooses where it starts before the invitation goes (ADR-105).
+        if (offered != null) {
+            pendingStart = PendingStart(file, stream, offered)
+            return@pick
+        }
+        start(file, stream, 0)
+    }
+
+    /**
+     * The person answered the resume offer: from the remembered position ([resume]) or from the start. The position
+     * travels as the first Play's position once both phones are Ready; the invitation itself is unchanged.
+     */
+    fun startFrom(resume: Boolean) = guarded {
+        val pending = pendingStart ?: return@guarded
+        pendingStart = null
+        when {
+            session.active -> notice = WatchNotice.PartnerInvitedFirst
+            epoch == null -> notice = WatchNotice.PartnerAway
+            else -> start(pending.file, pending.stream, if (resume) pending.offerMillis else 0)
+        }
+        publish()
+    }
+
+    /** The person closed the resume offer: nothing is proposed. */
+    fun cancelStart() {
+        pendingStart = null
+        publish()
+    }
+
+    private fun start(file: PickedFile, stream: Boolean, startAtMillis: Long) {
         adopt(file)
         val streamed = stream && streamUsable()
-        run(session.propose(WatchFile(file.name, file.size, file.fingerprint, file.durationMillis, streamed), now()))
+        val offered = WatchFile(file.name, file.size, file.fingerprint, file.durationMillis, streamed)
+        run(session.propose(offered, now(), startAtMillis))
     }
 
     /** Answer the partner's Stream mode invitation: nothing to pick, the film comes from their phone. */
@@ -234,7 +288,7 @@ class WatchCoordinator @Inject constructor(
     }
 
     /** Answer the partner's invitation with [uri], this person's copy. */
-    fun accept(uri: Uri) = pick(uri) { file ->
+    fun accept(uri: Uri) = pick(uri) { file, _ ->
         val invited = session.phase as? WatchPhase.Invited ?: return@pick
         if (invited.file.stream) return@pick
         adopt(file)
@@ -317,6 +371,25 @@ class WatchCoordinator @Inject constructor(
 
     fun setSpeed(permille: Int) = guarded { run(session.speed(permille, snapshot(), now())) }
 
+    // ---- Own subtitle file (ADR-105) ------------------------------------------------------------------------------
+
+    /** Reads the person's own subtitle file at [uri] for this session; its subtitles replace the film's own. */
+    fun addSubtitles(uri: Uri) {
+        if (player == null) return
+        subtitles.load({ SubtitleFiles.read(context.contentResolver, uri) }) { player?.embeddedSubtitles(false) }
+    }
+
+    /** Shows the own file's subtitles ([on]) or hides them; the film's own subtitles are then the player's choice. */
+    fun showOwnSubtitles(on: Boolean) {
+        subtitles.show(on)
+        player?.embeddedSubtitles(!subtitles.ui.value.shown)
+    }
+
+    /** The own file's subtitles one step later ([later]) or earlier. */
+    fun shiftSubtitles(later: Boolean) = subtitles.shift(later)
+
+    fun clearSubtitleProblem() = subtitles.clearProblem()
+
     // ---- From the player ------------------------------------------------------------------------------------------
 
     override fun onPlayerReady(positionMillis: Long) = guarded { run(session.playerReady(positionMillis, now())) }
@@ -339,7 +412,8 @@ class WatchCoordinator @Inject constructor(
 
     // ---- Internals ------------------------------------------------------------------------------------------------
 
-    private fun pick(uri: Uri, then: (PickedFile) -> Unit) {
+    /** Reads and fingerprints [uri]; with [offerResume], also looks up a remembered position for it (ADR-105). */
+    private fun pick(uri: Uri, offerResume: Boolean = false, then: (PickedFile, Long?) -> Unit) {
         if (checking) return
         if (epoch == null) {
             notice = WatchNotice.PartnerAway
@@ -350,9 +424,12 @@ class WatchCoordinator @Inject constructor(
         publish()
         scope.launch {
             val result = withContext(dispatchers.io) { files.inspect(uri) }
+            val offered = (result as? WatchFiles.Result.Picked)?.file?.takeIf { offerResume }?.let { file ->
+                keeper.offerFor(FilmIdentity(file.size, file.fingerprint))
+            }
             checking = false
             when (result) {
-                is WatchFiles.Result.Picked -> guarded { then(result.file) }
+                is WatchFiles.Result.Picked -> guarded { then(result.file, offered) }
                 is WatchFiles.Result.Failed -> notice = when (result.problem) {
                     PickProblem.TooLarge -> WatchNotice.TooLarge
                     PickProblem.Empty -> WatchNotice.NotAVideo
@@ -439,6 +516,8 @@ class WatchCoordinator @Inject constructor(
     }
 
     private fun closeQuietly() {
+        runCatching { keeper.closing(filmPosition()) }
+        subtitles.clear()
         runCatching { player?.release() }
         runCatching { stopStream() }
         player = null
@@ -450,6 +529,7 @@ class WatchCoordinator @Inject constructor(
     private fun run(effects: List<WatchEffect>) {
         effects.forEach(::apply)
         holdWhileUnseen()
+        keeper.observe(session.phase, now(), ::filmPosition)
         if (session.phase == WatchPhase.Idle) title = ""
         // Only a session this person chose keeps a quiet session up; an invitation alone never does (review H1).
         transport.setWatching(session.wantsSession)
@@ -461,6 +541,7 @@ class WatchCoordinator @Inject constructor(
                         streamClient?.tick(now())
                         session.tick(snapshot(), now()).forEach(::apply)
                         holdWhileUnseen()
+                        keeper.observe(session.phase, now(), ::filmPosition)
                         if (!session.active) transport.setWatching(false)
                         publish()
                     }
@@ -649,6 +730,8 @@ class WatchCoordinator @Inject constructor(
     }
 
     private fun close() {
+        keeper.closing(filmPosition())
+        subtitles.clear()
         player?.release()
         stopStream()
         player = null
@@ -672,6 +755,14 @@ class WatchCoordinator @Inject constructor(
                 ChatSend.Busy -> delay(BUSY_RETRY_MILLIS)
             }
         }
+    }
+
+    /** Where this phone's player is in the session's film, for remembering it (ADR-105); null without one. */
+    private fun filmPosition(): FilmPosition? {
+        val file = session.file ?: return null
+        val open = player ?: return null
+        val duration = open.durationMillis.takeIf { it > 0 } ?: file.durationMillis
+        return FilmPosition(FilmIdentity(file.size, file.fingerprint), open.positionMillis, duration)
     }
 
     private fun snapshot(): PlayerSnapshot {
@@ -707,6 +798,7 @@ class WatchCoordinator @Inject constructor(
             canStream = streamUsable(),
             streamed = file?.stream == true,
             tooSlow = streamClient?.tooSlow == true,
+            resumeOffer = pendingStart?.offerMillis?.takeIf { !session.active },
         )
     }
 
@@ -725,6 +817,11 @@ class WatchCoordinator @Inject constructor(
         const val IDLE_SERVE_MILLIS = 1_000L
         const val PACE_WAIT_MILLIS = 50L
     }
+}
+
+/** A picked film waiting for the person's answer to the resume offer (ADR-105). Never logged: it names a file. */
+private class PendingStart(val file: PickedFile, val stream: Boolean, val offerMillis: Long) {
+    override fun toString(): String = "PendingStart(redacted)"
 }
 
 /** Whether the waiting phase is about this phone's own stall. */

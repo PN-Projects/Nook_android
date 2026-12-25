@@ -1,5 +1,9 @@
 package nook.feature.call
 
+import nook.feature.call.mode.CallMode
+import nook.feature.call.mode.CallModeEvent
+import nook.feature.call.mode.CallModeMachine
+import nook.feature.call.mode.CallModeState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -67,5 +71,29 @@ class RoomPolicyTest {
                 shown = false
             ).endCall,
         )
+    }
+
+    /**
+     * Security review H-1: ADR-061 holds in every call mode. A Sleep call (or a Private one) that the app lock locks,
+     * or that stops showing content, is ended exactly like a standard call; no mode is exempt.
+     */
+    @Test
+    fun aLockEndsACallInEveryModeSleepIncluded() {
+        for (mode in CallMode.entries) {
+            val running = CallModeMachine.reduce(
+                CallModeMachine.reduce(CallModeState.Idle, CallModeEvent.Choose(mode, atMillis = 0)),
+                CallModeEvent.CallActive(atMillis = 1),
+            )
+            assertEquals(mode, running.active)
+            val callActive = running.active != null
+            for (verified in flags) for (foreground in flags) {
+                val locked = RoomPolicy.wanted(unlocked = false, verified, foreground, callActive)
+                assertTrue("$mode, locked", locked.endCall)
+                assertTrue(
+                    "$mode, behind the lock screen",
+                    RoomPolicy.wanted(unlocked = true, verified, foreground, callActive, shown = false).endCall,
+                )
+            }
+        }
     }
 }

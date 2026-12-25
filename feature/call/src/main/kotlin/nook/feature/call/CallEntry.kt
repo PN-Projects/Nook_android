@@ -27,7 +27,9 @@ import nook.core.designsystem.theme.Nook
 /**
  * The voice and video call buttons of the conversation header (ADR-074 item 2). Disabled while a call runs or the
  * partner is unverified (calls need a verified partner, like the room's Call button). The microphone is required;
- * a video call without the camera permission starts with the camera off.
+ * a video call without the camera permission starts with the camera off. A long press on either (TalkBack's second
+ * action "More ways to call") opens the call modes (ADR-096); a tap stays the one-tap fast path. [onMovieNight], from
+ * the app, adds Movie night to the modes.
  */
 @Composable
 fun RowScope.CallHeaderButtons(
@@ -35,6 +37,7 @@ fun RowScope.CallHeaderButtons(
     enabled: Boolean,
     onMicrophoneDenied: () -> Unit,
     onStarted: () -> Unit = {},
+    onMovieNight: (() -> Unit)? = null,
 ) {
     val view by viewModel.view.collectAsStateWithLifecycle()
     var video by remember { mutableStateOf(false) }
@@ -45,7 +48,9 @@ fun RowScope.CallHeaderButtons(
         },
         onDenied = onMicrophoneDenied,
     )
+    val modes = rememberCallModes(viewModel, onMovieNight, onMicrophoneDenied, onStarted)
     val usable = enabled && !view.state.isActive()
+    val more = stringResource(R.string.call_modes)
     NookIconButton(
         icon = NookIcons.Phone,
         label = stringResource(R.string.call_voice),
@@ -54,6 +59,8 @@ fun RowScope.CallHeaderButtons(
             video = false
             start()
         },
+        onLongClick = modes,
+        longClickLabel = more,
     )
     NookIconButton(
         icon = NookIcons.Video,
@@ -63,6 +70,8 @@ fun RowScope.CallHeaderButtons(
             video = true
             start()
         },
+        onLongClick = modes,
+        longClickLabel = more,
     )
 }
 

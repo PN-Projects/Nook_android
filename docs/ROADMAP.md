@@ -258,6 +258,8 @@ Status (2026-12-25, ADR-095): the daily question with commit-reveal is built. A 
 Deliverables: Date Modes (Movie night, Sleep call and Private call as P0; Cook, Dinner, Study, Workout, Walk with me as P1); hold hands; touch canvas; listen together; photo viewing together; consented snapshot; stickers over video; call notes; home screen widgets with privacy-safe content.
 Acceptance: Private call mode disables snapshots and hides notifications; consented snapshot never occurs without a fresh acceptance; listen together meets the Watch sync bounds.
 
+Status (2026-12-25, ADR-096): Private and Sleep calls are built. In a Private call the secure flag is held and no Nook notifier posts (NotificationQuiet); notices already posted are not withdrawn, and a separate cover gesture is not built (Cover is one tap on every call screen). Checked in JVM tests only.
+
 ## M9E — Live Location and Safety
 
 Deliverables: core:location with platform location APIs and adaptive sampling; location channel and mailbox path; share, request, once and extend and stop flows; persistent notification; daily re-confirmation; bundled coarse world map and radar fallback; optional imported regions; find each other; places and arrival alerts; safe walk; SOS; Companion Link integration.

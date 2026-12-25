@@ -108,6 +108,8 @@ All content ships in the app; games use the shared collections engine or the ove
 
 A Date Mode is a bundle of settings applied to a call: screen awake, camera orientation hints, bitrate profile, UI chrome, ambient visuals, and tools. All use existing features; no new transport.
 
+Status (ADR-096): Private call and Sleep call are built, with Movie night reachable from the same mode chooser; a mode is kept on each phone and never sent. Not yet built: Sleep's video thumbnail, end sound, Do Not Disturb awareness and good-night sticker; Private's blurred partner tile; the P1 modes.
+
 | Mode | What it does |
 |------|--------------|
 | Movie night | Opens the Watch Together start flow; camera bubble on; ducking on; low-light friendly UI |

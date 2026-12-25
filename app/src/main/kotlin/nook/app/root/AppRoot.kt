@@ -394,7 +394,8 @@ private fun OurSpace(
         onWatch = if (verified) startWatch else null,
         onSealed = if (verified) ({ pages.open(Page.Sealed) }) else null,
         onLists = if (verified) ({ pages.open(Page.Lists) }) else null,
-        callPanel = { RoomCallPanel(call, enabled = verified) },
+        // ADR-096: the call modes' Movie night opens Watch together.
+        callPanel = { RoomCallPanel(call, enabled = verified, onMovieNight = startWatch.takeIf { verified }) },
         // Pulses and "Can you talk?" ride the chat ratchet, which runs only with a verified partner. A partner's
         // "call me when you're free" calls through the same entry as the header's voice button (ADR-093).
         together = { if (verified) TogetherPanel(hiltViewModel(), onCall = rememberVoiceCall(call)) },
@@ -461,6 +462,7 @@ private fun chatChrome(
                 enabled = true,
                 onMicrophoneDenied = { microphoneDenied = true },
                 onStarted = { microphoneDenied = false },
+                onMovieNight = startWatch,
             )
         },
         banners = {

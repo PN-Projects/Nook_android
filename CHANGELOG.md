@@ -2,6 +2,17 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Private and Sleep Calls (2026-12-25)
+
+### Added
+- **Call modes** (ADR-096, COUPLE_FEATURES.md section F): "More ways to call" under Our space's Call button, or a long press on a call button in the conversation header, offers Voice call, Video call, Private video call, Sleep call and Movie night. The one-tap Voice and Video buttons work as before.
+- **Private video call:** no screenshots or screen recording on this phone for the whole call, whatever your screenshot setting, and no new Nook message or letter notifications while it runs (what arrives waits in Nook); the call's own notification says only "Call in progress", as for every call. A Private choice is kept even when the call is slow to start. A small "Private" chip shows on the call screen, and "Make private" turns an ordinary call private until it ends. Your partner's phone follows its own settings unless they choose Private too. Live reactions still work.
+- **Sleep call:** voice only, a near-black, very dim screen with a dim clock that stays on like any call's and turns off against your cheek on the earpiece (leaving Nook or locking your phone ends the call, as with any call), Cover one tap away, large Mute and End buttons, and a timer that ends the call in 30 minutes, 1 hour, 2 hours or in the morning (7:00). It uses the Quiet Voice audio profile, or Data Saver with low data on; your own profile comes back afterwards.
+- **Movie night** in the same list opens Watch together.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The dimming, the proximity screen-off (and that it does not stop the activity, which would lock Nook and end the call), the timer's end in Doze, the notification quiet and the screens themselves have not been seen on a device. The security review's findings (screen kept on in Sleep, notifications hidden in Private, a Private choice never downgraded, Cover on the Sleep screen) are addressed in code and JVM tests.
+
 ## Daily Question (2026-12-25)
 
 ### Added

@@ -11,21 +11,23 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import nook.core.common.platform.NotificationQuiet
 import nook.core.storage.notice.NoticeMirror
 
 /**
  * "Something for you" (COUPLE_FEATURES.md C1): the same words for every letter, never its text, the sender's name or
- * a count; private on a secure lock screen; none while Nook is on screen; none when the person chose to hide Nook's
- * notifications (the choice mirrored outside the database, ADR-083), or before that choice was ever read (fail
- * closed). One notification, replaced, never stacked; withdrawn on the next pass once notifications are hidden. The
- * channel has a neutral name, since system settings show it.
+ * a count; private on a secure lock screen; none while Nook is on screen or a Private call runs (ADR-096); none when
+ * the person chose to hide Nook's notifications (the choice mirrored outside the database, ADR-083), or before that
+ * choice was ever read (fail closed). One notification, replaced, never stacked; withdrawn on the next pass once
+ * notifications are hidden. The channel has a neutral name, since system settings show it.
  */
 class AndroidRevealNotifier(context: Context) : RevealNotifier {
     private val context = context.applicationContext
 
     override fun announce() {
         val choice = NoticeMirror(context)
-        val wanted = choice.known() && !choice.hidden()
+        // Nothing during a Private call (ADR-096): the letter waits in Nook, which shows it on the next open.
+        val wanted = choice.known() && !choice.hidden() && !NotificationQuiet.quiet.value
         if (!wanted || inForeground() || !allowed()) return
         ensureChannel()
         val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return

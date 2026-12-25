@@ -128,6 +128,9 @@ object NookIcons {
     val Timer: ImageVector by lazy {
         line("Timer", "M12 7a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13zM12 10.5v3M10 3.5h4M18 6.5L19.5 5")
     }
+
+    /** A crescent: Sleep call (ADR-096). */
+    val Moon: ImageVector by lazy { line("Moon", "M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z") }
     val File: ImageVector by lazy {
         line(
             "File",

@@ -2,6 +2,7 @@ package nook.core.designsystem.component
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -27,6 +28,8 @@ import nook.core.designsystem.theme.Nook
  * An icon-only button (ADR-074 item 3): a round target of at least 48 dp, the icon at [iconSize], and [label] as the
  * TalkBack label (the icon itself is decoration). [container] fills the circle when given (call controls); without
  * it the button is bare, as in headers and the composer. Disabled buttons dim to the secondary text colour.
+ * [onLongClick], when given, is a second action offered to TalkBack under [longClickLabel] (ADR-096: the call
+ * buttons' long press opens the call modes).
  */
 @Composable
 fun NookIconButton(
@@ -39,21 +42,36 @@ fun NookIconButton(
     container: Color? = null,
     size: Dp = Nook.spacing.minTouchTarget,
     iconSize: Dp = ICON_SIZE,
+    onLongClick: (() -> Unit)? = null,
+    longClickLabel: String? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
+    val press = if (onLongClick == null) {
+        Modifier.clickable(
+            interactionSource = interaction,
+            indication = ripple(bounded = true),
+            enabled = enabled,
+            role = Role.Button,
+            onClick = onClick,
+        )
+    } else {
+        Modifier.combinedClickable(
+            interactionSource = interaction,
+            indication = ripple(bounded = true),
+            enabled = enabled,
+            role = Role.Button,
+            onLongClickLabel = longClickLabel,
+            onLongClick = onLongClick,
+            onClick = onClick,
+        )
+    }
     Box(
         modifier = modifier
             .sizeIn(minWidth = Nook.spacing.minTouchTarget, minHeight = Nook.spacing.minTouchTarget)
             .size(size)
             .clip(CircleShape)
             .then(if (container != null) Modifier.background(container) else Modifier)
-            .clickable(
-                interactionSource = interaction,
-                indication = ripple(bounded = true),
-                enabled = enabled,
-                role = Role.Button,
-                onClick = onClick,
-            )
+            .then(press)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {

@@ -52,7 +52,7 @@ Bundled fonts only (no downloads): a humanist sans for UI and a soft serif for d
 
 ## 2. Navigation Map
 
-Lock Screen → Conversation (home, ADR-074). Its header holds the partner's avatar (the Us motif), name and presence line, a voice call and a video call button, and an overflow (Watch together, Shared photos and files, Settings). A tap on the name opens **Our space**: the Two Skies hero, connection quality, Watch together, Shared photos and files (the vault), Settings and any restore banner. Back returns to the conversation. Call and Watch are full-screen modes over everything. Pairing flows live under onboarding and Settings. An unpaired or unverified phone opens Our space, with pairing or verification as its main action.
+Lock Screen → Conversation (home, ADR-074). Its header holds the partner's avatar (the Us motif), name and presence line, a voice call and a video call button, and an overflow (Watch together, Shared photos and files, Settings). A tap on the name opens **Our space**: the Two Skies hero, connection quality, the next countdown (section 3.10), Watch together, Shared photos and files (the vault), Settings and any restore banner. Back returns to the conversation. Call and Watch are full-screen modes over everything. Pairing flows live under onboarding and Settings. An unpaired or unverified phone opens Our space, with pairing or verification as its main action.
 
 ## 3. Screens
 
@@ -114,6 +114,13 @@ Sections: Privacy and Security (lock, "Allow screenshots and screen recording" (
 
 ### 3.9 Lock Screen
 Neutral, minimal, biometric prompt with device credential fallback; no partner name or last message shown.
+
+### 3.10 Countdowns and special dates (ADR-088)
+Our space shows a **Next countdown** card under the call panel while the partner is verified: the countdown ring (days in serif type in the centre, the part of today gone as an arc in the couple's blended gradient with a small heart at its end), "Next countdown", the title, how long ("Tomorrow", "In 12 days", "In 3 days and 5 h", "In 4 h 20 min") and when. With nothing ahead it is a quiet row, "Countdowns: Add a date to look forward to". The whole card opens **Countdowns**.
+
+Countdowns: a top bar with Back, the title and New; rows of rounded cards, each with a small ring, the title, how long and when, ordered today first, then upcoming by when they begin, then a "Passed" section (most recent first); a footer saying the list is shared and that the later of two changes made apart is kept. Empty, it shows the couple motif, "Something to look forward to" and "Add a countdown". A tap on a row edits it.
+
+The editor replaces the list (Back returns): Title; "Every year" (birthdays and anniversaries, with the February 29 rule stated) and then "Count the years", or "All day" ("Starts at midnight wherever each of you is"); Date and Time rows that open the system-styled pickers in secure dialogs; for a moment only, "Show my time zone", off by default, whose line says that it shares the person's time zone with this countdown; Save; and Delete (danger style, confirmed: "It goes from both phones the next time they connect"). Problems show as a calm banner at the top ("Give it a title.", "Unlock Nook to change countdowns.", "Your partner removed this countdown."). The ring's arc eases in, and is drawn at once with reduce motion.
 
 ## 4. State and Feedback Principles
 

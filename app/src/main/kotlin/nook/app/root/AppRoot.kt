@@ -74,6 +74,8 @@ import nook.feature.onboarding.OnboardingRoute
 import nook.feature.pairing.PairingCoordinator
 import nook.feature.pairing.PairingPhase
 import nook.feature.pairing.ui.PairingRoute
+import nook.feature.planner.countdown.CountdownScreen
+import nook.feature.planner.countdown.NextCountdownCard
 import nook.feature.qualitylab.QualityLabPanel
 import nook.feature.restore.ArchiveScreen
 import nook.feature.restore.RestoreBanner
@@ -247,12 +249,14 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
     var space by rememberSaveable { mutableStateOf(false) }
     var vault by rememberSaveable { mutableStateOf(false) }
     var archive by rememberSaveable { mutableStateOf(false) }
+    var countdowns by rememberSaveable { mutableStateOf(false) }
     val watch: WatchViewModel = hiltViewModel()
     LaunchedEffect(partner) {
         if (partner !is PartnerStatus.Paired) {
             settings = false
             space = false
             vault = false
+            countdowns = false
         }
     }
     val pairingActive = pairing !is PairingPhase.Idle && pairing !is PairingPhase.Locked
@@ -268,6 +272,10 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
             val verified = (partner as PartnerStatus.Paired).verified
             if (archive) {
                 ArchiveScreen(hiltViewModel(), onBack = { archive = false })
+            } else if (countdowns && verified) {
+                // ADR-088: countdowns and special dates, reached from Our space's next-countdown card.
+                BackHandler { countdowns = false }
+                CountdownScreen(hiltViewModel(), onBack = { countdowns = false })
             } else if (settings) {
                 val context = LocalContext.current
                 val reauthTitle = stringResource(R.string.restore_reauth_title)
@@ -320,6 +328,11 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
                     // Pulses and "Can you talk?" ride the chat ratchet, which runs only with a verified partner.
                     together = { if (verified) TogetherPanel(hiltViewModel()) },
                     banners = { Restoring(viewModel) },
+                    countdown = if (verified) {
+                        { NextCountdownCard(hiltViewModel(), onOpen = { countdowns = true }) }
+                    } else {
+                        null
+                    },
                 )
             }
         }

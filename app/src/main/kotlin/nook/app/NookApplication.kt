@@ -38,6 +38,7 @@ import nook.feature.call.presence
 import nook.feature.chat.TransferEngine
 import nook.feature.lock.AppLockController
 import nook.feature.play.daily.DailyQuestions
+import nook.feature.play.games.Games
 import nook.feature.sealed.SealedReveals
 import nook.feature.together.skies.SkyPublisher
 import javax.inject.Inject
@@ -80,6 +81,10 @@ class NookApplication : Application() {
     /** ADR-095: injected at launch so a daily answer is revealed as soon as both partners have committed. */
     @Inject
     lateinit var dailyQuestions: DailyQuestions
+
+    /** ADR-099: injected at launch so a game pick is revealed as soon as both partners have committed. */
+    @Inject
+    lateinit var games: Games
 
     override fun attachBaseContext(base: Context) {
         // F9: logging and Netty's leak detector off before content providers or any Netty class can load, so no

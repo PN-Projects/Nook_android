@@ -22,3 +22,5 @@ res/drawable/ic_pip_mic_off.xml	Original-Nook	Original artwork drawn for Nook (t
 res/drawable/ic_pip_call_end.xml	Original-Nook	Original artwork drawn for Nook (the NookIcons CallEnd shape as a vector drawable, ADR-097)
 res/drawable/ic_pip_play.xml	Original-Nook	Original artwork drawn for Nook (the NookIcons Play shape as a vector drawable, ADR-097)
 res/drawable/ic_pip_pause.xml	Original-Nook	Original artwork drawn for Nook (the NookIcons Pause shape as a vector drawable, ADR-097)
+
+assets/decks/would_you_rather.tsv	Original-Nook	Original "Would you rather" deck written for Nook (ADR-099), project license

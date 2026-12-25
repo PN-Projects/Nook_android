@@ -83,6 +83,8 @@ The Play tab shows: Today (daily question and activity of the week), Games, Date
 | FR-FUN-11 | Activity suggestions engine | P1 |
 | FR-FUN-12 | Card games with commit-reveal shuffling | P2 |
 
+*Status (2026-12-25, ADR-099): FR-FUN-1 is built in core:games (registry, pure reducers, replayed move log over shared collection 0x0302, a state hash carried by every move, catch-up by replay). FR-FUN-2 is the commit-reveal of ADR-095. From FR-FUN-4 and FR-FUN-5, "Would you rather" (bundled 60-card deck, commit-reveal picks) and tic-tac-toe are built, on a Play page reached from Our space. The other P0 games, custom and imported cards (FR-FUN-3), scores, invitations, pause and game history in shared history are not built yet. JVM tests only.*
+
 ## 5. Tests
 
 Reducer determinism and legality tests for every game; fuzzed move sequences must never crash or diverge; commit-reveal tests prove the first reveal cannot be influenced and cheating (changed reveal) is detected; offline play on both phones converges; deck schema validation; performance with large decks; accessibility of game boards.

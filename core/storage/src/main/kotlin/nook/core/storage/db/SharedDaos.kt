@@ -25,7 +25,13 @@ object SharedSettingKeys {
      */
     const val DAILY_RECORDS = "daily.records"
 
-    val PAIRING_SCOPED = listOf(RANK, SEALED_RECORDS, DAILY_RECORDS)
+    /**
+     * This phone's game openings (ADR-099): the nonce and pick behind each of its "Would you rather" commitments until
+     * revealed. Personal content of the pairing, so it ends with it.
+     */
+    const val GAME_OPENINGS = "games.openings"
+
+    val PAIRING_SCOPED = listOf(RANK, SEALED_RECORDS, DAILY_RECORDS, GAME_OPENINGS)
 }
 
 /**

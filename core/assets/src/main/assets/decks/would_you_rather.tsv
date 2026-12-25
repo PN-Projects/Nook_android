@@ -1,0 +1,63 @@
+# Nook "Would you rather" deck, edition 1 (ADR-099). Original work written for Nook; see assets/LICENSES.tsv.
+# Schema (core:games DeckFormat): id<TAB>category<TAB>text, where text is the two options joined by " | ".
+# Identifiers are stable forever: never renumber or reuse one. A game's header carries the identifiers it uses.
+1	fun	Have a cat who talks | a dog who sings
+2	fun	Always know the right song for the moment | always know the perfect thing to say
+3	fun	Live in a treehouse | live in a houseboat
+4	fun	Have a rewind button for your life | a pause button
+5	fun	Be able to talk to animals | speak every human language
+6	fun	Win a lifetime supply of chocolate | a lifetime supply of coffee
+7	fun	Only whisper for a day | only sing for a day
+8	fun	Have a personal chef | a personal masseuse
+9	fun	Be a famous dancer | a famous painter
+10	fun	Have dinosaurs come back | have dragons appear
+11	cozy	Spend a rainy day in bed with a book | on the sofa with a film
+12	cozy	Build a blanket fort together | build a snowman together
+13	cozy	Slow Sunday breakfast | late-night pancakes
+14	cozy	Matching pyjamas | matching jumpers
+15	cozy	Fall asleep to rain | fall asleep to ocean waves
+16	cozy	A candlelit bath | a long hot shower
+17	cozy	Hot chocolate by a fire | iced tea on a porch
+18	cozy	Read to each other | sing to each other
+19	cozy	Have a lazy day at home | a busy day out exploring
+20	cozy	Watch the sunrise together | watch the sunset together
+21	food	Pizza every day for a month | tacos every day for a month
+22	food	Cook dinner together | order in and pick together
+23	food	Breakfast for dinner | dinner for breakfast
+24	food	Sweet snacks | salty snacks
+25	food	Never eat dessert again | never eat cheese again
+26	food	A picnic in the park | a fancy restaurant dinner
+27	food	Try every street food in one city | try one famous dish in every country
+28	food	Bake a cake together | make fresh pasta together
+29	food	Spicy food forever | mild food forever
+30	food	Coffee in bed | coffee at a little café
+31	travel	A beach holiday | a mountain cabin
+32	travel	A road trip with no plan | a trip planned to the minute
+33	travel	See the northern lights | see the cherry blossoms in bloom
+34	travel	Travel by train across a continent | sail between islands
+35	travel	A week in a big city | a week in a tiny village
+36	travel	Go camping under the stars | stay in a cosy hotel
+37	travel	Visit somewhere neither of us has been | revisit a place we love
+38	travel	Explore ancient ruins | explore a rainforest
+39	travel	Hot-air balloon ride | glass-bottom boat ride
+40	travel	Travel with a backpack only | travel with everything we might need
+41	future	A house in the countryside | a flat in the city
+42	future	Have a big garden | have a big kitchen
+43	future	Learn a new language together | learn an instrument together
+44	future	A small wedding | a big celebration
+45	future	Grow old by the sea | grow old in the hills
+46	future	Adopt a dog | adopt a cat
+47	future	Have a yearly trip tradition | a weekly date night tradition
+48	future	Start a small business together | write a book together
+49	future	A home full of plants | a home full of books
+50	future	Plan everything ahead | see where life takes us
+51	long-distance	A long video call | a long voice call while walking
+52	long-distance	Receive a handwritten letter | receive a surprise parcel
+53	long-distance	Watch a film at the same time | play a game together online
+54	long-distance	Count down to the next visit | be surprised by a visit
+55	long-distance	A good-morning message | a good-night message
+56	long-distance	Fall asleep on a call | wake up to a voice note
+57	long-distance	Cook the same recipe at the same time | eat the same takeaway at the same time
+58	long-distance	A week together somewhere new | a week together at one of our homes
+59	long-distance	Share a playlist | share a photo of your day
+60	long-distance	Plan the next visit in detail | keep the next visit a surprise

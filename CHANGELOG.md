@@ -2,6 +2,18 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Games (2026-12-25)
+
+### Added
+- **Play** (ADR-099, FUN_ACTIVITIES.md): a Play row in Our space opens a page to start a game, see your games with whose turn it is, and play. Games travel only between your two phones, over the same encrypted link as your messages, and work while apart: moves arrive at the next connection.
+- **Tic-tac-toe:** take turns on a 3 × 3 board with large cells; three in a row wins. "Play again" starts a rematch where the other person begins; if you both press it at once you land in the same game.
+- **Would you rather:** five cards from a bundled deck of 60 original questions; you both pick in secret and see each other's picks only once both have picked (commit-reveal, as for the daily question), with "Same pick" when you agree.
+- **Game engine** in core:games: a registry of games, each a pure rule function; both phones replay the same moves to the same state whatever order they arrive in, each move names the state its author saw so a mismatch is caught, and a phone that missed a move catches up on its own.
+- "End game" ends a game for both of you. Up to 8 unfinished games at a time; older finished games are tidied away.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The Play page and boards have no Compose UI test and have not been seen on a device.
+
 ## Discreet Mode and Lock Fixes (2026-12-25)
 
 ### Fixed

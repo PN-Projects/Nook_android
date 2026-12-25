@@ -11,5 +11,7 @@ dependencies {
     implementation(project(":core:protocol"))
     implementation(project(":core:storage"))
     implementation(libs.kotlinx.coroutines.android)
+    // BackHandler on the Play page's game boards (ADR-099).
+    implementation(libs.androidx.activity.compose)
     testImplementation(project(":core:testing"))
 }

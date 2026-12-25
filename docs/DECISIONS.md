@@ -2377,7 +2377,7 @@ Status: Accepted (2026-12-25). Builds COUPLE_FEATURES.md E1 (daily question, P0)
    - Local writes are serialized and time out after 10 seconds (STORAGE_IO).
    - Answering twice is refused (STORAGE_CONSTRAINT_VIOLATION); a day outside today and yesterday is PROTOCOL_INVALID_FIELD.
 6. **Privacy (rule 11).** Nothing is written or sent until the person answers. A test runs both phones connected and evaluating, and finds no operation in the collection. The answer is content the person chose to share, and the partner sees it only after answering too. Nothing reaches notifications, logs (codes only, `toString` redacted everywhere) or search. `daily.records` is pairing-scoped (`SharedSettingKeys.PAIRING_SCOPED`): an unpairing deletes it.
-7. **UI** (UX_SPEC.md section 3.12). Our space shows a Daily question card, with a verified partner only, as for countdowns. It holds:
+7. **UI** (UX_SPEC.md section 3.13). Our space shows a Daily question card, with a verified partner only, as for countdowns. It holds:
    - the question;
    - the answer field (no keyboard learning, no autofill) with "Your partner sees it only once they have answered too." and Answer;
    - "Waiting for your partner", then "Both answered. Opening when their answer arrives.", then "Both answered — tap to reveal";

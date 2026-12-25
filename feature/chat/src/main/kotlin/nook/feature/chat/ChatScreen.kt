@@ -42,6 +42,7 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -785,39 +786,62 @@ private fun Menu(
     sticker: StickerActions,
 ) {
     val context = LocalContext.current
-    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+    // A card in Nook's surface: the reactions as one pill row, then the actions with icons, delete last in the
+    // danger colour (ADR-085). The popup inherits the window's secure flag, as before.
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        shape = Nook.shapes.card,
+        containerColor = Nook.colors.surfaceRaised,
+    ) {
         if (item.deleted) {
-            Action(R.string.chat_delete) { viewModel.delete(item.id).also { onDismiss() } }
+            Action(R.string.chat_delete, NookIcons.Delete, danger = true) {
+                viewModel.delete(item.id).also { onDismiss() }
+            }
             return@DropdownMenu
         }
-        Row(Modifier.padding(horizontal = Nook.spacing.xs)) {
-            REACTIONS.forEach { emoji ->
-                val chosen = item.myReaction == emoji
-                Text(
-                    emoji,
-                    style = Nook.type.title,
-                    modifier = Modifier
-                        .sizeIn(minWidth = Nook.spacing.minTouchTarget, minHeight = Nook.spacing.minTouchTarget)
-                        .combinedClickable(onClick = {
-                            viewModel.react(item.id, if (chosen) "" else emoji)
-                            onDismiss()
-                        })
-                        .padding(Nook.spacing.xs),
-                )
-            }
+        ReactionBar(item.myReaction) { emoji ->
+            viewModel.react(item.id, emoji)
+            onDismiss()
         }
-        Action(R.string.chat_reply) { onReply().also { onDismiss() } }
+        Action(R.string.chat_reply, NookIcons.Reply) { onReply().also { onDismiss() } }
         // A protected message is never copied out of Nook (security review L6, ADR-059).
         if (!item.captureProtected && item.sticker == null) {
-            Action(R.string.chat_copy) { SensitiveClipboard.copy(context, item.body.orEmpty()).also { onDismiss() } }
+            Action(R.string.chat_copy, NookIcons.Copy) {
+                SensitiveClipboard.copy(context, item.body.orEmpty()).also { onDismiss() }
+            }
         }
         StickerMenuActions(item, sticker, onDismiss)
         if (item.mine && item.attachment == null && item.sticker == null) {
-            Action(R.string.chat_edit) { onEdit().also { onDismiss() } }
+            Action(R.string.chat_edit, NookIcons.Edit) { onEdit().also { onDismiss() } }
         }
-        Action(if (item.mine) R.string.chat_delete_both else R.string.chat_delete) {
+        Action(if (item.mine) R.string.chat_delete_both else R.string.chat_delete, NookIcons.Delete, danger = true) {
             viewModel.delete(item.id)
             onDismiss()
+        }
+    }
+}
+
+/** The six quick reactions in a pill; the one already chosen sits in a filled circle and a tap on it removes it. */
+@Composable
+private fun ReactionBar(chosen: String?, onReact: (String) -> Unit) {
+    Row(
+        Modifier
+            .padding(horizontal = Nook.spacing.xs, vertical = Nook.spacing.xxs)
+            .background(Nook.colors.surface, Nook.shapes.pill)
+            .padding(horizontal = Nook.spacing.xxs),
+    ) {
+        REACTIONS.forEach { emoji ->
+            val mine = chosen == emoji
+            Box(
+                Modifier
+                    .sizeIn(minWidth = Nook.spacing.minTouchTarget, minHeight = Nook.spacing.minTouchTarget)
+                    .then(if (mine) Modifier.background(Nook.colors.surfaceRaised, CircleShape) else Modifier)
+                    .combinedClickable(onClick = { onReact(if (mine) "" else emoji) }),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(emoji, style = Nook.type.title)
+            }
         }
     }
 }
@@ -829,18 +853,24 @@ private fun StickerMenuActions(item: ChatItem, sticker: StickerActions, onDismis
     val ready = item.sticker?.takeIf { it.ready }
     val save = sticker.onSave
     if (ready != null && save != null) {
-        Action(R.string.chat_save_to_pack) { save(ready.hash).also { onDismiss() } }
+        Action(R.string.chat_save_to_pack, NookIcons.Sticker) { save(ready.hash).also { onDismiss() } }
     }
     val source = makeSource(item)
     val make = sticker.onMake
     if (source != null && make != null) {
-        Action(R.string.chat_make_sticker) { make(source).also { onDismiss() } }
+        Action(R.string.chat_make_sticker, NookIcons.Sticker) { make(source).also { onDismiss() } }
     }
 }
 
 @Composable
-private fun Action(label: Int, onClick: () -> Unit) {
-    DropdownMenuItem(text = { Text(stringResource(label), style = Nook.type.body) }, onClick = onClick)
+private fun Action(label: Int, icon: ImageVector, danger: Boolean = false, onClick: () -> Unit) {
+    val tint = if (danger) Nook.colors.danger else Nook.colors.textPrimary
+    DropdownMenuItem(
+        text = { Text(stringResource(label), style = Nook.type.body) },
+        leadingIcon = { NookIcon(icon, tint = tint) },
+        colors = MenuDefaults.itemColors(textColor = tint),
+        onClick = onClick,
+    )
 }
 
 @Composable

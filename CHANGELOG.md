@@ -2,6 +2,14 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Message Menu (2026-12-25)
+
+### Changed
+- **The message menu is a tidy card** (ADR-085): the six quick reactions sit in a pill row on top (your current reaction is highlighted, and tapping it again removes it), every action has an icon, and delete is shown in the warning colour.
+
+### Not verified
+- Checked on emulators only (end-to-end chat, attachments and stickers: 61/61; screenshot). Not tried on real phones.
+
 ## Chat List Polish (2026-12-25)
 
 ### Changed

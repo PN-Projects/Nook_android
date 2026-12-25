@@ -36,6 +36,7 @@ import nook.feature.call.companion.CompanionSettings
 import nook.feature.call.presence
 import nook.feature.chat.TransferEngine
 import nook.feature.lock.AppLockController
+import nook.feature.sealed.SealedReveals
 import javax.inject.Inject
 
 /** Application root. Holds no state of its own; the dependency graph is assembled by Hilt. */
@@ -64,6 +65,10 @@ class NookApplication : Application() {
 
     @Inject
     lateinit var deliveryHold: DeliveryHold
+
+    /** ADR-089: injected at launch so sealed letters are checked (and their alarm armed) whenever Nook is unlocked. */
+    @Inject
+    lateinit var sealedReveals: SealedReveals
 
     override fun attachBaseContext(base: Context) {
         // F9: logging and Netty's leak detector off before content providers or any Netty class can load, so no

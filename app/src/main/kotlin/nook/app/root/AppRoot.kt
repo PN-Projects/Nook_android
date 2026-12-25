@@ -80,6 +80,7 @@ import nook.feature.qualitylab.QualityLabPanel
 import nook.feature.restore.ArchiveScreen
 import nook.feature.restore.RestoreBanner
 import nook.feature.room.RoomScreen
+import nook.feature.sealed.SealedScreen
 import nook.feature.settings.PartnerSummary
 import nook.feature.settings.PrivacySettings
 import nook.feature.settings.SettingsScreen
@@ -250,6 +251,7 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
     var vault by rememberSaveable { mutableStateOf(false) }
     var archive by rememberSaveable { mutableStateOf(false) }
     var countdowns by rememberSaveable { mutableStateOf(false) }
+    var sealed by rememberSaveable { mutableStateOf(false) }
     val watch: WatchViewModel = hiltViewModel()
     LaunchedEffect(partner) {
         if (partner !is PartnerStatus.Paired) {
@@ -257,6 +259,7 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
             space = false
             vault = false
             countdowns = false
+            sealed = false
         }
     }
     val pairingActive = pairing !is PairingPhase.Idle && pairing !is PairingPhase.Locked
@@ -289,6 +292,10 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
                     helpRestore = { viewModel.helpRestore(context, reauthTitle) },
                     archive = { archive = true },
                 )
+            } else if (sealed && verified) {
+                // ADR-089: sealed letters, from Our space.
+                BackHandler { sealed = false }
+                SealedScreen(hiltViewModel(), onBack = { sealed = false })
             } else if (vault) {
                 BackHandler { vault = false }
                 VaultScreen(
@@ -324,6 +331,7 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
                     onBack = if (verified) ({ space = false }) else null,
                     onOpenVault = { vault = true },
                     onWatch = if (verified) startWatch else null,
+                    onSealed = if (verified) ({ sealed = true }) else null,
                     callPanel = { RoomCallPanel(call, enabled = verified) },
                     // Pulses and "Can you talk?" ride the chat ratchet, which runs only with a verified partner.
                     together = { if (verified) TogetherPanel(hiltViewModel()) },

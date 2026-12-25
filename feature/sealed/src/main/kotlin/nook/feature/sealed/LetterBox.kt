@@ -20,7 +20,7 @@ import nook.core.shared.SharedType
 object SealedCollection {
     val ID: CollectionId = CollectionId.singleton(SealedCodec.COLLECTION_TYPE)
 
-    /** Registered with the shared engine by the app. */
+    /** Registered with the shared engine through the app's `Set<SharedType>` multibinding (SealedModule). */
     val TYPE: SharedType = SharedType(SealedCodec.COLLECTION_TYPE, setOf(SealedCodec.ITEM_LETTER))
 
     /** Letters read from the collection at most, both partners together. */

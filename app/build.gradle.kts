@@ -163,6 +163,7 @@ dependencies {
     implementation(project(":feature:planner"))
     implementation(project(":feature:qualitylab"))
     implementation(project(":feature:room"))
+    implementation(project(":feature:sealed"))
     implementation(project(":feature:settings"))
     implementation(project(":feature:stickers"))
     implementation(project(":feature:together"))

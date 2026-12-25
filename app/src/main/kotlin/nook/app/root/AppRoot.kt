@@ -65,6 +65,7 @@ import nook.feature.call.ConnectionSection
 import nook.feature.call.RoomCallPanel
 import nook.feature.call.companion.CompanionOffer
 import nook.feature.call.presence
+import nook.feature.call.rememberCallPermissions
 import nook.feature.chat.ChatChrome
 import nook.feature.chat.ChatMenuEntry
 import nook.feature.chat.ChatScreen
@@ -383,8 +384,9 @@ private fun OurSpace(
         onWatch = if (verified) startWatch else null,
         onSealed = if (verified) ({ pages.open(Page.Sealed) }) else null,
         callPanel = { RoomCallPanel(call, enabled = verified) },
-        // Pulses and "Can you talk?" ride the chat ratchet, which runs only with a verified partner.
-        together = { if (verified) TogetherPanel(hiltViewModel()) },
+        // Pulses and "Can you talk?" ride the chat ratchet, which runs only with a verified partner. A partner's
+        // "call me when you're free" calls through the same entry as the header's voice button (ADR-093).
+        together = { if (verified) TogetherPanel(hiltViewModel(), onCall = rememberVoiceCall(call)) },
         banners = { Restoring(viewModel) },
         countdown = if (verified) {
             { NextCountdownCard(hiltViewModel(), onOpen = { pages.open(Page.Countdowns) }) }
@@ -399,6 +401,14 @@ private fun OurSpace(
         },
     )
 }
+
+/** A voice call with the permissions a call needs, as the conversation header's voice button starts one. */
+@Composable
+private fun rememberVoiceCall(call: CallViewModel): () -> Unit = rememberCallPermissions(
+    onReady = { camera -> call.startCall(video = false, cameraGranted = camera) },
+    // Refused: nothing starts; the call request card stays, and the header's buttons explain the microphone.
+    onDenied = {},
+)
 
 /** The restore banner (ADR-072, ADR-073): progress, the media offer, and the helping phone's Stop. */
 @Composable

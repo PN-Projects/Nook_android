@@ -86,6 +86,7 @@ import nook.feature.planner.countdown.CountdownScreen
 import nook.feature.planner.countdown.NextCountdownCard
 import nook.feature.planner.lists.ListsScreen
 import nook.feature.play.daily.DailyQuestionCard
+import nook.feature.play.games.PlayScreen
 import nook.feature.qualitylab.QualityLabPanel
 import nook.feature.restore.ArchiveScreen
 import nook.feature.restore.RestoreBanner
@@ -291,6 +292,7 @@ private enum class Page(val verified: Boolean = false) {
     Countdowns(true),
     Sealed(true),
     Lists(true),
+    Play(true),
 }
 
 /**
@@ -367,6 +369,7 @@ private fun PairedScreens(
         Page.Countdowns -> CountdownScreen(hiltViewModel(), onBack = pages::close)
         Page.Sealed -> SealedScreen(hiltViewModel(), onBack = pages::close)
         Page.Lists -> ListsScreen(hiltViewModel(), onBack = pages::close)
+        Page.Play -> PlayScreen(hiltViewModel(), onBack = pages::close)
         Page.Vault ->
             VaultScreen(hiltViewModel(), viewModel.lockFreshness, onBack = pages::close, makeSticker = vaultSticker)
         Page.Settings -> {
@@ -429,6 +432,8 @@ private fun OurSpace(
         onWatch = if (verified) startWatch else null,
         onSealed = if (verified) ({ pages.open(Page.Sealed) }) else null,
         onLists = if (verified) ({ pages.open(Page.Lists) }) else null,
+        // ADR-099: games ride the shared engine (chat ratchet), so only with a verified partner.
+        onPlay = if (verified) ({ pages.open(Page.Play) }) else null,
         // ADR-096: the call modes' Movie night opens Watch together.
         callPanel = { RoomCallPanel(call, enabled = verified, onMovieNight = startWatch.takeIf { verified }) },
         // Pulses and "Can you talk?" ride the chat ratchet, which runs only with a verified partner. A partner's

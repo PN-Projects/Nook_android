@@ -24,6 +24,13 @@ Note: COUPLE_UI_AND_ASSETS.md extends this specification with the couple identit
 
 Contrast: every text pair must meet AA; verify with an automated contrast test over the token table.
 
+Derived tokens (ADR-085):
+- **On accent**: black or white, whichever contrasts more with my accent. It is used for text and icons on accent fills (switch thumbs, badges, avatars).
+- **On media**: #F4F1EC, for text and icons over photos, video and the player.
+- **Scrim**: black at 56 percent, behind sheets and menus, and under media controls.
+
+Every Material colour role is mapped onto these tokens, so no Material component (menus, dialogs, switches, progress) shows Material's baseline palette.
+
 ### 1.2 Typography
 
 Bundled fonts only (no downloads): a humanist sans for UI and a soft serif for display moments (room title, countdown, empty states). Type scale on a 4 dp baseline; respect system font scaling up to 200 percent without clipping.
@@ -31,6 +38,14 @@ Bundled fonts only (no downloads): a humanist sans for UI and a soft serif for d
 ### 1.3 Shape and Motion
 
 - Corner radii: 20 dp for sheets and cards, 14 dp for inputs, full pill for chips and bubbles.
+- Structure (ADR-085), messenger conventions with no third-party branding:
+  - **Screen header**: 64 dp. Back, a one-line title with an optional subtitle, then trailing actions.
+  - **Lists**: grouped rows on one rounded surface with a small accent section header above, and an optional caption footer.
+  - **Rows**: at least 56 dp (72 dp with a second line), a 40 dp tonal icon circle, and a trailing chevron, switch or value. The whole row is the touch target, and a switch row is one TalkBack switch.
+  - **Banners**: tonal cards with a status-coloured icon and edge; the text stays at AA.
+  - **Badges**: pills at least 20 dp tall.
+  - **Progress**: a 48 dp ring for media transfers, eased over 250 ms.
+  - **Empty states**: the couple motif, a serif headline and a caption, never a bare line of text.
 - Elevation expressed through surface tone, not drop shadows.
 - Motion: 180 to 260 ms ease-out for most transitions; reaction animations 1.2 to 2 seconds with slight randomness; reduce-motion setting disables flourishes.
 - Haptics: light tick on send, double tick on delivered partner reaction, soft pulse on partner kiss; all configurable.
@@ -91,7 +106,8 @@ Conversation view (ADR-074). Header: back to Our space is not needed (the conver
 Grid of photos and videos with filters (Sent, Received, Videos, Voice). Multi-select for secure delete or export. Opening a view-once or sender-protected item secures the window (other items follow the screenshot setting, ADR-059); opening any item requires the lock to be fresh within the configured window. The vault never appears in the system gallery.
 
 ### 3.8 Settings
-Sections: Privacy and Security (lock, "Allow screenshots and screen recording" (ADR-059), notifications, discreet mode, panic gesture, pause incoming media); Connection (STUN, TURN, brokers, relay-only mode, "Ring when Nook is closed" (the Companion Link, ADR-067: off by default; while it is on and on Android 9 or later, "Receive short messages while Nook is closed" (ADR-086, off by default; when a kept message says more waits, the conversation shows the quiet notice "More from your partner arrives when both phones are online" until the next session) says that the partner must also turn on sending, that short texts then wait on the phone sealed so that they cannot be read back while the phone is locked, though they skip Nook's own lock, until Nook is next opened, that the partner learns it is off only at the next connection, which messages never come this way, and that turning it off erases what waits; turning it on asks for notifications; it shows whether it runs, connected brokers, the time of the last mailbox message, whole-phone battery use per hour and a link to the battery settings; turning it off erases its receiving keys, and turning it on takes effect after the next call or chat with the partner; the conversation shows a one-time card under its header that offers it, says what it costs and that the partner's phone is told alerts are on, and offers Turn on and Not now, where Not now hides the card for good, ADR-083), health checks, diagnostics); Calls and Watch (default controller policy, ducking, default bitrate cap); Appearance (reduce motion, text size); Backup; Partner (verification status, revoke, re-pair); Danger zone (wipe this phone). The signature fingerprint and the app version are shown at the bottom.
+Layout (ADR-085): a top bar with Back and the title (no Back button at the bottom), then grouped row lists: Partner (status, helping a restore, removing the partner as a danger-coloured row), Privacy, Sharing, App updates, Connection.
+Sections: Privacy and Security (lock, "Allow screenshots and screen recording" (ADR-059), notifications, discreet mode, panic gesture, pause incoming media); Connection (STUN, TURN, brokers, relay-only mode, "Ring when Nook is closed" (the Companion Link, ADR-067: off by default; while it is on and on Android 9 or later, "Receive short messages while Nook is closed" (ADR-086, off by default; when a kept message says more waits, the conversation shows the quiet notice "More from your partner arrives when both phones are online" until the next session) says that the partner must also turn on sending, that short texts then wait on the phone sealed so that they cannot be read back while the phone is locked, though they skip Nook's own lock, until Nook is next opened, that the partner learns it is off only at the next connection, which messages never come this way, and that turning it off erases what waits; turning it on asks for notifications; it shows whether it runs, connected brokers, the time of the last mailbox message, whole-phone battery use per hour and a link to the battery settings; turning it off erases its receiving keys, and turning it on takes effect after the next call or chat with the partner; the conversation shows a one-time compact banner under its header that offers it, says what it costs in one line with the full explanation (including that the partner's phone is told alerts are on) behind Details, and offers Turn on and Not now, where Not now hides it for good; it hides while the keyboard is open and while a restore banner shows, and the banners and notices under the conversation's header together take at most 40 percent of the window and scroll beyond it, ADR-083, ADR-085), health checks, diagnostics); Calls and Watch (default controller policy, ducking, default bitrate cap); Appearance (reduce motion, text size); Backup; Partner (verification status, revoke, re-pair); Danger zone (wipe this phone). The signature fingerprint and the app version are shown at the bottom.
 
 ### 3.9 Lock Screen
 Neutral, minimal, biometric prompt with device credential fallback; no partner name or last message shown.

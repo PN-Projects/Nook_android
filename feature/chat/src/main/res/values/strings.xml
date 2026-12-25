@@ -19,6 +19,7 @@
     <string name="chat_line_restore_identity_changed">Safety code changed: your partner restored their history</string>
     <string name="chat_line_restore_done">History restored</string>
     <string name="chat_line_restore_cancelled">Restore cancelled</string>
+    <string name="chat_empty_title">Say hello</string>
     <string name="chat_empty">Nothing here yet. Only your partner\'s phone can read what you write.</string>
     <string name="chat_security_alert">Nook refused a message that did not come from the phone you verified. Your conversation is still end-to-end encrypted. If this keeps happening, check your partner\'s safety words in Settings.</string>
     <string name="chat_composer">Message</string>

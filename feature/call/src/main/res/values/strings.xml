@@ -92,6 +92,8 @@
     <!-- Companion Link (M5B, ADR-067). Neutral on purpose: no name and no content in any notification. -->
     <string name="companion_offer_title">Ring and alert when Nook is closed</string>
     <string name="companion_offer_body">Your partner\'s calls can ring this phone and new messages can show a notification, even when Nook is closed. It keeps a small encrypted connection to public brokers open, which see this phone\'s network address and when encrypted messages arrive, never what they say. It keeps one receiving key readable while Nook is locked, uses some battery, and you still unlock Nook to read or answer. Your partner\'s phone is told that alerts are on, so it can send them. You can change this in Settings.</string>
+    <string name="companion_offer_summary">Uses some battery and public brokers, and keeps one receiving key readable while Nook is locked.</string>
+    <string name="companion_offer_details">Details</string>
     <string name="companion_offer_refused">Nook needs to show notifications to ring or alert. Allow them in system settings, then turn this on in Settings.</string>
     <string name="companion_offer_on">Turn on</string>
     <string name="companion_offer_not_now">Not now</string>

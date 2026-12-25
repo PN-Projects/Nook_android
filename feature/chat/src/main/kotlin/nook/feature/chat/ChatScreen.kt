@@ -4,6 +4,12 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -15,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -25,10 +32,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
@@ -50,6 +60,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -70,11 +82,15 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import nook.core.common.error.ErrorCode
+import nook.core.designsystem.component.NookAvatar
+import nook.core.designsystem.component.NookBadge
+import nook.core.designsystem.component.NookEmptyState
 import nook.core.designsystem.component.NookIcon
 import nook.core.designsystem.component.NookIconButton
 import nook.core.designsystem.component.NookMessageField
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.component.UsMotif
+import nook.core.designsystem.component.nookWallpaper
 import nook.core.designsystem.icon.NookIcons
 import nook.core.designsystem.secure.ProtectFromCapture
 import nook.core.designsystem.secure.SensitiveClipboard
@@ -161,11 +177,13 @@ fun ChatScreen(
             .imePadding(),
     ) {
         Header(presence, typing, partnerName, onOpenSpace, media, chrome)
-        chrome.banners()
-        if (alert) Notice(stringResource(R.string.chat_security_alert))
-        if (busy) Notice(stringResource(R.string.media_preparing))
-        MoreWaitingNotice(viewModel)
-        problem?.let { ProblemNotice(it, media) }
+        Pinned {
+            chrome.banners()
+            if (alert) Notice(stringResource(R.string.chat_security_alert))
+            if (busy) Notice(stringResource(R.string.media_preparing))
+            MoreWaitingNotice(viewModel)
+            problem?.let { ProblemNotice(it, media) }
+        }
         Messages(
             items = items,
             viewModel = viewModel,
@@ -346,7 +364,7 @@ private fun Header(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Nook.spacing.sm),
         ) {
-            UsMotif(closeness = 1f, contentDescription = "", size = AVATAR_SIZE)
+            PartnerAvatar(partnerName, here = presence == Presence.Here)
             Column(Modifier.weight(1f)) {
                 Text(
                     partnerName.ifBlank { stringResource(R.string.chat_title) },
@@ -368,6 +386,33 @@ private fun Header(
         }
         chrome.calls(this)
         Overflow(media, chrome.menu)
+    }
+}
+
+/**
+ * The partner's initial on their accent with a small "here now" dot (ADR-085), or the couple motif before a name is
+ * known. Decorative: the name and status beside it are what TalkBack reads.
+ */
+@Composable
+private fun PartnerAvatar(name: String, here: Boolean) {
+    Box(Modifier.size(AVATAR_SIZE)) {
+        if (name.isBlank()) {
+            UsMotif(closeness = 1f, contentDescription = "", size = AVATAR_SIZE)
+        } else {
+            NookAvatar(initial = name.trim(), size = AVATAR_SIZE)
+        }
+        if (here) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(PRESENCE_DOT)
+                    .clip(CircleShape)
+                    .background(Nook.colors.surface)
+                    .padding(PRESENCE_RING)
+                    .clip(CircleShape)
+                    .background(Nook.colors.success),
+            )
+        }
     }
 }
 
@@ -409,17 +454,34 @@ private fun Presence.label(): Int = when (this) {
     Presence.Offline -> R.string.chat_presence_offline
 }
 
+/** A quiet status line under the header or above the composer, as a centred pill (ADR-085). */
 @Composable
 private fun Notice(text: String) {
-    Text(
-        text,
-        style = Nook.type.caption,
-        color = Nook.colors.textSecondary,
-        modifier = Modifier
+    Box(
+        Modifier
             .fillMaxWidth()
-            .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.xxs)
-            .semantics { liveRegion = LiveRegionMode.Polite },
-    )
+            .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.xxs),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text,
+            style = Nook.type.caption,
+            color = Nook.colors.textSecondary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .background(Nook.colors.surfaceRaised, Nook.shapes.pill)
+                .padding(horizontal = Nook.spacing.sm, vertical = Nook.spacing.xxs)
+                .semantics { liveRegion = LiveRegionMode.Polite },
+        )
+    }
+}
+
+/** Rows of one kind share composition slots as the list scrolls (ADR-085). */
+private fun ChatItem.rowType(): Int = when {
+    system -> ROW_SYSTEM
+    sticker != null -> ROW_STICKER
+    attachment != null -> ROW_MEDIA
+    else -> ROW_TEXT
 }
 
 @Composable
@@ -453,15 +515,10 @@ private fun Messages(
         }
     }
     if (items.isEmpty()) {
-        Box(modifier.fillMaxWidth().padding(Nook.spacing.lg), contentAlignment = Alignment.Center) {
-            Text(
-                stringResource(R.string.chat_empty),
-                style = Nook.type.body,
-                color = Nook.colors.textSecondary,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .background(Nook.colors.surface, Nook.shapes.card)
-                    .padding(Nook.spacing.md),
+        Box(modifier.fillMaxWidth().nookWallpaper(), contentAlignment = Alignment.Center) {
+            NookEmptyState(
+                headline = stringResource(R.string.chat_empty_title),
+                caption = stringResource(R.string.chat_empty),
             )
         }
         return
@@ -469,14 +526,18 @@ private fun Messages(
     // O(n) over the loaded window, again only when the window changes.
     val shapes = remember(items) { rowShapes(items, ZoneId.systemDefault()) }
     val unread = remember(items) { unreadCount(items) }
-    Box(modifier.fillMaxWidth()) {
+    Box(modifier.fillMaxWidth().nookWallpaper()) {
         LazyColumn(
             state = list,
             reverseLayout = true,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = Nook.spacing.xs),
         ) {
-            itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
+            itemsIndexed(
+                items,
+                key = { _, item -> item.id },
+                contentType = { _, item -> item.rowType() },
+            ) { index, item ->
                 val shape = shapes.getOrNull(index) ?: RowShape(tail = true, runTop = true, day = null)
                 Column {
                     shape.day?.let { DatePill(it) }
@@ -498,11 +559,22 @@ private fun Messages(
             }
         }
         val away by remember { derivedStateOf { list.firstVisibleItemIndex > JUMP_AFTER } }
-        if (away) {
+        AnimatedVisibility(
+            visible = away,
+            enter = fadeIn(tween(Nook.motion.shortMillis)) + scaleIn(tween(Nook.motion.shortMillis), JUMP_SCALE),
+            exit = fadeOut(tween(Nook.motion.shortMillis)) + scaleOut(tween(Nook.motion.shortMillis), JUMP_SCALE),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(Nook.spacing.sm),
+        ) {
             JumpToNewest(
                 unread = unread,
-                onClick = { scope.launch { list.animateScrollToItem(0) } },
-                modifier = Modifier.align(Alignment.BottomEnd).padding(Nook.spacing.sm),
+                onClick = {
+                    scope.launch {
+                        // A long way back jumps most of it at once, then animates the rest (no slow crawl).
+                        if (list.firstVisibleItemIndex > FAR) list.scrollToItem(NEAR)
+                        list.animateScrollToItem(0)
+                    }
+                },
+                modifier = Modifier,
             )
         }
     }
@@ -519,15 +591,11 @@ private fun JumpToNewest(unread: Int, onClick: () -> Unit, modifier: Modifier) {
             container = Nook.colors.surfaceRaised,
         )
         if (unread > 0) {
-            Text(
+            NookBadge(
                 if (unread > MAX_BADGE) "$MAX_BADGE+" else unread.toString(),
-                style = Nook.type.caption,
-                color = Nook.colors.background,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .offset(y = -Nook.spacing.xs)
-                    .background(Nook.colors.us, Nook.shapes.pill)
-                    .padding(horizontal = 6.dp)
                     .clearAndSetSemantics {},
             )
         }
@@ -886,6 +954,17 @@ private val STICKER_SIZE = 160.dp
 private const val LOAD_MORE_MARGIN = 20
 private const val JUMP_AFTER = 3
 private const val MAX_BADGE = 99
+private const val JUMP_SCALE = 0.6f
+private val PRESENCE_DOT = 12.dp
+private val PRESENCE_RING = 2.dp
+
+/** Further than [FAR] rows back, the jump goes to [NEAR] at once and animates only the last rows. */
+private const val FAR = 50
+private const val NEAR = 10
+private const val ROW_TEXT = 0
+private const val ROW_MEDIA = 1
+private const val ROW_STICKER = 2
+private const val ROW_SYSTEM = 3
 private val AVATAR_SIZE = 40.dp
 
 /** Characters bounded so the body always fits the wire limit in UTF-8 (at most 4 bytes per code point). */
@@ -947,3 +1026,15 @@ private fun rememberViewerOpener(
         open
     }
 }
+
+/**
+ * Banners and notices pinned under the header (ADR-085): together they take at most [PINNED_SHARE] of the window and
+ * scroll beyond it, so however many are showing, the conversation keeps room for its messages.
+ */
+@Composable
+private fun Pinned(content: @Composable () -> Unit) {
+    val maxHeight = with(LocalDensity.current) { (LocalWindowInfo.current.containerSize.height * PINNED_SHARE).toDp() }
+    Column(Modifier.heightIn(max = maxHeight).verticalScroll(rememberScrollState())) { content() }
+}
+
+private const val PINNED_SHARE = 0.4f

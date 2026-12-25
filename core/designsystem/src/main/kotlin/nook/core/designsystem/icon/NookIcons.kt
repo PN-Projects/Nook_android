@@ -201,6 +201,36 @@ object NookIcons {
         )
     }
 
+    // ---- ADR-085: messenger polish --------------------------------------------------------------------------------
+    val ChevronRight: ImageVector by lazy { line("ChevronRight", "M9.5 5.5l6.5 6.5-6.5 6.5") }
+    val Info: ImageVector by lazy {
+        line("Info", "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17zM12 11v5.5M12 7.5v.5")
+    }
+    val Smile: ImageVector by lazy {
+        line(
+            "Smile",
+            "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17zM8.5 14a4.2 4.2 0 0 0 7 0M9 9.5v.5M15 9.5v.5",
+        )
+    }
+    val Download: ImageVector by lazy { line("Download", "M12 4v11M7 10.5l5 5 5-5M5 19.5h14") }
+    val Retry: ImageVector by lazy { line("Retry", "M19 12a7 7 0 1 1-2.1-5M19 4v4h-4") }
+    val CheckCircle: ImageVector by lazy {
+        line("CheckCircle", "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17zM8 12.3l2.7 2.7L16 9.5")
+    }
+    val Volume: ImageVector by lazy {
+        line("Volume", "M4 9.5h3l4.5-4v13l-4.5-4H4zM15 9a4 4 0 0 1 0 6M17.5 6.5a7.5 7.5 0 0 1 0 11")
+    }
+    val Unlock: ImageVector by lazy {
+        line("Unlock", "M6 10.5h12v9H6zM8.5 10.5V7.5a3.5 3.5 0 0 1 6.8-1.2M12 14v2")
+    }
+    val AudioTrack: ImageVector by lazy {
+        line(
+            "AudioTrack",
+            "M9 17.5V6l10-2v11.5M9 17.5a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0" +
+                "M19 15.5a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0",
+        )
+    }
+
     private fun line(name: String, path: String): ImageVector =
         ImageVector.Builder(name = name, defaultWidth = SIZE.dp, defaultHeight = SIZE.dp, SIZE, SIZE)
             .addPath(

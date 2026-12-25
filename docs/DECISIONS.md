@@ -1897,6 +1897,46 @@ Alternatives rejected:
 - Finishing transfers through the mailbox: the brokers would carry large encrypted files, and store-and-forward is a separate, later decision.
 - WorkManager jobs: they would need storage keys while locked, which is the same key-lifetime question with less control over the bound.
 
+## ADR-085 — Messenger-grade design system v2
+
+Status: Accepted (2026-12-25). Context: the owner judged the UI poor and asked for a production-grade, convenient interface in the conventions of popular messengers (conventions only: no third-party names, icons, artwork or copied looks). A survey of the UI code found:
+- Material components (menus, dialogs, switches, progress) fell back to Material's baseline purple greys: only 9 colour roles were mapped, and the type roles not at all.
+- Screens were stacks of buttons in cards; Settings had its Back button at the bottom and a row under the 48 dp touch target (the E2E accessibility check failed on it).
+- There were no shared building blocks for headers, list rows, banners, badges, progress or empty states, so every screen styled its own.
+
+Decision (this is the first of a series of small UI PRs; the plan covers chat rendering, the context menu, the composer, media bubbles and viewer, the call screen and the watch player):
+1. **Theme.** Every Material colour role and type role maps onto the Nook tokens. New derived tokens (UX_SPEC 1.1):
+   - **on accent**: black or white by contrast;
+   - **on media**: light ink over pictures and video;
+   - **scrim**.
+
+   `inkOn(color)` picks the ink for any accent fill.
+2. **Components** (core:designsystem): `NookTopBar`, `NookSectionHeader`, `NookGroup`, `NookListRow`, `NookSwitchRow`, `NookChevron`, `NookBanner`, `NookBadge`, `NookProgressRing`, `NookEmptyState`, `NookAvatar`. Every touch target is at least 48 dp and every row at least 56 dp. New line icons drawn in the existing style: ChevronRight, Info, Smile, Download, Retry, CheckCircle, Volume, Unlock, AudioTrack.
+3. **Settings** uses them: a top bar, then grouped rows for Partner, Privacy, Sharing and App updates. Labels are unchanged, so the E2E flows and TalkBack users find the same words.
+   - **The conversation.**
+     - A faint doodle wallpaper behind the messages: hearts, stars, the two circles, a moon, a letter and a note, at 4 to 6 percent ink. It is drawn in code into one tile and repeated by a shader, so each frame is one rectangle, with no image asset and nothing downloaded.
+     - The partner's initial avatar with a "here now" dot in the header.
+     - Notices as centred pills.
+     - An empty state with a headline.
+     - The jump-to-newest button fades and scales in, carries a badge, and jumps most of a long distance at once before animating the rest.
+     - List rows declare their kind (text, media, sticker, system), so the list reuses compositions by kind.
+     - The Companion Link offer (ADR-083) is a compact banner: the title, its cost in one line, Turn on, Not now and Details (the full explanation). It hides while the keyboard is open. Before, the full card and the keyboard together left the message list no room on a small screen, and new messages could not be seen while typing.
+     - The offer also waits while a restore banner shows, so only one offer is on screen at a time.
+     - Everything pinned under the header (banners and notices together) takes at most 40 percent of the window and scrolls beyond that. However many are showing, the messages keep room (an emulator run after a restore showed two banners leaving the list no visible message).
+   - **The film player.**
+     - A volume or brightness swipe shows a vertical level meter with its icon, on the side being swiped.
+     - A double tap to skip shows a half-ellipse ripple on that side with a running total. Taps on one side within a second add up: "+10 s", "+20 s".
+     - The scrubber's touch area is 48 dp, and its track and thumb grow while dragged.
+     - Every colour over the film comes from the on-media and scrim tokens instead of hard-coded white and black.
+4. **Security unchanged.**
+   - Secure-window rules, `ProtectFromCapture`, dialogs drawn in the same window, the Cover tab above everything, neutral notifications and the absence of link previews all stay exactly as they are.
+   - Nothing here reads content or adds a dependency.
+
+Consequences:
+- **Material components now carry Nook's colours and type.** A Material component added later inherits the tokens by default.
+- **Some screens change appearance.** The Connection section (feature:call) is still card-styled; it moves to rows in a later PR.
+- **Not yet reviewed by a human designer on real phones.** It has been checked by the contrast test, the E2E accessibility checks and emulator screenshots only.
+
 ## ADR-086 — Short messages reach a closed Nook (SmallChat)
 
 Status: Accepted (2026-12-25), revised after two rounds of security and protocol review (round 1: FAIL and changes needed; round 2: FAIL on three Medium findings, and changes needed; every finding below is addressed). It builds the reserved mailbox kind SmallChat (PROTOCOL.md section 17, P1) at the owner's request: "messages should reach the other receiver even if they have not opened Nook". It amends ADR-083 item 3 ("What the alert does not do").

@@ -22,6 +22,7 @@ import kotlinx.coroutines.test.runTest
 import nook.core.common.error.ErrorCode
 import nook.core.common.result.Outcome
 import nook.core.protocol.chat.AttachmentKind
+import nook.core.protocol.chat.CaptureKind
 import nook.core.protocol.chat.ChatCodec
 import nook.core.protocol.chat.ChatEnvelope
 import nook.core.protocol.chat.ChatFrame
@@ -380,6 +381,7 @@ object ChatGenerators {
         arbitrary { sticker.bind() },
         arbitrary { ChatMessage.ViewOnceOpened(id.bind(), Arb.long().bind()) },
         arbitrary { ChatMessage.DisappearTimer(Arb.int(0..ChatCodec.MAX_DISAPPEAR_SECONDS).bind(), Arb.long().bind()) },
+        arbitrary { ChatMessage.CaptureNotice(id.bind(), Arb.long().bind(), Arb.enum<CaptureKind>().bind()) },
     )
 
     private val fileNames = Arb.choice(Arb.constant(""), Arb.constant("notes é.pdf"))

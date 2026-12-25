@@ -68,6 +68,12 @@ object ProtocolFeatures {
      */
     const val OVERLAY = 1L shl 27
 
+    /**
+     * Capture notices: chat type 15, "your partner's phone noticed a screenshot or a screen recording" (PROTOCOL.md
+     * section 6.2, ADR-101, FR-MEDIA-11). Bit 28 was reserved for Private calls and left unused by ADR-096.
+     */
+    const val CAPTURE_NOTICE = 1L shl 28
+
     fun has(features: Long, feature: Long): Boolean = features and feature == feature
 }
 

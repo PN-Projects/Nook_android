@@ -46,40 +46,87 @@ class VoiceWaveforms(
     private val dispatchers: DispatcherProvider,
     private val capacity: Int = DEFAULT_CAPACITY,
 ) {
-    private val cache = object : LinkedHashMap<String, VoiceWaveform>(capacity, LOAD_FACTOR, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, VoiceWaveform>?) = size > capacity
-    }
+    private val cache = StampedLru<VoiceWaveform>(capacity)
     private val decoding = Mutex()
 
     /** Cached bars, or null. O(1). */
-    fun cached(ref: VaultRef): VoiceWaveform? = synchronized(cache) { cache[ref.attachmentId] }
+    fun cached(ref: VaultRef): VoiceWaveform? = cache[ref.attachmentId]
 
     /**
      * The bars for [ref], decoded once. MEDIA_DECODER_FAILURE for audio that does not decode (or takes longer than
-     * the bound), MEDIA_UNSUPPORTED_FORMAT for a file without audio, STORAGE_LOCKED while locked.
+     * the bound), MEDIA_UNSUPPORTED_FORMAT for a file without audio, STORAGE_LOCKED while locked or when [clear]
+     * ran while it decoded: bars decoded across a lock are dropped, never cached or returned (security review L1).
      */
     suspend fun waveform(ref: VaultRef, bars: Int = PeakEnvelope.DEFAULT_BARS): Outcome<VoiceWaveform> {
         cached(ref)?.let { return Outcome.Success(it) }
         return decoding.withLock {
             cached(ref)?.let { return@withLock Outcome.Success(it) }
+            val stamp = cache.stamp()
             val decoded = when (val source = media.playback(ref)) {
                 is Outcome.Failure -> source
                 is Outcome.Success -> withTimeoutOrNull(DECODE_TIMEOUT_MILLIS) {
                     withContext(dispatchers.io) { WaveformDecoder.decode(source.value, bars) }
                 } ?: failure(ErrorCode.MEDIA_DECODER_FAILURE).also { source.value.close() }
             }
-            if (decoded is Outcome.Success) synchronized(cache) { cache[ref.attachmentId] = decoded.value }
-            decoded
+            when {
+                decoded !is Outcome.Success -> decoded
+                cache.putIfCurrent(stamp, ref.attachmentId, decoded.value) -> decoded
+                else -> failure(ErrorCode.STORAGE_LOCKED)
+            }
         }
     }
 
-    /** Drops every cached waveform. O(entries). */
-    fun clear() = synchronized(cache) { cache.clear() }
+    /** Drops every cached waveform; a decode still running then caches nothing. O(entries). */
+    fun clear() = cache.clear()
 
     companion object {
         const val DEFAULT_CAPACITY = 128
         const val DECODE_TIMEOUT_MILLIS = 20_000L
-        private const val LOAD_FACTOR = 0.75f
+    }
+}
+
+/**
+ * A bounded LRU of [capacity] entries whose [clear] starts a new generation: a value computed from a [stamp] taken
+ * before the clear is refused by [putIfCurrent], so a slow producer cannot refill the cache after it was emptied
+ * (for example a decode that finishes just after the lock). Thread-safe; every operation O(1) except [clear],
+ * O(entries).
+ */
+internal class StampedLru<V : Any>(private val capacity: Int) {
+    private val map = object : LinkedHashMap<String, V>(capacity, LOAD_FACTOR, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, V>?) = size > capacity
+    }
+    private var generation = 0L
+
+    init {
+        require(capacity > 0) { "capacity must be positive" }
+    }
+
+    @Synchronized
+    operator fun get(key: String): V? = map[key]
+
+    /** The current generation, taken before computing a value to put. */
+    @Synchronized
+    fun stamp(): Long = generation
+
+    /** Stores [value] only when no [clear] ran since [stamp] was taken; true when stored. */
+    @Synchronized
+    fun putIfCurrent(stamp: Long, key: String, value: V): Boolean {
+        if (stamp != generation) return false
+        map[key] = value
+        return true
+    }
+
+    @Synchronized
+    fun clear() {
+        generation++
+        map.clear()
+    }
+
+    val size: Int
+        @Synchronized get() = map.size
+
+    private companion object {
+        const val LOAD_FACTOR = 0.75f
     }
 }
 

@@ -192,12 +192,31 @@ internal fun AttachmentContent(
     }
 }
 
+/**
+ * Whether a held item plays inline in the conversation (ADR-091): a voice note that is not view-once. A view-once
+ * voice note is valid on the wire (PROTOCOL.md: view-once on any kind, with protect), so it takes the viewer's path,
+ * which consumes it before anything is decoded or played and shreds it as the viewer closes (FR-MEDIA-7); nothing of
+ * it, not even its waveform, is decoded inline. O(1).
+ */
+internal fun playsInline(attachment: AttachmentView): Boolean =
+    attachment.kind == MessageKind.VoiceNote && !attachment.viewOnce && attachment.ref != null
+
+/**
+ * Whether the loaded voice note [id] may keep playing: it is still in [items], not deleted, still openable (its
+ * file and key are there) and still plays inline. O(n) in the items, run when the list or the loaded note changes.
+ */
+internal fun stillPlayable(items: List<ChatItem>, id: String): Boolean {
+    val item = items.firstOrNull { it.id == id } ?: return false
+    val attachment = item.attachment ?: return false
+    return !item.deleted && playsInline(attachment)
+}
+
 /** A held item: a voice note plays inline in the conversation (ADR-091); anything else opens the viewer. */
 @Composable
 private fun Ready(item: ChatItem, attachment: AttachmentView, label: String, onOpen: () -> Unit) {
     val voice = LocalVoiceNotes.current
     val ref = attachment.ref
-    if (attachment.kind == MessageKind.VoiceNote && voice != null && ref != null) {
+    if (voice != null && ref != null && playsInline(attachment)) {
         VoiceNoteBubble(
             id = item.id,
             ref = ref,

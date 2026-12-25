@@ -60,7 +60,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -110,6 +109,7 @@ import nook.core.storage.db.SystemLines
 import nook.feature.chat.voice.HoldToRecordHint
 import nook.feature.chat.voice.HoldToRecordMic
 import nook.feature.chat.voice.LocalVoiceNotes
+import nook.feature.chat.voice.RecordingDisclosure
 import nook.feature.chat.voice.RecordingStrip
 import nook.feature.chat.voice.VoiceComposer
 import nook.feature.chat.voice.VoiceGesture
@@ -117,6 +117,7 @@ import nook.feature.chat.voice.VoiceNoteViewModel
 import nook.feature.chat.voice.VoiceNotes
 import nook.feature.chat.voice.VoiceSink
 import nook.feature.chat.voice.rememberVoiceComposer
+import nook.feature.chat.voice.voiceDisclosure
 import java.time.Instant
 import java.time.ZoneId
 
@@ -163,7 +164,7 @@ fun ChatScreen(
     val opener = rememberViewerOpener(freshness, media) { viewing = it }
     var camera by rememberSaveable { mutableStateOf(false) }
     VisibleWhileResumed(viewModel)
-    val voice = rememberVoiceNotes(voiceNotes, freshness, presence)
+    val voice = rememberVoiceNotes(voiceNotes, items, freshness, presence)
     // The partner may have changed the disappearing timer while the chat was away.
     LifecycleResumeEffect(media) {
         media.reloadSettings()
@@ -905,7 +906,6 @@ private fun Composer(
     LaunchedEffect(state) {
         snapshotFlow { state.text.isNotEmpty() }.collect { typing -> viewModel.typing(typing) }
     }
-    var focused by remember { mutableStateOf(false) }
     val typed by remember { derivedStateOf { state.text.isNotBlank() } }
     val send = {
         val text = state.text.toString()
@@ -929,11 +929,15 @@ private fun Composer(
             state.clearText()
             onDone()
         })
-        // Shown while the person writes: protection can be chosen before the first word goes in (security review L7).
-        val writing = focused || typed || protect
-        if (editing == null && writing) ProtectChip(protect, onToggle = { protect = !protect })
         // ADR-091: hold the microphone to record, release to send; the reply and protection go with the note.
         val recorder = rememberVoiceRecorder(media, voice, replyTo, protect, onDone)
+        val partnerName by media.partnerName.collectAsStateWithLifecycle()
+        val shown = voiceDisclosure(editing = editing != null, recording = recorder.recording, protect = protect)
+        // Shown whenever a new message can be written or recorded, so protection can be chosen before the first
+        // word goes in (security review L7) and before a held voice note is released (FR-MEDIA-19).
+        if (shown.protectChip) ProtectChip(protect, onToggle = { protect = !protect })
+        // A held note skips the send preview, so what it said is on screen before the release (FR-MEDIA-5).
+        if (shown.verified) RecordingDisclosure(partnerName, bestEffort = shown.bestEffort)
         if (recorder.hint) HoldToRecordHint()
         Row(verticalAlignment = Alignment.Bottom) {
             if (recorder.recording) {
@@ -944,9 +948,7 @@ private fun Composer(
                     state = state,
                     label = stringResource(R.string.chat_composer),
                     maxLength = ChatCodec.MAX_TEXT_BYTES / MAX_BYTES_PER_CHAR,
-                    modifier = Modifier
-                        .weight(1f)
-                        .onFocusChanged { focused = it.isFocused },
+                    modifier = Modifier.weight(1f),
                     filled = true,
                     trailing = if (editing == null && onStickers != null) {
                         {
@@ -1012,17 +1014,41 @@ private fun rememberVoiceRecorder(
 }
 
 /**
- * The bubbles' voice notes: a protected note plays only with a fresh lock (UX_SPEC.md 3.7, as the viewer), and
- * whatever plays pauses when the screen pauses or a call starts.
+ * The bubbles' voice notes: a protected note plays only with a fresh lock (UX_SPEC.md 3.7, as the viewer). Whatever
+ * plays pauses when the screen pauses or a call starts, and is released (its decrypting channel and file key freed)
+ * when the app goes to the background, when the conversation leaves the screen, and when the note itself leaves
+ * [items]: deleted for both, disappeared or shredded (ADR-091 item 3).
  */
 @Composable
-private fun rememberVoiceNotes(voice: VoiceNoteViewModel, freshness: LockFreshness, presence: Presence): VoiceNotes {
+private fun rememberVoiceNotes(
+    voice: VoiceNoteViewModel,
+    items: List<ChatItem>,
+    freshness: LockFreshness,
+    presence: Presence,
+): VoiceNotes {
     val context = LocalContext.current
     val title = stringResource(R.string.media_reauth_title)
-    LifecycleResumeEffect(voice) {
-        onPauseOrDispose { voice.pause() }
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner, voice) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> voice.pause()
+                Lifecycle.Event.ON_STOP -> voice.release()
+                else -> Unit
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            voice.release()
+        }
     }
     LaunchedEffect(presence) { if (presence == Presence.InCall) voice.pause() }
+    val loaded by voice.playback.collectAsStateWithLifecycle()
+    val loadedId = loaded.id
+    LaunchedEffect(items, loadedId) {
+        if (loadedId != null && !stillPlayable(items, loadedId)) voice.releaseIf(loadedId)
+    }
     return remember(voice, freshness, context, title) {
         VoiceNotes(voice) { protected -> !protected || freshEnough(freshness, context, title) }
     }

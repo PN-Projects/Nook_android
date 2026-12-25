@@ -306,6 +306,47 @@ class VoicePlaybackTest {
     }
 
     @Test
+    fun `a loaded note that leaves the conversation is freed, any other is left alone`() = runTest {
+        val opener = FakeOpener()
+        val player = coordinator(opener)
+        player.toggle("a", ref("a"))
+        runCurrent()
+        assertFalse(player.releaseIf("b"))
+        assertTrue(opener.tracks.getValue("a").playing)
+        assertTrue(player.releaseIf("a"))
+        assertTrue(opener.tracks.getValue("a").released)
+        assertEquals(VoicePlaybackState(), player.state.value)
+        assertFalse(player.releaseIf("a"))
+    }
+
+    @Test
+    fun `a note removed while it opens is freed as the open ends`() = runTest {
+        val opener = FakeOpener()
+        val player = coordinator(opener)
+        opener.hold["a"] = CompletableDeferred()
+        player.toggle("a", ref("a"))
+        runCurrent()
+        assertTrue(player.releaseIf("a"))
+        val late = FakeTrack()
+        opener.hold.getValue("a").complete(Outcome.Success(late))
+        runCurrent()
+        assertTrue(late.released)
+        assertNull(player.state.value.id)
+    }
+
+    @Test
+    fun `a seek that would open the note again goes through the fresh-lock gate`() {
+        // Another note loaded, or this one ended or failed: the seek opens it, so the gate asks first.
+        assertTrue(seekOpens(active = false, phase = VoicePhase.Playing))
+        assertTrue(seekOpens(active = true, phase = VoicePhase.Idle))
+        assertTrue(seekOpens(active = true, phase = VoicePhase.Failed))
+        // A track already open only moves.
+        assertFalse(seekOpens(active = true, phase = VoicePhase.Playing))
+        assertFalse(seekOpens(active = true, phase = VoicePhase.Paused))
+        assertFalse(seekOpens(active = true, phase = VoicePhase.Loading))
+    }
+
+    @Test
     fun `times read as minutes and seconds, hours when long`() {
         assertEquals("0:00", voiceTime(-5))
         assertEquals("0:07", voiceTime(7_999))

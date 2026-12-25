@@ -62,6 +62,12 @@ class VoiceNoteViewModel @Inject constructor(
     /** The screen left, a call started, a recording began: whatever plays pauses. */
     fun pause() = player.pause()
 
+    /** Frees whatever is loaded (the app went to the background, the conversation left the screen). */
+    fun release() = player.release()
+
+    /** Note [id] was deleted, disappeared or shredded: if it is the one loaded, it stops and is freed at once. */
+    fun releaseIf(id: String) = player.releaseIf(id)
+
     override fun onCleared() {
         player.release()
         waveforms.clear()

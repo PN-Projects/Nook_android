@@ -16,6 +16,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
@@ -329,6 +330,43 @@ private fun PulsingDot() {
             .background(Nook.colors.danger, CircleShape)
             .semantics { contentDescription = description },
     )
+}
+
+/**
+ * What the composer shows around the microphone (FR-MEDIA-5, FR-MEDIA-19, ADR-091 item 2): the protection chip
+ * whenever a new message can be written or recorded (not while editing), and, for as long as a note records, the
+ * send preview's "verified and encrypted" line and, when protected, its best-effort caption, since a held note
+ * skips that preview. O(1).
+ */
+internal data class VoiceDisclosure(val protectChip: Boolean, val verified: Boolean, val bestEffort: Boolean)
+
+internal fun voiceDisclosure(editing: Boolean, recording: Boolean, protect: Boolean): VoiceDisclosure =
+    VoiceDisclosure(protectChip = !editing, verified = recording, bestEffort = recording && protect)
+
+/** The send preview's lines for a held note, above the recording strip (FR-MEDIA-5, FR-MEDIA-19). */
+@Composable
+fun RecordingDisclosure(partnerName: String, bestEffort: Boolean, modifier: Modifier = Modifier) {
+    Column(
+        modifier.padding(horizontal = Nook.spacing.sm, vertical = Nook.spacing.xxs),
+        verticalArrangement = Arrangement.spacedBy(Nook.spacing.xxs),
+    ) {
+        Text(
+            if (partnerName.isEmpty()) {
+                stringResource(R.string.media_verified_plain)
+            } else {
+                stringResource(R.string.media_verified, partnerName)
+            },
+            style = Nook.type.caption,
+            color = Nook.colors.success,
+        )
+        if (bestEffort) {
+            Text(
+                stringResource(R.string.media_protect_best_effort),
+                style = Nook.type.caption,
+                color = Nook.colors.textSecondary,
+            )
+        }
+    }
 }
 
 /** The hint after a tap too short to record. */

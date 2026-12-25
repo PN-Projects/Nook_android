@@ -98,10 +98,10 @@ fun VoiceNoteBubble(
         Unit
     }
     val onSeek = { fraction: Float ->
-        if (active) {
-            voice.viewModel.seek(id, ref, fraction)
-        } else {
+        if (seekOpens(active, playback.phase)) {
             scope.launch { if (voice.gate(protected)) voice.viewModel.seek(id, ref, fraction) }
+        } else {
+            voice.viewModel.seek(id, ref, fraction)
         }
         Unit
     }
@@ -249,6 +249,12 @@ private fun SpeedChip(speed: VoiceSpeed, onClick: () -> Unit) {
     }
 }
 
+/**
+ * Whether a seek on this note would open it again (not loaded, ended or failed): then it asks for a fresh lock first,
+ * as a tap on play does. Only a track already open moves without the gate (security review L2). O(1).
+ */
+internal fun seekOpens(active: Boolean, phase: VoicePhase): Boolean = !active || phase in REOPEN_PHASES
+
 internal fun VoiceSpeed.label(): Int = when (this) {
     VoiceSpeed.Normal -> R.string.voice_speed_1
     VoiceSpeed.Faster -> R.string.voice_speed_15
@@ -269,6 +275,9 @@ fun reduceMotion(): Boolean {
 }
 
 private val SPEED_PHASES = setOf(VoicePhase.Playing, VoicePhase.Paused)
+
+/** Phases in which a seek would open the note again, so it goes through the fresh-lock gate. */
+private val REOPEN_PHASES = setOf(VoicePhase.Idle, VoicePhase.Failed)
 private val MIN_WIDTH = 200.dp
 private const val UNPLAYED_ALPHA = 0.55f
 private const val BAR_SHARE = 0.6f

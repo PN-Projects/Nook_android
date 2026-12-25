@@ -63,7 +63,8 @@ data class VoicePlaybackState(
  * - Idle → [toggle] → Loading → Playing (or Failed);
  * - Playing ⇄ Paused by [toggle], and Playing → Paused by [pause] (the screen left, the lock, a call);
  * - the end of the note → Idle at the start; a failure → Failed (a tap tries again);
- * - [release] (the screen gone, content hidden) → Idle with no track held.
+ * - [release] (the screen gone, content hidden) → Idle with no track held;
+ * - [releaseIf] (the note was deleted, disappeared or shredded) → the same, only when that note is the one loaded.
  *
  * All calls come from [scope]'s single thread (main); track events are re-posted onto it. Positions are polled
  * every [tickMillis] while playing only. Opening a track is bounded by [openTimeoutMillis]. Every operation is O(1).
@@ -134,6 +135,17 @@ class VoicePlaybackCoordinator(
             VoicePhase.Loading -> release()
             else -> Unit
         }
+    }
+
+    /**
+     * Frees the track only when note [id] is the one loaded (playing, paused, loading or failed): the note left the
+     * conversation, so its decrypting channel and file key must not outlive its row. True when something was
+     * released. O(1).
+     */
+    fun releaseIf(id: String): Boolean {
+        if (stateFlow.value.id != id) return false
+        release()
+        return true
     }
 
     /** Frees the track and forgets the note (content hidden, the screen gone). The speed stays. */

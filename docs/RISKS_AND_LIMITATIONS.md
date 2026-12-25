@@ -53,6 +53,8 @@ Read this before promising anything to yourself or your partner. These are the h
 
 **R36. Stickers reach the platform image decoder without a tap (ADR-070).** A received sticker is fetched automatically, checked as a WebP container (sizes, frames, no metadata chunks) and then decoded by Android's own WebP decoder when it scrolls into view. Our check does not parse the compressed bitstream, so a bug in the platform decoder (the class of CVE-2023-4863) could be reached by bytes the verified partner's phone sends. Only that phone can send them: every frame is sealed to the session. Keep both phones on current security patches; I am not certain of the patch level any given device needs.
 
+**R37. Voice notes reach the platform audio decoder without a tap (ADR-091).** To draw its waveform, a held voice note is decoded by Android's MediaExtractor and MediaCodec as soon as its bubble scrolls into view, including notes accepted automatically. A bug in those platform parsers could be reached by bytes the verified partner's phone sends; as with R36, only that phone can send them, since every frame is sealed to the session. View-once notes are never decoded this way. The 20-second decode bound cannot interrupt a blocking call inside the platform extractor, so a hostile file could stall later waveforms (not playback) until the conversation is closed. Keep both phones on current security patches.
+
 ## 4. Product and Engineering
 
 **R14. Large native dependency** increases build size and complexity. Mitigation: ABI splits, R8, pinned builds.

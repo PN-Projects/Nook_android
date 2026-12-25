@@ -39,7 +39,7 @@ The most common real-world leaks of private media do not come from breaking encr
 | FR-MEDIA-2 | Metadata stripping on every outgoing image, video and voice note, including location, device model, software, timestamps, thumbnails embedded in the file, and container-level tags; verified by tests against sample files that contain such metadata | P0 |
 | FR-MEDIA-3 | Every item is treated as sensitive: shown blurred until the user taps, always, with a setting to make this permanent | P0 |
 | FR-MEDIA-4 | Received media stored only in the encrypted vault; viewing decrypts in process through a stream or bounded memory buffer; the plaintext file path is never exposed; video playback reads through a custom encrypted data source | P0 |
-| FR-MEDIA-5 | Sending is refused with a clear message unless the partner is Verified, the identity is unchanged, and the session handshake completed; the send screen shows "Verified and encrypted with [partner]" | P0 |
+| FR-MEDIA-5 | Sending is refused with a clear message unless the partner is Verified, the identity is unchanged, and the session handshake completed; the send screen shows "Verified and encrypted with [partner]" (for a voice note sent by holding the microphone, the composer shows it for as long as the note records, before the release that sends it; ADR-091) | P0 |
 | FR-MEDIA-6 | Incoming media requires acceptance by default; the offer shows only a heavily blurred tiny preview; "pause incoming media" blocks all offers | P0 |
 | FR-MEDIA-7 | View-once and timed media; when consumed or expired the per-file key is destroyed immediately (crypto-shred), then the file is overwritten and removed; the partner is notified | P0 |
 | FR-MEDIA-8 | Crypto-shredding delete for all vault items and chat message deletion, including thumbnails and any derived data | P0 |
@@ -53,7 +53,7 @@ The most common real-world leaks of private media do not come from breaking encr
 | FR-MEDIA-16 | A single "Cover and lock now" action reachable in two taps from anywhere in the app, and by shake if enabled | P0 |
 | FR-MEDIA-17 | Export of media to the gallery is off by default, requires re-authentication and an explicit warning that the file leaves the protected vault; exported files also have metadata stripped | P1 |
 | FR-MEDIA-18 | Startup sweeper that deletes orphan temporary files and any media found outside the vault directory structure | P0 |
-| FR-MEDIA-19 | Sender-chosen capture protection: the send preview has a "Protect from screenshots" switch (always on, and locked on, for view-once). The receiving phone shows that item only with the secure window flag, whatever its own screenshot setting. Best effort: a modified app or another camera can still capture it, and the send screen says so (ADR-059) | P0 |
+| FR-MEDIA-19 | Sender-chosen capture protection: the send preview has a "Protect from screenshots" switch (always on, and locked on, for view-once). The receiving phone shows that item only with the secure window flag, whatever its own screenshot setting. Best effort: a modified app or another camera can still capture it, and the send screen says so (ADR-059; for a voice note sent by holding the microphone, the composer's protection chip is the switch and the caption shows while it records, ADR-091) | P0 |
 
 ## 3. Capture Pipeline Notes for Implementers
 

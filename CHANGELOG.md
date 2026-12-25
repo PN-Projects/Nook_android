@@ -2,6 +2,17 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Thinking of You (2026-12-25)
+
+### Added
+- **A heart in Our space** (ADR-087): tap it to tell your partner you are thinking of them, or hold it to pick a heartbeat, kiss, knock or hug. Their phone plays a soft haptic and the heart beats once if Nook is open; otherwise they find a card when you next connect. Many taps while you are apart arrive as one card ("3 times").
+- **"Can you talk?"** with one tap; your partner answers Now, In 10 minutes, Later tonight or Can't today, and the answer shows as a small card. It shows "Free to talk" only if they share their presence.
+- Everything travels inside the chat's end-to-end ratchet, waits until it is stored on your partner's phone, and is rate limited both ways, so a flood stays one calm card.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones.
+- Not yet delivered to a closed Nook: pulses and questions wait until both phones are online.
+
 ## Live Reactions (2026-12-25)
 
 ### Added

@@ -48,6 +48,7 @@ A task is done only when all of these hold:
 | Crypto per message | One AEAD operation, no per-message key derivation beyond ratchet step (signaling frames excepted: two HKDFs per frame for unlinkability, rate-limited, ADR-039 item 11) | O(message size) |
 | Restored file key (ADR-073) | One HKDF per restored item in a page, and one per Request served (with a vault open of the sealed secret); Requests per item are limited, and all of it only while the visible, stoppable grant lives | O(1) per item |
 | SmallChat (ADR-086) | Send: at most 3 mailbox sends per message, O(1) bounds; receive: O(1) amortized join per part, then one X25519 agreement and one rewrite of a box of at most 64 entries; move-in: O(n) opens and inserts in one transaction, plus O(k), k ≤ 128, for the withdrawn ids (also per partner Delete) | O(1) per part; at most 16 × 681 bytes joining and 64 sealed messages kept |
+| Together signal (ADR-087) | Decode O(n) in at most 258 bytes; apply O(k) over lists bounded at 16 waiting, 12 cards and 64 seen ids; one state row write of at most about 3.5 KiB; token buckets O(1) | O(1) per signal; state at most about 5 KiB |
 | Mailbox frame (ADR-067) | Tag lookup (at most two HKDFs), one Ed25519 verification, then the ratchet step; a day's first frame derives its seed (at most 32 HKDFs); a gap above 64 indices is crossed only within a per-minute budget | O(1) per frame, at most 2,048 HKDFs for a budgeted fast-forward |
 
 Additional rules:

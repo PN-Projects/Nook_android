@@ -164,6 +164,7 @@ dependencies {
     implementation(project(":feature:room"))
     implementation(project(":feature:settings"))
     implementation(project(":feature:stickers"))
+    implementation(project(":feature:together"))
     implementation(project(":feature:vault"))
     implementation(project(":feature:restore"))
     implementation(project(":feature:watch"))

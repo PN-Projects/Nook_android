@@ -50,7 +50,8 @@ android.permission.USE_FULL_SCREEN_INTENT
 
 # ADR-083 ringing and alerts while Nook is closed: vibration for a ringing call (with the ringtone, following the
 # phone's ringer mode), and starting the Companion Link again after a reboot or an update when it is on. Both normal
-# protection; no data access.
+# protection; no data access. Since ADR-087 VIBRATE also plays the soft haptic of a partner's pulse, only while Nook
+# is in front and never while the ringer is silent.
 android.permission.VIBRATE
 android.permission.RECEIVE_BOOT_COMPLETED
 

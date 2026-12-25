@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Together (ADR-087). Every permission is allow-listed with its reason in config/manifest/permission-allowlist.txt.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+      Normal protection, already allow-listed (ADR-083): the soft haptic of a partner's pulse, played only while Nook
+      is in front and never while the ringer is silent. No data access. Declared here too so this module is complete
+      on its own; the merged manifest holds it once.
+    -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+</manifest>

@@ -28,7 +28,7 @@ Priority marks: P0 required for v1, P1 for v1.1, P2 later.
 
 **A3. Sleep awareness (P1).** An optional status "Probably asleep" next to the partner's name based on their own shared sleep window; a quiet-hours setting suppresses call attempts and gentle pings during the partner's sleep unless the sender confirms.
 
-**A4. "Can you talk?" quick ping (P0).** One tap sends a gentle question with preset answers: Now, In 10 minutes, Later tonight, Can't today. The answer appears as a small card in chat and updates presence ("Free to talk").
+**A4. "Can you talk?" quick ping (P0).** One tap sends a gentle question with preset answers: Now, In 10 minutes, Later tonight, Can't today. The answer appears as a small card in chat and updates presence ("Free to talk"). Status (ADR-087): built in Our space rather than in chat; the answer shows "Free to talk" only while the answerer shares presence. It arrives when both phones next have a session (no closed-Nook path yet).
 
 **A5. Shared countdown (P0).** One or many countdowns (next visit, flight, wedding, anything) with a title, date and time, optional cover image from the vault, and optional "days, hours" ring animation. Either partner can edit (last writer wins with author tie-break). Home screen displays the next countdown. A privacy-safe home screen widget (P1) shows only the title and days remaining, with a discreet-mode variant that shows only a number.
 
@@ -46,7 +46,7 @@ Priority marks: P0 required for v1, P1 for v1.1, P2 later.
 
 **B3. Check-ins (P0).** One-tap check-in messages: Arrived safely, Home, Heading to bed, Awake. They appear as compact cards in chat and as a presence line. No location is attached.
 
-**B4. Thinking of you pulse (P0).** A single tap on a heart button sends a gentle pulse: a soft haptic pattern and an animated heart on the partner's screen if the app is open, otherwise queued and shown as a card when they next open or connect. Optional special haptic patterns: heartbeat, kiss, knock, hug.
+**B4. Thinking of you pulse (P0).** A single tap on a heart button sends a gentle pulse: a soft haptic pattern and an animated heart on the partner's screen if the app is open, otherwise queued and shown as a card when they next open or connect. Optional special haptic patterns: heartbeat, kiss, knock, hug. Status (ADR-087): built in Our space, over the chat ratchet, with a fixed bounded haptic table, send and receive rate limits and flood coalescing; while Nook is closed it waits in the sender's outbox until the next session.
 
 **B5. Hold hands (P1).** On a shared screen, both place a finger on a glowing hand shape at the same time; when both are touching, the screen glows warmly and both phones play a synchronized, gentle haptic. Works only when connected. Releasing fades out. Uses the overlay channel.
 

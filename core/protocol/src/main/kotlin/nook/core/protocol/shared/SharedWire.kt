@@ -56,6 +56,12 @@ object ProtocolFeatures {
     const val SMALL_CHAT = 1L shl 25
 
     /**
+     * Together signals: chat type 14, "thinking of you" pulses and "Can you talk?" with its answers (PROTOCOL.md
+     * section 14.1, ADR-087).
+     */
+    const val TOGETHER = 1L shl 26
+
+    /**
      * Live reactions on the overlay channel (PROTOCOL.md section 9, ADR-090). Both phones must announce it: an overlay
      * frame from a partner that did not is a security failure of the session, as for Watch. Bit 26 is held for
      * Together (ADR-087), so this takes 27: one bit, one meaning, on every build (ProtocolFeaturesTest pins them all).

@@ -62,6 +62,8 @@ class ChatGoldenCorpusTest {
         // Added with ADR-071 (history mirror checks, gated by Caps feature bit 19).
         ChatMessage.History(byteArrayOf(0x01, 0x02)) to "0c00020102",
         ChatMessage.Restore(byteArrayOf(0x05)) to "0d000105",
+        // Added with ADR-087 (together signals, gated by Caps feature bit 26).
+        ChatMessage.Together(byteArrayOf(0x02, 0x03)) to "0e00020203",
     )
 
     @Test

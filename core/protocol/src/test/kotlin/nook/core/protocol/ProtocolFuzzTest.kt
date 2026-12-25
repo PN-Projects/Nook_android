@@ -30,6 +30,7 @@ import nook.core.protocol.shared.SharedCodec
 import nook.core.protocol.signaling.SignalingBodies
 import nook.core.protocol.signaling.SignalingEnvelope
 import nook.core.protocol.signaling.SignalingHeader
+import nook.core.protocol.together.TogetherCodec
 import nook.core.protocol.transfer.TransferCodec
 import nook.core.protocol.watch.StreamCodec
 import nook.core.protocol.watch.WatchCodec
@@ -176,6 +177,11 @@ class ProtocolFuzzTest {
     @Test
     fun `restore parser survives mutation`() {
         fuzz("restore", RestoreGenerators.seeds(seed, 32)) { input -> RestoreCodec.decode(input) }
+    }
+
+    @Test
+    fun `together parser survives mutation`() {
+        fuzz("together", TogetherGenerators.seeds(seed, 32)) { input -> TogetherCodec.decode(input) }
     }
 
     @Test

@@ -2006,6 +2006,39 @@ Status: Accepted (2026-12-25), revised after two rounds of security and protocol
 - **Still needs the receiver's link running.** A phone that is offline when the frames pass gets the message at the next session, as before.
 - **Not measured on real phones** (RISKS R3).
 
+## ADR-087 — "Thinking of you" pulses and "Can you talk?" ride the chat ratchet (M9A)
+
+Status: Accepted (2026-12-25). Builds COUPLE_FEATURES.md B4 (FR-LD-7) and A4 (FR-LD-3) from roadmap M9A. Refines PROTOCOL.md section 14, which named Pulse, TalkRequest and TalkAnswer as control-channel messages.
+
+**Context.** A pulse and a "Can you talk?" are tiny, explicit, asynchronous signals between the two phones: queued while apart, shown once, never lost silently. The control channel is not encrypted under the chat ratchet, has no store-and-forward, and a control type unknown to the partner ends the session. Shared collections (rule 12) are for state both partners edit, not for one-way messages that are consumed once. feature:together may not import feature:chat (ARCHITECTURE.md section 3), and rule 19 forbids application data under a static key.
+
+**Decision.**
+1. **Carriage: chat type 14 (Together) inside the chat ratchet, behind Caps feature bit 26 (TOGETHER).** The payload is one Together message (PROTOCOL.md section 14.1), 1 to 258 bytes, padded with every chat message to the 256-byte bucket. Like types 12 and 13 it is never sent outside the ratchet, so it inherits the ratchet's authentication and post-quantum protection. A phone never sends type 14 to a partner whose bits for the session do not announce bit 26. The port is not strict (like shared sync): a Together message proves the partner read this phone's bit, so it is accepted before the partner's own bits arrive.
+2. **The boundary.** core:protocol owns the codec (`TogetherCodec`: Pulse, TalkAsk, TalkReply, Ack; total, golden-tested, fuzzed). core:shared owns the port type `TogetherSyncPort : SharedSyncPort`, the same `SharedLink` contract shared sync, history checks and restore use, so feature:chat links it like any other ratchet port (`RatchetPort`) and feature:together implements it without either importing the other. The app binds the one piece that crosses features: the neutral notice for a closed or backgrounded Nook goes through the chat's own notification (`ChatNotifier.onWaiting`), so it says only "New message", follows the person's hide choice, and is spaced like every other notice.
+3. **Delivery means stored.** Own signals wait in an outbox until the partner's Ack says they are stored on its phone (rule 17's meaning of Delivered). They go again on every new session and on every resync the chat asks for. The receiver de-duplicates by message id (the last 64 ids) and acknowledges a duplicate again. A signal that arrives while storage is locked, or that could not be written, is not acknowledged, so the sender sends it again.
+4. **Bounds** (ENGINEERING_STANDARDS.md section 4):
+   - **Outbox:** at most 16 signals.
+   - **Merging:** taps on a pulse that has not left yet only raise its count (at most 50 on the wire). So taps while apart travel as one message. A pulse handed to a link, or kept as handed before a crash, is never merged into: a resend under the same id would lose the extra taps.
+   - **Sending rate:** a token bucket for pulses (6 at once, then one per 10 s) and one for questions (2 at once, then one a minute). Over the limit the tap is refused with a calm line ("That is a lot at once"), never queued without bound.
+   - **Receiving rate:** 30 signals at once, then one a second. More are dropped unacknowledged; an honest partner, held to the sending limits, never reaches this.
+   - **Floods:** pulses that arrive within 2 minutes of the newest pulse card join it (its count stops at 999), so a flood is one card. At most 3 haptics at once, then one per 5 s, and at most one notice a minute.
+   - **Cards:** at most 12, the oldest dropped first.
+   - **Chat side:** at most 32 inbound messages wait for the actor; more ends the chat session plainly, as for shared sync.
+5. **Haptics: a fixed, bounded table.** The wire carries only a pattern number (1 Tap, 2 Heartbeat, 3 Kiss, 4 Knock, 5 Hug). The phone plays its own waveform for it: at most 12 segments, 1.6 s and amplitude 160 of 255, alternating off and on so a motor without amplitude control keeps the rhythm. A haptic plays only while Nook is in front and never while the ringer is silent. It uses the VIBRATE permission already allow-listed by ADR-083.
+6. **"Free to talk" follows presence sharing (rule 11).** An answer carries the "free to talk" flag only while the answerer shares presence (`SharedItem.Presence`, read when answering), and only with Now or In 10 minutes. The flag is the only state the feature could reveal beyond the person's explicit answer, and with presence off it never leaves the phone (unit test). The receiver shows "Free to talk" for 30 minutes from the answer (from 10 minutes later for "In 10 minutes"), by its own clock. Partner times are display hints, clamped to the past week and never the future.
+7. **Storage.** One row of the encrypted database's setting table (`together.state`): the pairing epoch, a colon and the state in Base64, at most about 5 KiB. It needs no schema migration. Unpairing advances the pairing epoch, so a new partner never sees the last one's pulses or questions: a value of another epoch reads as empty and is deleted when next read. The state codec is local, versioned and total: a torn or foreign value reads as empty.
+8. **UI.** Our space gains a Together panel from the app through a new `together` slot of `RoomScreen`, shown only with a verified partner. It holds a 64 dp heart: tap sends a heart pulse, hold opens the pattern row. Beside it is "Can you talk?". Under them are one quiet status line and the cards: pulses ("Your partner is thinking of you (3 times)") and the partner's answer, each with Dismiss, and the partner's question with the four answers. A pulse that arrives while the panel is on screen makes the heart beat once, unless motion is reduced (the design system's flag or the system's animator scale), and is announced politely to screen readers. Every target is at least 48 dp; icon-only controls carry labels.
+
+**Consequences.**
+- **Not built: the mailbox path for a closed Nook.** Mailbox kinds Pulse and TalkRequest stay reserved (PROTOCOL.md section 17). A signal reaches the partner only when both phones have a session (a quiet session while both are open, or a call). Until then it waits in the outbox, and the card shows when they next connect. A partner whose Nook is closed learns nothing until then.
+- **Older builds** never announce bit 26 and are never sent type 14; a phone without the feature ignores the port entirely (`together` is optional in `ChatEngine`).
+- **Residual risks.**
+  - The de-duplication window is 64 ids: a signal whose Ack was lost and that is resent after 64 newer ones arrived would show twice (one extra card, nothing else).
+  - The send limits live in memory, so a restarted process starts them again. The outbox bound still holds.
+  - "Free to talk" uses the partner's send time, clamped, so a partner's clock that is far behind shortens the window.
+- **Cost.** O(k) per signal over lists bounded by item 4, and one state write of at most about 3.5 KiB per change; the haptic table lookup is O(1).
+- **Not verified on real phones** (RISKS R3): checked in JVM tests only, including the real ratchet over the fake chat pipe.
+
 ## ADR-090 — Live reactions over calls and films (M9 overlays)
 
 Status: Accepted (2026-12-25). It builds the first traffic of the overlay channel (PROTOCOL.md section 9, ARCHITECTURE.md 6.4) for FR-WATCH-7 and the call's reactions (UX_SPEC.md 3.4 and 3.5), and resolves the open question of PROTOCOL.md section 4 about replays on that channel.

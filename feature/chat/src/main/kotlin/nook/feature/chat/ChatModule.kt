@@ -34,6 +34,7 @@ import nook.core.protocol.chat.MessageId
 import nook.core.rtc.ChatTransport
 import nook.core.rtc.TransferTransport
 import nook.core.shared.SharedSyncPort
+import nook.core.shared.TogetherSyncPort
 import nook.core.signaling.mailbox.EarlyInbox
 import nook.core.signaling.mailbox.Mailbox
 import nook.core.signaling.mailbox.PartnerAlerts
@@ -148,6 +149,7 @@ object ChatModule {
         shared: SharedSyncPort,
         history: HistorySyncPort,
         restore: RestoreSyncPort,
+        together: TogetherSyncPort,
         files: AttachmentFiles,
         transfers: TransferEngine,
         stickers: StickerLibrary,
@@ -214,6 +216,7 @@ object ChatModule {
             shared = shared,
             history = history,
             restore = restore,
+            together = together,
             files = files,
             onAttachments = transfers::wake,
             beforeShred = transfers::release,

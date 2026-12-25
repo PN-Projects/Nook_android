@@ -375,6 +375,7 @@ object ChatGenerators {
         Arb.byteArray(Arb.int(1..ChatCodec.MAX_SHARED_BYTES), Arb.byte()).map { ChatMessage.Shared(it) },
         Arb.byteArray(Arb.int(1..ChatCodec.MAX_SHARED_BYTES), Arb.byte()).map { ChatMessage.History(it) },
         Arb.byteArray(Arb.int(1..ChatCodec.MAX_RESTORE_BYTES), Arb.byte()).map { ChatMessage.Restore(it) },
+        Arb.byteArray(Arb.int(1..ChatCodec.MAX_TOGETHER_BYTES), Arb.byte()).map { ChatMessage.Together(it) },
         arbitrary { attachment.bind() },
         arbitrary { sticker.bind() },
         arbitrary { ChatMessage.ViewOnceOpened(id.bind(), Arb.long().bind()) },

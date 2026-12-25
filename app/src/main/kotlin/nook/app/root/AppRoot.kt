@@ -78,6 +78,7 @@ import nook.feature.qualitylab.QualityLabPanel
 import nook.feature.restore.ArchiveScreen
 import nook.feature.restore.RestoreBanner
 import nook.feature.room.RoomScreen
+import nook.feature.together.TogetherPanel
 import nook.feature.settings.PartnerSummary
 import nook.feature.settings.PrivacySettings
 import nook.feature.settings.SettingsScreen
@@ -316,6 +317,8 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
                     onOpenVault = { vault = true },
                     onWatch = if (verified) startWatch else null,
                     callPanel = { RoomCallPanel(call, enabled = verified) },
+                    // Pulses and "Can you talk?" ride the chat ratchet, which runs only with a verified partner.
+                    together = { if (verified) TogetherPanel(hiltViewModel()) },
                     banners = { Restoring(viewModel) },
                 )
             }

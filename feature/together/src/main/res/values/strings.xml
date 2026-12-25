@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="together_title">Thinking of you</string>
+    <string name="together_hint">Tap the heart to send a pulse. Hold it to choose one.</string>
+    <string name="together_send_pulse">Send a pulse</string>
+    <string name="together_choose_pattern">Choose a pulse</string>
+    <string name="together_pattern_tap">Heart</string>
+    <string name="together_pattern_heartbeat">Heartbeat</string>
+    <string name="together_pattern_kiss">Kiss</string>
+    <string name="together_pattern_knock">Knock</string>
+    <string name="together_pattern_hug">Hug</string>
+    <string name="together_ask">Can you talk?</string>
+    <string name="together_asked">Asked. Their answer shows here.</string>
+    <string name="together_waiting">On its way. It arrives when you are both in Nook.</string>
+    <string name="together_slow">That is a lot at once. Try again in a moment.</string>
+    <string name="together_full">A few are still waiting to reach your partner.</string>
+    <string name="together_unavailable">Could not send right now. Try again in a moment.</string>
+    <string name="together_card_pulse">Your partner is thinking of you</string>
+    <plurals name="together_card_pulse_many">
+        <item quantity="one">Your partner is thinking of you</item>
+        <item quantity="other">Your partner is thinking of you (%1$d times)</item>
+    </plurals>
+    <string name="together_card_detail">%1$s · %2$s</string>
+    <string name="together_card_ask">Your partner asks: can you talk?</string>
+    <string name="together_answer_now">Now</string>
+    <string name="together_answer_soon">In 10 minutes</string>
+    <string name="together_answer_later">Later tonight</string>
+    <string name="together_answer_cant">Can\'t today</string>
+    <string name="together_reply_now">Your partner can talk now</string>
+    <string name="together_reply_soon">Your partner can talk in 10 minutes</string>
+    <string name="together_reply_later">Your partner can talk later tonight</string>
+    <string name="together_reply_cant">Your partner can\'t talk today</string>
+    <string name="together_free_now">Free to talk</string>
+    <string name="together_free_soon">Free to talk soon</string>
+    <string name="together_dismiss">Dismiss</string>
+    <string name="together_live_pulse">Your partner sent a pulse</string>
+    <string name="together_live_asked">Your partner asks if you can talk</string>
+    <string name="together_live_answered">Your partner answered</string>
+</resources>

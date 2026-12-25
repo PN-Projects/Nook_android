@@ -30,6 +30,7 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import nook.core.designsystem.component.CoverAndLockInWindow
+import nook.core.designsystem.component.HoldToReveal
 import nook.core.designsystem.component.NookConfirmDialog
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.secure.ProtectFromCapture
@@ -78,7 +79,17 @@ internal fun VaultViewer(entry: VaultEntry, viewModel: VaultViewModel, makeStick
                 )
                 NookQuietButton(text = stringResource(R.string.vault_close), onClick = onClose)
             }
-            Content(entry, viewModel, Modifier.fillMaxWidth().weight(1f))
+            if (entry.captureProtected && (entry.kind == VaultKind.Photos || entry.kind == VaultKind.Videos)) {
+                // FR-MEDIA-12 (ADR-101): a photo or video its sender protected shows only while held; letting go
+                // closes the viewer.
+                HoldToReveal(
+                    onClosed = onClose,
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    coverColor = Nook.colors.textPrimary,
+                ) { revealed -> Content(entry, viewModel, revealed) }
+            } else {
+                Content(entry, viewModel, Modifier.fillMaxWidth().weight(1f))
+            }
             if (entry.exported) {
                 Text(stringResource(R.string.vault_exported), style = Nook.type.caption, color = Nook.colors.warning)
             }

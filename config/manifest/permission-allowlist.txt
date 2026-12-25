@@ -55,6 +55,12 @@ android.permission.USE_FULL_SCREEN_INTENT
 android.permission.VIBRATE
 android.permission.RECEIVE_BOOT_COMPLETED
 
+# Capture notices (ADR-101, FR-MEDIA-11): Android 14's screenshot callback and Android 15's screen-recording callback,
+# heard only while a Nook window is on screen. Normal protection; they tell that a capture happened, never what it
+# shows, and give no access to the image, the recording or other apps. Declared by core:designsystem.
+android.permission.DETECT_SCREEN_CAPTURE
+android.permission.DETECT_SCREEN_RECORDING
+
 # Delivery hold (ADR-084): a foreground service of type dataSync for at most two minutes after Nook leaves the screen
 # with something still on its way. Normal protection; it grants no data access.
 android.permission.FOREGROUND_SERVICE_DATA_SYNC

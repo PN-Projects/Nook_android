@@ -39,6 +39,7 @@ import nook.app.R
 import nook.app.update.UpdateCardHost
 import nook.app.update.UpdateViewModel
 import nook.core.common.result.Outcome
+import nook.core.designsystem.component.CaptureNoticeBanner
 import nook.core.designsystem.component.CoverAndLock
 import nook.core.designsystem.component.CoverAndLockTab
 import nook.core.designsystem.component.LocalCoverAndLock
@@ -242,6 +243,12 @@ private fun RootContent(
             )
             CallScreen(call, quality = { onClose -> QualityLabPanel(hiltViewModel(), onClose) })
         }
+        // ADR-101: a screenshot or recording Android reports is told here, over every unlocked screen and a call.
+        val partner by viewModel.partner.collectAsStateWithLifecycle()
+        CaptureNoticeBanner(
+            partnerTold = (partner as? PartnerStatus.Paired)?.verified == true,
+            modifier = Modifier.align(Alignment.TopCenter).safeDrawingPadding(),
+        )
         // FR-MEDIA-16: above everything, a running call included.
         CoverAndLockTab(cover)
     }

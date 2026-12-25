@@ -599,6 +599,25 @@ sealed interface ChatMessage {
 
         override fun toString(): String = "Sticker(animated=$animated, redacted)"
     }
+
+    /**
+     * The sender's phone noticed a screenshot or a screen recording of Nook while nothing on screen was protected
+     * (PROTOCOL.md section 6.2, ADR-101, FR-MEDIA-11). A best-effort signal, stored by the partner as a chat line and
+     * acknowledged like a message. Sent only to a partner whose session capabilities include the capture notice
+     * feature: an older partner would refuse the type.
+     */
+    data class CaptureNotice(val id: MessageId, val sentAtMillis: Long, val kind: CaptureKind) : ChatMessage
+}
+
+/** What the sender's phone noticed (PROTOCOL.md section 6.2, ADR-101). A closed set: a new kind needs a new bit. */
+enum class CaptureKind(val id: Int) {
+    Screenshot(1),
+    Recording(2),
+    ;
+
+    companion object {
+        fun fromId(id: Int): CaptureKind? = entries.firstOrNull { it.id == id }
+    }
 }
 
 /** What an attachment holds (PROTOCOL.md section 6.2). */
@@ -680,6 +699,7 @@ object ChatCodec {
     private const val HISTORY = 12
     private const val RESTORE = 13
     private const val TOGETHER = 14
+    private const val CAPTURE_NOTICE = 15
     private const val CAPTURE_PROTECTED = 1
     private const val VIEW_ONCE = 2
     private const val SENSITIVE = 2
@@ -775,7 +795,12 @@ object ChatCodec {
             WireWriter(1 + Int.SIZE_BYTES + Long.SIZE_BYTES)
                 .u8(DISAPPEAR_TIMER).u32(message.seconds.toLong()).i64(message.atMillis).toByteArray()
         }
+        is ChatMessage.CaptureNotice -> WireWriter(CAPTURE_NOTICE_SIZE)
+            .u8(CAPTURE_NOTICE).bytes(message.id.bytes).i64(message.sentAtMillis).u8(message.kind.id).toByteArray()
     }
+
+    /** Type, id, sent time and kind (ADR-101): 26 bytes, always in the first bucket. */
+    const val CAPTURE_NOTICE_SIZE = 1 + MessageId.SIZE + Long.SIZE_BYTES + 1
 
     @Suppress("CyclomaticComplexMethod") // One bound per field, checked before anything is written.
     private fun encodeAttachment(message: ChatMessage.Attachment): ByteArray {
@@ -923,6 +948,14 @@ object ChatCodec {
                 RESTORE -> DecodedChat.Message(ChatMessage.Restore(reader.bytes(reader.u16(), 1, MAX_RESTORE_BYTES)))
                 TOGETHER -> DecodedChat.Message(
                     ChatMessage.Together(reader.bytes(reader.u16(), 1, MAX_TOGETHER_BYTES)),
+                )
+                // ADR-101: the kind is a closed set, refused from any minor when unknown (a new kind needs a new bit).
+                CAPTURE_NOTICE -> DecodedChat.Message(
+                    ChatMessage.CaptureNotice(
+                        reader.id(),
+                        reader.i64(),
+                        CaptureKind.fromId(reader.u8()) ?: throw fieldError(),
+                    ),
                 )
                 TYPING -> DecodedChat.Message(
                     ChatMessage.Typing(

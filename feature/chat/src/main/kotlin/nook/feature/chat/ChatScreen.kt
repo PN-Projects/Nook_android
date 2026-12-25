@@ -669,15 +669,13 @@ private fun JumpToNewest(unread: Int, onClick: () -> Unit, modifier: Modifier) {
     }
 }
 
-/** A local line, centred and quiet (ADR-072): no actions, no reply, no reactions. An unknown code shows nothing. */
+/**
+ * A line, centred and quiet (ADR-072): no actions, no reply, no reactions. An unknown code shows nothing. Capture
+ * notices (ADR-101) say whose phone noticed the capture.
+ */
 @Composable
 private fun SystemLine(item: ChatItem) {
-    val text = when (item.body) {
-        SystemLines.RESTORE_IDENTITY_CHANGED -> stringResource(R.string.chat_line_restore_identity_changed)
-        SystemLines.RESTORE_DONE -> stringResource(R.string.chat_line_restore_done)
-        SystemLines.RESTORE_CANCELLED -> stringResource(R.string.chat_line_restore_cancelled)
-        else -> return
-    }
+    val text = systemLineText(item.body, item.mine)?.let { stringResource(it) } ?: return
     Box(Modifier.fillMaxWidth().padding(vertical = Nook.spacing.xs), contentAlignment = Alignment.Center) {
         Text(
             text = text,
@@ -689,6 +687,28 @@ private fun SystemLine(item: ChatItem) {
                 .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.xs),
         )
     }
+}
+
+/**
+ * The text of a System line, or null to show nothing. Restore lines are only ever written by this phone (own rows):
+ * an incoming row with a restore code, which only a partner could have made, shows nothing, so a partner can never
+ * show a safety-code or restore line here (fail closed, rule 3). Capture lines come from either phone (ADR-101).
+ */
+internal fun systemLineText(body: String?, mine: Boolean): Int? = when (body) {
+    SystemLines.RESTORE_IDENTITY_CHANGED -> R.string.chat_line_restore_identity_changed.takeIf { mine }
+    SystemLines.RESTORE_DONE -> R.string.chat_line_restore_done.takeIf { mine }
+    SystemLines.RESTORE_CANCELLED -> R.string.chat_line_restore_cancelled.takeIf { mine }
+    SystemLines.CAPTURE_SCREENSHOT -> captureLine(mine, recording = false)
+    SystemLines.CAPTURE_RECORDING -> captureLine(mine, recording = true)
+    else -> null
+}
+
+/** The capture line (ADR-101) for whose phone noticed it and what. */
+private fun captureLine(mine: Boolean, recording: Boolean): Int = when {
+    mine && recording -> R.string.chat_line_capture_recording_mine
+    mine -> R.string.chat_line_capture_screenshot_mine
+    recording -> R.string.chat_line_capture_recording_partner
+    else -> R.string.chat_line_capture_screenshot_partner
 }
 
 /** What a bubble can do with stickers: show them, file a received one, or make one from a photo. */

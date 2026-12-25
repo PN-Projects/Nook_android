@@ -6,6 +6,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.fragment.app.FragmentActivity
 import dagger.hilt.android.AndroidEntryPoint
 import nook.app.root.AppRoot
+import nook.core.designsystem.secure.CaptureWatch
 import nook.core.designsystem.secure.SecureWindow
 import nook.core.designsystem.secure.SensitiveClipboard
 import nook.core.designsystem.theme.NookTheme
@@ -23,6 +24,9 @@ class MainActivity : FragmentActivity() {
     @Inject
     lateinit var lockController: AppLockController
 
+    /** ADR-101: Android's screenshot and recording callbacks, registered while this activity is started. */
+    private var captureWatch: AutoCloseable? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         SecureWindow.apply(this)
         enableEdgeToEdge()
@@ -36,6 +40,17 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        captureWatch = CaptureWatch.attach(this)
+    }
+
+    override fun onStop() {
+        captureWatch?.close()
+        captureWatch = null
+        super.onStop()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

@@ -52,6 +52,9 @@ interface ChatTx {
     /** How many own messages the partner has not stored; reads no bodies (ADR-084). O(log n + k). */
     fun undeliveredCount(): Int
 
+    /** An own capture notice with [code] still waits for the partner (ADR-101). O(log n + k). */
+    fun noticeWaiting(code: String): Boolean
+
     fun requeueSending()
 
     fun markSent(id: String, at: Long)
@@ -207,6 +210,8 @@ private class RoomChatTx(database: NookDatabase) : ChatTx {
     override fun undelivered(afterId: String, limit: Int) = chat.undelivered(afterId, limit)
 
     override fun undeliveredCount() = chat.undeliveredCount()
+
+    override fun noticeWaiting(code: String) = chat.noticeWaiting(code)
 
     override fun requeueSending() {
         chat.requeueSending()

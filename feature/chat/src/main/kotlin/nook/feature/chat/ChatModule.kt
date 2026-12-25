@@ -27,6 +27,7 @@ import nook.core.common.platform.NookClock
 import nook.core.common.platform.SecureRandomSource
 import nook.core.common.result.Outcome
 import nook.core.crypto.identity.IdentityFingerprint
+import nook.core.designsystem.secure.CaptureWatch
 import nook.core.history.HistorySyncPort
 import nook.core.history.RestoreMediaGrant
 import nook.core.history.RestoreSyncPort
@@ -232,9 +233,17 @@ object ChatModule {
             onPartnerAlerts = partnerAlerts,
             // An edited or deleted message is no longer sent early (protocol review M3).
             onOwnChanged = { id -> MessageId.parse(id)?.let { alerts.withdraw(it.bytes) } },
+            // Capture notices only while content shows: never behind the lock screen (integration review L2).
+            contentShown = { session.contentShown.value },
         ).also { engine ->
             engine.start()
             moveEarlyIn(engine, early, records, session, scope)
+            // ADR-101: screenshots and recordings Android reports become a rate-limited note for the partner.
+            // Dropped while content is hidden: a lock or panic closing protected views queues nothing (review L2).
+            scope.launch {
+                CaptureNotices(clock, shown = { session.contentShown.value }) { kind -> engine.noteCapture(kind) }
+                    .follow(CaptureWatch.events)
+            }
         }
     }
 

@@ -2,6 +2,7 @@ package nook.core.protocol
 
 import nook.core.common.result.Outcome
 import nook.core.protocol.chat.AttachmentKind
+import nook.core.protocol.chat.CaptureKind
 import nook.core.protocol.chat.ChatCodec
 import nook.core.protocol.chat.ChatFrame
 import nook.core.protocol.chat.ChatFrames
@@ -64,6 +65,9 @@ class ChatGoldenCorpusTest {
         ChatMessage.Restore(byteArrayOf(0x05)) to "0d000105",
         // Added with ADR-087 (together signals, gated by Caps feature bit 26).
         ChatMessage.Together(byteArrayOf(0x02, 0x03)) to "0e00020203",
+        // Added with ADR-101 (capture notices, gated by Caps feature bit 28).
+        ChatMessage.CaptureNotice(id, T + 6, CaptureKind.Recording) to
+            "0f0102030405060708090a0b0c0d0e0f100000019b796dd60602",
     )
 
     @Test

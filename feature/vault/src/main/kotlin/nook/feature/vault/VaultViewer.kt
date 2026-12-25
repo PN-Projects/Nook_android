@@ -122,7 +122,7 @@ private const val GIF_TYPE = "image/gif"
 private fun Content(entry: VaultEntry, viewModel: VaultViewModel, modifier: Modifier) {
     val failed = stringResource(R.string.vault_open_failed)
     when (entry.kind) {
-        VaultKind.Photos -> VaultImage(viewModel.media, entry.ref, failed, modifier)
+        VaultKind.Photos -> VaultImage(viewModel.media, entry.ref, failed, modifier, zoomable = true)
         VaultKind.Videos, VaultKind.Voice -> VaultPlayer(
             media = viewModel.media,
             ref = entry.ref,

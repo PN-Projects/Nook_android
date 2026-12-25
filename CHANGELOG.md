@@ -2,6 +2,16 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Photo Viewer (2026-12-25)
+
+### Changed
+- **Photos open full screen on black**, with a close button at the top (ADR-085).
+- **Pinch or double tap to zoom** (up to 5x), and drag to look around while zoomed; in the chat and in the vault.
+- **Swipe down to close** a photo or video at normal size. A view-once item is still erased the moment it closes, however it closes.
+
+### Not verified
+- Checked on emulators only. Not tried on real phones.
+
 ## Call Screen (2026-12-25)
 
 ### Changed

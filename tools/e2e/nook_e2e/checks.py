@@ -35,6 +35,9 @@ EXPECTED_PERMISSIONS = {
     "android.permission.RECEIVE_BOOT_COMPLETED",
     # Delivery hold (ADR-084): its foreground service type, for at most two minutes after Nook leaves the screen.
     "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+    # Capture Shield (ADR-101): Android 14's screenshot and Android 15's recording callbacks; normal, install-time.
+    "android.permission.DETECT_SCREEN_CAPTURE",
+    "android.permission.DETECT_SCREEN_RECORDING",
 }
 IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 HEX_TOKEN = re.compile(r"(?<![\w:.])[0-9a-f:]{2,39}(?![\w:.])", re.IGNORECASE)

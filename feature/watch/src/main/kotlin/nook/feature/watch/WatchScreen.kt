@@ -190,6 +190,9 @@ private fun Player(viewModel: WatchViewModel, ui: WatchUi, onLeave: () -> Unit) 
     }
     val playing = player?.playing == true
     val duration = ui.durationMillis
+    // ADR-105: the person's own subtitle file, for this session only.
+    val own by coordinator.subtitleUi.collectAsStateWithLifecycle()
+    val addSubtitleFile = rememberSubtitlePicker(viewModel)
     val volumeLabel = stringResource(R.string.watch_volume, (volume * PERCENT).toInt())
     val brightnessLabel = stringResource(R.string.watch_brightness, (brightness * PERCENT).toInt())
 
@@ -358,6 +361,18 @@ private fun Player(viewModel: WatchViewModel, ui: WatchUi, onLeave: () -> Unit) 
         // Over the picture, under the controls; takes no touches.
         if (!pip) WatchReactionLayer(viewModel)
 
+        val ownTrack = own.track
+        if (player != null && own.shown && ownTrack != null) {
+            OwnSubtitleText(
+                player = player,
+                track = ownTrack,
+                delayMillis = own.delayMillis,
+                raised = controls && !pip && !locked,
+                small = pip,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
+
         StatusCenter(ui, Modifier.align(Alignment.Center))
 
         // Stream mode, as the guest: the link is slower than the film (ARCHITECTURE.md section 6.2).
@@ -480,7 +495,18 @@ private fun Player(viewModel: WatchViewModel, ui: WatchUi, onLeave: () -> Unit) 
             }
         }
     }
-    if (tracks && player != null && !pip) TracksDialog(player, onDismiss = { tracks = false })
+    if (tracks && player != null && !pip) {
+        val choices = OwnSubtitleChoices(
+            ui = own,
+            onAddFile = addSubtitleFile,
+            onShow = coordinator::showOwnSubtitles,
+            onShift = coordinator::shiftSubtitles,
+        )
+        TracksDialog(player, choices) {
+            tracks = false
+            coordinator.clearSubtitleProblem()
+        }
+    }
     if (speeds && !pip) {
         SpeedDialog(
             current = ui.speedPermille,

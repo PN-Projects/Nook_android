@@ -28,6 +28,8 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -36,9 +38,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import nook.core.designsystem.component.NookAlertDialog
 import nook.core.designsystem.component.NookCompactButton
 import nook.core.designsystem.component.NookConfirmDialog
 import nook.core.designsystem.component.NookIcon
+import nook.core.designsystem.component.NookPrimaryButton
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.icon.NookIcons
 import nook.core.designsystem.theme.Nook
@@ -92,6 +96,11 @@ class WatchViewModel @Inject constructor(
     fun clearNotice() = coordinator.clearNotice()
 
     fun noPicker() = coordinator.noPicker()
+
+    /** The resume offer's answer (ADR-105): from the remembered position, or from the start. */
+    fun startFrom(resume: Boolean) = coordinator.startFrom(resume)
+
+    fun cancelStart() = coordinator.cancelStart()
 }
 
 /** Whether the full-screen player belongs on screen. */
@@ -132,7 +141,54 @@ fun rememberWatchStarter(viewModel: WatchViewModel): () -> Unit {
             onDismiss = { picked = null },
         )
     }
+    ui.resumeOffer?.let { offered ->
+        ResumeOfferDialog(
+            positionMillis = offered,
+            onResume = { viewModel.startFrom(resume = true) },
+            onStartOver = { viewModel.startFrom(resume = false) },
+            onDismiss = viewModel::cancelStart,
+        )
+    }
     return { launcher.pick(viewModel) }
+}
+
+/**
+ * "Resume from 42:10" or "Start over" (ADR-105), before the invitation goes. Dismissing proposes nothing. The film's
+ * name is not repeated here: the person picked it a moment ago.
+ */
+@Composable
+private fun ResumeOfferDialog(
+    positionMillis: Long,
+    onResume: () -> Unit,
+    onStartOver: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    NookAlertDialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.Inherit),
+        containerColor = Nook.colors.surfaceRaised,
+        title = {
+            Text(stringResource(R.string.watch_resume_title), style = Nook.type.title, color = Nook.colors.textPrimary)
+        },
+        text = {
+            Text(stringResource(R.string.watch_resume_body), style = Nook.type.body, color = Nook.colors.textPrimary)
+        },
+        confirmButton = {
+            Column(verticalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
+                NookPrimaryButton(
+                    text = stringResource(R.string.watch_resume_from, formatTime(positionMillis)),
+                    onClick = onResume,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                NookQuietButton(
+                    text = stringResource(R.string.watch_start_over),
+                    onClick = onStartOver,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        dismissButton = { NookQuietButton(text = stringResource(R.string.watch_cancel), onClick = onDismiss) },
+    )
 }
 
 /**

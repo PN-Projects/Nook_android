@@ -228,6 +228,17 @@ internal class WatchPlayer(
             if (!released) exo.volume = value.coerceIn(0f, 1f)
         }
 
+    /**
+     * Turns the film's own subtitle tracks on or off. Off while the person's own subtitle file shows (ADR-105), so two
+     * sets of subtitles never overlap; on again leaves the track choice to the player's default.
+     */
+    fun embeddedSubtitles(enabled: Boolean) {
+        if (released) return
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !enabled)
+            .build()
+    }
+
     fun release() {
         if (released) return
         released = true

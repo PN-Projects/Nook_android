@@ -7,6 +7,9 @@ dependencies {
     implementation(project(":core:media"))
     implementation(project(":core:protocol"))
     implementation(project(":core:rtc"))
+    // Remembered watch positions (ADR-105): the encrypted database's watch_progress table and the Keystore HMAC key.
+    implementation(project(":core:storage"))
+    implementation(project(":core:crypto"))
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.process)

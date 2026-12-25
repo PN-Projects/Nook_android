@@ -2,6 +2,23 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Watch Together: Resume and Your Own Subtitles (2026-12-25)
+
+### Added
+- **Pick up where you left off** (ADR-105). When you invite your partner to a film you stopped partway through, Nook asks "Resume from 42:10" or "Start over" before the invitation goes, and both phones start at that place after the countdown. A position is offered only from a minute in and not in the last three minutes. Each phone keeps the last 50 films in its own encrypted storage (and in archives you export), named by a keyed code instead of the film's name, with no film length.
+- **Forget watch positions** (ADR-105). Settings, Privacy, Watch together: forgets every remembered position and the key that named them.
+- **Your own subtitle file** (ADR-105). In Audio and subtitles, "Add a subtitle file" opens the file picker for an SRT or WebVTT file on this phone. Its subtitles show over the film instead of the film's own, with a delay you can move from −5 to +5 seconds in tenths of a second. The file is read once, up to 2 MB, and kept in memory for this film only. It is never sent to your partner and never saved by Nook.
+
+### Fixed (security review, before release)
+- No film length is stored next to a remembered position, so a row cannot be matched to a film by its length.
+- "Forget watch positions" is no longer undone by a film still playing.
+- The resume question closes when it is out of date (your partner invited first, the connection dropped, Nook left the screen or a panic lock ran).
+- The Keystore key's name states the lock policy it really has on Android 8.
+- A subtitle file that cannot be read, or a file app that never answers, ends with a message instead of leaving "Add a subtitle file" disabled.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. Not yet seen on a device: the resume and subtitle screens, the file picker with real file apps, the Keystore key that names remembered films, and a resumed start on two phones.
+
 ## Games (2026-12-25)
 
 ### Added

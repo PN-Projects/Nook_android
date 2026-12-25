@@ -227,6 +227,37 @@ interface WatchDao {
     @Upsert
     suspend fun saveProgress(progress: WatchProgressEntity)
 
+    @Query("SELECT COUNT(*) FROM watch_progress")
+    suspend fun progressCount(): Int
+
+    /** The [count] least recently watched rows; ties go by key, so the order is total. */
+    @Query(
+        """
+        DELETE FROM watch_progress WHERE fingerprint IN
+        (SELECT fingerprint FROM watch_progress ORDER BY last_watched_at ASC, fingerprint ASC LIMIT :count)
+        """,
+    )
+    suspend fun deleteOldestProgress(count: Int)
+
+    @Query("DELETE FROM watch_progress WHERE fingerprint = :fingerprint")
+    suspend fun deleteProgress(fingerprint: String)
+
+    @Query("DELETE FROM watch_progress")
+    suspend fun clearProgress()
+
+    /**
+     * Saves [progress] and keeps only the [cap] most recently watched rows (ADR-105), in one transaction, so the table
+     * never holds more than [cap] rows after a save (an archive import may add more; the next save trims them).
+     * O(cap log cap) on the table, which holds at most [cap] + 1 rows here.
+     */
+    @Transaction
+    suspend fun saveProgressBounded(progress: WatchProgressEntity, cap: Int) {
+        require(cap > 0) { "Invariant: a positive cap" }
+        saveProgress(progress)
+        val over = progressCount() - cap
+        if (over > 0) deleteOldestProgress(over)
+    }
+
     @Upsert
     suspend fun saveSubtitle(asset: SubtitleAssetEntity)
 

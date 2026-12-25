@@ -42,6 +42,7 @@ Not a separate table: the Message table with state Queued, Sending or Sent (outg
 
 ### WatchProgress
 File fingerprint (primary key), display name, last position, duration, last watched time, preferred audio language, preferred subtitle language.
+As built (ADR-105): the key column holds `w1.` and the hex HMAC-SHA256, under a non-exportable Keystore key, of the film's size and content fingerprint; the display name and language columns stay empty (no film name is stored) and the duration column is always 0 (a film's exact length would identify it; the offer rule is applied when a position is written). At most 50 rows: each save trims the least recently watched rows in the same transaction (O(cap log cap)); a position not worth offering (under a minute, or in the last three minutes) deletes the row. "Forget watch positions" deletes every row and the key; copies taken earlier keep only positions and watched times that no longer link to a film. The archive (ADR-082) carries the rows as they are (keyed name, position, watched time); another phone cannot recompute their keys, so they are never offered there.
 
 ### SubtitleAsset
 Fingerprint of the video, language tag, label, encrypted file reference, source (Mine, Partner).

@@ -45,6 +45,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -59,7 +60,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -106,6 +106,18 @@ import nook.core.stickers.ui.StickerCache
 import nook.core.stickers.ui.StickerImage
 import nook.core.storage.db.MessageKind
 import nook.core.storage.db.SystemLines
+import nook.feature.chat.voice.HoldToRecordHint
+import nook.feature.chat.voice.HoldToRecordMic
+import nook.feature.chat.voice.LocalVoiceNotes
+import nook.feature.chat.voice.RecordingDisclosure
+import nook.feature.chat.voice.RecordingStrip
+import nook.feature.chat.voice.VoiceComposer
+import nook.feature.chat.voice.VoiceGesture
+import nook.feature.chat.voice.VoiceNoteViewModel
+import nook.feature.chat.voice.VoiceNotes
+import nook.feature.chat.voice.VoiceSink
+import nook.feature.chat.voice.rememberVoiceComposer
+import nook.feature.chat.voice.voiceDisclosure
 import java.time.Instant
 import java.time.ZoneId
 
@@ -135,6 +147,7 @@ fun ChatScreen(
     media: ChatMediaViewModel = hiltViewModel(),
     stickers: ChatStickers? = null,
     chrome: ChatChrome = ChatChrome(),
+    voiceNotes: VoiceNoteViewModel = hiltViewModel(),
 ) {
     val items by viewModel.items.collectAsStateWithLifecycle()
     val waiting by viewModel.waiting.collectAsStateWithLifecycle()
@@ -150,8 +163,8 @@ fun ChatScreen(
     var viewing by remember { mutableStateOf<ChatItem?>(null) }
     val opener = rememberViewerOpener(freshness, media) { viewing = it }
     var camera by rememberSaveable { mutableStateOf(false) }
-    var voice by rememberSaveable { mutableStateOf(false) }
     VisibleWhileResumed(viewModel)
+    val voice = rememberVoiceNotes(voiceNotes, items, freshness, presence)
     // The partner may have changed the disappearing timer while the chat was away.
     LifecycleResumeEffect(media) {
         media.reloadSettings()
@@ -188,24 +201,25 @@ fun ChatScreen(
             MoreWaitingNotice(viewModel)
             problem?.let { ProblemNotice(it, media) }
         }
-        Messages(
-            items = items,
-            viewModel = viewModel,
-            media = media,
-            onView = opener,
-            onReply = {
-                editing = null
-                replyTo = it
-            },
-            onEdit = {
-                replyTo = null
-                editing = it
-            },
-            sticker = sticker,
-            modifier = Modifier.weight(1f),
-        )
+        CompositionLocalProvider(LocalVoiceNotes provides voice) {
+            Messages(
+                items = items,
+                viewModel = viewModel,
+                media = media,
+                onView = opener,
+                onReply = {
+                    editing = null
+                    replyTo = it
+                },
+                onEdit = {
+                    replyTo = null
+                    editing = it
+                },
+                sticker = sticker,
+                modifier = Modifier.weight(1f),
+            )
+        }
         if (waiting > 0) Notice(pluralStringResource(R.plurals.chat_waiting, waiting, waiting))
-        if (voice) VoiceBar(media, onDone = { voice = false })
         // The tray sits above the composer, inside this window, so the chat's capture protection covers it.
         if (editing == null) stickers?.let { Tray(it, flow, sendSticker) }
         Composer(
@@ -218,7 +232,7 @@ fun ChatScreen(
             },
             media = media,
             onCamera = { camera = true },
-            onVoice = { voice = true },
+            voice = voiceNotes,
             onStickers = { flow.tray = !flow.tray }.takeIf { stickers != null },
         )
     }
@@ -881,7 +895,7 @@ private fun Composer(
     onDone: () -> Unit,
     media: ChatMediaViewModel,
     onCamera: () -> Unit,
-    onVoice: () -> Unit,
+    voice: VoiceNoteViewModel,
     onStickers: (() -> Unit)?,
 ) {
     val state = rememberTextFieldState()
@@ -892,7 +906,6 @@ private fun Composer(
     LaunchedEffect(state) {
         snapshotFlow { state.text.isNotEmpty() }.collect { typing -> viewModel.typing(typing) }
     }
-    var focused by remember { mutableStateOf(false) }
     val typed by remember { derivedStateOf { state.text.isNotBlank() } }
     val send = {
         val text = state.text.toString()
@@ -916,38 +929,128 @@ private fun Composer(
             state.clearText()
             onDone()
         })
-        // Shown while the person writes: protection can be chosen before the first word goes in (security review L7).
-        val writing = focused || typed || protect
-        if (editing == null && writing) ProtectChip(protect, onToggle = { protect = !protect })
+        // ADR-091: hold the microphone to record, release to send; the reply and protection go with the note.
+        val recorder = rememberVoiceRecorder(media, voice, replyTo, protect, onDone)
+        val partnerName by media.partnerName.collectAsStateWithLifecycle()
+        val shown = voiceDisclosure(editing = editing != null, recording = recorder.recording, protect = protect)
+        // Shown whenever a new message can be written or recorded, so protection can be chosen before the first
+        // word goes in (security review L7) and before a held voice note is released (FR-MEDIA-19).
+        if (shown.protectChip) ProtectChip(protect, onToggle = { protect = !protect })
+        // A held note skips the send preview, so what it said is on screen before the release (FR-MEDIA-5).
+        if (shown.verified) RecordingDisclosure(partnerName, bestEffort = shown.bestEffort)
+        if (recorder.hint) HoldToRecordHint()
         Row(verticalAlignment = Alignment.Bottom) {
-            if (editing == null) AttachButton(media, onCamera = onCamera, onVoice = onVoice)
-            NookMessageField(
-                state = state,
-                label = stringResource(R.string.chat_composer),
-                maxLength = ChatCodec.MAX_TEXT_BYTES / MAX_BYTES_PER_CHAR,
-                modifier = Modifier
-                    .weight(1f)
-                    .onFocusChanged { focused = it.isFocused },
-                filled = true,
-                trailing = if (editing == null && onStickers != null) {
-                    { NookIconButton(NookIcons.Sticker, stringResource(R.string.chat_stickers), onClick = onStickers) }
-                } else {
-                    null
-                },
-            )
-            // The microphone becomes send as soon as there is something to send (ADR-074 item 1).
-            if (typed || editing != null) {
-                NookIconButton(
-                    icon = if (editing != null) NookIcons.Check else NookIcons.Send,
-                    label = stringResource(R.string.chat_send),
-                    onClick = send,
-                    tint = Nook.colors.background,
-                    container = Nook.colors.us,
-                )
+            if (recorder.recording) {
+                RecordingStrip(recorder, Modifier.weight(1f))
             } else {
-                NookIconButton(NookIcons.Mic, stringResource(R.string.media_record_voice), onClick = onVoice)
+                if (editing == null) AttachButton(media, onCamera = onCamera, onVoice = { recorder.startLocked() })
+                NookMessageField(
+                    state = state,
+                    label = stringResource(R.string.chat_composer),
+                    maxLength = ChatCodec.MAX_TEXT_BYTES / MAX_BYTES_PER_CHAR,
+                    modifier = Modifier.weight(1f),
+                    filled = true,
+                    trailing = if (editing == null && onStickers != null) {
+                        {
+                            NookIconButton(
+                                NookIcons.Sticker,
+                                stringResource(R.string.chat_stickers),
+                                onClick = onStickers,
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                )
+            }
+            SendOrMic(
+                sendable = typed || editing != null,
+                editing = editing != null,
+                recorder = recorder,
+                onSend = send
+            )
+        }
+    }
+}
+
+/** The microphone becomes send as soon as there is something to send (ADR-074 item 1); none while locked. */
+@Composable
+private fun SendOrMic(sendable: Boolean, editing: Boolean, recorder: VoiceComposer, onSend: () -> Unit) {
+    if (sendable) {
+        NookIconButton(
+            icon = if (editing) NookIcons.Check else NookIcons.Send,
+            label = stringResource(R.string.chat_send),
+            onClick = onSend,
+            tint = Nook.colors.background,
+            container = Nook.colors.us,
+        )
+    } else if (recorder.state !is VoiceGesture.State.Locked) {
+        HoldToRecordMic(recorder)
+    }
+}
+
+/** The composer's recorder: a held note goes to [media] with the reply and protection chosen in the composer. */
+@Composable
+private fun rememberVoiceRecorder(
+    media: ChatMediaViewModel,
+    voice: VoiceNoteViewModel,
+    replyTo: ChatItem?,
+    protect: Boolean,
+    onDone: () -> Unit,
+): VoiceComposer {
+    val shown by voice.contentShown.collectAsStateWithLifecycle()
+    return rememberVoiceComposer(
+        sink = VoiceSink(
+            newFile = { media.newRecording("m4a") },
+            discard = media::discardRecording,
+            send = { file ->
+                media.sendVoiceNote(file, replyTo?.id, protect)
+                onDone()
+            },
+        ),
+        contentShown = shown,
+        beforeRecording = voice::pause,
+    )
+}
+
+/**
+ * The bubbles' voice notes: a protected note plays only with a fresh lock (UX_SPEC.md 3.7, as the viewer). Whatever
+ * plays pauses when the screen pauses or a call starts, and is released (its decrypting channel and file key freed)
+ * when the app goes to the background, when the conversation leaves the screen, and when the note itself leaves
+ * [items]: deleted for both, disappeared or shredded (ADR-091 item 3).
+ */
+@Composable
+private fun rememberVoiceNotes(
+    voice: VoiceNoteViewModel,
+    items: List<ChatItem>,
+    freshness: LockFreshness,
+    presence: Presence,
+): VoiceNotes {
+    val context = LocalContext.current
+    val title = stringResource(R.string.media_reauth_title)
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner, voice) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> voice.pause()
+                Lifecycle.Event.ON_STOP -> voice.release()
+                else -> Unit
             }
         }
+        owner.lifecycle.addObserver(observer)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            voice.release()
+        }
+    }
+    LaunchedEffect(presence) { if (presence == Presence.InCall) voice.pause() }
+    val loaded by voice.playback.collectAsStateWithLifecycle()
+    val loadedId = loaded.id
+    LaunchedEffect(items, loadedId) {
+        if (loadedId != null && !stillPlayable(items, loadedId)) voice.releaseIf(loadedId)
+    }
+    return remember(voice, freshness, context, title) {
+        VoiceNotes(voice) { protected -> !protected || freshEnough(freshness, context, title) }
     }
 }
 

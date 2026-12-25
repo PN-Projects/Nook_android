@@ -113,11 +113,52 @@ class ChatMediaViewModel @Inject constructor(
         importing.value = false
     }
 
+    /**
+     * A voice note recorded by holding the microphone goes as soon as the finger lifts (ADR-091), with no preview:
+     * the same import, stripping and offer as any recording. Until the first-media notice was seen it opens the send
+     * preview instead, so that notice still comes first (INTIMATE_MEDIA_PROTECTION.md section 6). Takes [file] over:
+     * it is shredded whatever happens.
+     */
+    // ATOMIC: the cleanup that shreds the recording must run even if the screen was already cleared.
+    @OptIn(DelicateCoroutinesApi::class)
+    fun sendVoiceNote(file: File, replyTo: String?, protect: Boolean) {
+        if (!settingsState.value.introSeen) {
+            importRecording(file, AttachmentKind.VoiceNote)
+            return
+        }
+        viewModelScope.launch(start = CoroutineStart.ATOMIC) {
+            try {
+                importing.value = true
+                mediaProblem.value = null
+                when (val imported = importer.fromRecording(file, AttachmentKind.VoiceNote)) {
+                    is Outcome.Failure -> mediaProblem.value = imported.error.code
+                    is Outcome.Success -> offer(imported.value, "", protect, viewOnce = false, replyTo, origin = null)
+                }
+            } finally {
+                importing.value = false
+                importer.discardRecording(file)
+            }
+        }
+    }
+
     /** Offers the draft; a refused send shreds it (nothing waits that the person did not see go). */
     fun sendDraft(caption: String, protect: Boolean, viewOnce: Boolean, replyTo: String?) {
         val item = draftState.value ?: return
         draftState.value = null
         val origin = draftOrigin.also { draftOrigin = null }
+        viewModelScope.launch { offer(item, caption, protect, viewOnce, replyTo, origin) }
+    }
+
+    // One value per choice of the send preview.
+    @Suppress("LongParameterList")
+    private suspend fun offer(
+        item: ImportedMedia,
+        caption: String,
+        protect: Boolean,
+        viewOnce: Boolean,
+        replyTo: String?,
+        origin: Uri?,
+    ) {
         val once = viewOnce && item.kind in VIEW_ONCE_KINDS
         val offer = AttachmentDraft(
             attachmentId = item.attachmentId,
@@ -135,14 +176,12 @@ class ChatMediaViewModel @Inject constructor(
             viewOnce = once,
             replyTo = replyTo,
         )
-        viewModelScope.launch {
-            when (val sent = engine.sendAttachment(offer)) {
-                is Outcome.Failure -> {
-                    importer.discard(item)
-                    mediaProblem.value = sent.error.code
-                }
-                is Outcome.Success -> deleteOfferState.value = origin
+        when (val sent = engine.sendAttachment(offer)) {
+            is Outcome.Failure -> {
+                importer.discard(item)
+                mediaProblem.value = sent.error.code
             }
+            is Outcome.Success -> deleteOfferState.value = origin
         }
     }
 

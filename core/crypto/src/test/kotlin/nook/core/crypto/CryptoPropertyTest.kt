@@ -299,8 +299,10 @@ class CryptoPropertyTest {
         val plain = random.nextBytes(StreamingFileCipher.SEGMENT_SIZE * 3)
         val sink = ByteArrayOutputStream()
         StreamingFileCipher.encryptingStream(key, sink, ad).orFail().use { it.write(plain) }
-        // Tamper with the middle segment only: the final segment still verifies at open.
-        val bytes = sink.toByteArray().also { it[StreamingFileCipher.SEGMENT_SIZE + 100] = 0x7f.toByte() }
+        // Tamper with the middle segment only: the final segment still verifies at open. Flip bits rather than write a
+        // constant: a random ciphertext byte already equal to the constant (1 in 256) would leave the file intact.
+        val at = StreamingFileCipher.SEGMENT_SIZE + 100
+        val bytes = sink.toByteArray().also { it[at] = (it[at].toInt() xor 0x5A).toByte() }
         val channel = StreamingFileCipher.seekableDecrypting(key, InMemoryChannel(bytes), ad).orFail()
         val error = runCatching {
             channel.position(StreamingFileCipher.SEGMENT_SIZE + 10L).read(ByteBuffer.allocate(100))

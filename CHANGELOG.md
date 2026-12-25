@@ -2,6 +2,16 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Voice Notes (2026-12-25)
+
+### Added
+- **Hold the microphone to record a voice note, and let go to send it** (ADR-091). Slide left to cancel, or slide up to keep recording hands-free and send when you are ready. A pulsing red dot and a timer show while you record; with reduced motion the dot stays still. A tap that is too short to be a note shows a short hint instead of sending.
+- **Voice notes play right in the conversation:** a play button, a waveform that fills as it plays (tap or drag it to jump), the time, and a 1x / 1.5x / 2x speed chip. Only one note plays at a time. Playback pauses when you leave the chat, lock or cover Nook, or a call starts.
+- **Waveforms are worked out on each phone** from the encrypted copy in the vault, as it is read. Nothing extra is sent, no unencrypted file is written, and only the small bar shapes are kept in memory, until Nook locks.
+
+### Not verified
+- Checked in JVM tests only (waveform maths, the one-player rules, speed cycling, the hold-to-record gestures). Not tried on emulators or real phones, and not with TalkBack on a device.
+
 ## Thinking of You (2026-12-25)
 
 ### Added

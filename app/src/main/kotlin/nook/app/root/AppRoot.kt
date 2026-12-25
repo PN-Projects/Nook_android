@@ -78,7 +78,6 @@ import nook.feature.qualitylab.QualityLabPanel
 import nook.feature.restore.ArchiveScreen
 import nook.feature.restore.RestoreBanner
 import nook.feature.room.RoomScreen
-import nook.feature.together.TogetherPanel
 import nook.feature.settings.PartnerSummary
 import nook.feature.settings.PrivacySettings
 import nook.feature.settings.SettingsScreen
@@ -87,6 +86,7 @@ import nook.feature.settings.UpdateStatus
 import nook.feature.stickers.SaveToPackHost
 import nook.feature.stickers.StickerMakeHost
 import nook.feature.stickers.StickerTrayHost
+import nook.feature.together.TogetherPanel
 import nook.feature.vault.MakeSticker
 import nook.feature.vault.VaultScreen
 import nook.feature.watch.WatchBanner

@@ -24,6 +24,17 @@ All notable changes, one section per milestone (docs/ROADMAP.md). Generated code
 ### Not verified
 - Checked in JVM tests only; not on emulators or real phones. Android's screenshot and recording callbacks, the banner, the hold gesture and the TalkBack alternative have not been seen on a device, and the manual acceptance test (INTIMATE_MEDIA_PROTECTION.md section 7, test 11) and the security review of this change are still owed.
 
+## Panic Lock and Discreet Mode (2026-12-25)
+
+### Added
+- **Panic lock** (ADR-098, FR-SEC-6): press and hold the Lock tab on the edge of any screen, shake the phone (when "Shake to lock" is on), or tap the "Lock Nook" tile in Quick Settings. Nook covers a running call's camera and microphone first, pauses a film, drops decrypted stickers and previews from memory, locks, and goes to the background. Locking ends a call that is running, as any lock does. Doing it twice, or while already locked, changes nothing.
+- **Shake to lock** (off by default) and **Discreet mode** (off by default) in Settings, under "Quick lock and discretion".
+- **Discreet mode** (FR-SEC-5): every Nook notification says only "New activity", with nothing on the lock screen, and Nook's preview in recent apps stays hidden (on Android 12 and older this also blocks screenshots of Nook while it is on). The launcher name and icon do not change.
+- The "Lock Nook" Quick Settings tile is labelled just "Lock" in discreet mode.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The tile, the shake on a real accelerometer, moving Nook to the background and how the notifications look have not been seen on a device.
+
 ## Private and Sleep Calls (2026-12-25)
 
 ### Added

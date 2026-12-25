@@ -57,7 +57,7 @@ Heart burst, floating hearts, kiss mark, lips-blown kiss, laugh bubbles, fire, t
 Original short sounds (synthesized or CC0-licensed with license kept): message tick, sticker pop, partner kiss, heart pulse, connect chime, disconnect softly, countdown ticks, sealed reveal, soft alarm, call ringtone "heartbeat" for local use. Haptic patterns: tick, double-tick, heartbeat (lub-dub), kiss (soft pulse), knock (three taps), hug (slow rising), hold hands (sustained gentle). Every sound and haptic has a settings toggle and respects system silent and Do Not Disturb.
 
 ### 3.5 App icons
-Primary icon (overlapping circles over a night sky), alternate icons (rose, moon, minimal), and discreet-mode aliases with neutral labels and icons (for example a calculator-style or notes-style icon). Adaptive and monochrome themed variants included.
+Primary icon (overlapping circles over a night sky), alternate icons (rose, moon, minimal), and discreet-mode aliases with neutral labels and icons (for example a calculator-style or notes-style icon). *Status (ADR-098): not built. An alias must not make Nook pass for another app, so it needs a neutral label and a Nook-owned icon that imitate none; the Quick Settings tile's Lock glyph is the only new icon so far.* Adaptive and monochrome themed variants included.
 
 ### 3.6 Fonts
 A bundled humanist sans for UI and a soft display serif for numerals and moments; plus a handwritten-style font used only for sealed letters and text stickers. Licenses stored with the assets.

@@ -279,6 +279,7 @@ Acceptance: all acceptance tests in INTIMACY_MODE.md section 6.
 
 Deliverables: optional per-frame media encryption layer with measured CPU cost; padding to size buckets; evaluation of hybrid post-quantum key agreement (ADR-027); external security review preparation; encrypted backup and restore; manual signaling fallback; subtitle files; resume positions; edit and delete-for-both; picture-in-picture; discreet mode; panic lock; screenshot and recording detection; hold-to-view; environment integrity warnings; guarded export; optional remote wipe request; optional wake-up nudge; battery and OEM guidance screens; soak tests; performance documentation.
 Acceptance: full security checklist ticked; soak test clean; battery report recorded.
+Status (2026-12-25, ADR-098): the panic lock (press and hold the Lock tab, shake when enabled, the "Lock Nook" Quick Settings tile) and discreet mode (neutral "New activity" notifications hidden on the lock screen, recents preview hidden) are built. The discreet launcher alias is not built. Checked in JVM tests only.
 
 ## M11 — Release
 

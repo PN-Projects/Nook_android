@@ -37,7 +37,7 @@ class CaptureNoticesTest {
     fun `three at once, then one a minute`() = runTest {
         val clock = Clock()
         val noted = mutableListOf<CaptureKind>()
-        val notices = CaptureNotices(clock) { noted += it }
+        val notices = CaptureNotices(clock, shown = { true }) { noted += it }
         repeat(CaptureNotices.BURST) { assertTrue(notices.on(ScreenCaptureKind.Screenshot)) }
         assertFalse("over the limit: shown to this person only", notices.on(ScreenCaptureKind.Recording))
         clock.nanos += 30 * NANOS_PER_SECOND
@@ -51,7 +51,7 @@ class CaptureNoticesTest {
     fun `a burst of screenshots is bounded however long it lasts`() = runTest {
         val clock = Clock()
         var noted = 0
-        val notices = CaptureNotices(clock) { noted++ }
+        val notices = CaptureNotices(clock, shown = { true }) { noted++ }
         // One screenshot a second for an hour.
         repeat(3_600) {
             notices.on(ScreenCaptureKind.Screenshot)
@@ -63,12 +63,29 @@ class CaptureNoticesTest {
     @Test
     fun `a secure screen hands nothing to the chat`() = runTest {
         var noted = 0
-        val notices = CaptureNotices(Clock()) { noted++ }
+        val notices = CaptureNotices(Clock(), shown = { true }) { noted++ }
         // As CaptureWatch does: only captures the decision keeps reach the chat.
         ScreenCaptureKind.entries.forEach { kind ->
             if (CaptureDecision.notice(kind, CaptureSupport.ScreenshotsAndRecordings, secure = true)) notices.on(kind)
         }
         assertEquals(0, noted)
+    }
+
+    @Test
+    fun `a capture while content is hidden is dropped, not kept for later, and takes no token`() = runTest {
+        val clock = Clock()
+        var shown = false
+        val noted = mutableListOf<CaptureKind>()
+        val notices = CaptureNotices(clock, shown = { shown }) { noted += it }
+        // Integration review L2: a lock or panic closes protected views and a recording is reported meanwhile.
+        repeat(CaptureNotices.BURST + 2) {
+            ScreenCaptureKind.entries.forEach { assertFalse(notices.on(it)) }
+        }
+        assertTrue("nothing reaches the chat while veiled or locked", noted.isEmpty())
+        shown = true
+        // Nothing was kept: only a new capture is handed on, and the dropped ones used none of the burst.
+        repeat(CaptureNotices.BURST) { assertTrue(notices.on(ScreenCaptureKind.Recording)) }
+        assertEquals(List(CaptureNotices.BURST) { CaptureKind.Recording }, noted)
     }
 
     @Test

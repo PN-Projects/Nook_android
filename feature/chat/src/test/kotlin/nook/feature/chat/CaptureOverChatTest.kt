@@ -35,6 +35,9 @@ class CaptureOverChatTest {
     private class Phone(test: TestScope, end: FakeChatPipe.End, seed: Long) {
         val store = MemoryChatStore()
         var pairing: ChatPairing? = ChatPairing(byteArrayOf(1, 2, 3), 0)
+
+        /** StorageSession.contentShown as the engine reads it on each capture notice. */
+        var shown: () -> Boolean = { true }
         var incoming = 0
         var apart = 0
         val chat = ChatEngine(
@@ -47,6 +50,7 @@ class CaptureOverChatTest {
             shareTypingAndRead = { true },
             onIncoming = { incoming += it },
             onQueuedApart = { apart++ },
+            contentShown = { shown() },
         ).also { it.start() }
 
         fun lines(direction: Direction) =
@@ -188,6 +192,51 @@ class CaptureOverChatTest {
         a.pairing = ChatPairing(byteArrayOf(1, 2, 3), 0)
         assertTrue(a.chat.noteCapture(CaptureKind.Screenshot) is Outcome.Failure)
         assertNull(a.lines(Direction.Outgoing).firstOrNull())
+    }
+
+    @Test
+    fun `nothing is queued while content is veiled or locked, and a notice while shown still is`() = runTest {
+        val pipe = FakeChatPipe().apply { features = WITH_BIT }
+        val a = Phone(this, pipe.offerer, 1)
+        val b = Phone(this, pipe.responder, 2)
+        pipe.connect()
+        settle()
+        // Integration review L2: veiled (a delivery hold behind the lock screen): storage open, content hidden.
+        a.shown = { false }
+        CaptureKind.entries.forEach { kind ->
+            val refused = a.chat.noteCapture(kind)
+            assertEquals(ErrorCode.STORAGE_LOCKED, (refused as Outcome.Failure).error.code)
+        }
+        // Locked: storage closed as well.
+        a.store.locked = true
+        CaptureKind.entries.forEach { assertTrue(a.chat.noteCapture(it) is Outcome.Failure) }
+        settle()
+        assertTrue("nothing stored", a.lines(Direction.Outgoing).isEmpty())
+        assertTrue("nothing reached the partner", b.lines(Direction.Incoming).isEmpty())
+
+        // Unlocked and shown again: dropped notices were not kept, and a new one still goes.
+        a.store.locked = false
+        a.shown = { true }
+        settle()
+        assertTrue("refused notices are dropped, not queued for later", a.lines(Direction.Outgoing).isEmpty())
+        val id = (a.chat.noteCapture(CaptureKind.Recording) as Outcome.Success).value
+        settle()
+        assertEquals(id, a.lines(Direction.Outgoing).single().id)
+        assertEquals(SystemLines.CAPTURE_RECORDING, b.lines(Direction.Incoming).single().body)
+    }
+
+    @Test
+    fun `a lock that lands between the check and the write stores nothing`() = runTest {
+        val pipe = FakeChatPipe().apply { features = WITH_BIT }
+        val a = Phone(this, pipe.offerer, 1)
+        // Shown at the first check, hidden by the time the transaction writes: the race of integration review L2.
+        var reads = 0
+        a.shown = { reads++ == 0 }
+        val result = a.chat.noteCapture(CaptureKind.Recording)
+        assertEquals(ErrorCode.STORAGE_LOCKED, (result as Outcome.Failure).error.code)
+        assertEquals("checked again inside the transaction", 2, reads)
+        settle()
+        assertTrue(a.lines(Direction.Outgoing).isEmpty())
     }
 
     private companion object {

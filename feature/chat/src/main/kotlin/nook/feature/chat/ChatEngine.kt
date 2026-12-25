@@ -150,6 +150,11 @@ class ChatEngine(
     private val onPartnerAlerts: (alerts: Boolean, texts: Boolean) -> Unit = { _, _ -> },
     /** This person edited or deleted their own message [id]: an early copy not yet sent is withdrawn (ADR-086). */
     private val onOwnChanged: (String) -> Unit = {},
+    /**
+     * Whether content shows now (StorageSession.contentShown: unlocked and not veiled, ADR-084). Read on every own
+     * capture notice, which is refused while false; false by default, so a notice fails closed (integration review L2).
+     */
+    private val contentShown: () -> Boolean = { false },
 ) {
     private sealed interface Input {
         class Link(val link: ChatLink?) : Input
@@ -1227,13 +1232,19 @@ class ChatEngine(
      * message (re-sent until the partner says it is stored). At most one of each kind waits: while one has not
      * reached the partner, a new one adds nothing. It never alerts a closed Nook (ADR-083): it is not something the
      * person wrote. O(log n + k), k the own messages still waiting.
+     *
+     * Refused with STORAGE_LOCKED unless [contentShown], checked first and again inside the transaction: a capture
+     * raised while a lock or panic closes protected views stores nothing, whatever the thread timing (integration
+     * review L2). A refused notice is dropped, never kept for later.
      */
     private suspend fun queueCapture(kind: CaptureKind): Outcome<String> {
+        if (!contentShown()) return failure(ErrorCode.STORAGE_LOCKED)
         if (alertState.value) return failure(ErrorCode.CRYPTO_IDENTITY_CHANGED)
         val paired = pairing() ?: return failure(ErrorCode.PEER_NO_PARTNER)
         val now = maxOf(clock.nowEpochMillis(), paired.pairedAtMillis)
         val code = kind.lineCode()
         val stored = store.transaction { tx ->
+            if (!contentShown()) return@transaction null
             if (tx.noticeWaiting(code)) return@transaction ""
             if (lastId == null) lastId = tx.newestOutgoing()?.let(MessageId::parse)
             val row = outgoingRow(nextId(now), code, null, captureProtected = false, disappearSeconds = 0)
@@ -1241,8 +1252,12 @@ class ChatEngine(
             tx.insert(row)
             row.id
         }
-        if (stored is Outcome.Success && stored.value.isNotEmpty()) requestFlush()
-        return stored
+        val id = when (stored) {
+            is Outcome.Failure -> return stored
+            is Outcome.Success -> stored.value ?: return failure(ErrorCode.STORAGE_LOCKED)
+        }
+        if (id.isNotEmpty()) requestFlush()
+        return Outcome.Success(id)
     }
 
     /**

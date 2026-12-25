@@ -18,7 +18,7 @@ import javax.inject.Inject
 /** Why the last action did not happen, in the screen's words. */
 enum class SealedProblem { TooLong, TimePassed, TooMany, Locked, Failed }
 
-/** The sealed letters screen (UX_SPEC.md 3.10, ADR-089). */
+/** The sealed letters screen (UX_SPEC.md 3.11, ADR-089). */
 @HiltViewModel
 class SealedViewModel @Inject constructor(private val reveals: SealedReveals) : ViewModel() {
     private val problemState = MutableStateFlow<SealedProblem?>(null)

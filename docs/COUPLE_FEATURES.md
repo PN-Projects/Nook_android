@@ -70,6 +70,8 @@ A single mechanism for items that arrive now but reveal later, created by one pa
 
 **C5. Love coupons (P2).** Redeemable coupons ("one long hug", "movie night of your choice") the partner can create, send, redeem and have acknowledged.
 
+Status (2026-12-25, ADR-089): C1 is built for text letters, carried by the shared collections engine inside the chat ratchet, with the time chosen in the partner's local time (no zone is ever sent), rewind and forward-jump checks, a reveal alarm that survives reboot and the neutral notification. JVM tests only. Photo, voice, sticker and video letters, C2 to C5 and the "peeked early" flag are not built yet.
+
 Tamper-evidence: the reveal uses both wall-clock and monotonic checks; if the system clock appears to have been moved backward or forward to peek, the item stays sealed until a consistent time is confirmed on next connection, and the sender may be informed with a gentle "peeked early" flag. This is a playful lock, not a security boundary, and the UI never claims otherwise.
 
 ### D. Shared Spaces

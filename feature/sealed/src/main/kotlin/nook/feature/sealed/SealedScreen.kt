@@ -52,7 +52,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
 /**
- * Sealed letters (UX_SPEC.md 3.10, COUPLE_FEATURES.md C1, ADR-089): letters for you as sealed envelopes with a
+ * Sealed letters (UX_SPEC.md 3.11, COUPLE_FEATURES.md C1, ADR-089): letters for you as sealed envelopes with a
  * countdown (never their words before they open), ready ones to open with a short animation (none under reduce
  * motion), opened ones in the letter face; and the letters you sent, which you may take back before they open. The
  * pencil writes a new one.

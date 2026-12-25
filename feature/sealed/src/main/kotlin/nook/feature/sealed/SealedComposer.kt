@@ -56,7 +56,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
 /**
- * Writing a sealed letter (UX_SPEC.md 3.10): the letter, the day and time it opens, and whether that time is in the
+ * Writing a sealed letter (UX_SPEC.md 3.11): the letter, the day and time it opens, and whether that time is in the
  * partner's zone (on by default: the partner's zone is never needed or sent; their phone reads the time in its own
  * zone). The note under it says plainly what the lock is and is not (rule 20). It is a page inside the sealed screen,
  * not a separate window; the pickers' dialogs inherit the window's secure flag.

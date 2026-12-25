@@ -2071,6 +2071,52 @@ Status: Accepted (2026-12-25). It builds COUPLE_FEATURES.md A5 (shared countdown
 - Not built yet: advance reminders on both phones (A6), "days together" counters, the home-screen widget (P1), a cover image, and the sealed surprise attached to a date (C4).
 - Checked in JVM tests only; not on emulators or real phones.
 
+## ADR-089 — Sealed letters ride the shared collections engine (M9B, C1 text)
+
+Status: Accepted (2026-12-25). Builds COUPLE_FEATURES.md C1 (scheduled reveal, P0) for **text only**. Photo, voice, sticker and video letters, C2 to C5, the voice alarm and the sender's "peeked early" flag are future work. It replaces the control messages SealedDeliver and SealedOpened that PROTOCOL.md section 14 listed for this purpose: they were never built.
+
+**Context.** A letter is written now and opens later on the partner's phone. Rule 19 requires it to ride the chat ratchet, never a static key. Rule 17 requires delivery to mean "stored on the partner's phone". It must survive both phones being offline, a reboot and process death. And features may not import each other: feature:sealed cannot call feature:chat.
+
+**Decision.**
+1. **Transport: the shared collections engine, not a new chat message.** Letters are items of one singleton shared collection, type 0x5E01, item type 1 (letter), registered by the app. The engine already gives what is needed:
+   - its operations ride the chat ratchet as chat type 7 (ADR-066), so rule 19 holds;
+   - they are stored in the encrypted database (SQLCipher) on both phones, the same at-rest protection as chat messages;
+   - they wait in an outbox while apart and are acknowledged once stored on the partner's phone (rule 17);
+   - they are bounded, paced and resynced.
+
+   Nothing in feature:chat, core:rtc or the chat wire format changes, so there is no feature-to-feature dependency and no per-feature sync (rule 12). The port is the engine's own: feature:sealed writes through `SharedEngine.change` and reads `SharedEngine.items`, and the app wires chat's ratchet to the engine as before. A partner build that does not register the type never receives letters: a batch goes only for types both phones listed. Letters then wait until both phones know the type.
+2. **The value codec lives in core:protocol** (`nook.core.protocol.sealed.SealedCodec`, PROTOCOL.md section 12.5), next to the other wire codecs, with golden bytes, a round-trip property, truncation, mutation and random-input tests. Layout: version (1), kind (1 = text), mode (1 = moment, 2 = local minute), time (i64), text (u16 length, 1 to 2,000 bytes of strict UTF-8). It is at most 2,013 bytes, inside the 2,048-byte shared value. An unknown kind (a newer phone's photo letter) is skipped, never shown wrong.
+3. **Sent and received are told apart by the engine's authenticated author.** `CollectionItem.valueByPartner` (core:shared, additive) is true when the value came from the partner's phone over the session. The letter carries no sender field that could be forged or go stale after a restore.
+4. **Reveal time without the partner's zone.** By default the sender picks a wall-clock time "in their time zone": the letter carries a *local minute* (date and time, no zone). The receiving phone reads it in its own current zone, so "Dec 31, 23:59" opens at 23:59 wherever the partner is, and nobody's zone is ever sent or needed (rule 11: nothing about either person's state is shared).
+   - Turning the switch off seals an exact *moment*, computed in the sender's zone, the same instant for both.
+   - Daylight-saving gaps move forward by the gap; a repeated hour opens at its first occurrence.
+   - **Zone pin:** a local-minute letter never opens earlier than it would have in the zone the receiver was in when it arrived. Moving the phone's zone east cannot open it up to a day early. Travelling west still opens it at the later local time.
+   - **Send window:** a moment must be in the future. A local minute must still be ahead somewhere on Earth (UTC-12). Both are at most five years ahead. A local time that has already passed where the partner is opens on arrival.
+5. **Seal and reveal state machine** (`SealedLedger`, pure). A received letter is Sealed, then Ready, then Opened. Phases only move forward and are kept per phone in two encrypted settings rows (`sealed.records`, `sealed.clock`; at most 512 records, oldest out first). Before Opened the screen is never given the text: a sealed or ready envelope shows only a countdown or "Ready to open". Opening plays a short flap animation, or none under reduce motion (the app's setting, or the phone's animator scale at 0).
+6. **Clock tamper evidence** (`ClockGuard`). It persists the high-water wall time and an anchor (wall time, boot-elapsed time, Android's `BOOT_COUNT`):
+   - **Rewound:** a wall clock more than 2 minutes below the high-water mark. Nothing opens, already opened letters stay open, and the screen says calmly that letters wait until the time looks right. This survives reboots.
+   - **Ahead:** within one boot, time may not run ahead of the anchor plus elapsed time by more than 2 minutes. Letters then open by the monotonic estimate, not the moved clock. The anchor does not move within a boot, so creeping forward under the tolerance gains nothing.
+   - **Release:** an inconsistency that lasts 24 hours of real time in one boot is accepted as the truth, so a phone whose clock was genuinely wrong is not stuck for ever. A clock that stayed wrong that long and is then put right looks moved forward to the guard, so for the next 24 hours letters open by the monotonic estimate, which is late by the size of the old error, never early.
+7. **Reveal while closed.**
+   - While Nook is unlocked, the engine evaluates at each opening instant, whenever letters change, and at least once a minute.
+   - It arms one AlarmManager alarm on the elapsed-realtime clock, so changing the wall clock neither fires it early nor delays it. The alarm uses `setExactAndAllowWhileIdle` only below Android 12, where no permission is needed. From Android 12 it uses the inexact `setAndAllowWhileIdle`, which can come some minutes late in Doze; opening Nook always checks at once. **No new permission:** SCHEDULE_EXACT_ALARM is not requested, and RECEIVE_BOOT_COMPLETED and POST_NOTIFICATIONS are already allow-listed.
+   - So the alarm can be re-armed after a reboot without the database, the next up to 16 opening instants (times only: no text, names or identifiers) are mirrored in app-private preferences. Like every Nook file they are excluded from backup and deleted by the wipe.
+   - Two non-exported receivers handle the alarm and BOOT_COMPLETED / MY_PACKAGE_REPLACED.
+   - A letter whose time came while the phone was off, offline or locked opens on the next unlock.
+8. **Notification:** "Something for you". There is no text, name or count, it is private on a secure lock screen, there is none while Nook is in the foreground, and there is none when the person hid Nook's notifications or that choice was never read (fail closed, ADR-083).
+9. **Bounds and cost.**
+   - At most 256 letters are read, both partners together, and a phone may have 128 of its own at once (PLATFORM_RESOURCE_EXHAUSTED beyond).
+   - The sender may take a letter back at any time, and the receiver may delete it once opened. Both remove it from both phones.
+   - One pass costs O(n log n) for n ≤ 256 letters, plus two settings reads and one write. Codecs are O(size). The clock guard is O(1).
+
+**Consequences.**
+- **A gentle lock, not a security boundary (honest claim, rule 20).** The receiving phone holds the letter and the key to read it, in the same encrypted database as chat. Sealing is a UI and time lock, not cryptographic time-lock: someone with the unlocked phone and tools can read a letter early, and a clock moved forward *before a reboot* is trusted (only the high-water mark survives a reboot). Key withholding by the sender was considered and rejected for this slice. It would need the sender's phone online at reveal time, which contradicts "opens while offline". The composer says so in one line.
+- **Metadata outside the database:** the alarm mirror holds up to 16 future instants in app-private storage. The alarm itself is visible to the OS as with any app.
+- **Without a boot count** (a platform that does not give one) a reboot is detected only when elapsed time went back, so a forward jump just before a long-uptime reboot could go unnoticed. That is the same playful-lock caveat.
+- **Delivery needs both phones online at once**, like every shared operation. Letters do not use the mailbox.
+- Media letters, C2 to C5 and the sender's "opened" and "peeked early" signals are not built.
+- Not verified on emulators or real phones (JVM tests only). The security-reviewer pass over this change is still owed.
+
 ## ADR-090 — Live reactions over calls and films (M9 overlays)
 
 Status: Accepted (2026-12-25). It builds the first traffic of the overlay channel (PROTOCOL.md section 9, ARCHITECTURE.md 6.4) for FR-WATCH-7 and the call's reactions (UX_SPEC.md 3.4 and 3.5), and resolves the open question of PROTOCOL.md section 4 about replays on that channel.

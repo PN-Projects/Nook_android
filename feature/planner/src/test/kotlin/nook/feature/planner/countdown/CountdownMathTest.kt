@@ -102,15 +102,17 @@ class CountdownMathTest {
 
     @Test
     fun `a midnight that a gap skips begins at the first valid instant`() {
-        // Cuba springs forward at midnight: on 2027-03-14 the clocks go from 00:00 straight to 01:00.
-        val havana = ZoneId.of("America/Havana")
-        val day = LocalDate.of(2027, 3, 14)
-        val left = CountdownMath.remaining(CountdownWhen.OnDay(day), millis("2027-03-13T12:00", havana), havana)
+        // Brazil sprang forward at midnight: on 2018-11-04 the clocks went from 00:00 straight to 01:00. A past
+        // transition, so the test does not depend on the time zone database's guess about future rules (CI and
+        // desktop JDKs ship different releases).
+        val saoPaulo = ZoneId.of("America/Sao_Paulo")
+        val day = LocalDate.of(2018, 11, 4)
+        val left = CountdownMath.remaining(CountdownWhen.OnDay(day), millis("2018-11-03T12:00", saoPaulo), saoPaulo)
         assertEquals(1L, left.days)
-        val begins = ZonedDateTime.ofInstant(Instant.ofEpochMilli(left.atMillis), havana)
-        assertEquals(LocalDateTime.parse("2027-03-14T01:00"), begins.toLocalDateTime())
+        val begins = ZonedDateTime.ofInstant(Instant.ofEpochMilli(left.atMillis), saoPaulo)
+        assertEquals(LocalDateTime.parse("2018-11-04T01:00"), begins.toLocalDateTime())
         // That day is 23 hours long, so at noon 11 of them have gone.
-        val noon = CountdownMath.remaining(CountdownWhen.OnDay(day), millis("2027-03-14T12:00", havana), havana)
+        val noon = CountdownMath.remaining(CountdownWhen.OnDay(day), millis("2018-11-04T12:00", saoPaulo), saoPaulo)
         assertEquals(11f / 23f, noon.ring, 1e-4f)
     }
 

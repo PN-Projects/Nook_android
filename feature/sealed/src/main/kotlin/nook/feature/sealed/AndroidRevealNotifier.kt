@@ -12,6 +12,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import nook.core.common.platform.NotificationQuiet
+import nook.core.designsystem.secure.DiscreetNotice
+import nook.core.designsystem.secure.NoticeText
 import nook.core.storage.notice.NoticeMirror
 
 /**
@@ -39,11 +41,15 @@ class AndroidRevealNotifier(context: Context) : RevealNotifier {
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(nook.core.assets.R.drawable.ic_launcher_monochrome)
-            .setContentTitle(context.getString(R.string.sealed_notification))
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(open)
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
+            .let { builder ->
+                // Discreet mode (ADR-098): "New activity", hidden on the lock screen.
+                val ordinary = context.getString(R.string.sealed_notification)
+                val text = NoticeText(ordinary, null, NotificationCompat.VISIBILITY_PRIVATE)
+                DiscreetNotice.apply(builder, context, text)
+            }
             .build()
         // The permission was checked just above; a revocation racing that check throws here and posts nothing.
         try {

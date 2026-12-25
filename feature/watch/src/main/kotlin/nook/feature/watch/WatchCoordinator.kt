@@ -278,6 +278,14 @@ class WatchCoordinator @Inject constructor(
         run(if (startedOrPlaying()) session.pause(snapshot, now()) else session.play(snapshot, now()))
     }
 
+    /**
+     * Panic lock (ADR-098): pauses a film that plays or counts down, for both phones as any pause does; does nothing
+     * otherwise, so a second call changes nothing. Main thread, O(1).
+     */
+    fun pauseForPanic() = guarded {
+        if (startedOrPlaying()) run(session.pause(snapshot(), now()))
+    }
+
     /** Nook came to the front ([visible]) or left it: playing on unseen is never what the person wants. */
     private fun setVisible(visible: Boolean) = guarded {
         background = !visible

@@ -54,6 +54,8 @@ fun LockGate(controller: AppLockController, authenticator: BiometricAuthenticato
         content()
         return
     }
+    // After a panic Nook is leaving the screen: no prompt by itself until Nook comes back (ADR-098 item 2).
+    val promptHeld by controller.promptHeld.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val promptTitle = stringResource(R.string.lock_prompt_title)
     // The prompt opens by itself once per visit; after a cancel the person taps Unlock (no prompt loops).
@@ -70,8 +72,8 @@ fun LockGate(controller: AppLockController, authenticator: BiometricAuthenticato
             }
         }
     }
-    LaunchedEffect(state, promptedThisVisit) {
-        if (state == LockState.Locked && !promptedThisVisit) {
+    LaunchedEffect(state, promptedThisVisit, promptHeld) {
+        if (shouldAutoPrompt(state, promptedThisVisit, promptHeld)) {
             promptedThisVisit = true
             startAuthentication()
         }
@@ -154,6 +156,13 @@ fun LockScreen(state: LockState, onUnlock: () -> Unit) {
         }
     }
 }
+
+/**
+ * Whether the lock screen opens the system prompt by itself (pure, tested): once per visit, only from Locked, and
+ * never while a panic is taking Nook off the screen ([AppLockController.promptHeld]). O(1).
+ */
+internal fun shouldAutoPrompt(state: LockState, promptedThisVisit: Boolean, promptHeld: Boolean): Boolean =
+    state == LockState.Locked && !promptedThisVisit && !promptHeld
 
 private fun bodyFor(state: LockState): Int = when (state) {
     LockState.DeviceNotSecure -> R.string.lock_insecure_body

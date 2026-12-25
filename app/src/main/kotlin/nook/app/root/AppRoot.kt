@@ -73,6 +73,10 @@ import nook.feature.chat.ChatScreen
 import nook.feature.chat.ChatStickers
 import nook.feature.chat.ChatViewModel
 import nook.feature.lock.AppLockController
+import nook.feature.lock.PanicLock
+import nook.feature.lock.PanicSettings
+import nook.feature.lock.PanicSettingsSection
+import nook.feature.lock.PanicTrigger
 import nook.feature.onboarding.OnboardingRoute
 import nook.feature.pairing.PairingCoordinator
 import nook.feature.pairing.PairingPhase
@@ -115,6 +119,9 @@ class AppRootViewModel @Inject constructor(
     trust: PartnerTrust,
     private val lock: AppLockController,
     private val restoreEngine: RestoreEngine,
+    private val panicLock: PanicLock,
+    /** Settings' "Shake to lock" switch (ADR-098). */
+    val panicSettings: PanicSettings,
 ) : ViewModel() {
     private val identity = MutableStateFlow<Boolean?>(null)
 
@@ -167,6 +174,11 @@ class AppRootViewModel @Inject constructor(
     fun lockNow() {
         viewModelScope.launch { lock.lockNow() }
     }
+
+    /** FR-SEC-6 (ADR-098): pressing and holding the Lock tab covers, locks and leaves at once. */
+    fun panic() {
+        panicLock.trigger(PanicTrigger.LongPress)
+    }
 }
 
 /**
@@ -182,11 +194,18 @@ fun AppRoot(
     val callView by call.view.collectAsStateWithLifecycle()
     val idle = stringResource(R.string.cover_and_lock_tab)
     val armed = stringResource(R.string.cover_and_lock_now)
-    val cover = remember(idle, armed, call, viewModel) {
-        CoverAndLock(idle, armed) {
-            call.cover()
-            viewModel.lockNow()
-        }
+    val panicLabel = stringResource(R.string.cover_and_lock_panic)
+    val cover = remember(idle, armed, panicLabel, call, viewModel) {
+        CoverAndLock(
+            idle,
+            armed,
+            action = {
+                call.cover()
+                viewModel.lockNow()
+            },
+            panicLabel = panicLabel,
+            panic = viewModel::panic,
+        )
     }
     // Dialogs (viewers, camera, previews) are windows of their own: they read the tab from here (security M5).
     val inCall = callView.presence() == CallPresence.InCall
@@ -355,6 +374,7 @@ private fun PairedScreens(
                 onBack = pages::close,
                 helpRestore = { viewModel.helpRestore(context, reauthTitle) },
                 archive = { pages.open(Page.Archive) },
+                quickLock = { PanicSettingsSection(viewModel.panicSettings) },
             )
         }
         null -> if (verified && !space) {

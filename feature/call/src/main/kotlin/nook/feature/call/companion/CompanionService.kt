@@ -30,6 +30,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import nook.core.designsystem.secure.DiscreetMode
+import nook.core.designsystem.secure.DiscreetNotice
+import nook.core.designsystem.secure.NoticeText
 import nook.core.protocol.mailbox.MailboxMessage
 import nook.core.rtc.PeerState
 import nook.core.signaling.BrokerFanout
@@ -263,14 +266,18 @@ class CompanionService : Service() {
             .setContentTitle(getString(R.string.companion_ring_title))
             .build()
         val duration = (until - System.currentTimeMillis()).coerceIn(MIN_RING_MILLIS, MAX_RING_MILLIS)
+        val ringText = NoticeText(
+            getString(R.string.companion_ring_title),
+            getString(R.string.companion_ring_text),
+            NotificationCompat.VISIBILITY_PRIVATE,
+        )
         val notification = NotificationCompat.Builder(this, RING_CHANNEL)
             .setSmallIcon(nook.core.assets.R.drawable.ic_launcher_monochrome)
-            .setContentTitle(getString(R.string.companion_ring_title))
-            .setContentText(getString(R.string.companion_ring_text))
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setPublicVersion(neutral)
+            // Discreet mode (ADR-098): "New activity" only, secret on the lock screen, so no public version.
+            .let { builder -> DiscreetNotice.apply(builder, this, ringText) }
+            .apply { if (!DiscreetMode.on.value) setPublicVersion(neutral) }
             .setAutoCancel(true)
             // Gone when the caller stops waiting: never an invitation to a call that is already over.
             .setTimeoutAfter(duration)
@@ -372,12 +379,12 @@ class CompanionService : Service() {
         val open = packageManager.getLaunchIntentForPackage(packageName)?.let { launch ->
             PendingIntent.getActivity(this, REQUEST_OPEN, launch, PendingIntent.FLAG_IMMUTABLE)
         }
+        val linkText = NoticeText(getString(R.string.companion_link_title), null, NotificationCompat.VISIBILITY_SECRET)
         return NotificationCompat.Builder(this, LINK_CHANNEL)
             .setSmallIcon(nook.core.assets.R.drawable.ic_launcher_monochrome)
-            .setContentTitle(getString(R.string.companion_link_title))
             .setOngoing(true)
             .setSilent(true)
-            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .let { builder -> DiscreetNotice.apply(builder, this, linkText) }
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setContentIntent(open)
             .build()

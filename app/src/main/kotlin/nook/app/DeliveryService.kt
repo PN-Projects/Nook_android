@@ -23,6 +23,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import nook.core.common.platform.DeliveryHold
+import nook.core.designsystem.secure.DiscreetNotice
+import nook.core.designsystem.secure.NoticeText
 import nook.core.storage.StorageSession
 import javax.inject.Inject
 
@@ -158,11 +160,14 @@ class DeliveryService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(nook.core.assets.R.drawable.ic_launcher_monochrome)
-            .setContentTitle(getString(R.string.delivery_notification_title))
             .setOngoing(true)
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
-            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .let { builder ->
+                // Discreet mode (ADR-098): "New activity" instead of the delivery wording; secret either way.
+                val ordinary = getString(R.string.delivery_notification_title)
+                DiscreetNotice.apply(builder, this, NoticeText(ordinary, null, NotificationCompat.VISIBILITY_SECRET))
+            }
             .setPriority(NotificationCompat.PRIORITY_MIN)
             // Shown at once, not after Android's 10-second deferral: a hold is always visible (security review M3).
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)

@@ -46,6 +46,7 @@ class ProtocolFeaturesTest {
             "TOGETHER" to 26,
             "OVERLAY" to 27,
             "CAPTURE_NOTICE" to 28,
+            "BUDDY" to 30,
         )
         assertEquals(frozen, features.mapValues { java.lang.Long.numberOfTrailingZeros(it.value) })
     }

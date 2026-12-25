@@ -74,6 +74,13 @@ object ProtocolFeatures {
      */
     const val CAPTURE_NOTICE = 1L shl 28
 
+    /**
+     * Buddy backup: chat type 16, the partner's phone keeps this phone's opaque encrypted backup blob and returns it
+     * after re-pairing (PROTOCOL.md section 16.4, ADR-104). Needs ATTACHMENTS (the blob moves on the transfer
+     * channel). One bit, one meaning (ProtocolFeaturesTest).
+     */
+    const val BUDDY = 1L shl 30
+
     fun has(features: Long, feature: Long): Boolean = features and feature == feature
 }
 

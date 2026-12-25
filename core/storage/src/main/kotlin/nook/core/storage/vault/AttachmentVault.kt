@@ -276,6 +276,20 @@ class AttachmentVault(
             is Outcome.Success -> Outcome.Success(SecretBytes.adopt(opened.value))
         }
 
+    /**
+     * Seals the owner's buddy backup key under the vault key, bound to the blob [header] it was derived for (ADR-104
+     * item 4), so periodic refreshes need no recovery code and the database key alone never opens it.
+     */
+    fun sealBuddyKey(vaultKey: SecretBytes, header: ByteArray, key: ByteArray): Outcome<ByteArray> =
+        XChaCha20Poly1305.seal(vaultKey, key, buddyKeyAd(header), random)
+
+    /** The key [sealBuddyKey] sealed; fails closed on any change to the blob or the header. */
+    fun openBuddyKey(vaultKey: SecretBytes, header: ByteArray, sealed: ByteArray): Outcome<SecretBytes> =
+        when (val opened = XChaCha20Poly1305.open(vaultKey, sealed, buddyKeyAd(header))) {
+            is Outcome.Failure -> opened
+            is Outcome.Success -> Outcome.Success(SecretBytes.adopt(opened.value))
+        }
+
     /** Names currently stored (for tests and the integrity check). */
     fun fileNames(): Set<String> = directory.listFiles().orEmpty().filter { it.isFile }.map { it.name }.toSet()
 
@@ -327,6 +341,8 @@ class AttachmentVault(
 
     private fun transferKeyAd(attachmentId: String) =
         DomainLabel.VaultTransferKey.associatedData(attachmentId.toByteArray())
+
+    private fun buddyKeyAd(header: ByteArray) = DomainLabel.VaultBuddyKey.associatedData(header)
 
     private fun restoreSecretAd(partner: String) =
         DomainLabel.VaultRestoreSecret.associatedData(partner.toByteArray())

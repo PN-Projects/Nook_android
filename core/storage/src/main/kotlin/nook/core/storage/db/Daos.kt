@@ -467,6 +467,9 @@ interface PairingDao {
     suspend fun revoke(identityHash: String, now: Long, block: Boolean) {
         deletePartner()
         deletePairingSession()
+        // Buddy backup (ADR-104 item 7): this phone's own backup was made for this partner; the partner's blob it
+        // keeps survives a replacement (re-pairing) for a while, and goes with an unpairing (unpair below).
+        deleteSettings(BuddyKeys.ENDS_WITH_PAIRING)
         // Chat belongs to one pairing (M5): the ratchet's secrets go now, not at the next session; nothing queued for
         // the old partner can reach a new one; and the markers restart, so no old change or read position is sent.
         resetPairingData(now)
@@ -474,6 +477,16 @@ interface PairingDao {
             upsertRevoked(RevokedIdentityEntity(identityHash, now))
             pruneRevoked()
         }
+    }
+
+    /**
+     * The person removes their partner (ADR-104 item 7): as [revoke], and the partner's buddy backup blob this phone
+     * keeps goes too, in the same transaction. Deleting its wrapped key crypto-shreds the vault file at once.
+     */
+    @Transaction
+    suspend fun unpair(identityHash: String, now: Long, block: Boolean) {
+        revoke(identityHash, now, block)
+        deleteSettings(BuddyKeys.ENDS_WITH_UNPAIR)
     }
 
     @Query("SELECT identity_hash FROM partner WHERE id = 1 AND verification_state = 'Verified'")

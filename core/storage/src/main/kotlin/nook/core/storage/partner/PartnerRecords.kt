@@ -278,7 +278,8 @@ class RoomPartnerRecords(
             if (partner == null) {
                 failure(ErrorCode.STORAGE_NOT_FOUND)
             } else {
-                storage.database.pairingDao().revoke(partner.identityHash, nowMillis, block)
+                // Unpairing, not a replacement: the partner's buddy backup goes too (ADR-104 item 7).
+                storage.database.pairingDao().unpair(partner.identityHash, nowMillis, block)
                 Outcome.Unit
             }
         }

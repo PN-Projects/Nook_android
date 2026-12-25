@@ -124,6 +124,18 @@ enum class DomainLabel(val value: String) {
 
     /** The keyed name of a film whose watch position this phone remembers (ADR-105). */
     WatchResume("nook/v1/watch/resume"),
+
+    /** The buddy backup key, Argon2id over the recovery code or passphrase, bound to the blob header (ADR-104). */
+    BuddyKey("nook/v1/buddy/key"),
+
+    /** A buddy backup blob's streaming ciphertext, bound to its header (ADR-104). */
+    BuddyContent("nook/v1/buddy/content"),
+
+    /** The two check symbols of a recovery code, so a mistyped code is caught before Argon2id runs (ADR-104). */
+    BuddyCodeCheck("nook/v1/buddy/code-check"),
+
+    /** The owner's buddy backup key at rest, sealed under the vault key for periodic refresh (ADR-104). */
+    VaultBuddyKey("nook/v1/vault/buddy-key"),
     ;
 
     val bytes: ByteArray get() = value.toByteArray(Charsets.UTF_8)

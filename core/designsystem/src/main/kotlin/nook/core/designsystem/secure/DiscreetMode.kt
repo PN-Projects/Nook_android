@@ -4,11 +4,13 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
+import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import nook.core.common.platform.NotificationQuiet
 import nook.core.designsystem.R
 
 /**
@@ -22,9 +24,12 @@ import nook.core.designsystem.R
  *
  * The launcher label and icon do not change (ADR-098 item 6: not built).
  *
- * Turning the mode on also reaches what is already showing (security review M, ADR-098 item 7): every notification
- * Nook has posted is posted again at once in the neutral form, in place (same id, no new alert). Turning it off
- * applies from the next notification posted; those showing keep the neutral words until replaced (fail closed).
+ * Turning the mode on also reaches what is already showing (security review M, ADR-098 item 7, integration review L5):
+ * an ongoing notification (the Companion Link, a call in progress, the delivery hold) is posted again at once in the
+ * neutral form, in place (same id, no new alert); every other one (a message, something for you, the ring) is
+ * withdrawn, and its owner posts it again, already neutral, on its next event. Withdrawing never races a cancel on
+ * another thread into a fresh alert. Turning it off applies from the next notification posted; those showing keep
+ * the neutral words until replaced (fail closed).
  *
  * One switch, not personal data, so it lives in an app-private preferences file like [ScreenCapture]'s, read before
  * any notification can be posted (Application.onCreate) and written synchronously. Until [load] runs the mode counts
@@ -76,11 +81,13 @@ object DiscreetMode {
     }
 
     /**
-     * Posts every notification Nook shows now again in the neutral form ([DiscreetNotice.repost]); one that cannot
-     * be posted again is withdrawn instead (fail closed). Only Nook's own notifications are visible to it. O(n) for
-     * the n notifications Nook shows (a handful: one per kind, each replaced, never stacked).
+     * Brings every notification Nook shows now into the neutral form as [DiscreetNotice.neutralize] decides: an
+     * ongoing one is posted again in place, any other is withdrawn (integration review L5: re-posting one that its
+     * owner cancelled on another thread meanwhile, such as the ring at its timeout, would show it again as a fresh
+     * alert). One that cannot be rebuilt is withdrawn too (fail closed). [NotificationQuiet] is read for each one just
+     * before acting. Only Nook's own notifications are visible to it. O(n) for the n notifications Nook shows (a
+     * handful: one per kind, each replaced, never stacked).
      */
-    @Suppress("TooGenericExceptionCaught") // A notification that cannot be rebuilt is withdrawn, never left as it was.
     private fun neutralizePosted(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val neutralTitle = context.getString(R.string.discreet_notification_title)
@@ -92,28 +99,53 @@ object DiscreetMode {
         showing.forEach { posted ->
             val notification = posted.notification
             val extras = notification.extras
-            val current = NoticeText(
-                title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty(),
-                text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
-                visibility = notification.visibility,
+            val current = PostedNotice(
+                text = NoticeText(
+                    title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty(),
+                    text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+                    visibility = notification.visibility,
+                ),
+                hasPublicVersion = notification.publicVersion != null,
+                ongoing = (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0,
+                foregroundService = (notification.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0,
             )
-            val wanted = DiscreetNotice.repost(true, current, notification.publicVersion != null, neutralTitle)
-                ?: return@forEach
-            try {
-                val neutral = Notification.Builder.recoverBuilder(context, notification)
-                    .setContentTitle(wanted.title)
-                    .setContentText(wanted.text)
-                    .setSubText(null)
-                    .setTicker(null)
-                    .setVisibility(wanted.visibility)
-                    .setPublicVersion(null)
-                    // An update in place: no second sound or heads-up.
-                    .setOnlyAlertOnce(true)
-                    .build()
-                manager.notify(posted.tag, posted.id, neutral)
-            } catch (_: RuntimeException) {
-                manager.cancel(posted.tag, posted.id)
+            when (val action = DiscreetNotice.neutralize(true, current, NotificationQuiet.quiet.value, neutralTitle)) {
+                NeutralizeAction.Keep -> Unit
+                NeutralizeAction.Cancel -> withdraw(manager, posted.tag, posted.id)
+                is NeutralizeAction.Repost -> repostInPlace(context, manager, posted, action.text)
             }
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught") // A notification that cannot be rebuilt is withdrawn, never left as it was.
+    private fun repostInPlace(
+        context: Context,
+        manager: NotificationManager,
+        posted: StatusBarNotification,
+        wanted: NoticeText,
+    ) {
+        try {
+            val neutral = Notification.Builder.recoverBuilder(context, posted.notification)
+                .setContentTitle(wanted.title)
+                .setContentText(wanted.text)
+                .setSubText(null)
+                .setTicker(null)
+                .setVisibility(wanted.visibility)
+                .setPublicVersion(null)
+                // An update in place: no second sound or heads-up.
+                .setOnlyAlertOnce(true)
+                .build()
+            manager.notify(posted.tag, posted.id, neutral)
+        } catch (_: RuntimeException) {
+            withdraw(manager, posted.tag, posted.id)
+        }
+    }
+
+    private fun withdraw(manager: NotificationManager, tag: String?, id: Int) {
+        try {
+            manager.cancel(tag, id)
+        } catch (_: RuntimeException) {
+            // Nothing more can be done from here; the owner's next post is already neutral.
         }
     }
 
@@ -140,14 +172,27 @@ object DiscreetNotice {
         if (discreet) NoticeText(neutralTitle, null, NotificationCompat.VISIBILITY_SECRET) else ordinary
 
     /**
-     * What a notification already showing ([posted], with or without a separate lock-screen version) must become
-     * now that the mode is [discreet]; null when it may stay as it is. Turning the mode off changes nothing already
-     * shown (fail closed). Pure, O(1).
+     * What happens to a notification already showing ([posted]) now that the mode is [discreet] (ADR-098 item 7,
+     * integration review L5). Pure, O(1):
+     * - mode off, or already neutral with no separate lock-screen version: [NeutralizeAction.Keep] (turning the mode
+     *   off changes nothing already shown, fail closed; nothing is posted, so nothing can alert again);
+     * - a foreground-service notification: [NeutralizeAction.Repost] in place, even while [quiet], because Android
+     *   does not let it be withdrawn while its service runs and its words are already content-free;
+     * - another ongoing notification: [NeutralizeAction.Repost] in place unless [quiet] (a Private call, ADR-096),
+     *   then [NeutralizeAction.Cancel];
+     * - anything else (a message, something for you, the ring): [NeutralizeAction.Cancel]. Its owner may have
+     *   cancelled it on another thread since it was read, and posting it again would bring it back as a fresh alert;
+     *   the owner posts it again, already neutral, on its next event.
      */
-    fun repost(discreet: Boolean, posted: NoticeText, hasPublicVersion: Boolean, neutralTitle: String): NoticeText? {
-        if (!discreet) return null
-        val wanted = content(true, posted, neutralTitle)
-        return if (posted == wanted && !hasPublicVersion) null else wanted
+    fun neutralize(discreet: Boolean, posted: PostedNotice, quiet: Boolean, neutralTitle: String): NeutralizeAction {
+        if (!discreet) return NeutralizeAction.Keep
+        val wanted = content(true, posted.text, neutralTitle)
+        return when {
+            posted.text == wanted && !posted.hasPublicVersion -> NeutralizeAction.Keep
+            posted.foregroundService -> NeutralizeAction.Repost(wanted)
+            posted.ongoing && !quiet -> NeutralizeAction.Repost(wanted)
+            else -> NeutralizeAction.Cancel
+        }
     }
 
     /**
@@ -158,4 +203,27 @@ object DiscreetNotice {
         val shown = content(DiscreetMode.on.value, ordinary, context.getString(R.string.discreet_notification_title))
         return builder.setContentTitle(shown.title).setContentText(shown.text).setVisibility(shown.visibility)
     }
+}
+
+/** A notification already showing, as [DiscreetNotice.neutralize] sees it (FR-SEC-5, ADR-098 item 7). */
+data class PostedNotice(
+    val text: NoticeText,
+    /** It carries a separate lock-screen version. */
+    val hasPublicVersion: Boolean,
+    /** Notification.FLAG_ONGOING_EVENT. */
+    val ongoing: Boolean,
+    /** Notification.FLAG_FOREGROUND_SERVICE: Android keeps it while its service runs. */
+    val foregroundService: Boolean,
+)
+
+/** What turning discreet mode on does to one notification already showing (integration review L5). */
+sealed interface NeutralizeAction {
+    /** Left as it is: nothing is posted. */
+    data object Keep : NeutralizeAction
+
+    /** Withdrawn; its owner posts it again, already neutral, on its next event. */
+    data object Cancel : NeutralizeAction
+
+    /** Posted again in place (same id, no new alert) with [text]. */
+    data class Repost(val text: NoticeText) : NeutralizeAction
 }

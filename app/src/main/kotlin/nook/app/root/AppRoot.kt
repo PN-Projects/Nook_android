@@ -91,6 +91,8 @@ import nook.feature.stickers.SaveToPackHost
 import nook.feature.stickers.StickerMakeHost
 import nook.feature.stickers.StickerTrayHost
 import nook.feature.together.TogetherPanel
+import nook.feature.together.skies.SkiesViewModel
+import nook.feature.together.skies.TwoSkiesCard
 import nook.feature.vault.MakeSticker
 import nook.feature.vault.VaultScreen
 import nook.feature.watch.WatchBanner
@@ -331,7 +333,7 @@ private fun PairedScreens(
                 connection = { ConnectionSection(hiltViewModel()) },
                 revokePartner = viewModel::revokePartner,
                 updates = updateSettings(updates),
-                privacy = privacySettings(hiltViewModel()),
+                privacy = privacySettings(hiltViewModel(), hiltViewModel()),
                 onBack = pages::close,
                 helpRestore = { viewModel.helpRestore(context, reauthTitle) },
                 archive = { pages.open(Page.Archive) },
@@ -386,6 +388,12 @@ private fun OurSpace(
         banners = { Restoring(viewModel) },
         countdown = if (verified) {
             { NextCountdownCard(hiltViewModel(), onOpen = { pages.open(Page.Countdowns) }) }
+        } else {
+            null
+        },
+        // ADR-092: the partner's sky arrives over the shared engine, which runs with a verified partner.
+        skies = if (verified) {
+            { TwoSkiesCard(hiltViewModel()) }
         } else {
             null
         },
@@ -451,10 +459,10 @@ private fun chatChrome(
 
 /**
  * The Settings "Privacy" section: this phone's screenshot choice (ADR-059), message notifications (FR-CHAT-9) and
- * what is shared with the partner (COUPLE_FEATURES.md section 4).
+ * what is shared with the partner (COUPLE_FEATURES.md section 4), with "Pause all sharing" (ADR-092).
  */
 @Composable
-private fun privacySettings(chat: ChatViewModel): PrivacySettings {
+private fun privacySettings(chat: ChatViewModel, skies: SkiesViewModel): PrivacySettings {
     val context = LocalContext.current
     val allowed by ScreenCapture.allowed.collectAsState()
     val hidden by chat.notificationsHidden.collectAsStateWithLifecycle()
@@ -462,6 +470,9 @@ private fun privacySettings(chat: ChatViewModel): PrivacySettings {
     val presence by chat.presenceShared.collectAsStateWithLifecycle()
     val writeAlerts by chat.writeAlertsShared.collectAsStateWithLifecycle()
     val earlyTexts by chat.earlyTextsShared.collectAsStateWithLifecycle()
+    val localTime by skies.localTimeShared.collectAsStateWithLifecycle()
+    val sleepHours by skies.sleepShared.collectAsStateWithLifecycle()
+    val paused by skies.paused.collectAsStateWithLifecycle()
     return PrivacySettings(
         screenCaptureAllowed = allowed,
         onScreenCaptureAllowedChange = { ScreenCapture.setAllowed(context, it) },
@@ -475,6 +486,12 @@ private fun privacySettings(chat: ChatViewModel): PrivacySettings {
         onWriteAlertsSharedChange = { chat.setShared(SharedItem.WriteAlerts, it) },
         earlyTextsShared = earlyTexts,
         onEarlyTextsSharedChange = { chat.setShared(SharedItem.EarlyTexts, it) },
+        localTimeShared = localTime,
+        onLocalTimeSharedChange = skies::setLocalTimeShared,
+        sleepHoursShared = sleepHours,
+        onSleepHoursSharedChange = skies::setSleepShared,
+        sharingPaused = paused,
+        onSharingPausedChange = skies::setPaused,
     )
 }
 

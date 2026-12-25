@@ -7,6 +7,8 @@ dependencies {
     // (CLAUDE.md rule 12, ADR-088): core:shared carries and merges them, core:protocol names the collection and items.
     implementation(project(":core:shared"))
     implementation(project(":core:protocol"))
+    // The global sharing controls (ADR-092) decide whether a countdown may carry the setter's time zone.
+    implementation(project(":core:storage"))
     implementation(libs.kotlinx.coroutines.core)
     // BackHandler: Back closes the editor before it leaves the screen.
     implementation(libs.androidx.activity.compose)

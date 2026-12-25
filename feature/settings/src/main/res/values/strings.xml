@@ -25,6 +25,12 @@
     <string name="settings_privacy_notifications">Message notifications</string>
     <string name="settings_privacy_notifications_help">They only ever say \"New message\": no name, no words from the message. Turn them off and nothing about messages appears outside Nook, and your partner\'s phone is told at your next chat not to send alerts while Nook is closed.</string>
     <string name="settings_sharing_section">Sharing with your partner</string>
+    <string name="settings_sharing_pause">Pause all sharing</string>
+    <string name="settings_sharing_pause_help">Stops everything below at once, online presence included. Your local time and sleep hours are taken off your partner\'s phone the next time your phones are connected. Your choices are kept for when you turn this off.</string>
+    <string name="settings_sharing_local_time">Local time and time zone</string>
+    <string name="settings_sharing_local_time_help">Your partner sees your time, your sky and how far ahead or behind you are, in Our space. Turn this off and your time zone is taken off their phone the next time your phones are connected.</string>
+    <string name="settings_sharing_sleep">Sleep hours</string>
+    <string name="settings_sharing_sleep_help">Your partner sees when you usually sleep, so Nook can suggest good times to talk. Sent only together with your local time. Set the hours in Our space.</string>
     <string name="settings_sharing_typing">Typing and read receipts</string>
     <string name="settings_sharing_typing_help">Your partner sees \"typing…\" while you write and when you have read their messages. Turn this off and Nook stops sending both, including for messages you read while it was off.</string>
     <string name="settings_sharing_alerts">Tell your partner when you write</string>

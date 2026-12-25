@@ -30,8 +30,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import nook.core.designsystem.component.NookCompactButton
 import nook.core.designsystem.component.NookConfirmDialog
 import nook.core.designsystem.component.NookIcon
@@ -39,12 +43,40 @@ import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.icon.NookIcons
 import nook.core.designsystem.theme.Nook
 import nook.core.media.watch.WatchPhase
+import nook.core.protocol.overlay.ReactionKind
+import nook.core.rtc.overlay.LiveReaction
+import nook.core.rtc.overlay.LiveReactions
 import javax.inject.Inject
 
 /** The screens' handle on the app-wide [WatchCoordinator]. */
 @HiltViewModel
-class WatchViewModel @Inject constructor(internal val coordinator: WatchCoordinator) : ViewModel() {
+class WatchViewModel @Inject constructor(
+    internal val coordinator: WatchCoordinator,
+    private val live: LiveReactions,
+) : ViewModel() {
     val ui: StateFlow<WatchUi> get() = coordinator.ui
+
+    /** Live reactions over the film (ADR-090): the same source as the call's, never stored. */
+    val reactions: SharedFlow<LiveReaction> get() = live.reactions
+
+    /** Whether the partner can see a reaction sent now; the tray shows only then. */
+    val reactionsAvailable: StateFlow<Boolean> get() = live.available
+
+    /** At most one press-and-hold stream at a time; a new one replaces it. */
+    private var stream: Job? = null
+
+    /** A tap in the tray ([code] as in PROTOCOL.md section 9); throttled and best effort. */
+    fun react(code: Int) {
+        val kind = ReactionKind.fromId(code) ?: return
+        viewModelScope.launch { live.send(kind) }
+    }
+
+    /** Press and hold in the tray: a short, bounded stream of one reaction. */
+    fun reactStream(code: Int) {
+        val kind = ReactionKind.fromId(code) ?: return
+        stream?.cancel()
+        stream = viewModelScope.launch { live.stream(kind) }
+    }
 
     fun propose(uri: Uri, stream: Boolean = false) = coordinator.propose(uri, stream)
 

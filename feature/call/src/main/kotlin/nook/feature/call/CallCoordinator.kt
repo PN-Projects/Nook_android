@@ -49,6 +49,8 @@ import nook.core.rtc.ChatInbound
 import nook.core.rtc.ChatLink
 import nook.core.rtc.ChatSend
 import nook.core.rtc.ChatTransport
+import nook.core.rtc.OverlayInbound
+import nook.core.rtc.OverlayTransport
 import nook.core.rtc.PartnerFeatures
 import nook.core.rtc.PathKind
 import nook.core.rtc.PeerIdentity
@@ -145,7 +147,7 @@ class CallCoordinator(
     /** ADR-084: keeps a session that is up while something is on its way after Nook leaves the screen. */
     private val delivery: DeliveryHold? = null,
 
-) : QualityControls, ChatTransport, TransferTransport, WatchTransport {
+) : QualityControls, ChatTransport, TransferTransport, WatchTransport, OverlayTransport {
     /** The signaling stack of one listening period; everything here is zeroed or closed by [close]. */
     private class Listening(
         val keys: LocalIdentityKeys,
@@ -227,11 +229,11 @@ class CallCoordinator(
         logger = logger,
         device = device?.state ?: MutableStateFlow(DeviceState()),
         // Shared sync (ADR-066), attachments (ADR-068), stickers (ADR-070), history checks (ADR-071), restore
-        // (ADR-072), restored media (ADR-073) and Watch Together in both modes (ADR-075, ADR-076): all ride the
-        // session's own channels.
+        // (ADR-072), restored media (ADR-073), Watch Together in both modes (ADR-075, ADR-076) and live reactions
+        // (ADR-090): all ride the session's own channels.
         localFeatures = ProtocolFeatures.SHARED_SYNC or ProtocolFeatures.ATTACHMENTS or ProtocolFeatures.STICKERS or
             ProtocolFeatures.HISTORY or ProtocolFeatures.RESTORE or ProtocolFeatures.RESTORE_MEDIA or
-            ProtocolFeatures.WATCH or ProtocolFeatures.WATCH_STREAM,
+            ProtocolFeatures.WATCH or ProtocolFeatures.WATCH_STREAM or ProtocolFeatures.OVERLAY,
         statusFeatures = {
             when {
                 !alertsOn() -> 0L
@@ -377,6 +379,10 @@ class CallCoordinator(
     override suspend fun sendStream(epoch: Int, payload: ByteArray): ChatSend = manager.sendStream(epoch, payload)
 
     override val streamClosed: StateFlow<Int?> get() = manager.streamClosed
+
+    override val overlayInbound: Flow<OverlayInbound> get() = manager.overlayInbound
+
+    override suspend fun sendOverlay(epoch: Int, payload: ByteArray): ChatSend = manager.sendOverlay(epoch, payload)
 
     override fun setStreaming(active: Boolean) = manager.setStreaming(active)
 

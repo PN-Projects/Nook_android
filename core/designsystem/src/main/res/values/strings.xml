@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Live reactions over a call or a film (ADR-090, UX_SPEC.md 3.4 and 3.5). -->
+    <string name="reaction_tray_open">Reactions</string>
+    <string name="reaction_tray_close">Close reactions</string>
+    <string name="reaction_stream">Send several</string>
+
+    <string name="reaction_send_heart">Send a heart</string>
+    <string name="reaction_send_kiss">Send a kiss</string>
+    <string name="reaction_send_laugh">Send a laugh</string>
+    <string name="reaction_send_fire">Send fire</string>
+    <string name="reaction_send_tear">Send a tear</string>
+    <string name="reaction_send_blush">Send a blush</string>
+
+    <!-- Spoken politely when the partner's reaction arrives (at most one every two seconds). -->
+    <string name="reaction_partner_heart">Your partner sent a heart</string>
+    <string name="reaction_partner_kiss">Your partner sent a kiss</string>
+    <string name="reaction_partner_laugh">Your partner laughed</string>
+    <string name="reaction_partner_fire">Your partner sent fire</string>
+    <string name="reaction_partner_tear">Your partner sent a tear</string>
+    <string name="reaction_partner_blush">Your partner blushed</string>
+</resources>

@@ -228,6 +228,8 @@ fun CallScreen(viewModel: CallViewModel, quality: (@Composable (onClose: () -> U
         }
         val selfVideo = view.state == PeerState.Connected && view.local.cameraOn && !view.covered
         if (selfVideo) SelfBubble(viewModel.video)
+        // Live reactions float over the video and under the controls, taking no touches (ADR-090).
+        CallReactionLayer(viewModel)
         Column(
             Modifier
                 .fillMaxSize()
@@ -447,6 +449,19 @@ private fun duration(millis: Long): String {
  */
 @Composable
 private fun Controls(view: CallView, viewModel: CallViewModel, shown: Boolean, onQuality: (() -> Unit)?) {
+    val reactions by viewModel.reactionsAvailable.collectAsStateWithLifecycle()
+    var tray by rememberSaveable { mutableStateOf(false) }
+    // The tray belongs to the controls (ADR-090): it closes when they hide or when the partner could not see it.
+    LaunchedEffect(shown, reactions) { if (!shown || !reactions) tray = false }
+    AnimatedVisibility(shown && reactions, enter = fadeIn(tween(FADE_MILLIS)), exit = fadeOut(tween(FADE_MILLIS))) {
+        CallReactionControls(
+            open = tray,
+            onToggle = { tray = !tray },
+            onReact = viewModel::react,
+            onStream = viewModel::reactStream,
+            modifier = Modifier.widthIn(max = CONTROLS_MAX_WIDTH),
+        )
+    }
     Row(
         horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,

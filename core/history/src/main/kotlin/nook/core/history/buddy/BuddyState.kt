@@ -98,6 +98,11 @@ internal data class StoredBlob(
     val tag: String,
     /** Keeper: when it was found orphaned (its pairing ended by a replacement), else 0. */
     val orphanedAt: Long = 0,
+    /**
+     * Keeper: the last session with the partner this blob is bound to (wall clock). A blob whose owner has not
+     * connected for [BuddyEngine.KEEPER_SILENCE_MILLIS] is shredded (ADR-104 item 9). Owner and fetch: [at].
+     */
+    val seenAt: Long = at,
 ) {
     fun file(name: String): BuddyFile = BuddyFile(name, size, Hex.parse(hash) ?: ByteArray(0), wrappedKey)
 
@@ -108,6 +113,7 @@ internal data class StoredBlob(
         at.toString(),
         tag,
         orphanedAt.toString(),
+        seenAt.toString(),
     )
 
     override fun equals(other: Any?): Boolean = other is StoredBlob && other.encode() == encode()
@@ -119,13 +125,14 @@ internal data class StoredBlob(
             StoredBlob(file.size, Hex.of(file.hash), file.wrappedKey, at, tag)
 
         fun parse(value: String?): StoredBlob? {
-            val f = BuddyFields.split(value, 6) ?: return null
+            val f = BuddyFields.split(value, 7) ?: return null
             val size = BuddyFields.long(f[0])?.takeIf { it in 1..BuddyLimits.MAX_BLOB_BYTES } ?: return null
             if (Hex.parse(f[1])?.size != HASH_SIZE) return null
             val key = BuddyFields.bytes(f[2]) ?: return null
             val at = BuddyFields.long(f[3]) ?: return null
             val orphaned = BuddyFields.long(f[5]) ?: return null
-            return StoredBlob(size, f[1], key, at, f[4], orphaned)
+            val seen = BuddyFields.long(f[6]) ?: return null
+            return StoredBlob(size, f[1], key, at, f[4], orphaned, seen)
         }
 
         const val HASH_SIZE = 32

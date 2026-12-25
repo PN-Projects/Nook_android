@@ -1,6 +1,7 @@
 package nook.core.history.buddy
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -13,6 +14,7 @@ import nook.core.protocol.buddy.BuddyCodec
 import nook.core.protocol.buddy.BuddyMessage
 import nook.core.protocol.buddy.BuddyPurpose
 import nook.core.protocol.chat.MessageId
+import nook.core.protocol.transfer.TransferCodec
 import nook.core.protocol.transfer.TransferMessage
 import nook.core.storage.db.BuddyKeys
 import nook.core.storage.db.ChatSettingKeys
@@ -281,11 +283,278 @@ class BuddyEngineTest {
         assertTrue(fresh.engine.status.value.fetch is BuddyFetch.Ready)
     }
 
+    @Test
+    fun `nothing is sent while buddy backup is off on both phones, nor after it was turned off`() = runTest {
+        val (owner, keeper, wire) = phones()
+        // Both phones announce bit 30 (every build does); neither person turned the backup on.
+        wire.connect()
+        settle()
+        assertEquals(setOf("o:HaveNone", "k:HaveNone"), wire.trace.toSet())
+        assertTrue(wire.frames.isEmpty())
+        assertNull(owner.store.settings[BuddyKeys.OWN_FILE])
+        assertNull(keeper.store.settings[BuddyKeys.OWN_FILE])
+        assertTrue(owner.store.files.keys.all { it.startsWith("s") })
+
+        // On, kept, then off while apart: the Delete owed goes once, then nothing but Have(none) again.
+        enable(owner).close()
+        wire.disconnect()
+        wire.connect()
+        settle()
+        assertTrue(kept(keeper) != null)
+        wire.disconnect()
+        assertTrue(owner.engine.disable() is Outcome.Success)
+        wire.connect()
+        settle()
+        assertNull(kept(keeper))
+        wire.disconnect()
+        wire.trace.clear()
+        wire.frames.clear()
+        wire.connect()
+        settle()
+        assertEquals(setOf("o:HaveNone", "k:HaveNone"), wire.trace.toSet())
+        assertTrue(wire.frames.isEmpty())
+        assertNull(owner.store.settings[BuddyKeys.OWN_FILE])
+        assertNull(owner.store.settings[BuddyKeys.OWN_STATE])
+    }
+
+    @Test
+    fun `ending the pairing tells the connected partner to delete the backup first`() = runTest {
+        val (owner, keeper, wire) = phones()
+        enable(owner).close()
+        wire.connect()
+        settle()
+        assertTrue(kept(keeper) != null)
+
+        val told = async { owner.engine.beforePairingEnds() }
+        settle(rounds = 2)
+        assertTrue(told.await())
+        settle()
+        assertTrue(wire.messages("o").contains("o:DeleteOwnerTurnedOff"))
+        assertNull(kept(keeper))
+        assertNull(keeper.store.settings[BuddyKeys.HELD_FILE])
+        // The keeper's answer does not invite a new offer before the pairing ends.
+        assertEquals(1, wire.messages("o").count { it.startsWith("o:OfferKeep") })
+
+        // Apart: nothing can go out, and the wait is bounded.
+        wire.disconnect()
+        settle()
+        val apart = async { owner.engine.beforePairingEnds() }
+        advanceTimeBy(BuddyEngine.PAIRING_END_NOTICE_MILLIS + SETTLE_MILLIS)
+        runCurrent()
+        assertFalse(apart.await())
+    }
+
+    @Test
+    fun `a kept blob whose owner never connects again is shredded after the silence limit`() = runTest {
+        val (owner, keeper, wire) = phones()
+        enable(owner).close()
+        wire.connect()
+        settle()
+        val name = keeper.store.settings.getValue(BuddyKeys.HELD_FILE)
+        wire.disconnect()
+        settle()
+
+        // A session refreshes the time; just short of the limit after it, the blob stays.
+        advanceTimeBy(BuddyEngine.KEEPER_SILENCE_MILLIS / 2)
+        wire.connect()
+        settle()
+        wire.disconnect()
+        settle()
+        advanceTimeBy(BuddyEngine.KEEPER_SILENCE_MILLIS - DAY_MILLIS)
+        keeper.engine.refresh()
+        settle()
+        assertTrue(kept(keeper) != null)
+
+        // The owner removed this phone (or was removed) and never comes back: the limit passes.
+        advanceTimeBy(2 * DAY_MILLIS)
+        keeper.engine.refresh()
+        settle()
+        assertNull(kept(keeper))
+        assertNull(keeper.store.settings[BuddyKeys.HELD_FILE])
+        assertFalse(name in keeper.store.files)
+        assertNull(keeper.engine.status.value.kept)
+    }
+
+    @Test
+    fun `a deleted sticker leaves the own blob at once and the next session sends a new one`() = runTest {
+        val (owner, keeper, wire) = phones()
+        enable(owner).close()
+        wire.connect()
+        settle()
+        val first = own(owner)!!
+        val firstName = owner.store.settings.getValue(BuddyKeys.OWN_FILE)
+        wire.disconnect()
+        settle()
+
+        // The person deletes the sticker while apart, well inside the daily limit.
+        owner.store.library.clear()
+        owner.store.memberships.clear()
+        owner.engine.contentRemoved()
+        settle()
+        assertNull(own(owner))
+        assertNull(owner.store.settings[BuddyKeys.OWN_FILE])
+        assertFalse(firstName in owner.store.files)
+
+        wire.connect()
+        settle()
+        val second = own(owner)!!
+        assertNotEquals(first.hash, second.hash)
+        assertEquals(second.hash, kept(keeper)?.hash)
+
+        // A removal the blob never carried changes nothing.
+        owner.engine.contentRemoved()
+        settle()
+        assertEquals(second.hash, own(owner)?.hash)
+    }
+
+    @Test
+    fun `an orphan survives a new pairing's offer until it is given back`() = runTest {
+        val (owner, keeper, wire) = phones()
+        enable(owner).close()
+        wire.connect()
+        settle()
+        val orphan = kept(keeper)!!
+        wire.disconnect()
+        // The owner lost the phone and paired afresh (a new pairing time), then turned the backup on again.
+        keeper.store.pairing = BuddyPairing("owner2", PAIRED_AT + 1)
+        val fresh = BuddyPhone("n", this, 3)
+        fresh.store.pairing = BuddyPairing("keeper", PAIRED_AT + 1)
+        fresh.store.settings[ChatSettingKeys.MEDIA_PAUSED] = "1"
+        enable(fresh, seed = 11).close()
+        val again = BuddyWire(this, fresh, keeper)
+        again.connect()
+        settle()
+
+        // The new phone's Keep offer is refused: the orphan (the lost phone's library) is still the one kept.
+        assertTrue(again.messages("n").contains("n:OfferKeep"))
+        assertTrue(again.messages("k").contains("k:HaveNoneRefused"))
+        assertEquals(orphan.hash, kept(keeper)?.hash)
+        assertTrue(keeper.engine.status.value.kept!!.orphaned)
+        assertTrue((fresh.engine.status.value.own as BuddyOwn.On).refused)
+
+        // Given back: the new phone can bring it back even with its own backup on.
+        assertTrue(keeper.engine.giveBack() is Outcome.Success)
+        settle()
+        assertTrue(fresh.engine.status.value.fetch is BuddyFetch.Available)
+        assertEquals(orphan.hash, kept(keeper)?.hash)
+        assertTrue(fresh.engine.askBack() is Outcome.Success)
+        settle()
+        assertTrue(fresh.engine.status.value.fetch is BuddyFetch.Ready)
+    }
+
+    @Test
+    fun `a lost offer goes again in the session, and a resync sends what is owed`() = runTest {
+        val (owner, keeper, wire) = phones()
+        enable(owner).close()
+        var lost = 0
+        wire.lose = { from, payload -> from == "o" && payload[0].toInt() == BuddyCodec.OFFER_TYPE && lost++ == 0 }
+        wire.connect()
+        settle()
+        assertNull(kept(keeper))
+        advanceTimeBy(BuddyEngine.STALL_MILLIS + BuddyEngine.TICK_MILLIS)
+        settle()
+        assertEquals(own(owner)?.hash, kept(keeper)?.hash)
+        assertEquals(2, wire.messages("o").count { it.startsWith("o:OfferKeep") })
+
+        // A resync (the partner's ratchet restarted): Have goes again.
+        val haves = wire.messages("k").size
+        keeper.engine.resync(1)
+        settle()
+        assertTrue(wire.messages("k").size > haves)
+    }
+
+    @Test
+    fun `an unknown buddy type is ignored and only a malformed offer ends the session`() = runTest {
+        val (owner, keeper, wire) = phones()
+        enable(owner).close()
+        wire.connect()
+        settle()
+        wire.inject(keeper, byteArrayOf(9))
+        wire.inject(keeper, byteArrayOf(3, 9))
+        settle()
+        assertTrue(wire.aborts.isEmpty())
+        wire.inject(keeper, byteArrayOf(BuddyCodec.OFFER_TYPE.toByte(), 1))
+        settle()
+        assertEquals(listOf(true), wire.aborts)
+    }
+
+    @Test
+    fun `a request flood is answered only a bounded number of times`() = runTest {
+        val (owner, keeper, wire) = phones()
+        enable(owner).close()
+        wire.connect()
+        settle()
+        // A live offer, and a hostile partner asking for its chunk 0 again and again.
+        owner.store.settings[BuddyKeys.OWN_OFFER] = newLiveOffer(owner, own(owner)!!.hash)
+        val id = LiveOffer.parse(owner.store.settings[BuddyKeys.OWN_OFFER])!!.id
+        wire.frames.clear()
+        repeat(BuddyEngine.MAX_REQUESTS * 3) {
+            owner.engine.onTransfer(1, TransferMessage.Request(id, 0))
+            runCurrent()
+        }
+        settle()
+        val chunks = wire.frames.count { it == "o:Chunk" }
+        val perRequest = minOf(BuddyEngine.WINDOW, TransferCodec.chunkCount(own(owner)!!.size))
+        assertTrue(wire.frames.toString(), chunks > 0)
+        assertTrue(chunks <= BuddyEngine.MAX_REQUESTS * perRequest)
+    }
+
+    @Test
+    fun `a local storage failure keeps the partial and resumes, never reported as corrupt`() = runTest {
+        val (owner, keeper, wire) = phones()
+        enable(owner).close()
+        keeper.store.failWrites = ErrorCode.STORAGE_IO
+        wire.connect()
+        settle()
+        assertNull(kept(keeper))
+        assertTrue(keeper.store.settings[BuddyKeys.HELD_PENDING] != null)
+        assertTrue(keeper.store.partials.isNotEmpty())
+        assertFalse(wire.frames.contains("k:Abort"))
+        assertFalse((owner.engine.status.value.own as BuddyOwn.On).refused)
+
+        keeper.store.failWrites = null
+        wire.disconnect()
+        wire.connect()
+        settle()
+        assertEquals(own(owner)?.hash, kept(keeper)?.hash)
+    }
+
+    @Test
+    fun `a half-received blob of an earlier pairing does not reach a new partner`() = runTest {
+        val (owner, keeper, wire) = phones()
+        enable(owner).close()
+        var chunks = 0
+        wire.after = { from, message ->
+            if (from == "o" && message is TransferMessage.Chunk && ++chunks == 2) wire.disconnect()
+        }
+        wire.connect()
+        settle()
+        assertNull(kept(keeper))
+        assertTrue(keeper.store.settings[BuddyKeys.HELD_PENDING] != null)
+        // The pairing ends (the transaction deletes what ends with it), and a new partner arrives.
+        keeper.store.settings.keys.removeAll(BuddyKeys.ENDS_WITH_PAIRING.toSet())
+        keeper.store.pairing = BuddyPairing("someone", PAIRED_AT + 5)
+        val other = BuddyPhone("x", this, 4)
+        other.store.pairing = BuddyPairing("keeper", PAIRED_AT + 5)
+        val next = BuddyWire(this, other, keeper)
+        next.connect()
+        settle()
+        assertFalse(next.frames.any { it.startsWith("k:Request") })
+    }
+
+    private suspend fun newLiveOffer(owner: BuddyPhone, hash: String): String {
+        val id = MessageId.of(2, ByteArray(10) { 1 })
+        val key = ByteArray(32) { (it * 7 + 1).toByte() }
+        val sealed = (owner.store.sealTransferKey("buddy:" + id.text, key) as Outcome.Success).value
+        return LiveOffer(id, sealed, hash).encode()
+    }
+
     private fun contains(haystack: ByteArray, needle: ByteArray): Boolean =
         (0..haystack.size - needle.size).any { i -> needle.indices.all { haystack[i + it] == needle[it] } }
 
     private companion object {
         const val SETTLE_MILLIS = 1_000L
         const val PAIRED_AT = 1_700_000_000_000L
+        const val DAY_MILLIS = 24L * 60 * 60 * 1000
     }
 }

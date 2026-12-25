@@ -96,6 +96,44 @@ class BuddyBlobTest {
 
     private fun code(result: Outcome<*>): ErrorCode? = (result as? Outcome.Failure)?.error?.code
 
+    /**
+     * Security review (low): the reader compares (pack, hash) as a pair, as the writer sorts, so pack ids that are
+     * prefixes of others (with '-' or '_', which sort around the old '/' separator) still read back. Property over
+     * random id sets drawn from the pack id alphabet.
+     */
+    @Test
+    fun `memberships of packs whose ids prefix each other read back`() {
+        val random = Random(17)
+        val alphabet = "ab-_0Z"
+        repeat(PROPERTY_RUNS) {
+            val ids = buildSet {
+                add("a")
+                add("a-b")
+                add("a_b")
+                repeat(random.nextInt(1, 6)) {
+                    add(String(CharArray(random.nextInt(1, 5)) { alphabet[random.nextInt(alphabet.length)] }))
+                }
+            }
+            val store = MemoryBuddyStore()
+            store.addSticker(BuddyStickers.record(one), one)
+            store.addSticker(BuddyStickers.record(two), two)
+            ids.forEachIndexed { index, id ->
+                store.packs[id] = BuddyRecord.Pack(id, "Pack $index", false, false, null, index.toLong())
+                store.memberships += BuddyRecord.Membership(id, MemoryBuddyStore.sha(one), "a", 1)
+                store.memberships += BuddyRecord.Membership(id, MemoryBuddyStore.sha(two), "b", 2)
+            }
+            val snapshot = (runBlocking { store.snapshot(BuddyLimits.ALL_PARTS) } as Outcome.Success).value
+            val out = ByteArrayOutputStream()
+            val files = BuddyStickerFiles { row -> store.files[row.fileName]?.let { ByteArrayInputStream(it.bytes) } }
+            assertTrue(BuddyBlobWriter.write(key, header, snapshot, BuddyLimits.ALL_PARTS, 42, files, out).isSuccess())
+            val collect = Collect()
+            assertTrue(walk(out.toByteArray(), visitor = collect) is Outcome.Success)
+            assertEquals(ids.size * 2, collect.memberships.size)
+        }
+    }
+
+    private fun Outcome<*>.isSuccess() = this is Outcome.Success
+
     @Test
     fun `a written blob reads back record for record`() {
         val collect = Collect()
@@ -295,4 +333,8 @@ class BuddyBlobTest {
 
     private fun contains(haystack: ByteArray, needle: ByteArray): Boolean =
         (0..haystack.size - needle.size).any { i -> needle.indices.all { haystack[i + it] == needle[it] } }
+
+    private companion object {
+        const val PROPERTY_RUNS = 50
+    }
 }

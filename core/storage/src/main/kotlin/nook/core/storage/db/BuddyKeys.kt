@@ -57,16 +57,18 @@ object BuddyKeys {
 
     /**
      * Deleted whenever a pairing ends (removal or replacement): this phone's own backup was made for that partner,
-     * and a fetch belongs to the pairing that asked. Deleting a wrapped key crypto-shreds its file at once; the file
-     * itself goes at the next startup sweep.
+     * a fetch belongs to the pairing that asked, and a half-received blob (its sealed transfer key in HELD_PENDING)
+     * came from the partner that is going. Deleting a wrapped or sealed key crypto-shreds its file at once; the file
+     * itself goes at the next startup sweep. Before the transaction, the buddy engine tells a connected partner's
+     * phone to delete this phone's backup (ADR-104 item 9).
      */
     val ENDS_WITH_PAIRING = listOf(OWN_STATE, OWN_FILE, OWN_BLOB, OWN_OFFER, OWN_PARTNER) +
         listOf(FETCH_WANTED, FETCH_PENDING, FETCH_PARTIAL, FETCH_FILE, FETCH_BLOB, FETCH_RESTORED) +
-        listOf(HELD_RETURN, HELD_DELETE_OWED)
+        listOf(HELD_PENDING, HELD_PARTIAL, HELD_RETURN, HELD_DELETE_OWED)
 
     /**
      * Deleted when the person removes their partner (unpairing). A pairing replaced by re-pairing keeps the
-     * partner's blob for at most the orphan time (ADR-104 item 7), so the owner's new phone can still ask for it.
+     * partner's whole blob for at most the orphan time (ADR-104 item 7), so the owner's new phone can still ask for it.
      */
     val ENDS_WITH_UNPAIR = listOf(HELD_FILE, HELD_BLOB, HELD_PENDING, HELD_PARTIAL)
 }

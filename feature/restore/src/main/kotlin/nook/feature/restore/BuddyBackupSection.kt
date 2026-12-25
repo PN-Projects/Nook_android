@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -181,6 +180,7 @@ private fun Choosing(choosing: BuddySetup.Choosing, viewModel: BuddyViewModel) {
     SectionBody(stringResource(R.string.buddy_choose))
     PartSwitches(choosing.parts, viewModel::chooseParts)
     Spacer(Modifier.height(Nook.spacing.sm))
+    // The recovery code is the default and the recommended choice (ADR-104 item 2).
     NookPrimaryButton(stringResource(R.string.buddy_use_code), viewModel::useCode, Modifier.fillMaxWidth())
     NookQuietButton(stringResource(R.string.buddy_use_passphrase), viewModel::usePassphrase, Modifier.fillMaxWidth())
     NookQuietButton(stringResource(R.string.archive_cancel), viewModel::cancelSetup, Modifier.fillMaxWidth())
@@ -254,7 +254,7 @@ private fun PassphraseSetup(viewModel: BuddyViewModel) {
         onClick = {
             problem = when {
                 first.text.toString() != second.text.toString() -> R.string.archive_passphrase_mismatch
-                !viewModel.submitPassphrase(first.text) -> R.string.archive_passphrase_short
+                !viewModel.submitPassphrase(first.text) -> R.string.buddy_passphrase_weak
                 else -> null
             }
             first.clearText()
@@ -272,6 +272,7 @@ private fun Kept(kept: BuddyKept, viewModel: BuddyViewModel) = SectionCard {
     var confirm by remember { mutableStateOf(false) }
     SectionTitle(stringResource(R.string.buddy_kept_title))
     SectionBody(stringResource(R.string.buddy_kept_body, Formatter.formatShortFileSize(context, kept.size)))
+    SectionBody(stringResource(R.string.buddy_kept_limit))
     if (kept.orphaned) {
         SectionBody(stringResource(R.string.buddy_kept_orphaned))
         NookQuietButton(stringResource(R.string.buddy_give_back), viewModel::giveBack, Modifier.fillMaxWidth())
@@ -348,7 +349,12 @@ private fun Open(ready: BuddyFetch.Ready, opening: BuddyOpening, viewModel: Budd
     val context = LocalContext.current
     val field = rememberClearedField()
     val passphrase = ready.kind == BuddySecretKind.Passphrase
-    SectionBody(stringResource(R.string.buddy_open_body, Formatter.formatShortFileSize(context, ready.size)))
+    SectionBody(
+        stringResource(
+            if (passphrase) R.string.buddy_open_body_passphrase else R.string.buddy_open_body,
+            Formatter.formatShortFileSize(context, ready.size),
+        ),
+    )
     NookSecretTextField(
         field,
         stringResource(if (passphrase) R.string.archive_passphrase else R.string.buddy_code_field),
@@ -382,10 +388,14 @@ private fun openFailure(code: ErrorCode): Int = when (code) {
     else -> R.string.archive_failed_other
 }
 
-/** A secret field whose text is cleared when it leaves the screen. */
+/**
+ * A secret field whose text is cleared when it leaves the screen. In memory only, never rememberTextFieldState
+ * (saveable): the saved-instance Bundle would carry the code or passphrase into system_server, beyond zeroing
+ * (as PairingScreen does for the pairing secret).
+ */
 @Composable
 private fun rememberClearedField(): TextFieldState {
-    val state = rememberTextFieldState()
+    val state = remember { TextFieldState() }
     DisposableEffect(Unit) { onDispose { state.clearText() } }
     return state
 }

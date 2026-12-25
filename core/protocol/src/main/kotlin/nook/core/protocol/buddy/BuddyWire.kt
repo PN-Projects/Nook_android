@@ -133,7 +133,9 @@ object BuddyCodec {
     /** The largest time a [BuddyMessage.Held] may carry: the 48 bits a message identifier's clock has. */
     const val MAX_TIME = (1L shl 48) - 1
 
-    private const val OFFER = 1
+    /** The Offer's type byte: only an Offer that does not decode ends the session (PROTOCOL.md section 16.4). */
+    const val OFFER_TYPE = 1
+    private const val OFFER = OFFER_TYPE
     private const val HAVE = 2
     private const val DELETE = 3
     private const val FETCH = 4

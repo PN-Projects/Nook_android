@@ -287,16 +287,22 @@ internal object BuddyBlobReader {
             }
         }
 
-        /** Memberships in increasing (pack, hash) order, each naming an earlier pack and sticker. */
+        /**
+         * Memberships in increasing (pack, hash) order, compared as a pair exactly as the writer sorts them (never as
+         * one joined string: a pack id may sort below the separator), each naming an earlier pack and sticker.
+         */
         private suspend fun memberships(visitor: BuddyVisitor) {
-            var last = ""
+            var lastPack: String? = null
+            var lastHex = ""
             while (true) {
                 val member = record as? BuddyRecord.Membership ?: return
                 val hex = Hex.of(member.hash)
-                val order = member.packId + "/" + hex
-                if (order <= last || member.packId !in packs || hex !in stickers) invalid()
+                val pack = member.packId
+                val ordered = lastPack == null || pack > lastPack || (pack == lastPack && hex > lastHex)
+                if (!ordered || pack !in packs || hex !in stickers) invalid()
                 if (++memberships > BuddyLimits.MAX_MEMBERSHIPS) invalid()
-                last = order
+                lastPack = pack
+                lastHex = hex
                 visitor.membership(member)
                 record = next()
             }

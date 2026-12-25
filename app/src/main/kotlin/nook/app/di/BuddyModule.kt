@@ -9,6 +9,7 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import nook.core.common.log.LogEvent
@@ -26,6 +27,7 @@ import nook.core.history.buddy.RoomBuddyStore
 import nook.core.rtc.ChatSend
 import nook.core.rtc.TransferTransport
 import nook.core.shared.LinkSend
+import nook.core.stickers.StickerLibrary
 import nook.core.storage.StorageSession
 import nook.core.storage.partner.PartnerTrust
 import javax.inject.Singleton
@@ -45,6 +47,7 @@ object BuddyModule {
         session: StorageSession,
         transport: TransferTransport,
         trust: PartnerTrust,
+        stickers: StickerLibrary,
         dispatchers: DispatcherProvider,
         random: SecureRandomSource,
         clock: NookClock,
@@ -69,6 +72,8 @@ object BuddyModule {
             // A new partner, a re-pairing or an unlock: state is read again.
             scope.launch { trust.status.collect { engine.refresh() } }
             scope.launch { session.isUnlocked.filter { it }.collect { engine.refresh() } }
+            // Something left the sticker library: a blob still carrying it is shredded at once (CLAUDE.md rule 13).
+            scope.launch { stickers.removals.drop(1).collect { engine.contentRemoved() } }
         }
     }
 

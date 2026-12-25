@@ -19,6 +19,7 @@ import nook.core.common.platform.SecureRandomSource
 import nook.core.common.result.Outcome
 import nook.core.crypto.SecretBytes
 import nook.core.crypto.archive.ArchiveCipher
+import nook.core.crypto.buddy.BuddyPassphrase
 import nook.core.crypto.buddy.BuddySecretKind
 import nook.core.crypto.buddy.RecoveryCode
 import nook.core.history.buddy.BuddyEngine
@@ -135,10 +136,13 @@ class BuddyViewModel @Inject constructor(
         return true
     }
 
-    /** False when the passphrase is too short or too long (nothing is kept). */
+    /**
+     * False when the passphrase does not meet buddy backup's stricter rule (nothing is kept): the partner's phone
+     * holds the copy, so a guessable passphrase is not enough ([BuddyPassphrase], ADR-104 item 2).
+     */
     fun submitPassphrase(text: CharSequence): Boolean {
         val asking = setupFlow.value as? BuddySetup.Passphrase ?: return false
-        val secret = (ArchiveCipher.passphrase(text) as? Outcome.Success)?.value ?: return false
+        val secret = (BuddyPassphrase.derive(text) as? Outcome.Success)?.value ?: return false
         enable(BuddySecretKind.Passphrase, asking.parts) { secret }
         return true
     }

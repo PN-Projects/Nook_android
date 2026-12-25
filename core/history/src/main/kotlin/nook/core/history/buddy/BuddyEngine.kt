@@ -144,7 +144,11 @@ class BuddyEngine(
         class Transfer(val epoch: Int, val message: TransferMessage) : Input
         class Tick(val epoch: Int) : Input
         class Call(val active: Boolean) : Input
+        class Resync(val epoch: Int) : Input
         data object Refresh : Input
+
+        /** Something left the sticker library (or a pack): the own blob may still carry it. */
+        data object Removed : Input
         class Run(val block: suspend () -> Outcome<Unit>, val reply: CompletableDeferred<Outcome<Unit>>) : Input
     }
 
@@ -188,6 +192,20 @@ class BuddyEngine(
         var receiving: Receiving? = null
         var offered = false
         var built = false
+
+        /** When the live Keep offer last went out, whether a Request for it came since, and how often it went again. */
+        var offeredAt = 0L
+        var requested = false
+        var reoffers = 0
+
+        /** Requests per served id in this session (bounded by [MAX_REQUESTS]; at most two ids are ever served). */
+        val requests = HashMap<MessageId, Int>()
+
+        /** The pairing is ending: the partner was told to delete, so nothing is offered or served any more. */
+        var ending = false
+
+        /** A finish failed on this phone's own storage: receiving resumes at the next session, not every tick. */
+        var receivingHeld = false
 
         /** The next build ignores the daily limit: the person changed what the backup carries. */
         var forced = false
@@ -245,7 +263,48 @@ class BuddyEngine(
     override fun receive(epoch: Int, payload: ByteArray): Boolean =
         inputs.trySend(Input.Message(epoch, payload.copyOf())).isSuccess
 
-    override fun resync(epoch: Int) = Unit
+    /** Type 16 messages of this session may have been lost: what this phone owes is sent again. Never blocks. */
+    override fun resync(epoch: Int) {
+        if (inputs.trySend(Input.Resync(epoch)).isFailure) scope.launch { inputs.send(Input.Resync(epoch)) }
+    }
+
+    /**
+     * Something left the sticker library: a sticker deleted, a pack deleted, a sticker taken out of a pack. If the own
+     * blob carried it, the blob is shredded at once and a new one is built at the next session, whatever the daily
+     * limit (CLAUDE.md rules 10 and 13). Never blocks.
+     */
+    fun contentRemoved() {
+        if (inputs.trySend(Input.Removed).isFailure) scope.launch { inputs.send(Input.Removed) }
+    }
+
+    /**
+     * The pairing is about to end (ADR-104 item 9): when this phone's backup is or was kept by the partner and a
+     * session is up, the partner's phone is told to delete it (Delete, owner turned off) before the transaction that
+     * ends the pairing deletes this phone's buddy state. Waits at most [PAIRING_END_NOTICE_MILLIS]; true when the
+     * notice went out or there was nothing to tell. A step queued too long does nothing once its time has passed.
+     */
+    suspend fun beforePairingEnds(): Boolean {
+        val deadline = clock.bootElapsedMillis() + PAIRING_END_NOTICE_MILLIS
+        val told = withTimeoutOrNull(PAIRING_END_NOTICE_MILLIS) {
+            command {
+                if (clock.bootElapsedMillis() > deadline) return@command failure(ErrorCode.PLATFORM_INTERNAL)
+                val own = store.transaction { OwnState.parse(it.get(BuddyKeys.OWN_STATE)) }
+                when {
+                    own is Outcome.Failure -> own.map { }
+                    (own as Outcome.Success).value == null -> Outcome.Unit
+                    else -> {
+                        val current = session ?: return@command failure(ErrorCode.NETWORK_UNAVAILABLE)
+                        // No new offer may follow the Delete (the keeper's Have would otherwise invite one).
+                        current.ending = true
+                        stopServing(current)
+                        val sent = sendMessage(current, BuddyMessage.Delete(BuddyDeleteReason.OwnerTurnedOff))
+                        if (sent) Outcome.Unit else failure(ErrorCode.NETWORK_UNAVAILABLE)
+                    }
+                }
+            }
+        }
+        return told is Outcome.Success
+    }
 
     override fun claims(id: MessageId): Boolean = id in claimed
 
@@ -343,7 +402,8 @@ class BuddyEngine(
         val done = store.transaction { tx ->
             val pairing = tx.pairing() ?: return@transaction false
             val kept = StoredBlob.parse(tx.get(BuddyKeys.HELD_BLOB)) ?: return@transaction false
-            tx.put(BuddyKeys.HELD_BLOB, kept.copy(tag = bindingOf(pairing), orphanedAt = 0).encode())
+            val now = clock.nowEpochMillis()
+            tx.put(BuddyKeys.HELD_BLOB, kept.copy(tag = bindingOf(pairing), orphanedAt = 0, seenAt = now).encode())
             true
         }
         if (done.getOrNull() == true) session?.let { sendHave(it) }
@@ -436,10 +496,12 @@ class BuddyEngine(
             is Input.Transfer -> session?.takeIf { it.epoch == input.epoch }?.let { onTransfer(it, input.message) }
             is Input.Tick -> session?.takeIf { it.epoch == input.epoch }?.let { onTick(it) }
             is Input.Call -> onCall(input.active)
+            is Input.Resync -> session?.takeIf { it.epoch == input.epoch }?.let { onResync(it) }
             Input.Refresh -> {
                 housekeep()
                 session?.let { owner(it) }
             }
+            Input.Removed -> onRemoved()
             is Input.Run -> input.reply.complete(input.block())
         }
     }
@@ -448,20 +510,10 @@ class BuddyEngine(
         session?.let { end(it) }
         val current = Session(link)
         session = current
+        // A session with the partner a kept blob is bound to: its owner is still there (ADR-104 item 9).
+        touchKept()
         housekeep()
-        val owed = store.transaction { tx ->
-            Triple(
-                OwnState.parse(tx.get(BuddyKeys.OWN_STATE)) == OwnState.OffOwed,
-                tx.get(BuddyKeys.HELD_DELETE_OWED) != null,
-                tx.get(BuddyKeys.FETCH_WANTED) != null && tx.get(BuddyKeys.FETCH_FILE) == null,
-            )
-        }.getOrNull() ?: return
-        if (owed.first) tellOff(current)
-        if (owed.second && sendMessage(current, BuddyMessage.Delete(BuddyDeleteReason.KeeperDeleted))) {
-            store.transaction { it.remove(listOf(BuddyKeys.HELD_DELETE_OWED)) }
-        }
-        sendHave(current)
-        if (owed.third) sendMessage(current, BuddyMessage.Fetch)
+        if (!sendOwed(current)) return
         owner(current)
         resumeReceiving(current)
         current.tick = scope.launch {
@@ -469,6 +521,42 @@ class BuddyEngine(
                 delay(TICK_MILLIS)
                 inputs.send(Input.Tick(current.epoch))
             }
+        }
+    }
+
+    /** What this phone owes the partner at a session start or after a resync: false when storage is locked. */
+    private suspend fun sendOwed(current: Session): Boolean {
+        val owed = store.transaction { tx ->
+            Triple(
+                OwnState.parse(tx.get(BuddyKeys.OWN_STATE)) == OwnState.OffOwed,
+                tx.get(BuddyKeys.HELD_DELETE_OWED) != null,
+                tx.get(BuddyKeys.FETCH_WANTED) != null && tx.get(BuddyKeys.FETCH_FILE) == null,
+            )
+        }.getOrNull() ?: return false
+        if (owed.first) tellOff(current)
+        if (owed.second && sendMessage(current, BuddyMessage.Delete(BuddyDeleteReason.KeeperDeleted))) {
+            store.transaction { it.remove(listOf(BuddyKeys.HELD_DELETE_OWED)) }
+        }
+        sendHave(current)
+        if (owed.third) sendMessage(current, BuddyMessage.Fetch)
+        return true
+    }
+
+    /** Messages may have been lost: everything owed goes again, and the live offer may go again. */
+    private suspend fun onResync(current: Session) {
+        if (!sendOwed(current)) return
+        current.offered = false
+        current.reoffers = 0
+        owner(current)
+        if (current.receiving == null) resumeReceiving(current)
+    }
+
+    private suspend fun touchKept() {
+        val now = clock.nowEpochMillis()
+        store.transaction { tx ->
+            val kept = StoredBlob.parse(tx.get(BuddyKeys.HELD_BLOB)) ?: return@transaction
+            val binding = tx.pairing()?.let(::bindingOf) ?: return@transaction
+            if (kept.tag == binding && now > kept.seenAt) tx.put(BuddyKeys.HELD_BLOB, kept.copy(seenAt = now).encode())
         }
     }
 
@@ -497,8 +585,13 @@ class BuddyEngine(
     private suspend fun onMessage(current: Session, payload: ByteArray) {
         val message = when (val decoded = BuddyCodec.decode(payload)) {
             is Outcome.Success -> decoded.value
-            // Authenticated by the ratchet, yet malformed: only a broken or hostile peer sends it.
-            is Outcome.Failure -> return current.link.abort(security = true)
+            // PROTOCOL.md section 16.4: an Offer that does not decode is authenticated by the ratchet yet malformed,
+            // which only a broken or hostile peer sends. Anything else that does not decode (a type, reason or flag
+            // a later build added) is ignored; a new kind needs its own Caps bit anyway.
+            is Outcome.Failure -> {
+                if (payload.firstOrNull()?.toInt() == BuddyCodec.OFFER_TYPE) current.link.abort(security = true)
+                return
+            }
         }
         when (message) {
             is BuddyMessage.Offer -> onOffer(current, message)
@@ -577,13 +670,18 @@ class BuddyEngine(
     private suspend fun onOffer(current: Session, offer: BuddyMessage.Offer) {
         val slot = if (offer.purpose == BuddyPurpose.Keep) Slot.Held else Slot.Fetch
         val accepted = store.transaction { tx ->
+            val pairing = tx.pairing()
             when {
-                tx.pairing() == null -> false
-                slot == Slot.Fetch -> tx.get(BuddyKeys.FETCH_WANTED) != null
-                else -> true
+                pairing == null -> Accept.No
+                slot == Slot.Fetch -> if (tx.get(BuddyKeys.FETCH_WANTED) != null) Accept.Yes else Accept.No
+                // An orphan from an earlier pairing is never replaced by a new offer (ADR-104 item 7): it may be the
+                // only copy of a lost phone's library. It stays until given back, deleted, or its 30 days end.
+                orphaned(tx, pairing) -> Accept.Refuse
+                else -> Accept.Yes
             }
         }.getOrNull() ?: return
-        if (!accepted) return
+        if (accepted == Accept.Refuse) sendMessage(current, BuddyMessage.Have(keptHeld(), refused = true))
+        if (accepted != Accept.Yes) return
         val room = store.freeBytes() - FREE_MARGIN_BYTES
         if (offer.size > BuddyLimits.MAX_BLOB_BYTES || offer.size * 2 > room) {
             if (slot == Slot.Held) sendMessage(current, BuddyMessage.Have(keptHeld(), refused = true))
@@ -592,6 +690,12 @@ class BuddyEngine(
         val pending = adoptOffer(slot, offer) ?: return
         startReceiving(current, slot, pending)
     }
+
+    private enum class Accept { Yes, No, Refuse }
+
+    private fun orphaned(tx: BuddyTx, pairing: BuddyPairing): Boolean =
+        tx.get(BuddyKeys.HELD_FILE) != null &&
+            StoredBlob.parse(tx.get(BuddyKeys.HELD_BLOB))?.let { it.tag != bindingOf(pairing) } == true
 
     /** The offer as this slot's pending fetch: the same one resumes; a new one replaces it (its partial shredded). */
     private suspend fun adoptOffer(slot: Slot, offer: BuddyMessage.Offer): Pending? {
@@ -622,7 +726,7 @@ class BuddyEngine(
 
     /** Builds when due and offers when the partner does not keep the newest blob. Never during a call. */
     private suspend fun owner(current: Session) {
-        if (callNow) return
+        if (callNow || current.ending) return
         val own = store.transaction { OwnState.parse(it.get(BuddyKeys.OWN_STATE)) as? OwnState.On }.getOrNull()
             ?: return
         if (!current.built) {
@@ -644,6 +748,31 @@ class BuddyEngine(
         val offer = live ?: newOffer(blob.hash) ?: return
         if (live == null) store.transaction { it.put(BuddyKeys.OWN_OFFER, offer.encode()) }
         current.offered = sendOffer(current, offer, BuddyPurpose.Keep, blob.file(name))
+        if (current.offered) {
+            current.offeredAt = clock.bootElapsedMillis()
+            current.requested = false
+        }
+    }
+
+    /**
+     * Something left the library. When the own blob no longer matches what it would carry now, it is shredded at once
+     * (with its live offer) and the next session builds anew, whatever the daily limit: a deleted sticker must not
+     * outlive its deletion in the backup on this phone (CLAUDE.md rule 10). O(n) for n records.
+     */
+    private suspend fun onRemoved() {
+        val own = store.transaction { OwnState.parse(it.get(BuddyKeys.OWN_STATE)) as? OwnState.On }.getOrNull()
+            ?: return
+        val blob = store.transaction { StoredBlob.parse(it.get(BuddyKeys.OWN_BLOB)) }.getOrNull() ?: return
+        val snapshot = store.snapshot(own.parts).getOrNull() ?: return
+        if (fingerprint(own.parts, snapshot) == blob.tag) return
+        val old = store.transaction { tx ->
+            val file = tx.get(BuddyKeys.OWN_FILE)
+            tx.remove(listOf(BuddyKeys.OWN_FILE, BuddyKeys.OWN_BLOB, BuddyKeys.OWN_OFFER))
+            file
+        }
+        session?.let { stopServing(it) }
+        old.getOrNull()?.let { store.shredFile(it) }
+        session?.let { rebuild(it) }
     }
 
     /**
@@ -747,35 +876,39 @@ class BuddyEngine(
     }
 
     /**
-     * Orphans and expiry (ADR-104 item 7): a kept blob whose pairing was replaced is marked orphaned, and shredded
-     * [ORPHAN_KEEP_MILLIS] later unless the person gave it back meanwhile. A pending blob of an earlier pairing goes.
+     * Orphans and expiry (ADR-104 items 7 and 9): a kept blob whose pairing was replaced is marked orphaned, and
+     * shredded [ORPHAN_KEEP_MILLIS] later unless the person gave it back meanwhile; a kept blob whose owner has not
+     * connected for [KEEPER_SILENCE_MILLIS] is shredded (after a breakup the owner can no longer reach this phone). A
+     * pending blob of an earlier pairing goes (ending the pairing already deleted its key).
      */
     private suspend fun housekeep() {
         val now = clock.nowEpochMillis()
         val shred = store.transaction { tx ->
             val kept = StoredBlob.parse(tx.get(BuddyKeys.HELD_BLOB))
             val binding = tx.pairing()?.let(::bindingOf)
+            val file = tx.get(BuddyKeys.HELD_FILE)
+            val partial = tx.get(BuddyKeys.HELD_PARTIAL)
             when {
-                kept == null -> emptyList()
-                kept.tag == binding -> emptyList()
+                kept == null -> null
+                kept.tag == binding && now - kept.seenAt < KEEPER_SILENCE_MILLIS -> null
+                kept.tag == binding -> {
+                    tx.remove(BuddyKeys.ENDS_WITH_UNPAIR + BuddyKeys.HELD_RETURN)
+                    file to partial
+                }
                 kept.orphanedAt == 0L -> {
                     tx.put(BuddyKeys.HELD_BLOB, kept.copy(orphanedAt = now).encode())
-                    listOfNotNull(tx.get(BuddyKeys.HELD_PARTIAL)).also {
-                        tx.remove(listOf(BuddyKeys.HELD_PENDING, BuddyKeys.HELD_PARTIAL, BuddyKeys.HELD_RETURN))
-                    }
+                    tx.remove(listOf(BuddyKeys.HELD_PENDING, BuddyKeys.HELD_PARTIAL, BuddyKeys.HELD_RETURN))
+                    null to partial
                 }
                 now - kept.orphanedAt >= ORPHAN_KEEP_MILLIS -> {
-                    val names = listOfNotNull(tx.get(BuddyKeys.HELD_FILE), tx.get(BuddyKeys.HELD_PARTIAL))
                     tx.remove(BuddyKeys.ENDS_WITH_UNPAIR + BuddyKeys.HELD_RETURN)
-                    names
+                    file to partial
                 }
-                else -> emptyList()
+                else -> null
             }
-        }.getOrNull().orEmpty()
-        shred.forEach {
-            store.shredFile(it)
-            store.shredPartial(it)
-        }
+        }.getOrNull()
+        shred?.first?.let { store.shredFile(it) }
+        shred?.second?.let { store.shredPartial(it) }
     }
 
     // ---- Transfers: serving -----------------------------------------------------------------------------------------
@@ -804,6 +937,7 @@ class BuddyEngine(
     /** A Request for an offer this phone holds: serving starts (or restarts) at the asked chunk. */
     private suspend fun onRequest(current: Session, request: TransferMessage.Request) {
         if (callNow) return // No answer: the partner asks again after the call (rule 16).
+        if (current.ending) return abortServing(current, request.id, AbortReason.Unavailable)
         val found = store.transaction { tx ->
             LiveOffer.parse(tx.get(BuddyKeys.OWN_OFFER))?.takeIf { it.id == request.id }?.let { offer ->
                 tx.get(BuddyKeys.OWN_FILE)?.let { name ->
@@ -822,6 +956,7 @@ class BuddyEngine(
             return
         }
         val (offer, fileId, file) = found
+        if (!counted(current, request.id, own = fileId == OWN_ID)) return
         val chunks = TransferCodec.chunkCount(file.size)
         if (request.firstChunk !in 0 until chunks) return abortServing(current, request.id, AbortReason.Corrupt)
         val serving = current.serving?.takeIf { it.id == request.id } ?: run {
@@ -835,6 +970,18 @@ class BuddyEngine(
         serving.acked = request.firstChunk
         serving.heardAt = clock.bootElapsedMillis()
         pump(current, serving)
+    }
+
+    /**
+     * A partner may restart an item a few times (stalls, cuts); beyond [MAX_REQUESTS] a Request is ignored, so no peer
+     * can make this phone decrypt the blob from the start again and again (ADR-104 item 1).
+     */
+    private fun counted(current: Session, id: MessageId, own: Boolean): Boolean {
+        val asked = (current.requests[id] ?: 0) + 1
+        if (asked > MAX_REQUESTS) return false
+        current.requests[id] = asked
+        if (own) current.requested = true
+        return true
     }
 
     private suspend fun onAck(current: Session, ack: TransferMessage.Ack) {
@@ -997,19 +1144,20 @@ class BuddyEngine(
      */
     private suspend fun finish(current: Session, receiving: Receiving) {
         val pending = receiving.pending
-        val plain = store.openPartial(pending.partial, pending.size, pending.id.bytes, receiving.key).getOrNull()
-            ?: return corrupt(current, receiving)
+        val opened = store.openPartial(pending.partial, pending.size, pending.id.bytes, receiving.key)
+        val plain = when (opened) {
+            is Outcome.Success -> opened.value
+            is Outcome.Failure -> return failed(current, receiving, opened.error.code)
+        }
         val written = plain.use { input ->
             store.writeFile(receiving.slot.id, BuddyLimits.MAX_BLOB_BYTES) { out, _ ->
-                try {
-                    input.copyTo(out, COPY_BUFFER)
-                    Outcome.Unit
-                } catch (_: java.io.IOException) {
-                    failure(ErrorCode.CRYPTO_AUTHENTICATION_FAILED)
-                }
+                copyChecked(input, out)
             }
         }
-        val file = written.getOrNull() ?: return corrupt(current, receiving)
+        val file = when (written) {
+            is Outcome.Success -> written.value
+            is Outcome.Failure -> return failed(current, receiving, written.error.code)
+        }
         val expected = Hex.parse(pending.hash)
         if (expected == null || file.size != pending.size || !MessageDigest.isEqual(expected, file.hash)) {
             store.shredFile(file.name)
@@ -1037,6 +1185,59 @@ class BuddyEngine(
         sendTransfer(current, TransferMessage.Done(pending.id))
         if (receiving.slot == Slot.Held) sendHave(current)
         resumeReceiving(current)
+    }
+
+    /**
+     * Copies the decrypted partial into the vault file. A read that fails is the chunks failing to open (corrupt); a
+     * write that fails is this phone's storage (kept for later).
+     */
+    private fun copyChecked(input: InputStream, out: java.io.OutputStream): Outcome<Unit> {
+        val buffer = ByteArray(COPY_BUFFER)
+        var result: Outcome<Unit>? = null
+        while (result == null) {
+            val n = readOrNull(input, buffer)
+            result = when {
+                n == null -> failure(ErrorCode.CRYPTO_AUTHENTICATION_FAILED)
+                n < 0 -> Outcome.Unit
+                writes(out, buffer, n) -> null
+                else -> failure(ErrorCode.STORAGE_IO)
+            }
+        }
+        buffer.fill(0)
+        return result
+    }
+
+    private fun readOrNull(input: InputStream, buffer: ByteArray): Int? = try {
+        input.read(buffer)
+    } catch (_: java.io.IOException) {
+        null
+    }
+
+    private fun writes(out: java.io.OutputStream, buffer: ByteArray, count: Int): Boolean = try {
+        out.write(buffer, 0, count)
+        true
+    } catch (_: java.io.IOException) {
+        false
+    }
+
+    /**
+     * A finish that failed, by its typed cause: only what the partner sent (chunks that do not open, a damaged
+     * partial) is corrupt; this phone's own trouble (locked, I/O, a full disk) keeps the partial so it resumes, and a
+     * full disk on the keeper is answered as refused (no room), not as damage.
+     */
+    private suspend fun failed(current: Session, receiving: Receiving, code: ErrorCode) {
+        when (code) {
+            ErrorCode.CRYPTO_AUTHENTICATION_FAILED, ErrorCode.STORAGE_CORRUPT -> corrupt(current, receiving)
+            ErrorCode.STORAGE_FULL, ErrorCode.MEDIA_SIZE_LIMIT_EXCEEDED -> {
+                stopReceiving(current)
+                current.receivingHeld = true
+                if (receiving.slot == Slot.Held) sendMessage(current, BuddyMessage.Have(keptHeld(), refused = true))
+            }
+            else -> {
+                stopReceiving(current)
+                current.receivingHeld = true
+            }
+        }
     }
 
     /** A chunk that does not open, or a hash that does not match: this item is dropped; the kept blob stays. */
@@ -1099,12 +1300,25 @@ class BuddyEngine(
         current.serving?.let { serving ->
             if (now - serving.heardAt >= SERVE_SILENCE_MILLIS) stopServing(current)
         }
-        if (current.receiving == null) resumeReceiving(current)
+        if (current.receiving == null && !current.receivingHeld) resumeReceiving(current)
+        // An offer that met silence (lost before the partner's bits arrived, say) goes again, a few times a session.
+        if (unanswered(current, now)) {
+            current.reoffers++
+            current.offered = false
+            owner(current)
+        }
         // A session that stays up for days still refreshes at most daily (ADR-104 item 6).
         if (current.built && now - current.checkedAt >= REFRESH_MILLIS) {
             current.built = false
             owner(current)
         }
+    }
+
+    /** The live offer went out, nothing asked for it within [STALL_MILLIS], and it may go again this session. */
+    private fun unanswered(current: Session, now: Long): Boolean {
+        val silent = current.offered && !current.requested && current.serving == null
+        val due = now - current.offeredAt >= STALL_MILLIS && current.reoffers < MAX_REOFFERS
+        return silent && due && !callNow
     }
 
     // ---- Sending ----------------------------------------------------------------------------------------------------
@@ -1203,7 +1417,12 @@ class BuddyEngine(
         snapshot.fetching?.let { return BuddyFetch.Fetching(0, it.size) }
         if (snapshot.wanted) return BuddyFetch.Fetching(0, snapshot.view.heldSize)
         val held = snapshot.view.heldHash
-        if (snapshot.own !is OwnState.On && held != null && held != snapshot.restored) {
+        // With the backup on, an older one the keeper gave back (it refused the newest while keeping that one) is
+        // offered too, so a re-paired phone can bring back the lost phone's library before sending its own.
+        val blob = snapshot.blob
+        val offerable = snapshot.own !is OwnState.On ||
+            (blob != null && snapshot.view.refusedHash == blob.hash && held != blob.hash)
+        if (offerable && held != null && held != snapshot.restored) {
             return BuddyFetch.Available(snapshot.view.heldSize, snapshot.view.storedAt)
         }
         return BuddyFetch.None
@@ -1220,6 +1439,18 @@ class BuddyEngine(
 
         /** A blob kept from a replaced pairing stays this long for the owner's new phone, then goes. */
         const val ORPHAN_KEEP_MILLIS = 30L * 24 * 60 * 60 * 1000
+
+        /** A kept blob whose owner has not connected this long is shredded (ADR-104 item 9; stated in Settings). */
+        const val KEEPER_SILENCE_MILLIS = 90L * 24 * 60 * 60 * 1000
+
+        /** The longest a removal waits for the Delete to go out (within PairingEndingNotice.MAX_WAIT_MILLIS). */
+        const val PAIRING_END_NOTICE_MILLIS = 4_000L
+
+        /** Requests answered per served item and session; TransferEngine bounds attachments alike. */
+        const val MAX_REQUESTS = 16
+
+        /** Times a live offer that met silence goes again in one session. */
+        const val MAX_REOFFERS = 3
 
         /** Room kept free beyond the partial file and the vault copy. */
         const val FREE_MARGIN_BYTES = 64L * 1024 * 1024

@@ -47,6 +47,9 @@ class MemoryBuddyStore : BuddyStore {
 
     /** Appends fail from this chunk index on (a full disk mid-transfer). */
     var failAppendFrom = Long.MAX_VALUE
+
+    /** Vault writes fail with this code (a locked store, an I/O error, a full disk), or succeed when null. */
+    var failWrites: ErrorCode? = null
     private var names = 0
 
     /** Every key material this store ever unsealed for a buddy key: the keeper must never have any. */
@@ -86,6 +89,7 @@ class MemoryBuddyStore : BuddyStore {
         producer: (OutputStream, BuddyStickerFiles) -> Outcome<Unit>,
     ): Outcome<BuddyFile> {
         if (locked) return failure(ErrorCode.STORAGE_LOCKED)
+        failWrites?.let { return failure(it) }
         val out = Bounded(maxBytes)
         val stickers = BuddyStickerFiles { row ->
             files[row.fileName]?.takeIf { it.id == row.fileId }?.let { ByteArrayInputStream(it.bytes) }
@@ -253,6 +257,12 @@ class BuddyWire(private val test: TestScope, private val a: BuddyPhone, private 
     /** After a delivered frame; may disconnect. */
     var after: (String, TransferMessage) -> Unit = { _, _ -> }
 
+    /** Every transfer frame sent, as "from:Type". */
+    val frames = mutableListOf<String>()
+
+    /** True to lose a type 16 message silently (it still shows in [trace], marked "lost"). */
+    var lose: (String, ByteArray) -> Boolean = { _, _ -> false }
+
     init {
         a.wire = this
         b.wire = this
@@ -282,6 +292,7 @@ class BuddyWire(private val test: TestScope, private val a: BuddyPhone, private 
         val decoded = TransferCodec.decode(payload, ProtocolVersion.MINOR)
         val message = ((decoded as? Outcome.Success)?.value as? DecodedTransfer.Message)?.message
             ?: return LinkSend.Sent
+        frames += "${from.name}:${message::class.simpleName}"
         val changed = tamper(from.name, message) ?: return LinkSend.Sent
         test.backgroundScope.launch {
             if (live == epoch && to.engine.claims(changed.id)) {
@@ -303,8 +314,9 @@ class BuddyWire(private val test: TestScope, private val a: BuddyPhone, private 
         override suspend fun send(payload: ByteArray): LinkSend {
             if (live != epoch) return LinkSend.Closed
             val message = (BuddyCodec.decode(payload) as? Outcome.Success)?.value
-            trace += "${from.name}:${message?.let(::describe) ?: "Refused"}"
-            to.engine.receive(epoch, payload)
+            val lost = lose(from.name, payload)
+            trace += "${from.name}:${message?.let(::describe) ?: "Refused"}" + if (lost) " lost" else ""
+            if (!lost) to.engine.receive(epoch, payload)
             return LinkSend.Sent
         }
 

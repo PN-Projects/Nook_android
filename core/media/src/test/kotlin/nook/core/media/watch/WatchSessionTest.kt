@@ -1,6 +1,7 @@
 package nook.core.media.watch
 
 import nook.core.common.result.Outcome
+import nook.core.protocol.watch.WatchAction
 import nook.core.protocol.watch.WatchCodec
 import nook.core.protocol.watch.WatchId
 import nook.core.protocol.watch.WatchMessage
@@ -27,6 +28,37 @@ class WatchSessionTest {
         sim.runFor(10_000.ms)
         assertTrue(sim.a.position() > 9_000)
         assertAligned(sim, 5)
+    }
+
+    @Test
+    fun `a remembered position starts both phones there with the first Play, no new message`() {
+        val sim = Sim(offsetB = 1_300_000_000L, delayAtoB = 40.ms, delayBtoA = 40.ms)
+        val commands = mutableListOf<WatchMessage.Command>()
+        sim.drop = { _, message ->
+            if (message is WatchMessage.Command) commands += message
+            false
+        }
+        sim.start(startAt = 2_530_000)
+        sim.runFor(3_000.ms)
+        assertEquals(WatchPhase.Playing, sim.b.session.phase)
+        val first = commands.first()
+        assertEquals(WatchAction.Play, first.action)
+        assertEquals(2_530_000, first.positionMillis)
+        sim.runFor(5_000.ms)
+        assertTrue(sim.a.position() in 2_534_000..2_540_000)
+        assertAligned(sim, 5)
+    }
+
+    @Test
+    fun `a start position is held inside the film`() {
+        val sim = Sim(offsetB = 0, delayAtoB = 10.ms, delayBtoA = 10.ms)
+        val commands = mutableListOf<WatchMessage.Command>()
+        sim.drop = { _, message ->
+            if (message is WatchMessage.Command) commands += message
+            false
+        }
+        sim.start(startAt = Long.MAX_VALUE)
+        assertEquals(FILE.durationMillis, commands.first().positionMillis)
     }
 
     @Test
@@ -552,8 +584,8 @@ class WatchSessionTest {
         val nowNanos: Long get() = now
         private val network = mutableListOf<Triple<Long, Phone, ByteArray>>()
 
-        fun start() {
-            act(a) { now -> propose(FILE, now) }
+        fun start(startAt: Long = 0) {
+            act(a) { now -> propose(FILE, now, startAt) }
             runFor(100.ms)
             act(b) { now -> accept(FILE.size, FILE.fingerprint, now) }
             runFor(1_500.ms)

@@ -121,6 +121,9 @@ enum class DomainLabel(val value: String) {
 
     /** An archive's streaming ciphertext, bound to its header (ADR-082 item 2). */
     ArchiveContent("nook/v1/archive/content"),
+
+    /** The keyed name of a film whose watch position this phone remembers (ADR-105). */
+    WatchResume("nook/v1/watch/resume"),
     ;
 
     val bytes: ByteArray get() = value.toByteArray(Charsets.UTF_8)

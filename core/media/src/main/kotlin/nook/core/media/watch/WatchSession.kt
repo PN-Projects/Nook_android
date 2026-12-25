@@ -148,6 +148,9 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
     /** The order of the Pause this phone's own stall issued: recovery resumes only if nothing newer came since. */
     private var stallOrder: Pair<Long, Int>? = null
     private var readyPosition = 0L
+
+    /** Where the leader's first Play starts the film (ADR-105); 0 unless a remembered position was chosen. */
+    private var startAt = 0L
     private var nextReady = 0L
     private var lastHeard = 0L
 
@@ -196,14 +199,19 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
 
     // ---- Local actions --------------------------------------------------------------------------------------------
 
-    /** This phone proposes [file] to the partner and will lead. Refused while another session runs. */
-    fun propose(file: WatchFile, nowNanos: Long): List<WatchEffect> {
+    /**
+     * This phone proposes [file] to the partner and will lead. Refused while another session runs. [startAtMillis] is
+     * where the film starts for both (a remembered position, ADR-105): it is not in the invitation, it is the
+     * position of the first Play the leader issues once both phones are Ready, which every Command already carries.
+     */
+    fun propose(file: WatchFile, nowNanos: Long, startAtMillis: Long = 0): List<WatchEffect> {
         if (active) return emptyList()
         reset()
         val proposal = newId()
         id = proposal
         role = WatchRole.Leader
         this.file = file
+        startAt = startAtMillis.coerceIn(0, maxPosition())
         phase = WatchPhase.Inviting(file)
         deadline = nowNanos + INVITE_TIMEOUT_NANOS
         return listOf(
@@ -748,7 +756,7 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
     private fun maybeStart(nowNanos: Long): List<WatchEffect> {
         val bothReady = localReady && partnerReady && visible
         if (role != WatchRole.Leader || phase != WatchPhase.Preparing || !bothReady) return emptyList()
-        return issue(WatchAction.Play, 0, nowNanos + COUNTDOWN_NANOS, nowNanos)
+        return issue(WatchAction.Play, startAt, nowNanos + COUNTDOWN_NANOS, nowNanos)
     }
 
     private fun end(reason: EndReason, shown: WatchEnd): List<WatchEffect> {
@@ -861,6 +869,7 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
         appliedAtNanos = 0
         preparedAt = null
         readyPosition = 0
+        startAt = 0
         localReady = false
         partnerReady = false
         stalledAt = null

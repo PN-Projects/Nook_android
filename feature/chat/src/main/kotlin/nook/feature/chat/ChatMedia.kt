@@ -56,6 +56,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import nook.core.designsystem.component.CoverAndLockInWindow
+import nook.core.designsystem.component.HoldToReveal
 import nook.core.designsystem.component.NookCompactButton
 import nook.core.designsystem.component.NookConfirmDialog
 import nook.core.designsystem.component.NookIconButton
@@ -326,27 +327,59 @@ internal fun MediaViewer(item: ChatItem, viewModel: ChatMediaViewModel, onClose:
                         }
                     }
                 }
-            when (attachment.kind) {
-                MessageKind.Photo -> VaultImage(viewModel.media, ref, failed, content, zoomable = true)
-                MessageKind.Video, MessageKind.VoiceNote -> VaultPlayer(
-                    media = viewModel.media,
-                    ref = ref,
-                    video = attachment.kind == MessageKind.Video,
-                    playText = stringResource(R.string.media_play),
-                    pauseText = stringResource(R.string.media_pause),
-                    failedText = failed,
-                    modifier = content,
-                )
-                else -> Text(
-                    stringResource(R.string.media_file_in_vault),
-                    style = Nook.type.body,
-                    color = Nook.colors.onMedia,
-                )
+            if (holdsToView(item, attachment)) {
+                // FR-MEDIA-12 (ADR-101): shown only while held; letting go closes through the same path as Close,
+                // so a view-once item is still shredded as the viewer goes.
+                HoldToReveal(onClosed = close, modifier = content) { revealed ->
+                    Column(revealed, verticalArrangement = Arrangement.spacedBy(Nook.spacing.sm)) {
+                        ViewerMedia(attachment, ref, viewModel, failed, Modifier.fillMaxWidth().weight(1f))
+                        item.body?.let { Text(it, style = Nook.type.body, color = Nook.colors.onMedia) }
+                    }
+                }
+            } else {
+                ViewerMedia(attachment, ref, viewModel, failed, content)
+                item.body?.let { Text(it, style = Nook.type.body, color = Nook.colors.onMedia) }
             }
-            item.body?.let { Text(it, style = Nook.type.body, color = Nook.colors.onMedia) }
         }
         // A dialog is a window of its own: the tab must be here to be reachable (FR-MEDIA-16, security M5).
         CoverAndLockInWindow()
+    }
+}
+
+/**
+ * Whether the viewer shows [attachment] only while held (FR-MEDIA-12, ADR-101): a photo or video that is view-once or
+ * that its sender protected. A voice note or a file shows nothing to hold back (the file stays in the vault), so it
+ * opens as before. O(1).
+ */
+internal fun holdsToView(item: ChatItem, attachment: AttachmentView): Boolean =
+    (item.captureProtected || attachment.viewOnce) &&
+        (attachment.kind == MessageKind.Photo || attachment.kind == MessageKind.Video)
+
+/** The item itself in the viewer: a zoomable photo, a player, or a note that a file stays in the vault. */
+@Composable
+private fun ViewerMedia(
+    attachment: AttachmentView,
+    ref: VaultRef,
+    viewModel: ChatMediaViewModel,
+    failed: String,
+    modifier: Modifier,
+) {
+    when (attachment.kind) {
+        MessageKind.Photo -> VaultImage(viewModel.media, ref, failed, modifier, zoomable = true)
+        MessageKind.Video, MessageKind.VoiceNote -> VaultPlayer(
+            media = viewModel.media,
+            ref = ref,
+            video = attachment.kind == MessageKind.Video,
+            playText = stringResource(R.string.media_play),
+            pauseText = stringResource(R.string.media_pause),
+            failedText = failed,
+            modifier = modifier,
+        )
+        else -> Text(
+            stringResource(R.string.media_file_in_vault),
+            style = Nook.type.body,
+            color = Nook.colors.onMedia,
+        )
     }
 }
 

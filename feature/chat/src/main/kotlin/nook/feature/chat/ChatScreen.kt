@@ -669,13 +669,18 @@ private fun JumpToNewest(unread: Int, onClick: () -> Unit, modifier: Modifier) {
     }
 }
 
-/** A local line, centred and quiet (ADR-072): no actions, no reply, no reactions. An unknown code shows nothing. */
+/**
+ * A line, centred and quiet (ADR-072): no actions, no reply, no reactions. An unknown code shows nothing. Capture
+ * notices (ADR-101) say whose phone noticed the capture.
+ */
 @Composable
 private fun SystemLine(item: ChatItem) {
     val text = when (item.body) {
         SystemLines.RESTORE_IDENTITY_CHANGED -> stringResource(R.string.chat_line_restore_identity_changed)
         SystemLines.RESTORE_DONE -> stringResource(R.string.chat_line_restore_done)
         SystemLines.RESTORE_CANCELLED -> stringResource(R.string.chat_line_restore_cancelled)
+        SystemLines.CAPTURE_SCREENSHOT -> stringResource(captureLine(item.mine, recording = false))
+        SystemLines.CAPTURE_RECORDING -> stringResource(captureLine(item.mine, recording = true))
         else -> return
     }
     Box(Modifier.fillMaxWidth().padding(vertical = Nook.spacing.xs), contentAlignment = Alignment.Center) {
@@ -689,6 +694,14 @@ private fun SystemLine(item: ChatItem) {
                 .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.xs),
         )
     }
+}
+
+/** The capture line (ADR-101) for whose phone noticed it and what. */
+private fun captureLine(mine: Boolean, recording: Boolean): Int = when {
+    mine && recording -> R.string.chat_line_capture_recording_mine
+    mine -> R.string.chat_line_capture_screenshot_mine
+    recording -> R.string.chat_line_capture_recording_partner
+    else -> R.string.chat_line_capture_screenshot_partner
 }
 
 /** What a bubble can do with stickers: show them, file a received one, or make one from a photo. */

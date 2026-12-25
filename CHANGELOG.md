@@ -14,6 +14,16 @@ All notable changes, one section per milestone (docs/ROADMAP.md). Generated code
 ### Not verified
 - Checked in JVM tests only; not on emulators or real phones. Albums (photos sent together shown as a grid) are not built: messages are not grouped in the data. Stopping a download declines it, because transfers cannot be paused per item.
 
+## Capture Shield (2026-12-25)
+
+### Added
+- **Screenshot and screen-recording notices** (ADR-101, FR-MEDIA-11). On Android 14 and newer, a screenshot of a Nook screen you allowed to be captured shows a short "Screenshot noticed" banner, leaves a line in your chat ("You took a screenshot of Nook"), and your partner's chat shows "Your partner's phone noticed a screenshot of Nook" once your phones connect. Android 15 and newer does the same for a screen recording that shows Nook. Protected screens (view-once, protected media, Intimacy Mode, Private call, secrets, or everything when you turn screenshots off) are already left out of captures, so nothing is reported for them. Best effort, and the app says so: Android does not report every capture, never another camera, and nothing at all below Android 14 (Settings says so on such phones).
+- The notice rides the chat's end-to-end encryption, only to a partner whose Nook understands it, delivered like a message. It is rate limited (three at once, then one a minute), at most one of each kind waits while you are apart, and a burst arriving at your partner's phone shows as one line.
+- **Hold to view** (ADR-101, FR-MEDIA-12). A view-once or protected photo or video opens covered: press and hold to see it, and letting go closes it (a view-once item is then gone, as before). With TalkBack on, "Show for 10 seconds" shows it without holding. The screen stays protected from capture throughout. The vault viewer does the same for protected photos and videos.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. Android's screenshot and recording callbacks, the banner, the hold gesture and the TalkBack alternative have not been seen on a device, and the manual acceptance test (INTIMATE_MEDIA_PROTECTION.md section 7, test 11) and the security review of this change are still owed.
+
 ## Private and Sleep Calls (2026-12-25)
 
 ### Added

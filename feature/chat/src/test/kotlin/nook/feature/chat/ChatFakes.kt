@@ -128,6 +128,9 @@ class MemoryChatStore : ChatStore {
 
         override fun undeliveredCount(): Int = undelivered("", Int.MAX_VALUE).size
 
+        override fun noticeWaiting(code: String): Boolean =
+            undelivered("", Int.MAX_VALUE).any { it.kind == MessageKind.System && it.body == code }
+
         override fun requeueSending() {
             messages.replaceAll { _, m ->
                 if (m.state == MessageState.Sending) m.copy(state = MessageState.Queued) else m

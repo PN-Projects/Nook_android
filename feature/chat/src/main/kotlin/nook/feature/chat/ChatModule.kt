@@ -27,6 +27,7 @@ import nook.core.common.platform.NookClock
 import nook.core.common.platform.SecureRandomSource
 import nook.core.common.result.Outcome
 import nook.core.crypto.identity.IdentityFingerprint
+import nook.core.designsystem.secure.CaptureWatch
 import nook.core.history.HistorySyncPort
 import nook.core.history.RestoreMediaGrant
 import nook.core.history.RestoreSyncPort
@@ -235,6 +236,8 @@ object ChatModule {
         ).also { engine ->
             engine.start()
             moveEarlyIn(engine, early, records, session, scope)
+            // ADR-101: screenshots and recordings Android reports become a rate-limited note for the partner.
+            scope.launch { CaptureNotices(clock) { kind -> engine.noteCapture(kind) }.follow(CaptureWatch.events) }
         }
     }
 

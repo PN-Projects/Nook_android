@@ -40,6 +40,10 @@
     <string name="settings_sharing_presence">Online presence</string>
     <string name="settings_sharing_presence_help">While Nook is open, it stays connected to your partner\'s phone so messages arrive at once, and that shows them you are here. Turn this off and Nook connects only while you have the chat open; until then your messages wait.</string>
     <string name="settings_privacy_capture">Allow screenshots and screen recording</string>
+    <!-- ADR-101: what this phone's Android lets Nook notice, appended to the help above. -->
+    <string name="settings_privacy_capture_notice_none">Android does not tell apps about screenshots on this version, so Nook cannot notice them.</string>
+    <string name="settings_privacy_capture_notice_screenshots">When screenshots are allowed and you take one in Nook, Nook leaves a note in your chat for your partner too. Android on this phone does not tell apps about screen recordings. Best effort.</string>
+    <string name="settings_privacy_capture_notice_all">When screenshots are allowed and you take one or record the screen in Nook, Nook leaves a note in your chat for your partner too. Best effort: Android does not report every capture.</string>
     <string name="settings_privacy_capture_help">Applies to this phone only. Screens that show a pairing code are always protected, and so are view-once photos and videos and anything your partner protects when sending it. Nothing stops someone photographing the screen with another camera.</string>
     <!-- In-app updates (ADR-057) -->
     <string name="settings_updates_section">App updates</string>

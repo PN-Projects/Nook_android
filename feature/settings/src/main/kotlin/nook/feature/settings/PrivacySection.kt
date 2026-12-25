@@ -5,6 +5,8 @@ import androidx.compose.ui.res.stringResource
 import nook.core.designsystem.component.NookGroup
 import nook.core.designsystem.component.NookSwitchRow
 import nook.core.designsystem.icon.NookIcons
+import nook.core.designsystem.secure.CaptureSupport
+import nook.core.designsystem.secure.CaptureWatch
 
 /** The Settings "Privacy" section as plain values; the app owns the screenshot policy (ADR-059). */
 data class PrivacySettings(
@@ -35,12 +37,23 @@ data class PrivacySettings(
     val onSharingPausedChange: (Boolean) -> Unit = {},
 )
 
+/**
+ * What this phone's Android lets Nook notice (ADR-101, FR-MEDIA-11), said plainly: below Android 14 nothing, and
+ * Nook does not pretend otherwise.
+ */
+internal fun captureNoticeHelp(support: CaptureSupport): Int = when (support) {
+    CaptureSupport.None -> R.string.settings_privacy_capture_notice_none
+    CaptureSupport.Screenshots -> R.string.settings_privacy_capture_notice_screenshots
+    CaptureSupport.ScreenshotsAndRecordings -> R.string.settings_privacy_capture_notice_all
+}
+
 @Composable
 internal fun PrivacySection(privacy: PrivacySettings) {
     NookGroup(header = stringResource(R.string.settings_privacy_section)) {
         NookSwitchRow(
             title = stringResource(R.string.settings_privacy_capture),
-            supporting = stringResource(R.string.settings_privacy_capture_help),
+            supporting = stringResource(R.string.settings_privacy_capture_help) + " " +
+                stringResource(captureNoticeHelp(CaptureWatch.support)),
             icon = NookIcons.EyeOff,
             checked = privacy.screenCaptureAllowed,
             onCheckedChange = privacy.onScreenCaptureAllowedChange,

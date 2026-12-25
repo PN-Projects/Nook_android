@@ -23,6 +23,7 @@ import nook.core.common.platform.SecureRandomSource
 import nook.core.common.result.Outcome
 import nook.core.common.result.failure
 import nook.core.protocol.chat.AttachmentKind
+import nook.core.protocol.chat.CaptureKind
 import nook.core.protocol.chat.ChatCodec
 import nook.core.protocol.chat.ChatEnvelope
 import nook.core.protocol.chat.ChatFrame
@@ -58,10 +59,13 @@ import nook.core.storage.db.MessageState
 import nook.core.storage.db.ReactionEntity
 import nook.core.storage.db.StickerEntity
 import nook.core.storage.db.StickerSource
+import nook.core.storage.db.SystemLines
 import nook.core.storage.db.TransferState
+import java.util.EnumMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -251,6 +255,9 @@ class ChatEngine(
     /** The partner's feature bits for the newest session it announced them in. */
     private var partnerFeatures: PartnerFeatures? = null
 
+    /** When the newest partner capture line of each kind was stored (ADR-101): at most two entries. */
+    private val captureShownAt = EnumMap<CaptureKind, Long>(CaptureKind::class.java)
+
     /** Shared sync, history checks, restore and together signals: each is linked to one session at a time. */
     private val ports: List<RatchetPort> = listOfNotNull(
         shared?.let { RatchetPort(it, ProtocolFeatures.SHARED_SYNC, ChatMessage::Shared) },
@@ -360,6 +367,13 @@ class ChatEngine(
 
     /** The chat's disappearing timer for new messages, in seconds (0: off); both phones use the latest. */
     suspend fun setDisappearTimer(seconds: Int): Outcome<String> = command(ChatCommand.SetDisappearTimer(seconds))
+
+    /**
+     * This phone noticed a screenshot or a screen recording of Nook while nothing on screen was protected (ADR-101,
+     * FR-MEDIA-11): a chat line here, and a best-effort notice to the partner. The line's id, or an empty id when one
+     * of this kind still waits for the partner (nothing new is queued), or a typed error (locked, unpaired).
+     */
+    suspend fun noteCapture(kind: CaptureKind): Outcome<String> = command(ChatCommand.NoteCapture(kind))
 
     private suspend fun command(command: ChatCommand): Outcome<String> {
         val reply = CompletableDeferred<Outcome<String>>()
@@ -734,6 +748,8 @@ class ChatEngine(
         val deadline: Long? = null,
         /** A message the partner deleted that had an attachment: (message id, attachment id), to crypto-shred. */
         val removed: Pair<String, String>? = null,
+        /** A partner capture line was stored (ADR-101): its kind, noted once the transaction committed. */
+        val capture: CaptureKind? = null,
     )
 
     /** What one opened envelope turned out to be. */
@@ -791,6 +807,7 @@ class ChatEngine(
         if (received.stored) {
             setTyping(false)
             onIncoming(1)
+            noteCaptureShown(received, now)
         }
         if (received.offer) onAttachments()
         received.removed?.let { (message, attachment) -> shredFor(message, attachment) }
@@ -800,6 +817,11 @@ class ChatEngine(
             // What this phone sent under the old session may be lost: it goes again, once.
             if (fresh) flush()
         }
+    }
+
+    /** A partner capture line was stored (ADR-101): later ones of its kind within a minute add no line. */
+    private fun noteCaptureShown(received: Received, now: Long) {
+        received.capture?.let { captureShownAt[it] = now }
     }
 
     private suspend fun onDecryptFailure(current: LinkState, code: ErrorCode) {
@@ -887,6 +909,44 @@ class ChatEngine(
         is ChatMessage.ViewOnceOpened -> viewOnceOpened(tx, message.target, now, since)
         is ChatMessage.DisappearTimer -> Received().also { applyTimer(tx, message, now) }
         is ChatMessage.Sticker -> receiveSticker(tx, message, now, since)
+        is ChatMessage.CaptureNotice -> receiveCapture(tx, message, now, since)
+    }
+
+    /**
+     * ADR-101: the partner's phone noticed a capture. Stored as an incoming System line under the sender's id and
+     * acknowledged like a message (a duplicate is acknowledged again, never shown twice). A notice of a kind whose
+     * last line is less than [CAPTURE_COALESCE] old is acknowledged without a new line, so a flood is one line.
+     * O(log n).
+     */
+    private fun receiveCapture(tx: ChatTx, message: ChatMessage.CaptureNotice, now: Long, since: Long): Received {
+        val last = captureShownAt[message.kind]
+        if (last != null && now - last in 0 until CAPTURE_COALESCE.inWholeMilliseconds) {
+            return Received(delivered = message.id.text)
+        }
+        val row = MessageEntity(
+            id = message.id.text,
+            direction = Direction.Incoming,
+            kind = MessageKind.System,
+            body = message.kind.lineCode(),
+            replyTo = null,
+            state = MessageState.Delivered,
+            failureCode = null,
+            createdAt = createdAt(message.id, now, since),
+            sentAt = message.sentAtMillis,
+            deliveredAt = now,
+            readAt = null,
+            disappearAfterSeconds = null,
+            disappearDeadline = null,
+            viewOnce = false,
+            viewOnceConsumed = false,
+            edited = false,
+            deleted = false,
+            attachmentId = null,
+            retryCount = 0,
+            nextAttemptAt = null,
+        )
+        val stored = tx.insert(row)
+        return Received(delivered = message.id.text, stored = stored, capture = message.kind.takeIf { stored })
     }
 
     /**
@@ -1155,6 +1215,30 @@ class ChatEngine(
         is ChatCommand.ShredViewOnce -> shredConsumed(command.id)
         is ChatCommand.SetDisappearTimer -> setTimer(command.seconds)
         is ChatCommand.Early -> storeEarly(command.texts)
+        is ChatCommand.NoteCapture -> queueCapture(command.kind)
+    }
+
+    /**
+     * ADR-101: an own capture notice, stored as a System line and queued for the partner as chat type 15 like any own
+     * message (re-sent until the partner says it is stored). At most one of each kind waits: while one has not
+     * reached the partner, a new one adds nothing. It never alerts a closed Nook (ADR-083): it is not something the
+     * person wrote. O(log n + k), k the own messages still waiting.
+     */
+    private suspend fun queueCapture(kind: CaptureKind): Outcome<String> {
+        if (alertState.value) return failure(ErrorCode.CRYPTO_IDENTITY_CHANGED)
+        val paired = pairing() ?: return failure(ErrorCode.PEER_NO_PARTNER)
+        val now = maxOf(clock.nowEpochMillis(), paired.pairedAtMillis)
+        val code = kind.lineCode()
+        val stored = store.transaction { tx ->
+            if (tx.noticeWaiting(code)) return@transaction ""
+            if (lastId == null) lastId = tx.newestOutgoing()?.let(MessageId::parse)
+            val row = outgoingRow(nextId(now), code, null, captureProtected = false, disappearSeconds = 0)
+                .copy(kind = MessageKind.System)
+            tx.insert(row)
+            row.id
+        }
+        if (stored is Outcome.Success && stored.value.isNotEmpty()) requestFlush()
+        return stored
     }
 
     /**
@@ -1531,9 +1615,11 @@ class ChatEngine(
         }
         val current = state ?: return
         val announced = attachmentsAnnounced(current) ?: return
-        val rewind = current.heldOffersFrom.takeIf { announced }
+        // ADR-101: capture notices wait like offers, for their own bit.
+        val reopened = announced || captureAnnounced(current)
+        val rewind = current.heldOffersFrom.takeIf { reopened }
         if (rewind == null && !current.heldNotices) return
-        if (announced) current.heldOffersFrom = null
+        if (reopened) current.heldOffersFrom = null
         current.heldNotices = false
         // Never forward: a rewind only ever re-reads rows (protocol re-review L2).
         rewind?.let { current.sentUpTo = minOf(current.sentUpTo, it) }
@@ -1542,9 +1628,16 @@ class ChatEngine(
 
     private fun attachmentsAllowed(current: LinkState): Boolean = attachmentsAnnounced(current) == true
 
+    /** The partner announced capture notices in this session (Caps bit 28, ADR-101); false until its bits arrive. */
+    private fun captureAnnounced(current: LinkState): Boolean =
+        partnerFeatures?.takeIf { it.epoch == current.link.epoch }?.features
+            ?.let { ProtocolFeatures.has(it, ProtocolFeatures.CAPTURE_NOTICE) } == true
+
     /** Text always; a sticker only to a partner that announced stickers too (chat type 11, ADR-070). */
     private fun allowed(current: LinkState, kind: MessageKind): Boolean = when (kind) {
         MessageKind.Text -> true
+        // ADR-101: a capture notice only to a partner that announced the feature (chat type 15).
+        MessageKind.System -> captureAnnounced(current)
         MessageKind.Sticker -> attachmentsAllowed(current) && partnerFeatures?.takeIf { it.epoch == current.link.epoch }
             ?.features?.let { ProtocolFeatures.has(it, ProtocolFeatures.STICKERS) } == true
         else -> attachmentsAllowed(current)
@@ -1758,6 +1851,10 @@ class ChatEngine(
         if (row.createdAt < since) return null
         val id = MessageId.parse(row.id) ?: return null
         if (row.kind == MessageKind.Sticker) return attachment?.let { stickerOffer(row, id, it) }
+        if (row.kind == MessageKind.System) {
+            val kind = captureKindOf(row.body) ?: return null
+            return ChatMessage.CaptureNotice(id, row.sentAt ?: row.createdAt, kind)
+        }
         if (row.kind != MessageKind.Text) return attachment?.let { offer(row, id, it.row) }
         val body = row.body ?: return null
         return ChatMessage.Text(
@@ -1992,6 +2089,9 @@ class ChatEngine(
         private const val ON = "1"
         private val MAX_SWEEP_WAIT = 1.hours
 
+        /** Partner capture notices of one kind closer than this to the last line shown add no line (ADR-101). */
+        val CAPTURE_COALESCE = 1.minutes
+
         /** Names this phone gives its own attachments (the media pipeline's); received ones use the message id. */
         private val OWN_ATTACHMENT_ID = Regex("[0-9a-f]{32}")
         private val UNSENDABLE = ErrorCode.PROTOCOL_INVALID_FIELD
@@ -2052,7 +2152,19 @@ sealed interface ChatCommand {
     class ShredViewOnce(val id: String) : ChatCommand
 
     class SetDisappearTimer(val seconds: Int) : ChatCommand
+
+    /** This phone noticed a screenshot or screen recording (ADR-101). */
+    class NoteCapture(val kind: CaptureKind) : ChatCommand
 }
+
+/** The chat line code (SystemLines) for a capture of [this] kind (ADR-101). */
+internal fun CaptureKind.lineCode(): String = when (this) {
+    CaptureKind.Screenshot -> SystemLines.CAPTURE_SCREENSHOT
+    CaptureKind.Recording -> SystemLines.CAPTURE_RECORDING
+}
+
+/** The capture kind a chat line code names, or null for any other line (ADR-101). */
+internal fun captureKindOf(code: String?): CaptureKind? = CaptureKind.entries.firstOrNull { it.lineCode() == code }
 
 /**
  * An item the media pipeline wrote into the vault under [attachmentId] (32 lower-case hex digits), metadata already

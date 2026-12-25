@@ -1,0 +1,107 @@
+package nook.feature.chat
+
+import kotlinx.coroutines.test.runTest
+import nook.core.common.platform.NookClock
+import nook.core.designsystem.secure.CaptureDecision
+import nook.core.designsystem.secure.CaptureSupport
+import nook.core.designsystem.secure.ScreenCaptureKind
+import nook.core.protocol.chat.CaptureKind
+import nook.core.storage.db.MessageKind
+import nook.core.storage.db.MessageState
+import nook.core.storage.db.SystemLines
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * ADR-101: the rate limit between Android's capture callbacks and the chat, the line codes, which viewer items hold to
+ * view (FR-MEDIA-12), and that a secure screen sends nothing (rule 11: a person who turns screenshots off is never
+ * the subject of a notice, because no capture of Nook can be taken or reported).
+ */
+class CaptureNoticesTest {
+
+    private class Clock : NookClock {
+        var nanos = 0L
+
+        override fun nowEpochMillis(): Long = nanos / NANOS_PER_MILLI
+
+        override fun monotonicNanos(): Long = nanos
+
+        override fun bootElapsedMillis(): Long = nanos / NANOS_PER_MILLI
+    }
+
+    @Test
+    fun `three at once, then one a minute`() = runTest {
+        val clock = Clock()
+        val noted = mutableListOf<CaptureKind>()
+        val notices = CaptureNotices(clock) { noted += it }
+        repeat(CaptureNotices.BURST) { assertTrue(notices.on(ScreenCaptureKind.Screenshot)) }
+        assertFalse("over the limit: shown to this person only", notices.on(ScreenCaptureKind.Recording))
+        clock.nanos += 30 * NANOS_PER_SECOND
+        assertFalse(notices.on(ScreenCaptureKind.Screenshot))
+        clock.nanos += 30 * NANOS_PER_SECOND
+        assertTrue(notices.on(ScreenCaptureKind.Recording))
+        assertEquals(List(CaptureNotices.BURST) { CaptureKind.Screenshot } + CaptureKind.Recording, noted)
+    }
+
+    @Test
+    fun `a burst of screenshots is bounded however long it lasts`() = runTest {
+        val clock = Clock()
+        var noted = 0
+        val notices = CaptureNotices(clock) { noted++ }
+        // One screenshot a second for an hour.
+        repeat(3_600) {
+            notices.on(ScreenCaptureKind.Screenshot)
+            clock.nanos += NANOS_PER_SECOND
+        }
+        assertTrue("at most the burst plus one a minute: $noted", noted <= CaptureNotices.BURST + 60)
+    }
+
+    @Test
+    fun `a secure screen hands nothing to the chat`() = runTest {
+        var noted = 0
+        val notices = CaptureNotices(Clock()) { noted++ }
+        // As CaptureWatch does: only captures the decision keeps reach the chat.
+        ScreenCaptureKind.entries.forEach { kind ->
+            if (CaptureDecision.notice(kind, CaptureSupport.ScreenshotsAndRecordings, secure = true)) notices.on(kind)
+        }
+        assertEquals(0, noted)
+    }
+
+    @Test
+    fun `line codes map both ways and nothing else is a capture`() {
+        CaptureKind.entries.forEach { assertEquals(it, captureKindOf(it.lineCode())) }
+        assertEquals(SystemLines.CAPTURE_SCREENSHOT, CaptureKind.Screenshot.lineCode())
+        assertNull(captureKindOf(SystemLines.RESTORE_DONE))
+        assertNull(captureKindOf(null))
+        assertNull(captureKindOf("capture.other"))
+    }
+
+    @Test
+    fun `protected and view-once photos and videos hold to view, nothing else does`() {
+        fun view(kind: MessageKind, viewOnce: Boolean) = AttachmentView(
+            kind = kind, state = null, size = 1, done = 1, thumbnail = null, accepted = true, failure = null,
+            name = null, ref = null, viewOnce = viewOnce, consumed = false,
+        )
+        fun item(protected: Boolean) = ChatItem(
+            id = "x", mine = false, body = null, deleted = false, edited = false, state = MessageState.Delivered,
+            timeMillis = 0, reply = null, myReaction = null, partnerReaction = null, captureProtected = protected,
+        )
+        listOf(MessageKind.Photo, MessageKind.Video).forEach { kind ->
+            assertTrue(holdsToView(item(protected = true), view(kind, viewOnce = false)))
+            assertTrue(holdsToView(item(protected = true), view(kind, viewOnce = true)))
+            assertTrue(holdsToView(item(protected = false), view(kind, viewOnce = true)))
+            assertFalse(holdsToView(item(protected = false), view(kind, viewOnce = false)))
+        }
+        listOf(MessageKind.VoiceNote, MessageKind.File).forEach { kind ->
+            assertFalse(holdsToView(item(protected = true), view(kind, viewOnce = true)))
+        }
+    }
+
+    private companion object {
+        const val NANOS_PER_MILLI = 1_000_000L
+        const val NANOS_PER_SECOND = 1_000_000_000L
+    }
+}

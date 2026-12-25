@@ -47,7 +47,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
 /**
- * The Daily question card in Our space (COUPLE_FEATURES.md E1, FR-LD-11, ADR-095; UX_SPEC.md section 3.12): today's
+ * The Daily question card in Our space (COUPLE_FEATURES.md E1, FR-LD-11, ADR-095; UX_SPEC.md section 3.13): today's
  * question, the answer field, "Waiting for your partner" or "Both answered — tap to reveal", then both answers side by
  * side, and a short history. Nothing about the partner's answer is shown until it is verified against their
  * commitment; a mismatch says "Could not verify". The reveal fades in, or appears at once under reduce motion.

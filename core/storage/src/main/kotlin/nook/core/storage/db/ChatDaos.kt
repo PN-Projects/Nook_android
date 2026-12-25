@@ -52,8 +52,8 @@ interface ChatDao {
             a.thumbnail AS att_thumbnail, a.accepted AS att_accepted, a.failure_code AS att_failure,
             a.mime_type AS att_type, a.display_name AS att_name, a.vault_file_name AS att_file,
             a.wrapped_file_key AS att_key, a.duration_ms AS att_duration, a.content_hash AS att_hash,
-            a.source AS att_source, s.animated AS sticker_animated, s.sensitive AS sticker_sensitive,
-            s.vault_file_name IS NOT NULL AS sticker_ready
+            a.source AS att_source, a.width AS att_width, a.height AS att_height, s.animated AS sticker_animated,
+            s.sensitive AS sticker_sensitive, s.vault_file_name IS NOT NULL AS sticker_ready
         FROM message m INDEXED BY index_message_archived_created_id
         LEFT JOIN reaction rm ON rm.message_id = m.id AND rm.author = 'Me'
         LEFT JOIN reaction rp ON rp.message_id = m.id AND rp.author = 'Partner'

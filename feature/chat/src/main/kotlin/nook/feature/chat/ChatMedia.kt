@@ -10,7 +10,6 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
@@ -30,7 +29,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,8 +55,8 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
-import nook.core.common.error.ErrorCode
 import nook.core.designsystem.component.CoverAndLockInWindow
+import nook.core.designsystem.component.NookCompactButton
 import nook.core.designsystem.component.NookConfirmDialog
 import nook.core.designsystem.component.NookIconButton
 import nook.core.designsystem.component.NookMessageField
@@ -76,7 +74,6 @@ import nook.core.media.VaultPlayer
 import nook.core.media.VaultRef
 import nook.core.protocol.chat.AttachmentKind
 import nook.core.protocol.chat.ChatCodec
-import nook.core.protocol.transfer.AbortReason
 import nook.core.storage.db.AttachmentSource
 import nook.core.storage.db.ChatRow
 import nook.core.storage.db.MessageKind
@@ -119,6 +116,12 @@ class AttachmentView(
     val restored: Boolean = false,
     /** The length the offer stated (video, voice note); 0 when unknown. */
     val durationMillis: Long = 0,
+    /**
+     * The pixel size the offer stated, for sizing the bubble before the bytes arrive (ADR-100); 0 when unknown, and
+     * always 0 for a view-once item, which shows nothing of itself before it is opened.
+     */
+    val width: Int = 0,
+    val height: Int = 0,
 ) {
     val thumbnail: ByteArray? = thumbnail?.copyOf()
 
@@ -148,48 +151,54 @@ class AttachmentView(
                 mediaType = row.attachmentType,
                 restored = row.attachmentSource == AttachmentSource.Restored,
                 durationMillis = row.attachmentDuration ?: 0,
+                width = if (message.viewOnce) 0 else row.attachmentWidth ?: 0,
+                height = if (message.viewOnce) 0 else row.attachmentHeight ?: 0,
             )
         }
     }
 }
 
-/** The attachment part of a bubble: what it is, how far it got, and what can be done with it. */
+/**
+ * The attachment part of a bubble (ADR-100): a picture tile for a photo or video, an inline player for a held voice
+ * note, a file row for anything else; then what the phase needs said under it. [meta]: the time and ticks drawn in
+ * the picture tile's corner, when nothing follows the tile (see [mediaLayout]).
+ */
 @Composable
 internal fun AttachmentContent(
     item: ChatItem,
     attachment: AttachmentView,
     viewModel: ChatMediaViewModel,
-    onOpen: () -> Unit
+    onOpen: () -> Unit,
+    meta: (@Composable () -> Unit)? = null,
 ) {
-    val settings by viewModel.mediaSettings.collectAsStateWithLifecycle()
-    val label = kindLabel(attachment)
+    val phase = mediaPhase(item.mine, attachment)
     Column(verticalArrangement = Arrangement.spacedBy(Nook.spacing.xxs)) {
-        val state = attachment.state
-        // Fetched from the partner's phone: an offer, or a restored item of either side.
-        val fetched = !item.mine || attachment.restored
         when {
-            state == null -> Caption(
-                stringResource(
-                    if (attachment.consumed || attachment.viewOnce) R.string.media_opened else R.string.media_gone
-                ),
+            phase is MediaPhase.Gone -> Caption(
+                stringResource(if (phase.opened) R.string.media_opened else R.string.media_gone),
             )
-            state == TransferState.Failed -> Caption(stringResource(failureText(attachment, item.mine)))
-            fetched && state != TransferState.Complete && !attachment.accepted -> Offer(
-                item,
-                attachment,
-                label,
-                settings,
-                viewModel
-            )
-            state != TransferState.Complete && (fetched || state == TransferState.Transferring) -> Progress(
-                item,
-                attachment,
-                viewModel
-            )
-            else -> Ready(item, attachment, label, onOpen)
+            isVisual(attachment.kind) -> PictureTile(item, attachment, phase, viewModel, onOpen, meta)
+            phase == MediaPhase.Ready && attachment.kind == MessageKind.VoiceNote -> Ready(item, attachment, onOpen)
+            else -> FileRow(item, attachment, phase, viewModel, onOpen)
         }
-        if (attachment.viewOnce && state != null) Caption(stringResource(R.string.media_view_once))
+        when (phase) {
+            is MediaPhase.Failed -> Caption(stringResource(phase.text))
+            is MediaPhase.Offered -> OfferNotes(item, phase, viewModel)
+            else -> Unit
+        }
+        if (attachment.viewOnce && attachment.state != null) Caption(stringResource(R.string.media_view_once))
     }
+}
+
+/** Under an offer: why it waits, if it does, and the way to refuse it (FR-MEDIA-6, ADR-073 item 4). */
+@Composable
+private fun OfferNotes(item: ChatItem, phase: MediaPhase.Offered, viewModel: ChatMediaViewModel) {
+    val settings by viewModel.mediaSettings.collectAsStateWithLifecycle()
+    if (phase.retry) Caption(stringResource(R.string.media_no_space))
+    if (settings.paused) Caption(stringResource(R.string.media_paused_note))
+    if (phase.restored) Caption(stringResource(R.string.media_restore_note))
+    val skip = if (phase.restored) R.string.media_restore_skip else R.string.media_decline
+    NookCompactButton(text = stringResource(skip), onClick = { viewModel.decline(item.id) })
 }
 
 /**
@@ -211,9 +220,9 @@ internal fun stillPlayable(items: List<ChatItem>, id: String): Boolean {
     return !item.deleted && playsInline(attachment)
 }
 
-/** A held item: a voice note plays inline in the conversation (ADR-091); anything else opens the viewer. */
+/** A held voice note plays inline in the conversation (ADR-091); a view-once one keeps the tap-to-view tile. */
 @Composable
-private fun Ready(item: ChatItem, attachment: AttachmentView, label: String, onOpen: () -> Unit) {
+private fun Ready(item: ChatItem, attachment: AttachmentView, onOpen: () -> Unit) {
     val voice = LocalVoiceNotes.current
     val ref = attachment.ref
     if (voice != null && ref != null && playsInline(attachment)) {
@@ -225,39 +234,7 @@ private fun Ready(item: ChatItem, attachment: AttachmentView, label: String, onO
             voice = voice,
         )
     } else {
-        Openable(attachment, label, onOpen)
-    }
-}
-
-@Composable
-private fun Offer(
-    item: ChatItem,
-    attachment: AttachmentView,
-    label: String,
-    settings: MediaSettings,
-    viewModel: ChatMediaViewModel,
-) {
-    BlurredPreview(attachment.thumbnail, label, Modifier.size(PREVIEW))
-    if (attachment.failure == ErrorCode.STORAGE_FULL.stableId) Caption(stringResource(R.string.media_no_space))
-    if (settings.paused) Caption(stringResource(R.string.media_paused_note))
-    if (attachment.restored) Caption(stringResource(R.string.media_restore_note))
-    Row(horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
-        val take = if (attachment.restored) R.string.media_restore else R.string.media_download
-        val skip = if (attachment.restored) R.string.media_restore_skip else R.string.media_decline
-        NookPrimaryButton(text = stringResource(take), onClick = { viewModel.accept(item.id) })
-        NookQuietButton(text = stringResource(skip), onClick = { viewModel.decline(item.id) })
-    }
-}
-
-@Composable
-private fun Progress(item: ChatItem, attachment: AttachmentView, viewModel: ChatMediaViewModel) {
-    val fraction = if (attachment.size > 0) (attachment.done.toFloat() / attachment.size).coerceIn(0f, 1f) else 0f
-    val percent = (fraction * PERCENT).toInt()
-    val sending = item.mine && !attachment.restored
-    Caption(stringResource(if (sending) R.string.media_sending else R.string.media_receiving, percent))
-    LinearProgressIndicator(progress = { fraction }, color = Nook.colors.us, modifier = Modifier.fillMaxWidth())
-    if (sending) {
-        NookQuietButton(text = stringResource(R.string.media_cancel), onClick = { viewModel.cancelSending(item.id) })
+        Openable(attachment, kindLabel(attachment), onOpen)
     }
 }
 
@@ -282,31 +259,7 @@ private fun kindLabel(attachment: AttachmentView): String {
         MessageKind.VoiceNote -> stringResource(R.string.media_voice)
         else -> attachment.name ?: stringResource(R.string.media_file)
     }
-    return "$kind · ${size(attachment.size)}"
-}
-
-private fun failureText(attachment: AttachmentView, mine: Boolean): Int =
-    if (attachment.restored) restoreFailureText(attachment.failure) else failureText(attachment.failure, mine)
-
-/** A restored item that did not come: the partner's phone no longer holds it, or stopped sharing it (ADR-073). */
-private fun restoreFailureText(failure: Int?): Int = when (failure) {
-    ErrorCode.MEDIA_FILE_UNAVAILABLE.stableId -> R.string.media_restore_unavailable
-    TransferEngine.abortCode(AbortReason.Declined) -> R.string.media_restore_skipped
-    else -> R.string.media_restore_failed
-}
-
-private fun failureText(failure: Int?, mine: Boolean): Int = when (failure) {
-    TransferEngine.abortCode(
-        AbortReason.Declined
-    ) -> if (mine) R.string.media_declined_by_partner else R.string.media_declined
-    TransferEngine.abortCode(AbortReason.Cancelled) -> R.string.media_cancelled
-    else -> if (mine) R.string.media_send_failed else R.string.media_receive_failed
-}
-
-private fun size(bytes: Long): String = when {
-    bytes >= MIB -> "%.1f MB".format(bytes / MIB.toDouble())
-    bytes >= KIB -> "${bytes / KIB} KB"
-    else -> "$bytes B"
+    return "$kind · ${sizeLabel(attachment.size)}"
 }
 
 @Composable
@@ -397,67 +350,6 @@ internal fun MediaViewer(item: ChatItem, viewModel: ChatMediaViewModel, onClose:
     }
 }
 
-/** What the attach button offers: the photo picker, the in-app camera, a voice note, a document. */
-@Composable
-internal fun AttachButton(viewModel: ChatMediaViewModel, onCamera: () -> Unit, onVoice: () -> Unit) {
-    val settings by viewModel.mediaSettings.collectAsStateWithLifecycle()
-    var open by remember { mutableStateOf(false) }
-    var galleryNotice by remember { mutableStateOf(false) }
-    // The system photo picker: no storage permission, only what the person picks (FR-MEDIA-9).
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        uri?.let { viewModel.import(it, asFile = false) }
-    }
-    val documents = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let { viewModel.import(it, asFile = true) }
-    }
-    Box {
-        NookIconButton(NookIcons.Attach, stringResource(R.string.media_attach), onClick = { open = true })
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            MenuItem(R.string.media_pick) {
-                open = false
-                if (settings.galleryNoticeSeen) {
-                    picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-                } else {
-                    galleryNotice = true
-                }
-            }
-            MenuItem(R.string.media_camera) {
-                open = false
-                onCamera()
-            }
-            MenuItem(R.string.media_record_voice) {
-                open = false
-                onVoice()
-            }
-            MenuItem(R.string.media_document) {
-                open = false
-                documents.launch(arrayOf("*/*"))
-            }
-        }
-    }
-    if (galleryNotice) {
-        // FR-MEDIA-9, once: a gallery photo may already be in cloud backup; Nook's own camera never leaves a copy.
-        NookConfirmDialog(
-            title = stringResource(R.string.media_gallery_title),
-            body = stringResource(R.string.media_gallery_body),
-            confirmText = stringResource(R.string.media_gallery_continue),
-            dismissText = stringResource(R.string.chat_cancel),
-            onConfirm = {
-                galleryNotice = false
-                viewModel.markGalleryNoticeSeen()
-                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-            },
-            onDismiss = { galleryNotice = false },
-            extraText = stringResource(R.string.media_gallery_camera),
-            onExtra = {
-                galleryNotice = false
-                viewModel.markGalleryNoticeSeen()
-                onCamera()
-            },
-        )
-    }
-}
-
 /**
  * After an item from the gallery or files is sent: offer to delete the original there (FR-MEDIA-9). The system asks
  * the person to confirm; where the system cannot delete it (the photo picker may hand out copies), the dialog says
@@ -525,11 +417,6 @@ private fun deleteOriginal(context: Context, uri: Uri, ask: (IntentSender) -> Un
         }
     }
     return DeleteRoute.Manual
-}
-
-@Composable
-private fun MenuItem(label: Int, onClick: () -> Unit) {
-    DropdownMenuItem(text = { Text(stringResource(label), style = Nook.type.body) }, onClick = onClick)
 }
 
 /** The in-app camera over the chat, after asking for the camera (and, for sound in videos, the microphone). */
@@ -733,9 +620,6 @@ private fun hasPermission(context: Context, permission: String): Boolean =
     ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
 private val PREVIEW = 180.dp
-private const val PERCENT = 100
-private const val KIB = 1024L
-private const val MIB = 1024L * 1024
 private const val MAX_BYTES_PER_CODE_POINT = 4
 private val DISAPPEAR_CHOICES = listOf(
     0 to R.string.media_disappear_off,

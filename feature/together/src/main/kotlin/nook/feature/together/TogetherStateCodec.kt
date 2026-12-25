@@ -12,13 +12,15 @@ import java.nio.ByteBuffer
 
 /**
  * How [TogetherBook] is kept in the encrypted database between runs (ADR-087, ADR-093). Local only, never sent.
- * Layout, big-endian: version (u8, 3), flags (u8: bit 1 a free window follows, bit 2 an own call request follows),
+ * Layout, big-endian: version (u8, 3), flags (u8: bit 1 a free window follows, bit 2 an own call request follows, bit 3
+ * the partner may hold an own call request),
  * [from i64, until i64], [request id (16), set at (i64)], outbox count (u8) and per entry left (u8 0 or 1), length
  * (u8) and one Together wire message; card count (u8) and per card kind (u8: 1 pulse, 2 ask, 3 reply, 4 check-in,
  * 5 call me), id (16), at (i64), received (i64), then pattern (u8) and count (u16), nothing, answer (u8) and free (u8),
  * check-in kind (u8), note length (u8) and note (UTF-8), or nothing; seen count (u8) and ids (16 each); open question
- * count (u8) and ids (16 each). Version 2 (ADR-087, before check-ins) is the same without bit 2 and kinds 4 and 5, and
- * is still read. Version 1 (an "asking" flag without the question ids) was never released and reads as empty.
+ * count (u8) and ids (16 each). Version 2 (ADR-087, before check-ins) is the same without bits 2 and 3 and kinds 4
+ * and 5, and is still read. Version 1 (an "asking" flag without the question ids) was never released and reads as
+ * empty.
  *
  * [decode] is total: anything it cannot read whole (another version, a bound exceeded, a torn write) gives null, and
  * the state starts empty rather than wrong. O(n) in the state, which the book's limits bound to about 8 KiB.
@@ -28,6 +30,7 @@ internal object TogetherStateCodec {
     private const val VERSION_BEFORE_CHECK_INS = 2
     private const val HAS_FREE = 2
     private const val HAS_CALLING = 4
+    private const val PARTNER_MAY_HOLD = 8
     private const val PULSE = 1
     private const val ASK = 2
     private const val REPLY = 3
@@ -48,7 +51,9 @@ internal object TogetherStateCodec {
         val free = book.free
         val calling = book.calling
         out.put(VERSION.toByte())
-        out.put(((if (free != null) HAS_FREE else 0) or (if (calling != null) HAS_CALLING else 0)).toByte())
+        val flags = (if (free != null) HAS_FREE else 0) or (if (calling != null) HAS_CALLING else 0) or
+            (if (book.partnerMayHold) PARTNER_MAY_HOLD else 0)
+        out.put(flags.toByte())
         free?.let { out.putLong(it.fromMillis).putLong(it.untilMillis) }
         calling?.let { out.put(it.id.bytes).putLong(it.setAtMillis) }
         val outbox = book.outbox
@@ -87,13 +92,13 @@ internal object TogetherStateCodec {
         val cards = input.list(TogetherLimits.MAX_CARDS) { readCard(it) } ?: return null
         val seen = input.list(TogetherLimits.MAX_SEEN) { it.id() } ?: return null
         val asked = input.list(TogetherLimits.MAX_OPEN_ASKS) { it.id() } ?: return null
-        return TogetherBook(outbox, cards, seen, free, asked, calling)
+        return TogetherBook(outbox, cards, seen, free, asked, calling, flags and PARTNER_MAY_HOLD != 0)
     }
 
     /** Reads the version byte and the flags; null for an unknown version or a flag bit that version lacks. */
     private fun readHeader(input: ByteBuffer): Int? {
         val known = when (input.u8()) {
-            VERSION -> HAS_FREE or HAS_CALLING
+            VERSION -> HAS_FREE or HAS_CALLING or PARTNER_MAY_HOLD
             VERSION_BEFORE_CHECK_INS -> HAS_FREE
             else -> return null
         }

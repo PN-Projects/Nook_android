@@ -175,6 +175,63 @@ class CheckInEngineTest {
     }
 
     @Test
+    fun `asking again while apart, then taking it back, clears the card the partner holds`() = runTest {
+        // Review finding, path (a).
+        val world = world()
+        world.connect()
+        world.a.send { callMeWhenFree() }
+        runCurrent()
+        assertTrue(world.b.engine.ui.value.cards.single() is TogetherCard.CallMe)
+        world.disconnect()
+        assertEquals(SendResult.Queued, world.a.send { callMeWhenFree() })
+        assertEquals(SendResult.Queued, world.a.send { clearCallMe() })
+        world.connect()
+        runCurrent()
+        assertTrue(world.ab.sent.none { it is TogetherMessage.CallMe })
+        assertTrue(world.ab.sent.any { it is TogetherMessage.CallMeDone })
+        assertTrue("the take-back holds on the partner's phone", world.b.engine.ui.value.cards.isEmpty())
+        assertEquals(0, world.a.engine.ui.value.waiting)
+    }
+
+    @Test
+    fun `a request in flight, replaced and taken back, never shows on the partner's phone`() = runTest {
+        // Review finding, path (b): the partner's storage is locked, so A leaves but is not acknowledged.
+        val world = world()
+        world.connect()
+        world.b.unlocked.value = false
+        runCurrent()
+        world.a.send { callMeWhenFree() }
+        runCurrent()
+        assertEquals(1, world.ab.sent.count { it is TogetherMessage.CallMe })
+        world.disconnect()
+        world.b.unlocked.value = true
+        runCurrent()
+        world.a.send { callMeWhenFree() }
+        world.a.send { clearCallMe() }
+        world.connect()
+        runCurrent()
+        assertTrue("neither request goes again", world.ab.sent.none { it is TogetherMessage.CallMe })
+        assertTrue(world.b.engine.ui.value.cards.isEmpty())
+        assertEquals(0, world.a.engine.ui.value.waiting)
+    }
+
+    @Test
+    fun `a take-back that cannot fit its withdrawal says Full and keeps the request`() = runTest {
+        val book = TogetherBook()
+        val request = testId(START, 1)
+        book.setCallMe(START, request)
+        book.left(listOf(request))
+        book.receive(TogetherMessage.Ack(listOf(request)), START)
+        repeat(TogetherLimits.MAX_OUTBOX) { book.addAsk(START, testId(START, 2 + it)) }
+        val store = MemoryStore().also { it.bytes = TogetherStateCodec.encode(book) }
+        val phone = Phone(this, 3, store)
+        runCurrent()
+        assertEquals(SendResult.Full, phone.send { clearCallMe() })
+        assertEquals(request, phone.engine.ui.value.calling?.id)
+        assertEquals(TogetherLimits.MAX_OUTBOX, phone.engine.ui.value.waiting)
+    }
+
+    @Test
     fun `a request taken back while apart never leaves the phone`() = runTest {
         val world = world()
         world.a.send { callMeWhenFree() }

@@ -2275,7 +2275,8 @@ Status: Accepted (2026-12-25). Builds COUPLE_FEATURES.md B3 (check-ins, FR-LD-6)
    - **Set.** "Call me when free" sets one request. Setting it again replaces the request (or restamps it, if it has not left yet), and the partner's card follows the newest one.
    - **Partner's card.** It reads "Your partner would love a call when you are free", with Call and Dismiss.
    - **Calling.** Call starts a voice call through the app's call entry, a lambda slot of `TogetherPanel` that AppRoot fills with the conversation header's voice-call path, so the call permissions work the same way. Only the call feature ever starts a call.
-   - **Clearing.** A request clears when a call connects. The app binds the call feature's state into feature:together through `TogetherCalls` (a Provider, so there is no cycle in the object graph). Both phones see the call, so each clears its own side without sending anything. If the request was in flight but not yet acknowledged when the call connected, a CallMeDone follows it. "Take back" sends a CallMeDone, unless the request never left, in which case it is only dropped.
+   - **Clearing.** A request clears when a call connects. The app binds the call feature's state into feature:together through `TogetherCalls` (a Provider, so there is no cycle in the object graph). Both phones see the call, so each clears its own side without sending anything. If a request was in flight but not yet acknowledged when the call connected, a CallMeDone follows it. "Take back" sends a CallMeDone whenever any request may be on the partner's phone, unless one already waits unsent; when none ever left, the request is only dropped.
+   - **Tracking what the partner may hold (security review).** Asking again replaces the request, so the newest request alone cannot say whether the partner shows a card: an older one may have been stored, or may still be in flight. The asker therefore keeps a persisted flag, "the partner may hold a request". It is set when any CallMe leaves the phone, and cleared only when a CallMeDone is acknowledged with no request set or queued since, or when a call connects with nothing in flight. A replaced CallMe that left stays queued until its Ack, and a take-back or a call removes every queued CallMe. On the partner's phone, a CallMeDone removes every request card, whichever request it names: at most one is shown, and the asker's outbox is first-in, first-out, so a newer CallMe always arrives after a CallMeDone for an older one. If the CallMeDone does not fit in a full outbox, the take-back changes nothing and the person sees "Full"; a call always has room, because the CallMe it withdraws is removed first.
    - **Expiry.** A request expires 12 hours after it was set: by the asker's clock on the asker's phone, and by the partner's send time (clamped to the past week, never the future) on the partner's phone. A CallMe that arrives already expired is acknowledged and shows nothing.
 5. **Bounds** (ADR-087 item 4 carries over; ENGINEERING_STANDARDS.md section 4):
    - At most 4 own check-ins wait for an Ack, inside the outbox of 16.
@@ -2284,7 +2285,7 @@ Status: Accepted (2026-12-25). Builds COUPLE_FEATURES.md B3 (check-ins, FR-LD-6)
    - At most 3 check-in cards are kept, the oldest dropped first, and at most one partner request card. The cards together stay within the 12 of ADR-087.
    - A Features message is applied before the receive limit, like an Ack. It only replaces one in-memory value and flushes once.
    - Received check-ins and requests count toward ADR-087's receive limit and de-duplication window.
-6. **Storage.** ADR-087's `together.state` row moves to state version 3. Version 3 adds the person's own request (identifier and time set) and two card kinds, check-in (kind and note) and call request. Version 2 still reads. The state stays pairing-scoped, total and bounded, at most 8 KiB. The row is still in the encrypted database, and no schema migration is needed.
+6. **Storage.** ADR-087's `together.state` row moves to state version 3. Version 3 adds the person's own request (identifier and time set), the "partner may hold a request" flag (item 4), and two card kinds, check-in (kind and note) and call request. Version 2 still reads. The state stays pairing-scoped, total and bounded, at most 8 KiB. The row is still in the encrypted database, and no schema migration is needed.
 7. **UI (UX_SPEC.md 3.3).**
    - **Buttons.** Under the heart row are two buttons: "Check in" and "Call me when free". While a request lasts, the second becomes "Take back", with a caption that the request lasts 12 hours and ends when the two talk.
    - **Check-in chooser.** "Check in" opens a one-line optional note field (80 characters, no personalised keyboard learning) and the five kinds. One tap on a kind sends.
@@ -2300,7 +2301,8 @@ Status: Accepted (2026-12-25). Builds COUPLE_FEATURES.md B3 (check-ins, FR-LD-6)
   - The partner's request card shows no "free to talk" presence.
 - **Residual risks.**
   - **Lost Features.** If the partner's Features message is lost on a link, the new types wait until the next link or resync. This costs only delay.
-  - **A full outbox.** If 16 signals wait, a CallMeDone may not fit. The partner's card then lasts until a call or the 12-hour expiry.
+  - **A full outbox.** If 16 signals wait, a CallMeDone may not fit. "Take back" then says "Full" and the request stays, so the person is never told it was taken back while the partner still shows it; it can be taken back once a signal is acknowledged.
+  - **A withdrawal the partner dropped.** A partner over its receive limit drops a signal unacknowledged and gets it again later. If it drops a CallMeDone but stores a newer CallMe sent after it, the late CallMeDone clears the newer card early. This fails towards showing less, never more.
   - **Partner clock.** As for "Free to talk", a partner's clock far behind shortens the card's 12 hours. A clock ahead is clamped to now.
   - **A tampered build.** A hostile partner could announce bit 0 without implementing it. It only hurts itself: the new types are still authenticated ratchet messages, and the receiver checks them.
 - **Cost.** Each signal is O(k) over the bounded lists of item 5. Each change makes one state write of at most 8 KiB. Fitting a note is O(n) in what was typed.
@@ -2309,6 +2311,7 @@ Status: Accepted (2026-12-25). Builds COUPLE_FEATURES.md B3 (check-ins, FR-LD-6)
   - the gate against a simulated older partner that would end the session on an unknown type;
   - rate limits and bounds;
   - the request's lifecycle: set, seen, call connected, taken back, taken back while apart, and expiry after 12 hours;
+  - asking again and taking back when the older request was stored or still in flight, a call with an older request in flight, and a take-back against a full outbox;
   - state version 3 and the reading of version 2.
 
   The panel, the call through the card and the notice have not been seen on a device, and the security review of this change is still owed.

@@ -91,6 +91,10 @@ internal val TogetherMessage.signalId: MessageId?
 internal val TogetherMessage.needsCheckIns: Boolean
     get() = this is TogetherMessage.CheckIn || this is TogetherMessage.CallMe || this is TogetherMessage.CallMeDone
 
+/** A CallMe or a CallMeDone. */
+internal val TogetherMessage.isCallRequest: Boolean
+    get() = this is TogetherMessage.CallMe || this is TogetherMessage.CallMeDone
+
 /** One own signal waiting for the partner's Ack. [left]: it was handed to a link at least once (never merged into). */
 internal class Outgoing(val message: TogetherMessage, val left: Boolean) {
     val id: MessageId get() = checkNotNull(message.signalId) { "Invariant: acks and features are never queued" }
@@ -175,6 +179,11 @@ internal class TogetherBook(
     asked: List<MessageId> = emptyList(),
     /** This person's own "call me when you're free", if set (ADR-093). */
     calling: CallRequest? = null,
+    /**
+     * A CallMe of this person's left the phone and no CallMeDone after it is known to be stored (ADR-093): the partner
+     * may show a request card, so taking a request back must tell them, whatever the current request's state.
+     */
+    partnerMayHold: Boolean = false,
 ) {
     private val queue = ArrayDeque(outbox.takeLast(TogetherLimits.MAX_OUTBOX))
     private val shown = ArrayDeque(cards.takeLast(TogetherLimits.MAX_CARDS))
@@ -185,6 +194,9 @@ internal class TogetherBook(
         private set
 
     var calling: CallRequest? = calling
+        private set
+
+    var partnerMayHold: Boolean = partnerMayHold
         private set
 
     /** Own signals not yet acknowledged, oldest first. */
@@ -302,11 +314,12 @@ internal class TogetherBook(
 
     /**
      * Sets this person's "call me when you're free" as [id]; one that is already set is replaced (the partner's card
-     * follows the newest). PLATFORM_RESOURCE_EXHAUSTED when the outbox is full. O(k).
+     * follows the newest). An older request that never left is dropped; one that left stays queued until its Ack, so
+     * a take-back or a call still finds it, and [partnerMayHold] already records that the partner may show it.
+     * PLATFORM_RESOURCE_EXHAUSTED when the outbox is full. O(k).
      */
     fun setCallMe(nowMillis: Long, id: MessageId): Outcome<Unit> {
         if (queue.size >= TogetherLimits.MAX_OUTBOX) return failure(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED)
-        // An older request that never left is simply dropped; one that left is replaced on the partner's phone.
         calling?.let { old -> queue.removeAll { !it.left && it.id == old.id } }
         queue.addLast(Outgoing(TogetherMessage.CallMe(id, nowMillis.wire()), left = false))
         calling = CallRequest(id, nowMillis)
@@ -314,34 +327,46 @@ internal class TogetherBook(
     }
 
     /**
-     * Ends this person's own request, taken back ([tellPartner]) or because a call connected (the partner's phone
-     * clears its card itself then). A request that never left is only dropped; one that left but is not acknowledged
-     * yet is followed by a CallMeDone [id], so a late arrival never outlives the request. O(k). False when none was
-     * set.
+     * Takes back this person's request: every own CallMe still queued goes, and a CallMeDone [id] follows whenever any
+     * request may be on the partner's phone ([partnerMayHold]), whichever request it was, so neither an older card
+     * nor a late arrival outlives the take-back. Nothing changes when it fails: PROTOCOL_INVALID_FIELD when no request
+     * is set, PLATFORM_RESOURCE_EXHAUSTED when the CallMeDone does not fit (the request stays, the person sees "Full").
+     * O(k).
      */
-    fun endCallMe(nowMillis: Long, id: MessageId, tellPartner: Boolean): Boolean {
-        val own = calling ?: return false
+    fun takeBackCallMe(nowMillis: Long, id: MessageId): Outcome<Unit> {
+        val own = calling ?: return failure(ErrorCode.PROTOCOL_INVALID_FIELD)
+        val tell = partnerMayHold && !doneWaits()
+        val kept = queue.count { it.message !is TogetherMessage.CallMe }
+        if (tell && kept >= TogetherLimits.MAX_OUTBOX) return failure(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED)
         calling = null
-        val index = queue.indexOfFirst { it.id == own.id }
-        val inFlight = index >= 0 && queue[index].left
-        if (index >= 0) queue.removeAt(index)
-        val partnerHolds = index < 0 // Acknowledged: stored on the partner's phone.
-        val tell = inFlight || (partnerHolds && tellPartner)
-        if (tell && queue.size < TogetherLimits.MAX_OUTBOX) {
-            queue.addLast(Outgoing(TogetherMessage.CallMeDone(id, own.id, nowMillis.wire()), left = false))
-        }
-        return true
+        queue.removeAll { it.message is TogetherMessage.CallMe }
+        if (tell) queue.addLast(Outgoing(TogetherMessage.CallMeDone(id, own.id, nowMillis.wire()), left = false))
+        return Outcome.Success(Unit)
     }
 
     /**
      * A call connected (COUPLE_FEATURES.md H3: the request clears when a call starts). Both phones see the call, so
-     * each clears its own side: this person's request and the partner's card. O(k). True when anything changed.
+     * each clears its own side: this person's request and the partner's card. A CallMe that left but is not
+     * acknowledged may still land after the call, so a CallMeDone [id] follows it (there is room: the CallMe it
+     * replaces is removed); otherwise the partner holds nothing of ours any more. O(k). True when anything changed.
      */
     fun callConnected(nowMillis: Long, id: MessageId): Boolean {
-        val own = endCallMe(nowMillis, id, tellPartner = false)
+        val own = calling != null
+        calling = null
+        val flying = queue.lastOrNull { it.left && it.message is TogetherMessage.CallMe }
+        val removed = queue.removeAll { it.message is TogetherMessage.CallMe }
+        val held = partnerMayHold
+        if (flying == null) {
+            partnerMayHold = false
+        } else if (!doneWaits()) {
+            queue.addLast(Outgoing(TogetherMessage.CallMeDone(id, flying.id, nowMillis.wire()), left = false))
+        }
         val card = shown.removeAll { it is TogetherCard.CallMe }
-        return own || card
+        return own || removed || card || held != partnerMayHold
     }
+
+    /** A CallMeDone waits that never left: it goes after every CallMe already sent, so it clears them all. O(k). */
+    private fun doneWaits(): Boolean = queue.any { !it.left && it.message is TogetherMessage.CallMeDone }
 
     /**
      * Drops what has run out by this phone's clock: an own request past [TogetherLimits.CALL_ME_SPAN_MILLIS] (its
@@ -381,11 +406,17 @@ internal class TogetherBook(
         return changed
     }
 
-    /** Marks [ids] as handed to a link: never merged into again, whatever the partner received. O(k). */
+    /**
+     * Marks [ids] as handed to a link: never merged into again, whatever the partner received. A CallMe that leaves
+     * may now be shown on the partner's phone ([partnerMayHold]). O(k).
+     */
     fun left(ids: Collection<MessageId>) {
         for (i in queue.indices) {
             val out = queue[i]
-            if (!out.left && out.id in ids) queue[i] = Outgoing(out.message, left = true)
+            if (!out.left && out.id in ids) {
+                queue[i] = Outgoing(out.message, left = true)
+                if (out.message is TogetherMessage.CallMe) partnerMayHold = true
+            }
         }
     }
 
@@ -408,8 +439,10 @@ internal class TogetherBook(
         }
         is TogetherMessage.CheckIn -> fresh(message.id) { receiveCheckIn(message, nowMillis) }
         is TogetherMessage.CallMe -> fresh(message.id) { receiveCallMe(message, nowMillis) }
+        // Every request card goes, whichever request it names: at most one is shown, and the partner's outbox is
+        // FIFO, so a newer CallMe always arrives after a CallMeDone for an older one (ADR-093).
         is TogetherMessage.CallMeDone -> fresh(message.id) {
-            if (shown.removeAll { it is TogetherCard.CallMe && it.id == message.request }) {
+            if (shown.removeAll { it is TogetherCard.CallMe }) {
                 Applied.Withdrawn
             } else {
                 Applied.Ignored
@@ -491,8 +524,10 @@ internal class TogetherBook(
     private fun acknowledge(ids: List<MessageId>): Applied {
         val before = queue.size
         val acked = ids.toHashSet()
+        var doneStored = false
         queue.removeAll { out ->
             val gone = out.id in acked
+            if (gone && out.message is TogetherMessage.CallMeDone) doneStored = true
             // A question the partner stored stays open until its answer comes; only the newest few are remembered.
             if (gone && out.message is TogetherMessage.TalkAsk) {
                 open.add(out.id)
@@ -500,6 +535,8 @@ internal class TogetherBook(
             }
             gone
         }
+        // The partner stored a CallMeDone, so it shows no card of ours, unless a request was set or sent since.
+        if (doneStored && calling == null && queue.none { it.message.isCallRequest }) partnerMayHold = false
         return Applied.Acknowledged(before - queue.size)
     }
 

@@ -449,10 +449,11 @@ class TogetherEngine(
             !callMes.tryAcquire(clock.monotonicNanos()) -> SendResult.Slow
             else -> current.setCallMe(now, newId()).asResult()
         }
-        Action.ClearCallMe -> if (current.endCallMe(now, newId(), tellPartner = true)) {
-            SendResult.Queued
-        } else {
+        // Full: the CallMeDone did not fit, so the request stays and the person is told; never a false "taken back".
+        Action.ClearCallMe -> if (current.calling == null) {
             SendResult.Unavailable
+        } else {
+            current.takeBackCallMe(now, newId()).asResult()
         }
         else -> error("Invariant: only check-in actions")
     }

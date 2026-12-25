@@ -16,6 +16,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -241,27 +242,48 @@ private fun RootContent(
     }
 }
 
+/**
+ * The pages opened over home (the conversation, or Our space). [verified] pages need a verified partner and close when
+ * the pairing is no longer verified.
+ */
+private enum class Page(val verified: Boolean = false) { Settings, Archive, Vault, Countdowns(true), Sealed(true) }
+
+/**
+ * The open pages, newest last. Bounded by the number of pages: opening a page already open returns to it, dropping
+ * what was opened after it, so the stack never holds a page twice. O(pages) per change.
+ */
+private class Pages(initial: List<Page>) {
+    var stack by mutableStateOf(initial)
+        private set
+
+    val top: Page? get() = stack.lastOrNull()
+
+    fun open(page: Page) {
+        val at = stack.indexOf(page)
+        stack = if (at >= 0) stack.subList(0, at + 1).toList() else stack + page
+    }
+
+    fun close() {
+        stack = stack.dropLast(1)
+    }
+
+    fun keep(predicate: (Page) -> Boolean) {
+        stack = stack.filter(predicate)
+    }
+
+    companion object {
+        val Saver = listSaver<Pages, Int>(
+            save = { pages -> pages.stack.map { it.ordinal } },
+            restore = { saved -> Pages(saved.mapNotNull { Page.entries.getOrNull(it) }.distinct()) },
+        )
+    }
+}
+
 @Composable
 private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call: CallViewModel) {
     val hasIdentity by viewModel.hasIdentity.collectAsStateWithLifecycle()
     val partner by viewModel.partner.collectAsStateWithLifecycle()
     val pairing by viewModel.pairing.collectAsStateWithLifecycle()
-    var settings by rememberSaveable { mutableStateOf(false) }
-    var space by rememberSaveable { mutableStateOf(false) }
-    var vault by rememberSaveable { mutableStateOf(false) }
-    var archive by rememberSaveable { mutableStateOf(false) }
-    var countdowns by rememberSaveable { mutableStateOf(false) }
-    var sealed by rememberSaveable { mutableStateOf(false) }
-    val watch: WatchViewModel = hiltViewModel()
-    LaunchedEffect(partner) {
-        if (partner !is PartnerStatus.Paired) {
-            settings = false
-            space = false
-            vault = false
-            countdowns = false
-            sealed = false
-        }
-    }
     val pairingActive = pairing !is PairingPhase.Idle && pairing !is PairingPhase.Locked
     when {
         // The flag stays false through the last onboarding step: onboardingDone re-reads it.
@@ -271,82 +293,103 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
         )
         hasIdentity == null -> Blank()
         pairingActive -> PairingRoute()
-        partner is PartnerStatus.Paired -> {
-            val verified = (partner as PartnerStatus.Paired).verified
-            if (archive) {
-                ArchiveScreen(hiltViewModel(), onBack = { archive = false })
-            } else if (countdowns && verified) {
-                // ADR-088: countdowns and special dates, reached from Our space's next-countdown card.
-                BackHandler { countdowns = false }
-                CountdownScreen(hiltViewModel(), onBack = { countdowns = false })
-            } else if (settings) {
-                val context = LocalContext.current
-                val reauthTitle = stringResource(R.string.restore_reauth_title)
-                SettingsScreen(
-                    partner = if (verified) PartnerSummary.Verified else PartnerSummary.Unverified,
-                    connection = { ConnectionSection(hiltViewModel()) },
-                    revokePartner = viewModel::revokePartner,
-                    updates = updateSettings(updates),
-                    privacy = privacySettings(hiltViewModel()),
-                    onBack = { settings = false },
-                    helpRestore = { viewModel.helpRestore(context, reauthTitle) },
-                    archive = { archive = true },
-                )
-            } else if (sealed && verified) {
-                // ADR-089: sealed letters, from Our space.
-                BackHandler { sealed = false }
-                SealedScreen(hiltViewModel(), onBack = { sealed = false })
-            } else if (vault) {
-                BackHandler { vault = false }
-                VaultScreen(
-                    hiltViewModel(),
-                    viewModel.lockFreshness,
-                    onBack = { vault = false },
-                    makeSticker = vaultSticker,
-                )
-            } else if (verified && !space) {
-                // ADR-074: the conversation is home. Chat runs only with a verified partner, like calls (the ratchet
-                // is bound to that pairing); until then Our space is home, with verification as its first line.
-                ChatScreen(
-                    hiltViewModel(),
-                    viewModel.lockFreshness,
-                    onOpenSpace = { space = true },
-                    stickers = chatStickers,
-                    chrome = chatChrome(
-                        viewModel,
-                        call,
-                        watch,
-                        onSpace = { space = true },
-                        onVault = { vault = true }
-                    ) {
-                        settings = true
-                    },
-                )
-            } else {
-                if (verified) BackHandler { space = false }
-                val startWatch = rememberWatchStarter(watch)
-                RoomScreen(
-                    verified = verified,
-                    onOpenSettings = { settings = true },
-                    onBack = if (verified) ({ space = false }) else null,
-                    onOpenVault = { vault = true },
-                    onWatch = if (verified) startWatch else null,
-                    onSealed = if (verified) ({ sealed = true }) else null,
-                    callPanel = { RoomCallPanel(call, enabled = verified) },
-                    // Pulses and "Can you talk?" ride the chat ratchet, which runs only with a verified partner.
-                    together = { if (verified) TogetherPanel(hiltViewModel()) },
-                    banners = { Restoring(viewModel) },
-                    countdown = if (verified) {
-                        { NextCountdownCard(hiltViewModel(), onOpen = { countdowns = true }) }
-                    } else {
-                        null
-                    },
-                )
-            }
-        }
+        partner is PartnerStatus.Paired ->
+            PairedScreens(viewModel, updates, call, verified = (partner as PartnerStatus.Paired).verified)
         partner is PartnerStatus.None -> PairingRoute()
         else -> Blank()
     }
+}
+
+/**
+ * Everything once paired: home (ADR-074: the conversation once verified, Our space until then or when asked for)
+ * and the pages opened over it. Leaving the pairing composes this away, so nothing stays open for the next one.
+ */
+@Composable
+private fun PairedScreens(
+    viewModel: AppRootViewModel,
+    updates: UpdateViewModel,
+    call: CallViewModel,
+    verified: Boolean,
+) {
+    val pages = rememberSaveable(saver = Pages.Saver) { Pages(emptyList()) }
+    var space by rememberSaveable { mutableStateOf(false) }
+    val watch: WatchViewModel = hiltViewModel()
+    LaunchedEffect(verified) { if (!verified) pages.keep { !it.verified } }
+    // Registered before the pages, so a page's own back handling (Settings, the archive) comes first.
+    BackHandler(enabled = pages.top != null) { pages.close() }
+    when (pages.top) {
+        Page.Archive -> ArchiveScreen(hiltViewModel(), onBack = pages::close)
+        Page.Countdowns -> CountdownScreen(hiltViewModel(), onBack = pages::close)
+        Page.Sealed -> SealedScreen(hiltViewModel(), onBack = pages::close)
+        Page.Vault ->
+            VaultScreen(hiltViewModel(), viewModel.lockFreshness, onBack = pages::close, makeSticker = vaultSticker)
+        Page.Settings -> {
+            val context = LocalContext.current
+            val reauthTitle = stringResource(R.string.restore_reauth_title)
+            SettingsScreen(
+                partner = if (verified) PartnerSummary.Verified else PartnerSummary.Unverified,
+                connection = { ConnectionSection(hiltViewModel()) },
+                revokePartner = viewModel::revokePartner,
+                updates = updateSettings(updates),
+                privacy = privacySettings(hiltViewModel()),
+                onBack = pages::close,
+                helpRestore = { viewModel.helpRestore(context, reauthTitle) },
+                archive = { pages.open(Page.Archive) },
+            )
+        }
+        null -> if (verified && !space) {
+            // ADR-074: the conversation is home. Chat runs only with a verified partner, like calls (the ratchet
+            // is bound to that pairing); until then Our space is home, with verification as its first line.
+            ChatScreen(
+                hiltViewModel(),
+                viewModel.lockFreshness,
+                onOpenSpace = { space = true },
+                stickers = chatStickers,
+                chrome = chatChrome(
+                    viewModel,
+                    call,
+                    watch,
+                    onSpace = { space = true },
+                    onVault = { pages.open(Page.Vault) },
+                ) {
+                    pages.open(Page.Settings)
+                },
+            )
+        } else {
+            OurSpace(viewModel, call, watch, pages, verified, onBack = { space = false })
+        }
+    }
+}
+
+/** Our space (ADR-074): home until the partner is verified, then a page over the conversation. */
+@Composable
+private fun OurSpace(
+    viewModel: AppRootViewModel,
+    call: CallViewModel,
+    watch: WatchViewModel,
+    pages: Pages,
+    verified: Boolean,
+    onBack: () -> Unit,
+) {
+    if (verified) BackHandler(onBack = onBack)
+    val startWatch = rememberWatchStarter(watch)
+    RoomScreen(
+        verified = verified,
+        onOpenSettings = { pages.open(Page.Settings) },
+        onBack = if (verified) onBack else null,
+        onOpenVault = { pages.open(Page.Vault) },
+        onWatch = if (verified) startWatch else null,
+        onSealed = if (verified) ({ pages.open(Page.Sealed) }) else null,
+        callPanel = { RoomCallPanel(call, enabled = verified) },
+        // Pulses and "Can you talk?" ride the chat ratchet, which runs only with a verified partner.
+        together = { if (verified) TogetherPanel(hiltViewModel()) },
+        banners = { Restoring(viewModel) },
+        countdown = if (verified) {
+            { NextCountdownCard(hiltViewModel(), onOpen = { pages.open(Page.Countdowns) }) }
+        } else {
+            null
+        },
+    )
 }
 
 /** The restore banner (ADR-072, ADR-073): progress, the media offer, and the helping phone's Stop. */

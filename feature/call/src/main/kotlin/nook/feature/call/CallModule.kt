@@ -13,6 +13,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
@@ -32,11 +33,13 @@ import nook.core.common.platform.SecureRandomSource
 import nook.core.crypto.DomainLabel
 import nook.core.crypto.keystore.AndroidKeystoreKeyWrapper
 import nook.core.crypto.keystore.WrappingPolicy
+import nook.core.designsystem.secure.ScreenCapture
 import nook.core.rtc.ChatTransport
 import nook.core.rtc.OverlayTransport
 import nook.core.rtc.TransferTransport
 import nook.core.rtc.WatchTransport
 import nook.core.rtc.overlay.LiveReactions
+import nook.core.rtc.quality.AudioProfile
 import nook.core.rtc.quality.QualityControls
 import nook.core.rtc.webrtc.CallVideo
 import nook.core.rtc.webrtc.WebRtcEngine
@@ -54,7 +57,10 @@ import nook.core.storage.sharing.SharingSettings
 import nook.feature.call.companion.CompanionSettings
 import nook.feature.call.companion.CompanionState
 import nook.feature.call.companion.KeystoreMailboxVault
+import nook.feature.call.mode.CallModeControls
+import nook.feature.call.mode.CallModes
 import java.io.File
+import java.time.ZoneId
 import javax.inject.Singleton
 
 @Module
@@ -267,6 +273,35 @@ object CallModule {
         }
     }
 
+    /**
+     * The call's Date Mode (ADR-096), one for the process like the room connection. Main thread: a Private call holds
+     * ScreenCapture's protection, which is UI state. Faults are logged without details and never end the app.
+     */
+    @Provides
+    @Singleton
+    fun callModes(coordinator: CallCoordinator, clock: NookClock, logger: NookLogger): CallModes {
+        val scope = CoroutineScope(
+            SupervisorJob() + Dispatchers.Main.immediate +
+                CoroutineExceptionHandler { _, _ -> logger.debug(TAG, MODE_FAULT) },
+        )
+        val controls = object : CallModeControls {
+            override val active = coordinator.view.map { it.state.isActive() }
+
+            override fun audioProfile(): AudioProfile = coordinator.view.value.audioProfile
+
+            override fun lowData(): Boolean = coordinator.view.value.lowData
+
+            override fun setCamera(on: Boolean) = coordinator.setCamera(on)
+
+            override fun setAudioProfile(profile: AudioProfile) = coordinator.setAudioProfile(profile)
+
+            override fun call() = coordinator.call()
+
+            override fun hangup() = coordinator.hangup()
+        }
+        return CallModes(controls, clock, ZoneId::systemDefault, scope, ScreenCapture::protect).also { it.start() }
+    }
+
     /** One ringer for the process: the room connection and the Companion Link share its single sound. */
     @Provides
     @Singleton
@@ -282,4 +317,5 @@ object CallModule {
     private const val EARLY_KEYS_ALIAS = "early.keys"
     private val TAG = LogTag.of("RoomConnection")
     private val FAULT = LogEvent.of("room.fault")
+    private val MODE_FAULT = LogEvent.of("call.modeFault")
 }

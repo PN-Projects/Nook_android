@@ -119,4 +119,30 @@
     <string name="call_voice">Voice call</string>
     <string name="call_video">Video call</string>
     <string name="companion_notifications_off">Notifications are off for Nook, so it cannot ring. Allow them in system settings.</string>
+    <!-- Date Modes (ADR-096). Calm and exact: Private protects this phone only; nothing is sent about the mode. -->
+    <string name="call_modes">More ways to call</string>
+    <string name="call_modes_title">How do you want to call?</string>
+    <string name="call_mode_voice_note">Just your voices.</string>
+    <string name="call_mode_video_note">See each other.</string>
+    <string name="call_mode_private">Private video call</string>
+    <string name="call_mode_private_note">No screenshots or screen recording on this phone for the whole call, and the notification only says a call is in progress. Your partner\'s phone follows its own settings.</string>
+    <string name="call_mode_sleep">Sleep call</string>
+    <string name="call_mode_sleep_note">Voice only, a dark screen that may turn off, and a timer if you like.</string>
+    <string name="call_mode_movie">Movie night</string>
+    <string name="call_mode_movie_note">Watch a film together.</string>
+    <string name="call_mode_cancel">Not now</string>
+    <string name="call_private_chip">Private</string>
+    <string name="call_private_on">Private call: no screenshots or screen recording on this phone until the call ends.</string>
+    <string name="call_make_private">Make private</string>
+    <string name="call_sleep_title">Sleep call</string>
+    <string name="call_sleep_timer">End the call</string>
+    <string name="call_sleep_timer_off">No timer</string>
+    <string name="call_sleep_timer_30">In 30 min</string>
+    <string name="call_sleep_timer_60">In 1 h</string>
+    <string name="call_sleep_timer_120">In 2 h</string>
+    <string name="call_sleep_timer_morning">In the morning</string>
+    <string name="call_sleep_ends_in">Ends in %1$s</string>
+    <string name="call_sleep_left_hours">%1$d h %2$02d min</string>
+    <string name="call_sleep_left_minutes">%1$d min</string>
+    <string name="call_sleep_hint">The screen can turn off. Your call goes on.</string>
 </resources>

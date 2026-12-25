@@ -19,6 +19,10 @@ import nook.core.rtc.PeerState
 import nook.core.rtc.overlay.LiveReaction
 import nook.core.rtc.overlay.LiveReactions
 import nook.core.rtc.webrtc.CallVideo
+import nook.feature.call.mode.CallModeOption
+import nook.feature.call.mode.CallModeState
+import nook.feature.call.mode.CallModes
+import nook.feature.call.mode.SleepTimerOption
 import javax.inject.Inject
 
 /** What the room shows about the call: nothing, an incoming call, the call itself, or how the last one ended. */
@@ -74,8 +78,12 @@ class CallViewModel @Inject constructor(
     private val coordinator: CallCoordinator,
     val video: CallVideo,
     private val live: LiveReactions,
+    private val modes: CallModes,
 ) : ViewModel() {
     val view: StateFlow<CallView> = coordinator.view
+
+    /** The call's Date Mode on this phone (ADR-096); never sent. */
+    val mode: StateFlow<CallModeState> = modes.state
 
     /** Live reactions over the call (ADR-090): mine as they leave, the partner's as they arrive. Never stored. */
     val reactions: SharedFlow<LiveReaction> get() = live.reactions
@@ -107,10 +115,19 @@ class CallViewModel @Inject constructor(
      * The conversation header's voice and video buttons (ADR-074 item 2): a voice call starts with the camera off,
      * a video call with it on when the camera permission was granted. Joins a ringing call the same way.
      */
-    fun startCall(video: Boolean, cameraGranted: Boolean) {
-        coordinator.setCamera(video && cameraGranted)
-        coordinator.call()
-    }
+    fun startCall(video: Boolean, cameraGranted: Boolean) =
+        modes.place(if (video) CallModeOption.Video else CallModeOption.Voice, cameraGranted)
+
+    /** The mode chooser (ADR-096): calls, or joins a ringing call, in [option]'s mode. Movie night is not a call. */
+    fun startMode(option: CallModeOption, cameraGranted: Boolean) = modes.place(option, cameraGranted)
+
+    /** Private for the rest of this call (never off until it ends). */
+    fun makePrivate() = modes.makePrivate()
+
+    fun setSleepTimer(option: SleepTimerOption) = modes.setSleepTimer(option)
+
+    /** Milliseconds left on the Sleep timer, or null without one. */
+    fun sleepRemaining(): Long? = modes.sleepRemaining()
 
     fun decline() = coordinator.decline()
 

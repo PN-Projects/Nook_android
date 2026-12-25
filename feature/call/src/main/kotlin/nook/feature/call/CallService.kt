@@ -24,6 +24,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import nook.feature.call.mode.CallModes
+import nook.feature.call.mode.CallNotification
 import javax.inject.Inject
 
 /**
@@ -36,6 +38,9 @@ import javax.inject.Inject
 class CallService : Service() {
     @Inject
     lateinit var coordinator: CallCoordinator
+
+    @Inject
+    lateinit var modes: CallModes
 
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -140,7 +145,8 @@ class CallService : Service() {
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(nook.core.assets.R.drawable.ic_launcher_monochrome)
-            .setContentTitle(getString(R.string.call_notification_title))
+            // ADR-096: the same neutral words in every mode, a Private call above all (no name, no content, no mode).
+            .setContentTitle(getString(CallNotification.contentFor(modes.state.value.active).title))
             .setOngoing(true)
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_CALL)

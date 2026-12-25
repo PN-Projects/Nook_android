@@ -60,6 +60,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -71,6 +72,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import nook.core.designsystem.component.NookIcon
 import nook.core.designsystem.component.NookIconButton
 import nook.core.designsystem.component.NookPrimaryButton
 import nook.core.designsystem.component.NookQuietButton
@@ -84,6 +86,7 @@ import nook.core.rtc.PathKind
 import nook.core.rtc.PeerState
 import nook.core.rtc.webrtc.CallVideo
 import nook.core.rtc.webrtc.CallVideoViews
+import nook.feature.call.mode.CallMode
 import kotlin.math.roundToInt
 
 /**
@@ -103,9 +106,12 @@ fun rememberCallPermissions(onReady: (cameraGranted: Boolean) -> Unit, onDenied:
     return { launcher.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)) }
 }
 
-/** The room's call area (UX_SPEC.md 3.3): the Call button, a ringing call, or how the last call ended. */
+/**
+ * The room's call area (UX_SPEC.md 3.3): the Call button, "More ways to call" (the call modes, ADR-096), a ringing
+ * call, or how the last call ended. [onMovieNight], from the app, adds Movie night to the modes.
+ */
 @Composable
-fun RoomCallPanel(viewModel: CallViewModel, enabled: Boolean) {
+fun RoomCallPanel(viewModel: CallViewModel, enabled: Boolean, onMovieNight: (() -> Unit)? = null) {
     val view by viewModel.view.collectAsStateWithLifecycle()
     val notice by viewModel.notice.collectAsStateWithLifecycle()
     var microphoneDenied by remember { mutableStateOf(false) }
@@ -116,6 +122,12 @@ fun RoomCallPanel(viewModel: CallViewModel, enabled: Boolean) {
         },
         onDenied = { microphoneDenied = true },
     )
+    val modes = rememberCallModes(
+        viewModel,
+        onMovieNight,
+        onMicrophoneDenied = { microphoneDenied = true },
+        onStarted = { microphoneDenied = false },
+    )
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
         if (view.incomingCall && !view.state.isActive()) {
             IncomingCall(onJoin = start, onDecline = viewModel::decline)
@@ -123,6 +135,11 @@ fun RoomCallPanel(viewModel: CallViewModel, enabled: Boolean) {
             NookPrimaryButton(
                 text = stringResource(R.string.call_start),
                 onClick = start,
+                enabled = enabled && !view.state.isActive(),
+            )
+            NookQuietButton(
+                text = stringResource(R.string.call_modes),
+                onClick = modes,
                 enabled = enabled && !view.state.isActive(),
             )
             Spacer(Modifier.height(Nook.spacing.xs))
@@ -208,6 +225,13 @@ internal fun Message(text: String, color: Color) {
  */
 @Composable
 fun CallScreen(viewModel: CallViewModel, quality: (@Composable (onClose: () -> Unit) -> Unit)? = null) {
+    val mode by viewModel.mode.collectAsStateWithLifecycle()
+    // ADR-096: a Sleep call has its own dark, minimal screen, which is allowed to turn off.
+    if (mode.active == CallMode.Sleep) {
+        SleepCallScreen(viewModel)
+        return
+    }
+    val privateCall = mode.active == CallMode.Private
     val view by viewModel.view.collectAsStateWithLifecycle()
     var showQuality by rememberSaveable { mutableStateOf(false) }
     KeepScreenOn()
@@ -242,12 +266,24 @@ fun CallScreen(viewModel: CallViewModel, quality: (@Composable (onClose: () -> U
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             AnimatedVisibility(chrome.shown, enter = fadeIn(tween(FADE_MILLIS)), exit = fadeOut(tween(FADE_MILLIS))) {
-                StatusPill(view)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    StatusPill(view)
+                    if (privateCall) PrivateChip()
+                }
             }
             Spacer(Modifier.weight(1f))
             if (view.covered) Message(stringResource(R.string.call_covered), Nook.colors.onMedia)
             Spacer(Modifier.height(Nook.spacing.md))
-            Controls(view, viewModel, chrome.shown, onQuality = quality?.let { { showQuality = true } })
+            Controls(
+                view,
+                viewModel,
+                chrome.shown,
+                onQuality = quality?.let { { showQuality = true } },
+                onMakePrivate = if (privateCall) null else viewModel::makePrivate,
+            )
         }
         // The Quality Lab (feature:qualitylab, provided by the app) over the call; End stays one tap away behind it.
         if (showQuality && quality != null) {
@@ -271,10 +307,11 @@ private fun KeepScreenOn() {
 @Composable
 private fun VideoSurface(video: CallVideo, local: Boolean, modifier: Modifier, description: Int) {
     val label = stringResource(description)
-    val allowed by ScreenCapture.allowed.collectAsState()
+    val blocked by ScreenCapture.blocked.collectAsState()
     // ADR-059/061: call video follows the person's screenshot choice, and stays secure while protected content is
-    // open. A SurfaceView's secure flag only takes effect before it is attached, so a change recreates the view.
-    key(allowed) {
+    // open, a Private call included (ADR-096: it can turn private mid-call). A SurfaceView's secure flag only takes
+    // effect before it is attached, so any change of the decision recreates the view.
+    key(blocked) {
         AndroidView(
             factory = { context ->
                 CallVideoViews.create(context, video, local, secure = ScreenCapture.isBlockedNow())
@@ -388,7 +425,7 @@ private fun PartnerPlaceholder(view: CallView) {
 }
 
 @Composable
-private fun statusText(view: CallView): String = when (view.state) {
+internal fun statusText(view: CallView): String = when (view.state) {
     PeerState.Preparing -> stringResource(R.string.call_state_preparing)
     PeerState.Signaling -> stringResource(R.string.call_state_calling)
     PeerState.Connecting -> stringResource(R.string.call_state_connecting)
@@ -448,7 +485,13 @@ private fun duration(millis: Long): String {
  * the sense the person must notice (muted, camera off, earpiece) is drawn filled.
  */
 @Composable
-private fun Controls(view: CallView, viewModel: CallViewModel, shown: Boolean, onQuality: (() -> Unit)?) {
+private fun Controls(
+    view: CallView,
+    viewModel: CallViewModel,
+    shown: Boolean,
+    onQuality: (() -> Unit)?,
+    onMakePrivate: (() -> Unit)?,
+) {
     val reactions by viewModel.reactionsAvailable.collectAsStateWithLifecycle()
     var tray by rememberSaveable { mutableStateOf(false) }
     // The tray belongs to the controls (ADR-090): it closes when they hide or when the partner could not see it.
@@ -475,6 +518,7 @@ private fun Controls(view: CallView, viewModel: CallViewModel, shown: Boolean, o
                     onClick = viewModel::toggleLowData,
                 )
                 onQuality?.let { Chip(R.string.call_quality, active = false, onClick = it) }
+                onMakePrivate?.let { Chip(R.string.call_make_private, active = false, onClick = it) }
             }
         }
         // Cover is large and unmistakable (UX_SPEC.md 3.4), and never hides with the rest (FR-CALL-4: one tap).
@@ -564,6 +608,28 @@ private fun Chip(label: Int, active: Boolean, onClick: () -> Unit) {
     )
 }
 
+/**
+ * The subtle mark of a Private call (ADR-096): a lock and "Private" on the scrim, read by TalkBack as the full
+ * sentence of what it means.
+ */
+@Composable
+private fun PrivateChip() {
+    val meaning = stringResource(R.string.call_private_on)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xxs),
+        modifier = Modifier
+            .clip(Nook.shapes.pill)
+            .background(Nook.colors.scrim)
+            .padding(horizontal = Nook.spacing.sm, vertical = Nook.spacing.xs)
+            .clearAndSetSemantics { contentDescription = meaning },
+    ) {
+        NookIcon(NookIcons.Lock, tint = Nook.colors.onMedia, size = PRIVATE_ICON)
+        Text(stringResource(R.string.call_private_chip), style = Nook.type.label, color = Nook.colors.onMedia)
+    }
+}
+
+private val PRIVATE_ICON = 14.dp
 private val BUBBLE_WIDTH = 108.dp
 private val BUBBLE_HEIGHT = 156.dp
 private val CONTROLS_MAX_WIDTH = 520.dp

@@ -681,6 +681,7 @@ Each feature registers its types from its own Hilt module (ADR-088). Identifiers
 | `0x0201` | feature:planner countdowns and special dates (ADR-088), one singleton collection | 1: countdown | below |
 | `0x0401` | feature:together Two Skies shares (ADR-092), one singleton collection, one register per author | 1: share | below |
 | `0x5E01` | feature:sealed letters (ADR-089), one singleton collection | 1: letter | below |
+| `0x0202` | feature:planner shared lists (ADR-094), one singleton collection holding every list | 1: list header, 2: entry, 3: entry's checked state | below |
 
 **Countdown value** (version 1, big-endian, nothing may follow, at most 317 bytes):
 - version (u8, 1), kind (u8: 1 At, 2 OnDay, 3 Yearly), flags (u8: bit 0 a zone follows the title, At only; other bits zero);
@@ -689,6 +690,20 @@ Each feature registers its types from its own Hilt module (ADR-088). Identifiers
 - At: epoch milliseconds (i64); OnDay: year (u16), month (u8), day (u8); Yearly: month (u8), day (u8, February 29 allowed), first year (u16, 0 when years are not counted). Years are 1900 to 2200.
 
 A value that breaks any of these rules, or has another version, is skipped by the receiver (never shown); a zone the receiver's time zone database does not know is dropped and the moment kept.
+
+**Shared list values (type 0x0202).** Big-endian, version 1, nothing may follow; texts are strict UTF-8, trimmed, with no control, direction-override, isolate, separator or lone surrogate characters:
+
+| Item type | Value | Position |
+|-----------|-------|----------|
+| 1, list header | version (u8, 1), name length (u8, 1 to 240), name (1 to 60 characters); at most 242 bytes | orders the lists |
+| 2, entry | version (u8, 1), list identifier (16 bytes, a header's item identifier), text length (u16, 1 to 800), text (1 to 200 characters); at most 819 bytes | orders the entry among its list's entries |
+| 3, checked | version (u8, 1), checked (u8, 0 or 1) | none |
+
+- The checked register of entry `e` has the identifier of `e` with the top bit of its last byte flipped, so a rename and a check of one entry are separate registers and both survive concurrent edits.
+- Edits never re-add an item: a rename or check concurrent with a deletion leaves it deleted. Deleting a list removes its header (a tombstone); its entries and registers, and any the other phone added meanwhile (orphans), are then removed by ordinary Remove operations.
+- A value that breaks these rules, or has another version, is skipped (never shown). An entry whose list is absent is not shown.
+- **Receive bounds:** a phone shows at most 64 lists and 1,000 entries per list, the first in collection order (position, then identifier), so the truncation is the same on both phones; it refuses its own writes past 32 lists, 500 entries per list or 2,000 entries in all.
+- **Frozen item types:** {1, 2, 3}, as for 0x5E01 below.
 
 **Sealed letter value (type 0x5E01, item type 1).** The SetValue register of one letter (COUPLE_FEATURES.md C1). Big-endian, nothing may follow, at most 2,013 bytes:
 

@@ -2,6 +2,20 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Shared Lists (2026-12-25)
+
+### Added
+- **Shared lists** (ADR-094, FR-LD-9, COUPLE_FEATURES.md D1): from Our space, keep lists together: packing for a visit, groceries, date ideas, films to watch. Either of you can add, change, check, reorder and remove items, also while apart; changes reach the other phone the next time you are both online, inside the same end-to-end encrypted chat session.
+  - If one of you renames an item while the other checks it off, both changes are kept. If you both change the same thing, the later change is kept.
+  - Deleting a list deletes it from both phones, with everything in it.
+  - Start from a template (Packing for a visit, Groceries, Date ideas, Films to watch). Templates are part of Nook and nothing is downloaded.
+  - Reordering works with Move up and Move down in each item's menu, with a long press, or as TalkBack actions; no dragging needed.
+  - Up to 32 lists and 500 items per list (2,000 in all). If the other phone sends more, both phones show the same first ones.
+- The plain text field of the design system can now act on the keyboard's Done key.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The screens have no Compose UI test yet. The security review of this change is still owed.
+
 ## Check-ins (2026-12-25)
 
 ### Added

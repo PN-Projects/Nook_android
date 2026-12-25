@@ -76,7 +76,7 @@ Tamper-evidence: the reveal uses both wall-clock and monotonic checks; if the sy
 
 ### D. Shared Spaces
 
-**D1. Shared lists (P0).** Collaborative lists with checkable items, notes and optional due dates. Templates: Bucket list, Places we will visit, Movies to watch together, Things to do when we meet, Gift ideas, Packing list for the visit. Offline editing on both phones with deterministic merge. The movie watchlist links titles to local files later when picked ("Watch now" opens the Watch Together flow with a file picker).
+**D1. Shared lists (P0).** Collaborative lists with checkable items, notes and optional due dates. Templates: Bucket list, Places we will visit, Movies to watch together, Things to do when we meet, Gift ideas, Packing list for the visit. Offline editing on both phones with deterministic merge. The movie watchlist links titles to local files later when picked ("Watch now" opens the Watch Together flow with a file picker). *Status (ADR-094): built in feature:planner over core:shared (type 0x0202): lists with checkable, reorderable items and four bundled templates (packing for a visit, groceries, date ideas, films to watch); notes, due dates, the other templates and "Watch now" are not built yet.*
 
 **D2. Date planner and calendar (P0).** A simple calendar of "dates": title, time (shown in both time zones side by side), type (movie night, cook together, dinner, sleep call, workout, study, just talk), optional recurrence, and reminders on both phones through local alarms. The partner accepts or proposes another time; the app finds the next overlap slot. Starting a date from the calendar launches the right Date Mode.
 

@@ -141,6 +141,14 @@ Reached from Our space. The top bar has back and a pencil ("Write a sealed lette
   - The day and time pickers are dialogs that inherit the window's secure flag. Problems (too long, time passed, too many waiting) show as a calm banner with OK.
 - **Notification at reveal.** "Something for you", with no text, name or count. It is private on a secure lock screen and never shown while Nook is in front or when notifications are hidden.
 
+### 3.12 Shared Lists (ADR-094, COUPLE_FEATURES.md D1)
+Reached from Our space ("Lists: Packing, groceries and plans you both can change") while the partner is verified.
+- **Lists.** A top bar with Back, "Lists" and New. One row per list with its name and "3 of 12 done" (or "No items yet"), in the order they were made; a footer says lists are on both phones and that changes made apart arrive when both are next online. Empty: the couple motif, "Lists for the two of you", a line naming the kinds of list, and "Start a list".
+- **New list (a page).** A Name field (Done creates), "Create list", and "Or start from a template": Packing for a visit, Groceries, Date ideas, Films to watch, each with a one-line hint. A template's items are copied into the new list; the footer says templates are part of Nook and the copy can be changed freely. At 32 lists the page says calmly that there is no room for more.
+- **A list.** The top bar shows the name, "3 of 12 done", and an options button (Rename, Delete list; deleting is confirmed: "It is deleted from both phones, with everything in it."). Each item is a row at least 56 dp tall: a check box drawn from tokens (an outlined rounded square, filled with the couple accent and a check when done), the text (struck through and secondary when done), and an options button (Change, Move up, Move down, Remove). A tap toggles the check; a long press opens the options; TalkBack reads a checkbox with its text and state and offers the same options as actions. The field to add an item is pinned at the bottom above the keyboard: Done or the send button adds the item and keeps the keyboard open. Change puts the item's text in that field with a check to save and a cross to stop. Empty: "Nothing here yet. Add the first item below." A list longer than this phone shows ends with "Showing the first 1,000 items of this list." At 500 items the field says the list is full.
+- **Problems** show as a calm banner with OK: "That text cannot be used…", "There is no room for more here…", "Your partner just removed this.", "Unlock Nook to change your lists." A list deleted on the other phone while open returns to the overview.
+- Items move into place with the medium motion; with reduce motion they appear in place.
+
 ## 4. State and Feedback Principles
 
 - Every asynchronous action has four visible states: idle, working, success, failure.

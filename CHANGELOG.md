@@ -2,6 +2,17 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Buddy Backup (2026-12-25)
+
+### Added
+- **Backup on your partner's phone** (ADR-104, M6B). An opt-in encrypted backup of your settings and your private sticker library, kept on your partner's phone. Off by default; turning it on asks you to confirm it's you, then shows a recovery code once (or lets you choose a passphrase) that you type back to confirm. Nook never stores the code.
+- **Your partner's phone cannot open it.** It keeps the backup as locked data in its own vault, sees only its size, and can delete it; you are told when it does. A new backup replaces the old one only after it has arrived whole and its hash matches.
+- **Bringing it back.** After pairing again, a new phone asks for its backup, checks the whole file with your code before changing anything, then adds what is missing without replacing anything newer. A wrong code changes nothing. If the code is lost, the backup cannot be opened by anyone.
+- Limits: at most 64 MB, updated at most once a day and only when it changed, never during a call, only with a partner whose Nook knows buddy backup (Caps bit 30, chat type 16). Vault photos and videos are not included.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones.
+
 ## Watch Together: Resume and Your Own Subtitles (2026-12-25)
 
 ### Added

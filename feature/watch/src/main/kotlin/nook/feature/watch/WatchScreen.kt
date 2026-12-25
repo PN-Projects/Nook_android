@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -58,6 +60,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -77,6 +80,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
 import nook.core.designsystem.component.NookConfirmDialog
+import nook.core.designsystem.component.NookIcon
 import nook.core.designsystem.component.NookIconButton
 import nook.core.designsystem.component.NookPrimaryButton
 import nook.core.designsystem.component.NookQuietButton
@@ -164,7 +168,8 @@ private fun Player(coordinator: WatchCoordinator, ui: WatchUi, onLeave: () -> Un
     var speeds by remember { mutableStateOf(false) }
     var touchedAt by remember { mutableLongStateOf(0L) }
     var seekPreview by remember { mutableStateOf<Long?>(null) }
-    var gesture by remember { mutableStateOf<String?>(null) }
+    var hud by remember { mutableStateOf<Hud?>(null) }
+    var skipChain by remember { mutableStateOf(SkipChain()) }
     var volume by remember { mutableFloatStateOf(player?.volume ?: 1f) }
     var brightness by remember { mutableFloatStateOf(currentBrightness(context)) }
     var landscape by remember { mutableStateOf(true) }
@@ -186,10 +191,10 @@ private fun Player(coordinator: WatchCoordinator, ui: WatchUi, onLeave: () -> Un
             controls = false
         }
     }
-    LaunchedEffect(gesture) {
-        if (gesture != null && seekPreview == null) {
+    LaunchedEffect(hud) {
+        if (hud != null && seekPreview == null) {
             delay(GESTURE_LABEL_MILLIS)
-            gesture = null
+            hud = null
         }
     }
     val touch = { touchedAt = System.nanoTime() }
@@ -236,10 +241,14 @@ private fun Player(coordinator: WatchCoordinator, ui: WatchUi, onLeave: () -> Un
                         onDoubleTap = { offset ->
                             if (locked) return@detectTapGestures
                             val third = size.width / SIDES
-                            when {
-                                offset.x < third -> coordinator.skip(-WatchPlayer.SKIP_MILLIS)
-                                offset.x > size.width - third -> coordinator.skip(WatchPlayer.SKIP_MILLIS)
-                                else -> coordinator.togglePlay()
+                            val forward = offset.x > size.width - third
+                            if (offset.x < third || forward) {
+                                coordinator.skip(if (forward) WatchPlayer.SKIP_MILLIS else -WatchPlayer.SKIP_MILLIS)
+                                // Repeated double taps on one side add up on screen: "+10 s", "+20 s"...
+                                skipChain = skipChain.next(forward, System.currentTimeMillis())
+                                hud = Hud.Skip(forward, skipChain.millis)
+                            } else {
+                                coordinator.togglePlay()
                             }
                             touch()
                         },
@@ -257,11 +266,11 @@ private fun Player(coordinator: WatchCoordinator, ui: WatchUi, onLeave: () -> Un
                         onDragEnd = {
                             seekPreview?.let(coordinator::seekTo)
                             seekPreview = null
-                            gesture = null
+                            hud = null
                         },
                         onDragCancel = {
                             seekPreview = null
-                            gesture = null
+                            hud = null
                         },
                         onHorizontalDrag = { change, amount ->
                             change.consume()
@@ -270,7 +279,7 @@ private fun Player(coordinator: WatchCoordinator, ui: WatchUi, onLeave: () -> Un
                             val target = (start + delta).coerceIn(0, duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
                             seekPreview = target
                             val sign = if (target >= start) "+" else "−"
-                            gesture = "${formatTime(target)}  [$sign${formatTime(abs(target - start))}]"
+                            hud = Hud.Seek("${formatTime(target)}  [$sign${formatTime(abs(target - start))}]")
                         },
                     )
                 }
@@ -285,33 +294,42 @@ private fun Player(coordinator: WatchCoordinator, ui: WatchUi, onLeave: () -> Un
                             if (left) {
                                 brightness = (brightness + step).coerceIn(MIN_BRIGHTNESS, 1f)
                                 setBrightness(context, brightness)
-                                gesture = "brightness"
+                                hud = Hud.Level(volume = false, fraction = brightness)
                             } else {
                                 volume = (volume + step).coerceIn(0f, 1f)
                                 player?.volume = volume
-                                gesture = "volume"
+                                hud = Hud.Level(volume = true, fraction = volume)
                             }
                         },
                     )
                 },
         )
 
-        // Gesture feedback in the centre.
-        gesture?.let { label ->
-            val text = when (label) {
-                "volume" -> volumeLabel
-                "brightness" -> brightnessLabel
-                else -> label
-            }
-            Text(
-                text = text,
+        // Gesture feedback (ADR-085): a level meter on the side being swiped, a ripple on the side skipped, or the seek
+        // target in the centre.
+        when (val shown = hud) {
+            is Hud.Level -> LevelMeter(
+                shown,
+                label = if (shown.volume) volumeLabel else brightnessLabel,
+                modifier = Modifier
+                    .align(if (shown.volume) Alignment.CenterEnd else Alignment.CenterStart)
+                    .safeDrawingPadding()
+                    .padding(horizontal = Nook.spacing.xl),
+            )
+            is Hud.Skip -> SkipRipple(
+                shown,
+                Modifier.align(if (shown.forward) Alignment.CenterEnd else Alignment.CenterStart),
+            )
+            is Hud.Seek -> Text(
+                text = shown.text,
                 style = Nook.type.title,
-                color = Color.White,
+                color = Nook.colors.onMedia,
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .background(Color.Black.copy(alpha = SCRIM), Nook.shapes.pill)
+                    .background(Nook.colors.scrim, Nook.shapes.pill)
                     .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.xs),
             )
+            null -> Unit
         }
 
         StatusCenter(ui, Modifier.align(Alignment.Center))
@@ -326,11 +344,11 @@ private fun Player(coordinator: WatchCoordinator, ui: WatchUi, onLeave: () -> Un
             Text(
                 text = stringResource(R.string.watch_too_slow),
                 style = Nook.type.caption,
-                color = Color.White,
+                color = Nook.colors.onMedia,
                 textAlign = TextAlign.Center,
                 modifier = Modifier
                     .padding(horizontal = Nook.spacing.lg)
-                    .background(Color.Black.copy(alpha = SCRIM), Nook.shapes.card)
+                    .background(Nook.colors.scrim, Nook.shapes.card)
                     .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.sm)
                     .semantics { liveRegion = LiveRegionMode.Polite },
             )
@@ -350,8 +368,8 @@ private fun Player(coordinator: WatchCoordinator, ui: WatchUi, onLeave: () -> Un
                         locked = false
                         touch()
                     },
-                    tint = Color.White,
-                    container = Color.Black.copy(alpha = SCRIM),
+                    tint = Nook.colors.onMedia,
+                    container = Nook.colors.scrim,
                     modifier = Modifier.safeDrawingPadding().padding(Nook.spacing.md),
                 )
             }
@@ -390,7 +408,7 @@ private fun Player(coordinator: WatchCoordinator, ui: WatchUi, onLeave: () -> Un
                         },
                         onPicture = {
                             picture = PictureSize.entries[(picture.ordinal + 1) % PictureSize.entries.size]
-                            gesture = null
+                            hud = null
                             touch()
                         },
                         onTracks = { tracks = true },
@@ -422,6 +440,87 @@ private fun Player(coordinator: WatchCoordinator, ui: WatchUi, onLeave: () -> Un
     }
 }
 
+/** What the player shows while a gesture runs (ADR-085). */
+private sealed interface Hud {
+    data class Level(val volume: Boolean, val fraction: Float) : Hud
+
+    data class Skip(val forward: Boolean, val millis: Long) : Hud
+
+    data class Seek(val text: String) : Hud
+}
+
+/** Double taps on one side within [SKIP_CHAIN_MILLIS] add up; another side or a pause starts again. O(1). */
+private data class SkipChain(val forward: Boolean = true, val millis: Long = 0, val at: Long = 0) {
+    fun next(side: Boolean, now: Long): SkipChain = if (side == forward && now - at <= SKIP_CHAIN_MILLIS) {
+        copy(millis = millis + WatchPlayer.SKIP_MILLIS, at = now)
+    } else {
+        SkipChain(side, WatchPlayer.SKIP_MILLIS, now)
+    }
+}
+
+/** A vertical meter with its icon, for the volume (right) and brightness (left) swipes. */
+@Composable
+private fun LevelMeter(level: Hud.Level, label: String, modifier: Modifier) {
+    Column(
+        modifier
+            .background(Nook.colors.scrim, Nook.shapes.pill)
+            .padding(horizontal = Nook.spacing.xs, vertical = Nook.spacing.sm)
+            .clearAndSetSemantics { contentDescription = label },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(Nook.spacing.xs),
+    ) {
+        NookIcon(
+            icon = if (level.volume) NookIcons.Volume else NookIcons.Brightness,
+            tint = Nook.colors.onMedia,
+            size = 22.dp,
+        )
+        val fill = Nook.colors.onMedia
+        Canvas(Modifier.size(width = METER_WIDTH, height = METER_HEIGHT)) {
+            val radius = CornerRadius(size.width / 2)
+            drawRoundRect(fill.copy(alpha = TRACK_ALPHA), cornerRadius = radius)
+            val filled = size.height * level.fraction.coerceIn(0f, 1f)
+            drawRoundRect(fill, Offset(0f, size.height - filled), Size(size.width, filled), radius)
+        }
+        Text(
+            text = "${(level.fraction * PERCENT).toInt()}",
+            style = Nook.type.caption,
+            color = Nook.colors.onMedia,
+        )
+    }
+}
+
+/** A half-ellipse from the skipped side with the running total, as video players show a double-tap skip. */
+@Composable
+private fun SkipRipple(skip: Hud.Skip, modifier: Modifier) {
+    val seconds = (skip.millis / MILLIS_PER_SECOND).toInt()
+    val text = stringResource(
+        if (skip.forward) R.string.watch_skipped_forward else R.string.watch_skipped_back,
+        seconds,
+    )
+    val shape = if (skip.forward) {
+        RoundedCornerShape(topStartPercent = 50, bottomStartPercent = 50)
+    } else {
+        RoundedCornerShape(topEndPercent = 50, bottomEndPercent = 50)
+    }
+    Box(
+        modifier
+            .fillMaxHeight(RIPPLE_HEIGHT)
+            .fillMaxWidth(RIPPLE_WIDTH)
+            .background(Nook.colors.onMedia.copy(alpha = RIPPLE_ALPHA), shape)
+            .clearAndSetSemantics { contentDescription = text },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            NookIcon(
+                icon = if (skip.forward) NookIcons.Forward else NookIcons.Replay,
+                tint = Nook.colors.onMedia,
+                size = 32.dp,
+            )
+            Text(text = text, style = Nook.type.label, color = Nook.colors.onMedia)
+        }
+    }
+}
+
 /** Countdown, waits and loading, centred over the video. */
 @Composable
 private fun StatusCenter(ui: WatchUi, modifier: Modifier) {
@@ -437,7 +536,7 @@ private fun StatusCenter(ui: WatchUi, modifier: Modifier) {
                 text = left.toString(),
                 fontSize = COUNTDOWN_SIZE.sp,
                 style = Nook.type.display,
-                color = Color.White,
+                color = Nook.colors.onMedia,
                 modifier = modifier.semantics { contentDescription = left.toString() },
             )
         }
@@ -461,13 +560,19 @@ private fun StatusCenter(ui: WatchUi, modifier: Modifier) {
 private fun Pill(text: String, modifier: Modifier, busy: Boolean) {
     Row(
         modifier = modifier
-            .background(Color.Black.copy(alpha = SCRIM), Nook.shapes.pill)
+            .background(Nook.colors.scrim, Nook.shapes.pill)
             .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.sm),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Nook.spacing.sm),
     ) {
-        if (busy) CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
-        Text(text, style = Nook.type.body, color = Color.White)
+        if (busy) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                color = Nook.colors.onMedia,
+                strokeWidth = 2.dp
+            )
+        }
+        Text(text, style = Nook.type.body, color = Nook.colors.onMedia)
     }
 }
 
@@ -497,24 +602,29 @@ private fun Controls(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = SCRIM), Color.Transparent)))
+                .background(Brush.verticalGradient(listOf(Nook.colors.scrim, Color.Transparent)))
                 .safeDrawingPadding()
                 .padding(horizontal = Nook.spacing.xs, vertical = Nook.spacing.xxs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            NookIconButton(NookIcons.Back, stringResource(R.string.watch_exit), onLeave, tint = Color.White)
+            NookIconButton(NookIcons.Back, stringResource(R.string.watch_exit), onLeave, tint = Nook.colors.onMedia)
             Column(Modifier.weight(1f).padding(horizontal = Nook.spacing.xs)) {
                 Text(
                     ui.title,
                     style = Nook.type.title,
-                    color = Color.White,
+                    color = Nook.colors.onMedia,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 SyncLine(ui)
             }
-            NookIconButton(NookIcons.Subtitles, stringResource(R.string.watch_tracks), onTracks, tint = Color.White)
-            NookIconButton(NookIcons.Speed, stringResource(R.string.watch_speed), onSpeed, tint = Color.White)
+            NookIconButton(
+                NookIcons.Subtitles,
+                stringResource(R.string.watch_tracks),
+                onTracks,
+                tint = Nook.colors.onMedia
+            )
+            NookIconButton(NookIcons.Speed, stringResource(R.string.watch_speed), onSpeed, tint = Nook.colors.onMedia)
         }
 
         // Centre: back ten, play or pause, forward ten.
@@ -527,8 +637,8 @@ private fun Controls(
                 NookIcons.Replay,
                 stringResource(R.string.watch_back10),
                 { onSkip(-WatchPlayer.SKIP_MILLIS) },
-                tint = Color.White,
-                container = Color.Black.copy(alpha = SOFT_SCRIM),
+                tint = Nook.colors.onMedia,
+                container = Nook.colors.scrim.copy(alpha = SOFT_SCRIM),
                 size = 56.dp,
                 iconSize = 28.dp,
             )
@@ -536,8 +646,8 @@ private fun Controls(
                 if (playing) NookIcons.Pause else NookIcons.Play,
                 stringResource(if (playing) R.string.watch_pause else R.string.watch_play),
                 onPlay,
-                tint = Color.White,
-                container = Color.Black.copy(alpha = SOFT_SCRIM),
+                tint = Nook.colors.onMedia,
+                container = Nook.colors.scrim.copy(alpha = SOFT_SCRIM),
                 size = 76.dp,
                 iconSize = 40.dp,
             )
@@ -545,8 +655,8 @@ private fun Controls(
                 NookIcons.Forward,
                 stringResource(R.string.watch_forward10),
                 { onSkip(WatchPlayer.SKIP_MILLIS) },
-                tint = Color.White,
-                container = Color.Black.copy(alpha = SOFT_SCRIM),
+                tint = Nook.colors.onMedia,
+                container = Nook.colors.scrim.copy(alpha = SOFT_SCRIM),
                 size = 56.dp,
                 iconSize = 28.dp,
             )
@@ -557,7 +667,7 @@ private fun Controls(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = SCRIM))))
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Nook.colors.scrim)))
                 .safeDrawingPadding()
                 .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.xs),
         ) {
@@ -565,7 +675,7 @@ private fun Controls(
                 Text(
                     formatTime(position),
                     style = Nook.type.label,
-                    color = Color.White,
+                    color = Nook.colors.onMedia,
                     modifier = Modifier.widthIn(min = 56.dp)
                 )
                 Scrubber(
@@ -580,7 +690,7 @@ private fun Controls(
                 Text(
                     text = if (remaining) "−" + formatTime(ui.durationMillis - position) else total,
                     style = Nook.type.label,
-                    color = Color.White,
+                    color = Nook.colors.onMedia,
                     textAlign = TextAlign.End,
                     modifier = Modifier
                         .widthIn(min = 56.dp)
@@ -588,30 +698,30 @@ private fun Controls(
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                NookIconButton(NookIcons.Lock, stringResource(R.string.watch_lock), onLock, tint = Color.White)
+                NookIconButton(NookIcons.Lock, stringResource(R.string.watch_lock), onLock, tint = Nook.colors.onMedia)
                 NookIconButton(
                     NookIcons.AspectRatio,
                     stringResource(R.string.watch_aspect) + ": " + stringResource(picture.label),
                     onPicture,
-                    tint = Color.White,
+                    tint = Nook.colors.onMedia,
                 )
                 Text(
                     stringResource(picture.label),
                     style = Nook.type.caption,
-                    color = Color.White.copy(alpha = DIM),
+                    color = Nook.colors.onMedia.copy(alpha = DIM),
                 )
                 Spacer(Modifier.weight(1f))
                 Text(
                     stringResource(R.string.watch_speed_value, speedText(ui.speedPermille)),
                     style = Nook.type.label,
-                    color = Color.White,
+                    color = Nook.colors.onMedia,
                     modifier = Modifier.padding(horizontal = Nook.spacing.xs),
                 )
                 NookIconButton(
                     NookIcons.Fullscreen,
                     stringResource(R.string.watch_rotate),
                     onRotate,
-                    tint = Color.White
+                    tint = Nook.colors.onMedia
                 )
             }
         }
@@ -631,7 +741,7 @@ private fun SyncLine(ui: WatchUi) {
         Text(
             stringResource(if (synced) R.string.watch_in_sync else R.string.watch_syncing),
             style = Nook.type.caption,
-            color = Color.White.copy(alpha = DIM),
+            color = Nook.colors.onMedia.copy(alpha = DIM),
         )
         if (ui.role == WatchRole.Follower) Unit
     }
@@ -656,9 +766,13 @@ private fun Scrubber(
     val accent = Nook.colors.us
     val label = stringResource(R.string.watch_position)
     val total = duration.coerceAtLeast(1)
+    val ink = Nook.colors.onMedia
+    // The track and thumb grow under the finger (ADR-085), so the person sees what they hold.
+    var dragging by remember { mutableStateOf(false) }
+    val grow by animateFloatAsState(if (dragging) 1f else 0f, label = "scrub")
     Canvas(
         modifier = modifier
-            .height(36.dp)
+            .height(SCRUB_HEIGHT)
             .semantics {
                 contentDescription = label
                 progressBarRangeInfo = ProgressBarRangeInfo(position.toFloat(), 0f..total.toFloat())
@@ -676,8 +790,15 @@ private fun Scrubber(
             }
             .pointerInput(total) {
                 detectHorizontalDragGestures(
-                    onDragEnd = onScrubEnd,
-                    onDragCancel = onScrubEnd,
+                    onDragStart = { dragging = true },
+                    onDragEnd = {
+                        dragging = false
+                        onScrubEnd()
+                    },
+                    onDragCancel = {
+                        dragging = false
+                        onScrubEnd()
+                    },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
                         onScrub((change.position.x / size.width * total).toLong().coerceIn(0, total))
@@ -686,14 +807,14 @@ private fun Scrubber(
             },
     ) {
         val y = size.height / 2
-        val track = 4.dp.toPx()
+        val track = (TRACK_DP + TRACK_GROW_DP * grow).dp.toPx()
         val radius = CornerRadius(track / 2)
         fun x(millis: Long) = (millis.coerceIn(0, total).toFloat() / total) * size.width
-        drawRoundRect(Color.White.copy(alpha = 0.25f), Offset(0f, y - track / 2), Size(size.width, track), radius)
-        drawRoundRect(Color.White.copy(alpha = 0.45f), Offset(0f, y - track / 2), Size(x(buffered), track), radius)
+        drawRoundRect(ink.copy(alpha = UNPLAYED_ALPHA), Offset(0f, y - track / 2), Size(size.width, track), radius)
+        drawRoundRect(ink.copy(alpha = BUFFERED_ALPHA), Offset(0f, y - track / 2), Size(x(buffered), track), radius)
         drawRoundRect(accent, Offset(0f, y - track / 2), Size(x(position), track), radius)
-        partner?.let { drawCircle(partnerColor, radius = 4.dp.toPx(), center = Offset(x(it), y - 9.dp.toPx())) }
-        drawCircle(Color.White, radius = 7.dp.toPx(), center = Offset(x(position), y))
+        partner?.let { drawCircle(partnerColor, radius = 4.dp.toPx(), center = Offset(x(it), y - 10.dp.toPx())) }
+        drawCircle(ink, radius = (7 + 3 * grow).dp.toPx(), center = Offset(x(position), y))
     }
 }
 
@@ -724,7 +845,7 @@ private fun Waiting(text: String, action: String, onAction: () -> Unit, busy: Bo
         Text(
             text,
             style = Nook.type.title,
-            color = Color.White,
+            color = Nook.colors.onMedia,
             textAlign = TextAlign.Center,
             modifier = Modifier.widthIn(max = 480.dp)
         )
@@ -816,14 +937,28 @@ private val SPEEDS = listOf(500, 750, 1_000, 1_250, 1_500, 2_000)
 private val SYNC_GREEN = Color(0xFF7BD88F)
 private val SYNC_AMBER = Color(0xFFFFC857)
 private const val DECIMALS = 3
-private const val SCRIM = 0.6f
 private const val SOFT_SCRIM = 0.35f
 private const val DIM = 0.8f
 private const val PERCENT = 100
 private const val PERMILLE = 1_000
 private const val SIDES = 3
 private const val HIDE_AFTER_MILLIS = 3_000L
+
+/** The scrubber's track: thin at rest, thicker while dragged. */
+private const val TRACK_DP = 4f
+private const val TRACK_GROW_DP = 2f
 private const val GESTURE_LABEL_MILLIS = 900L
+private const val SKIP_CHAIN_MILLIS = 1_000L
+private val SCRUB_HEIGHT = 48.dp
+private const val UNPLAYED_ALPHA = 0.25f
+private const val BUFFERED_ALPHA = 0.45f
+private const val MILLIS_PER_SECOND = 1_000L
+private const val RIPPLE_HEIGHT = 0.7f
+private const val RIPPLE_WIDTH = 0.32f
+private const val RIPPLE_ALPHA = 0.14f
+private const val TRACK_ALPHA = 0.3f
+private val METER_WIDTH = 6.dp
+private val METER_HEIGHT = 120.dp
 private const val POSITION_REFRESH_MILLIS = 250L
 private const val COUNTDOWN_REFRESH_MILLIS = 100L
 private const val COUNTDOWN_SIZE = 120

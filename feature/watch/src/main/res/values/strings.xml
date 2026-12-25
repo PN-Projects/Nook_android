@@ -58,6 +58,8 @@
     <string name="watch_play">Play</string>
     <string name="watch_pause">Pause</string>
     <string name="watch_back10">Back 10 seconds</string>
+    <string name="watch_skipped_back">−%1$d s</string>
+    <string name="watch_skipped_forward">+%1$d s</string>
     <string name="watch_forward10">Forward 10 seconds</string>
     <string name="watch_tracks">Audio and subtitles</string>
     <string name="watch_speed">Playback speed</string>

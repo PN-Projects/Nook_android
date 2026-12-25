@@ -9,10 +9,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,7 +41,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import nook.core.designsystem.component.NookCompactButton
-import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.theme.Nook
 import nook.feature.call.R
 import javax.inject.Inject
@@ -66,11 +68,16 @@ class CompanionOfferViewModel @Inject constructor(
  * The one-time offer under the conversation's header (ADR-083): rings and message alerts need the Companion Link, which
  * is off by default because it keeps a receiving key on a locked phone. It says what it costs before the person
  * chooses, as Settings does, and "Not now" hides it for good (Settings keeps the switch).
+ *
+ * A compact banner (ADR-085): the cost in one line, the full explanation behind "Details", and out of the way while
+ * the keyboard is open, so the conversation always keeps room for its messages.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CompanionOffer(modifier: Modifier = Modifier, viewModel: CompanionOfferViewModel = hiltViewModel()) {
     val shown by viewModel.shown.collectAsStateWithLifecycle()
-    if (!shown) return
+    if (!shown || WindowInsets.isImeVisible) return
+    var details by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     // Without notifications nothing could ring or alert: the link stays off and the card says why (review M4).
     var refused by rememberSaveable { mutableStateOf(false) }
@@ -80,20 +87,19 @@ fun CompanionOffer(modifier: Modifier = Modifier, viewModel: CompanionOfferViewM
     Column(
         modifier
             .fillMaxWidth()
-            .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.sm)
+            .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.xs)
             .background(Nook.colors.surface, Nook.shapes.card)
-            .padding(Nook.spacing.md),
+            .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.sm),
     ) {
         Text(
             text = stringResource(R.string.companion_offer_title),
-            style = Nook.type.title,
+            style = Nook.type.body,
             color = Nook.colors.textPrimary,
             modifier = Modifier.semantics { heading() },
         )
-        Spacer(Modifier.height(Nook.spacing.xs))
         Text(
-            text = stringResource(R.string.companion_offer_body),
-            style = Nook.type.body,
+            text = stringResource(if (details) R.string.companion_offer_body else R.string.companion_offer_summary),
+            style = Nook.type.caption,
             color = Nook.colors.textSecondary,
         )
         if (refused) {
@@ -104,8 +110,12 @@ fun CompanionOffer(modifier: Modifier = Modifier, viewModel: CompanionOfferViewM
                 color = Nook.colors.textPrimary,
             )
         }
-        Spacer(Modifier.height(Nook.spacing.sm))
-        Row(horizontalArrangement = Arrangement.spacedBy(Nook.spacing.sm)) {
+        Spacer(Modifier.height(Nook.spacing.xs))
+        // Sized to their labels and wrapping: three wide buttons in one row would squeeze below 48 dp.
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs),
+            verticalArrangement = Arrangement.spacedBy(Nook.spacing.xs),
+        ) {
             NookCompactButton(
                 text = stringResource(R.string.companion_offer_on),
                 onClick = {
@@ -117,7 +127,10 @@ fun CompanionOffer(modifier: Modifier = Modifier, viewModel: CompanionOfferViewM
                     }
                 },
             )
-            NookQuietButton(text = stringResource(R.string.companion_offer_not_now), onClick = viewModel::notNow)
+            NookCompactButton(text = stringResource(R.string.companion_offer_not_now), onClick = viewModel::notNow)
+            if (!details) {
+                NookCompactButton(text = stringResource(R.string.companion_offer_details), onClick = { details = true })
+            }
         }
     }
 }

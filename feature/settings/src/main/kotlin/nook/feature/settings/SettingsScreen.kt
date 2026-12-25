@@ -7,8 +7,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -23,14 +23,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import nook.core.designsystem.component.NookChevron
 import nook.core.designsystem.component.NookConfirmDialog
-import nook.core.designsystem.component.NookDangerButton
-import nook.core.designsystem.component.NookQuietButton
+import nook.core.designsystem.component.NookGroup
+import nook.core.designsystem.component.NookListRow
+import nook.core.designsystem.component.NookTopBar
+import nook.core.designsystem.icon.NookIcons
 import nook.core.designsystem.theme.Nook
 
 /** What the settings screen knows about the partner; supplied by the app, which owns the trust state. */
@@ -64,124 +66,40 @@ fun SettingsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Nook.colors.background)
-            .safeDrawingPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = Nook.spacing.lg, vertical = Nook.spacing.xl),
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .background(Nook.colors.background),
     ) {
-        Column(Modifier.widthIn(max = PAGE_MAX_WIDTH).fillMaxWidth()) {
-            Text(
-                text = stringResource(R.string.settings_title),
-                style = Nook.type.headline,
-                color = Nook.colors.textPrimary,
-                modifier = Modifier.semantics { heading() },
-            )
-            Spacer(Modifier.height(Nook.spacing.lg))
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .background(Nook.colors.surface, Nook.shapes.card)
-                    .padding(Nook.spacing.md),
-            ) {
-                Text(
-                    text = stringResource(R.string.settings_partner_section),
-                    style = Nook.type.title,
-                    color = Nook.colors.textPrimary,
-                    modifier = Modifier.semantics { heading() },
+        NookTopBar(
+            title = stringResource(R.string.settings_title),
+            onBack = onBack,
+            backLabel = stringResource(R.string.settings_back),
+        )
+        Column(
+            Modifier
+                .fillMaxSize()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = Nook.spacing.md),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Column(Modifier.widthIn(max = PAGE_MAX_WIDTH).fillMaxWidth()) {
+                PartnerGroup(
+                    partner = partner,
+                    busy = busy,
+                    canHelpRestore = partner == PartnerSummary.Verified && helpRestore != null,
+                    onRemove = { confirming = true },
+                    onHelpRestore = { restoring = true },
                 )
-                Spacer(Modifier.height(Nook.spacing.xs))
-                Text(
-                    text = stringResource(
-                        when (partner) {
-                            PartnerSummary.None -> R.string.settings_partner_none
-                            PartnerSummary.Unverified -> R.string.settings_partner_unverified
-                            PartnerSummary.Verified -> R.string.settings_partner_verified
-                        },
-                    ),
-                    style = Nook.type.body,
-                    color = Nook.colors.textSecondary,
-                )
-                if (partner != PartnerSummary.None) {
-                    Spacer(Modifier.height(Nook.spacing.md))
-                    NookDangerButton(
-                        text = stringResource(R.string.settings_revoke),
-                        onClick = { confirming = true },
-                        enabled = !busy,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                if (partner == PartnerSummary.Verified && helpRestore != null) {
-                    Spacer(Modifier.height(Nook.spacing.md))
-                    Text(
-                        text = stringResource(R.string.settings_restore_help_hint),
-                        style = Nook.type.body,
-                        color = Nook.colors.textSecondary,
-                    )
-                    Spacer(Modifier.height(Nook.spacing.xs))
-                    NookQuietButton(
-                        text = stringResource(R.string.settings_restore_help),
-                        onClick = { restoring = true },
-                        enabled = !busy,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                if (restoreFailed) {
-                    Spacer(Modifier.height(Nook.spacing.sm))
-                    Text(
-                        text = stringResource(R.string.settings_restore_failed),
-                        style = Nook.type.body,
-                        color = Nook.colors.textPrimary,
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    )
-                }
-                if (failed) {
-                    Spacer(Modifier.height(Nook.spacing.sm))
-                    Text(
-                        text = stringResource(R.string.settings_revoke_failed),
-                        style = Nook.type.body,
-                        color = Nook.colors.textPrimary,
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    )
-                }
-            }
-            if (archive != null) {
+                if (restoreFailed) Problem(stringResource(R.string.settings_restore_failed))
+                if (failed) Problem(stringResource(R.string.settings_revoke_failed))
+                archive?.let { open -> ArchiveGroup(open) }
+                PrivacySection(privacy)
                 Spacer(Modifier.height(Nook.spacing.md))
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(Nook.colors.surface, Nook.shapes.card)
-                        .padding(Nook.spacing.md),
-                ) {
-                    Text(
-                        text = stringResource(R.string.settings_archive_section),
-                        style = Nook.type.title,
-                        color = Nook.colors.textPrimary,
-                        modifier = Modifier.semantics { heading() },
-                    )
-                    Spacer(Modifier.height(Nook.spacing.xs))
-                    Text(
-                        text = stringResource(R.string.settings_archive_hint),
-                        style = Nook.type.body,
-                        color = Nook.colors.textSecondary,
-                    )
-                    Spacer(Modifier.height(Nook.spacing.sm))
-                    NookQuietButton(
-                        text = stringResource(R.string.settings_archive_open),
-                        onClick = archive,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                UpdatesSection(updates)
+                Spacer(Modifier.height(Nook.spacing.md))
+                // TURN relay, relay-only mode and diagnostics: owned by feature:call, passed in by the app (ADR-061).
+                connection()
+                Spacer(Modifier.height(Nook.spacing.xl))
             }
-            Spacer(Modifier.height(Nook.spacing.md))
-            PrivacySection(privacy)
-            Spacer(Modifier.height(Nook.spacing.md))
-            UpdatesSection(updates)
-            Spacer(Modifier.height(Nook.spacing.md))
-            // TURN relay, relay-only mode and diagnostics; owned by feature:call and passed in by the app (ADR-061).
-            connection()
-            Spacer(Modifier.height(Nook.spacing.xl))
-            NookQuietButton(text = stringResource(R.string.settings_back), onClick = onBack)
         }
     }
     if (restoring && helpRestore != null) {
@@ -227,4 +145,76 @@ fun SettingsScreen(
     }
 }
 
-private val PAGE_MAX_WIDTH = 480.dp
+/** The partner group (ADR-085): who the partner is, then helping a restore, then removing them, as rows. */
+@Composable
+private fun PartnerGroup(
+    partner: PartnerSummary,
+    busy: Boolean,
+    canHelpRestore: Boolean,
+    onRemove: () -> Unit,
+    onHelpRestore: () -> Unit,
+) {
+    NookGroup(
+        header = stringResource(R.string.settings_partner_section),
+        footer = if (canHelpRestore) stringResource(R.string.settings_restore_help_hint) else null,
+    ) {
+        NookListRow(
+            title = stringResource(
+                when (partner) {
+                    PartnerSummary.None -> R.string.settings_partner_none
+                    PartnerSummary.Unverified -> R.string.settings_partner_unverified
+                    PartnerSummary.Verified -> R.string.settings_partner_verified
+                },
+            ),
+            icon = if (partner == PartnerSummary.Verified) NookIcons.Shield else NookIcons.Heart,
+            iconTint = if (partner == PartnerSummary.Verified) Nook.colors.success else Nook.colors.textPrimary,
+        )
+        if (canHelpRestore) {
+            NookListRow(
+                title = stringResource(R.string.settings_restore_help),
+                icon = NookIcons.Replay,
+                onClick = if (busy) null else onHelpRestore,
+                trailing = { NookChevron() },
+            )
+        }
+        if (partner != PartnerSummary.None) {
+            NookListRow(
+                title = stringResource(R.string.settings_revoke),
+                icon = NookIcons.Delete,
+                iconTint = Nook.colors.danger,
+                titleColor = Nook.colors.danger,
+                onClick = if (busy) null else onRemove,
+            )
+        }
+    }
+}
+
+/** Backup and archive (ADR-082): one row that opens its own screen. */
+@Composable
+private fun ArchiveGroup(onOpen: () -> Unit) {
+    NookGroup(
+        header = stringResource(R.string.settings_archive_section),
+        footer = stringResource(R.string.settings_archive_hint),
+    ) {
+        NookListRow(
+            title = stringResource(R.string.settings_archive_open),
+            icon = NookIcons.Download,
+            onClick = onOpen,
+            trailing = { NookChevron() },
+        )
+    }
+}
+
+@Composable
+private fun Problem(text: String) {
+    Text(
+        text = text,
+        style = Nook.type.body,
+        color = Nook.colors.textPrimary,
+        modifier = Modifier
+            .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.xs)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+    )
+}
+
+private val PAGE_MAX_WIDTH = 560.dp

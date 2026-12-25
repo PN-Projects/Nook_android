@@ -118,6 +118,7 @@ class Run:
         self.a, self.b = Device(args.serials[0]), Device(args.serials[1])
         self.r = Results()
         self.secrets: list[str] = []  # Invitations and words seen in this run: checked against logs, never printed.
+        self.b_cleared = False  # restore cleared B's data: B no longer remembers the invitation it used.
         self.monitors: list[EgressMonitor] = []  # Set by main; the call scenario opens their call window.
         self.chat_texts: tuple[str, str] | None = None  # The chat scenario's two messages, for the restore scenario.
 
@@ -446,6 +447,9 @@ class Run:
         """M7 (ADR-075): A invites B to watch a film both phones hold; B picks its copy; both count down and play;
         the phones report being in sync; a pause and a seek on one phone reach the other; leaving ends both."""
         a, b = self.a, self.b
+        # A paired pair keeps a quiet chat session, which is WebRTC: legitimate UDP even when run alone (as archive).
+        for m in self.monitors:
+            m.peer.set()
         film = self._watch_film()
         found = film is not None
         if not self.r.check("a test film is generated with ffmpeg", found, "" if found else "ffmpeg not found"):
@@ -517,6 +521,8 @@ class Run:
         """M8 (ADR-076): only A holds the film; A streams it; B joins without picking anything; both play in step;
         A's skip moves both; B's phone keeps none of the film once they stop."""
         a, b = self.a, self.b
+        for m in self.monitors:
+            m.peer.set()  # The quiet chat session's WebRTC UDP, as in watch.
         # A light film (about 0.4 Mbit/s): two emulators' user-mode network carries a data channel at only about
         # 1.2 Mbit/s (measured on this harness), less than the default test film needs. Phones are not this slow.
         film = self._watch_film(video_kbps=300)
@@ -807,6 +813,15 @@ class Run:
         takes one to three seconds on an emulator, so the controls are shown afresh (after letting them fade) and the
         button is tapped from the same read that found it. [took] confirms the press; else it retries."""
         for _ in range(tries):
+            # Paused, the controls stay put, and a tap on the video would hide them: press from this read.
+            nodes = d.nodes()
+            node = d.find(desc=label, nodes=nodes)
+            if node is not None and d.find(desc="Play", nodes=nodes) is not None:
+                d.tap_node(node)
+                time.sleep(1)
+                if took():
+                    return True
+                continue
             end = time.time() + 8
             while d.find(desc="Back 10 seconds") is not None and time.time() < end:
                 time.sleep(0.5)
@@ -1089,7 +1104,16 @@ class Run:
         a, b = self.a, self.b
         self.r.check("B removes the partner and returns to pairing home", flows.remove_partner(self.app, b))
         used = self.secrets[0] if self.secrets else ""
-        self.join_expect(b, used, "already used on this phone", "a used invitation is refused")
+        if self.b_cleared:
+            # A cleared phone has forgotten it used the invitation, so it cannot refuse it at once; A, which consumed
+            # it, never answers, and B must never reach the safety-word comparison.
+            flows.enter_invitation(b, used)
+            b.tap_text("Continue")
+            compared = self.wait_text(b, flows.COMPARE_TITLE, 30) is not None
+            self.r.check("a used invitation never pairs a cleared phone", not compared)
+            self.app.home(b)
+        else:
+            self.join_expect(b, used, "already used on this phone", "a used invitation is refused")
         self.join_expect(b, "NOOK1:ABCDEFGH", "does not look like a whole invitation", "a truncated invitation is refused")
         self.join_expect(b, "hello partner", "does not look like a whole invitation", "text that is no invitation is refused")
         self.r.check("A removes the partner", flows.remove_partner(self.app, a))
@@ -1200,6 +1224,7 @@ class Run:
         to_b, to_a = self.chat_texts
         # B "loses its phone": its data goes, so it starts with a new identity; A still holds the old one, paired.
         b.sh(f"pm clear {self.app.package}")
+        self.b_cleared = True
         self.app.onboard(b)
         self.r.check("B starts again at the pairing home", b.find(text=flows.HOME_TITLE) is not None)
         self.app.launch(a)
@@ -1241,8 +1266,10 @@ class Run:
             time.sleep(1)
         self.allow_permissions(b)
         # The attach and sticker scenarios' restored files are newer: the chat scenario's texts sit above them.
-        self.r.check("B gets back A's message", self.find_in_chat(b, to_b[1:], 300) is not None)
-        self.r.check("B gets back its own message", self.find_in_chat(b, to_a[1:], 60) is not None)
+        got = self.find_in_chat(b, to_b[1:], 300) is not None
+        self.r.check("B gets back A's message", got, "" if got else f"screen={redact(b.texts())[:12]}")
+        got = self.find_in_chat(b, to_a[1:], 60) is not None
+        self.r.check("B gets back its own message", got, "" if got else f"screen={redact(b.texts())[:12]}")
         # The line is the newest row: back down to it from the older messages found above.
         line = b.scroll_to_text("History restored", contains=True, swipes=12, down=True)
         self.r.check("B records 'History restored'", line is not None)
@@ -1253,8 +1280,8 @@ class Run:
                      self.wait_text(a, "your partner restored their history", 30) is not None)
         self.r.check("A records 'History restored'", self.wait_text(a, "History restored", 60) is not None)
         # The attachment and sticker scenarios came after this message: it is further up A's chat.
-        self.r.check("A still holds the chat",
-                     a.scroll_to_text(to_a[1:], contains=True, swipes=12, down=False) is not None)
+        got = a.scroll_to_text(to_a[1:], contains=True, swipes=12, down=False) is not None
+        self.r.check("A still holds the chat", got, "" if got else f"screen={redact(a.texts())[:12]}")
         self.restore_media()
         for d in (a, b):
             d.key("KEYCODE_BACK")

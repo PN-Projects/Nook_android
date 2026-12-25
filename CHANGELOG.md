@@ -2,6 +2,27 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Design System v2 (2026-12-25)
+
+### Changed
+- **A more polished, messenger-style look** (ADR-085):
+  - Menus, dialogs, switches and progress indicators now use Nook's colours and type instead of the default greys.
+  - Settings has a top bar and grouped rows, and every row is at least 56 dp tall.
+  - The conversation has a faint doodle wallpaper, drawn on the phone with no image file and nothing downloaded.
+  - The conversation header shows your partner's initial and a "here now" dot.
+  - Notices appear as pills, and an empty conversation shows a headline.
+  - The jump-to-newest button now carries a badge.
+- **The film player** shows a level meter while you swipe for volume or brightness. Double taps to skip add up ("+10 s", "+20 s"). The scrubber is easier to grab.
+- **The "Ring when Nook is closed" offer** is now a compact banner, with the full explanation behind Details. It hides while the keyboard is open, so new messages stay visible while you type.
+
+### Security
+- Unchanged:
+  - Secure-window rules, screen-capture protection and neutral notifications are exactly as before.
+  - No new dependency, and nothing reads message content.
+
+### Not verified
+- Not reviewed by a designer on real phones: checked only by the contrast test, the emulator end-to-end accessibility checks (chat, attachments, stickers and watch: 76/76) and emulator screenshots.
+
 ## Short Messages Reach a Closed Nook (2026-12-25)
 
 ### Added

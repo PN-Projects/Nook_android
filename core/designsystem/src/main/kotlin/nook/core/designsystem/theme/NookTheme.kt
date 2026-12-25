@@ -3,7 +3,9 @@ package nook.core.designsystem.theme
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -12,6 +14,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -20,6 +23,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import nook.core.assets.R
+import nook.core.designsystem.color.ColorMath
 import nook.core.designsystem.color.CoupleColors
 import nook.core.designsystem.color.NookColorTokens
 import nook.core.designsystem.color.NookThemes
@@ -46,7 +50,19 @@ data class NookColors(
     val bubblePartner: Color = surfaceRaised,
     /** The read ticks on my bubble: the shared colour, at least 3:1 against [bubbleMine]. */
     val bubbleTick: Color = us,
+    /** Text and icons on my accent ([mine]): black or white, whichever contrasts more (ADR-085). */
+    val onAccent: Color = Color.White,
+    /** Text and icons over video, photos and the player: always light, always over [scrim] (ADR-085). */
+    val onMedia: Color = MEDIA_LIGHT,
+    /** Dims what lies behind sheets, menus and media controls (ADR-085). */
+    val scrim: Color = SCRIM,
 )
+
+/** Light ink over media, slightly off white so it does not glare in a dark room. */
+private val MEDIA_LIGHT = Color(0xFFF4F1EC)
+
+/** Black at 56 percent: [MEDIA_LIGHT] text over it reaches AA on any picture. */
+private val SCRIM = Color(0x8F000000)
 
 /** Bundled fonts only, no downloads (UX_SPEC.md section 1.2). */
 object NookFonts {
@@ -200,27 +216,92 @@ fun NookTheme(
         bubbleMine = couple.bubbleMine.toColor(),
         bubblePartner = tokens.surfaceRaised.toColor(),
         bubbleTick = couple.bubbleTick.toColor(),
+        onAccent = onColor(couple.mine).toColor(),
     )
-    val material = if (tokens.isDark) {
-        darkColorScheme(
-            primary = colors.mine, secondary = colors.partner, background = colors.background,
-            surface = colors.surface, onBackground = colors.textPrimary, onSurface = colors.textPrimary,
-            surfaceVariant = colors.surfaceRaised, outline = colors.hairline, error = colors.danger,
-        )
-    } else {
-        lightColorScheme(
-            primary = colors.mine, secondary = colors.partner, background = colors.background,
-            surface = colors.surface, onBackground = colors.textPrimary, onSurface = colors.textPrimary,
-            surfaceVariant = colors.surfaceRaised, outline = colors.hairline, error = colors.danger,
-        )
-    }
     CompositionLocalProvider(
         LocalNookColors provides colors,
         LocalNookMotion provides NookMotion(reduceMotion = reduceMotion),
     ) {
-        MaterialTheme(colorScheme = material, content = content)
+        MaterialTheme(
+            colorScheme = materialColors(colors, tokens),
+            typography = materialTypography(),
+            content = content,
+        )
     }
 }
+
+/**
+ * Every Material color role from the Nook tokens (ADR-085), so no Material component (menus, dialogs, switches,
+ * progress) falls back to Material's baseline palette. Elevation is surface tone, never a tint.
+ */
+private fun materialColors(colors: NookColors, tokens: NookColorTokens): ColorScheme {
+    val base = if (tokens.isDark) darkColorScheme() else lightColorScheme()
+    return base.copy(
+        primary = colors.mine,
+        onPrimary = colors.onAccent,
+        primaryContainer = colors.surfaceRaised,
+        onPrimaryContainer = colors.textPrimary,
+        secondary = colors.partner,
+        onSecondary = onColor(colors.partner.toArgb() and RGB_MASK).toColor(),
+        secondaryContainer = colors.surfaceRaised,
+        onSecondaryContainer = colors.textPrimary,
+        tertiary = colors.us,
+        background = colors.background,
+        onBackground = colors.textPrimary,
+        surface = colors.surface,
+        onSurface = colors.textPrimary,
+        surfaceVariant = colors.surfaceRaised,
+        onSurfaceVariant = colors.textSecondary,
+        surfaceTint = Color.Transparent,
+        surfaceBright = colors.surfaceRaised,
+        surfaceDim = colors.background,
+        surfaceContainerLowest = colors.background,
+        surfaceContainerLow = colors.surface,
+        surfaceContainer = colors.surface,
+        surfaceContainerHigh = colors.surfaceRaised,
+        surfaceContainerHighest = colors.surfaceRaised,
+        inverseSurface = colors.textPrimary,
+        inverseOnSurface = colors.background,
+        inversePrimary = colors.us,
+        outline = colors.hairline,
+        outlineVariant = colors.hairline,
+        error = colors.danger,
+        onError = onColor(tokens.danger).toColor(),
+        errorContainer = colors.surfaceRaised,
+        onErrorContainer = colors.textPrimary,
+        scrim = colors.scrim,
+    )
+}
+
+/** Material's type roles mapped onto the Nook scale, so Material components never draw in Roboto (ADR-085). */
+private fun materialTypography(type: NookTypography = NookTypography()): Typography = Typography(
+    displayLarge = type.display,
+    displayMedium = type.display,
+    displaySmall = type.headline,
+    headlineLarge = type.headline,
+    headlineMedium = type.headline,
+    headlineSmall = type.title,
+    titleLarge = type.title,
+    titleMedium = type.label.copy(fontSize = type.body.fontSize, lineHeight = type.body.lineHeight),
+    titleSmall = type.label,
+    bodyLarge = type.body,
+    bodyMedium = type.body,
+    bodySmall = type.caption,
+    labelLarge = type.label,
+    labelMedium = type.caption.copy(fontWeight = type.label.fontWeight),
+    labelSmall = type.caption,
+)
+
+/** Black or white ink for text on [background], whichever contrasts more (badges, avatars, accent fills). */
+fun inkOn(background: Color): Color = onColor(background.toArgb() and RGB_MASK).toColor()
+
+/** Black or white ink, whichever contrasts more with [background] (packed 0xRRGGBB). */
+private fun onColor(background: Int): Int =
+    if (ColorMath.contrast(WHITE, background) >= ColorMath.contrast(INK, background)) WHITE else INK
+
+private const val WHITE = 0xFFFFFF
+private const val INK = 0x141414
+private const val RGB_MASK = 0xFFFFFF
 
 /** Packed 0xRRGGBB to an opaque Compose color. */
 fun Int.toColor(): Color = Color(0xFF000000.toInt() or this)

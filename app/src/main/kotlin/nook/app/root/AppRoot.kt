@@ -369,7 +369,9 @@ private fun chatChrome(
             CallStrip(call, microphoneDenied)
             WatchBanner(watch)
             Restoring(viewModel)
-            CompanionOffer()
+            // One offer at a time (ADR-085): the Companion Link offer waits while a restore banner shows.
+            val restoring by viewModel.restore.collectAsStateWithLifecycle()
+            if (restoring == RestoreStatus.None) CompanionOffer()
         },
         menu = listOf(
             ChatMenuEntry(watchTogether, NookIcons.Watch, startWatch),

@@ -15,7 +15,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.material3.TimePicker
@@ -33,7 +32,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import nook.core.common.error.ErrorCode
@@ -41,6 +39,8 @@ import nook.core.designsystem.component.NookBanner
 import nook.core.designsystem.component.NookChevron
 import nook.core.designsystem.component.NookConfirmDialog
 import nook.core.designsystem.component.NookDangerButton
+import nook.core.designsystem.component.NookDatePickerDialog
+import nook.core.designsystem.component.NookDialog
 import nook.core.designsystem.component.NookGroup
 import nook.core.designsystem.component.NookListRow
 import nook.core.designsystem.component.NookPrimaryButton
@@ -235,7 +235,7 @@ private fun Pickers(picking: Picking, draft: CountdownDraft, onChange: (Countdow
                 initialSelectedDateMillis = draft.date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
                 yearRange = CountdownLimits.MIN_YEAR..CountdownLimits.MAX_YEAR,
             )
-            DatePickerDialog(
+            NookDatePickerDialog(
                 onDismissRequest = onDone,
                 properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.Inherit),
                 confirmButton = {
@@ -258,7 +258,7 @@ private fun Pickers(picking: Picking, draft: CountdownDraft, onChange: (Countdow
         }
         Picking.Time -> {
             val state = rememberTimePickerState(initialHour = draft.hour, initialMinute = draft.minute)
-            Dialog(
+            NookDialog(
                 onDismissRequest = onDone,
                 properties = DialogProperties(securePolicy = SecureFlagPolicy.Inherit),
             ) {

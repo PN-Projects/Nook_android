@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -31,6 +30,7 @@ import androidx.media3.common.Format
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import nook.core.designsystem.component.NookAlertDialog
 import nook.core.designsystem.component.NookIcon
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.icon.NookIcons
@@ -43,7 +43,7 @@ internal class Choice(val label: String, val selected: Boolean, val onPick: () -
 /** A list dialog in sections; its window follows the activity's screenshot policy (ADR-059). */
 @Composable
 internal fun ChoiceDialog(title: String, sections: List<Pair<String?, List<Choice>>>, onDismiss: () -> Unit) {
-    AlertDialog(
+    NookAlertDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(securePolicy = SecureFlagPolicy.Inherit),
         containerColor = Nook.colors.surfaceRaised,

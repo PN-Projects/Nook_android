@@ -61,11 +61,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import nook.core.common.error.ErrorCode
+import nook.core.designsystem.component.NookDialog
 import nook.core.designsystem.component.NookPrimaryButton
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.component.NookTextField
@@ -104,7 +104,7 @@ fun StickerEditor(
     DisposableEffect(viewModel) { onDispose { viewModel.close() } }
     val phase by viewModel.phase.collectAsStateWithLifecycle()
     LaunchedEffect(phase) { (phase as? EditorPhase.Saved)?.let { onSaved(it.hash, it.send, it.file) } }
-    Dialog(
+    NookDialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.SecureOn),
     ) {

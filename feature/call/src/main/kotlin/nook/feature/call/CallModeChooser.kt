@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -17,6 +16,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import nook.core.designsystem.component.NookAlertDialog
 import nook.core.designsystem.component.NookListRow
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.icon.NookIcons
@@ -30,7 +30,7 @@ import nook.feature.call.mode.CallModeOption
  */
 @Composable
 internal fun CallModeChooser(movieNight: Boolean, onPick: (CallModeOption) -> Unit, onDismiss: () -> Unit) {
-    AlertDialog(
+    NookAlertDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(securePolicy = SecureFlagPolicy.Inherit),
         containerColor = Nook.colors.surfaceRaised,

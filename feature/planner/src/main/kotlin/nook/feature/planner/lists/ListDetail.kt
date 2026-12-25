@@ -22,7 +22,6 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -51,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import nook.core.common.error.ErrorCode
 import nook.core.designsystem.component.NookCompactButton
 import nook.core.designsystem.component.NookConfirmDialog
+import nook.core.designsystem.component.NookDropdownMenu
 import nook.core.designsystem.component.NookEmptyState
 import nook.core.designsystem.component.NookIcon
 import nook.core.designsystem.component.NookIconButton
@@ -169,7 +169,7 @@ private fun ListMenu(onRename: () -> Unit, onDelete: () -> Unit) {
             label = stringResource(R.string.lists_options),
             onClick = { open = true },
         )
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        NookDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             MenuItem(R.string.lists_rename) {
                 open = false
                 onRename()
@@ -320,7 +320,7 @@ private fun EntryRow(entry: ListEntry, first: Boolean, last: Boolean, actions: E
                 onClick = { menu = true },
                 tint = Nook.colors.textSecondary,
             )
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            NookDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 val pick = { action: () -> Unit ->
                     menu = false
                     action()

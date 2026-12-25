@@ -26,10 +26,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import nook.core.designsystem.component.NookCompactButton
+import nook.core.designsystem.component.NookDialog
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.theme.Nook
 import nook.core.protocol.skies.SleepWindow
@@ -47,7 +47,7 @@ internal fun SleepHoursDialog(initial: SleepWindow?, onSave: (SleepWindow?) -> U
     var wake by rememberSaveable { mutableIntStateOf(initial?.wakeMinute ?: DEFAULT_WAKE) }
     var picking by rememberSaveable { mutableStateOf(Field.None) }
     val formatter = timeFormatter(LocalContext.current, LocalConfiguration.current.locales[0])
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(securePolicy = SecureFlagPolicy.Inherit)) {
+    NookDialog(onDismissRequest = onDismiss, properties = DialogProperties(securePolicy = SecureFlagPolicy.Inherit)) {
         Column(
             Modifier
                 .background(Nook.colors.surfaceRaised, Nook.shapes.card)

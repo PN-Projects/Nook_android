@@ -42,3 +42,7 @@
 \.(setTrack|replaceTrack)\s*\(	A track attached to an existing sender would bypass frame encryption: track-less senders get no cryptor (ADR-062).	-
 \.(addTrack|addTransceiver)\s*\(	A sender created mid-call would exist before it could be protected; tracks are added only at setup, before any cryptor or offer (ADR-062).	core/rtc/src/main/kotlin/nook/core/rtc/webrtc/WebRtcConnection.kt
 \borg\.signal\.libsignal\.net\b	libsignal's network client connects to Signal's servers; Nook uses only the protocol library, never the network (ADR-064).	-
+# ADR-097 amendment M1: a dialog or popup is a window of its own, which the picture-in-picture blanking cannot reach.
+# Every one goes through the design system's wrappers (NookDialog, NookAlertDialog, NookDatePickerDialog,
+# NookDropdownMenu), which compose nothing in picture in picture and count as open dialog windows.
+\bandroidx\.compose\.ui\.window\.(Dialog|Popup)\b|\bandroidx\.compose\.material3\.(AlertDialog|BasicAlertDialog|DatePickerDialog|TimePickerDialog|DropdownMenu|ExposedDropdownMenuBox|ModalBottomSheet|TooltipBox)\b|\bimport\s+androidx\.compose\.(material3|ui\.window)\.\*	Raw dialog and popup windows escape the picture-in-picture blanking; use the design system's wrappers (ADR-097).	core/designsystem/src/main/kotlin/nook/core/designsystem/component/NookPopups.kt

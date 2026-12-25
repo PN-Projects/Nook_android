@@ -14,9 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Text
@@ -35,8 +33,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import nook.core.designsystem.component.BannerTone
+import nook.core.designsystem.component.NookAlertDialog
 import nook.core.designsystem.component.NookBanner
 import nook.core.designsystem.component.NookCompactButton
+import nook.core.designsystem.component.NookDatePickerDialog
 import nook.core.designsystem.component.NookGroup
 import nook.core.designsystem.component.NookListRow
 import nook.core.designsystem.component.NookMessageField
@@ -168,7 +168,7 @@ private fun DayPicker(epochDay: Long, onPicked: (Long) -> Unit, onDone: () -> Un
                 Math.floorDiv(utcTimeMillis, DAY_MILLIS) in today..last
         },
     )
-    DatePickerDialog(
+    NookDatePickerDialog(
         onDismissRequest = onDone,
         properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.Inherit),
         confirmButton = {
@@ -196,7 +196,7 @@ private fun TimeOfDayPicker(minuteOfDay: Int, onPicked: (Int) -> Unit, onDone: (
         initialMinute = minuteOfDay % MINUTES,
         is24Hour = DateFormat.is24HourFormat(LocalContext.current),
     )
-    AlertDialog(
+    NookAlertDialog(
         onDismissRequest = onDone,
         properties = DialogProperties(securePolicy = SecureFlagPolicy.Inherit),
         containerColor = Nook.colors.surfaceRaised,

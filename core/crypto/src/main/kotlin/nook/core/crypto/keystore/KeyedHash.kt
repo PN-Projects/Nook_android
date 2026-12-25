@@ -1,5 +1,6 @@
 package nook.core.crypto.keystore
 
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
@@ -65,12 +66,14 @@ class SoftwareKeyedHash(private val key: SecretBytes) : KeyedHash {
 /**
  * [KeyedHash] under a non-exportable HMAC-SHA256 key in the Android Keystore (trusted environment; StrongBox is not
  * asked for, because a tag is computed on the main path of opening a film and StrongBox HMAC is slow). The key needs
- * no user presence: it only names records inside the encrypted database, which is itself open only after the app
- * lock. Created on first use; [destroy] deletes it, and the next use creates a fresh one. Creation and deletion are
+ * no user presence, since it only names records inside the encrypted database, which is itself open only after the
+ * app lock; from API 28 it is unusable while the phone is locked. Created on first use; [destroy] deletes it, and the
+ * next use creates a fresh one. Creation and deletion are
  * serialized per alias with the wrapping keys' locks, and a wipe's [NookKeystore.destroyAll] removes it too.
  */
 class AndroidKeystoreKeyedHash(baseAlias: String) : KeyedHash {
-    private val alias = "${NookKeystore.ALIAS_PREFIX}$baseAlias.hmac.v$FORMAT_VERSION"
+    // ADR-036's alias pattern: purpose, version, then the policy (no user presence; unusable while locked).
+    private val alias = "${NookKeystore.ALIAS_PREFIX}$baseAlias.v$FORMAT_VERSION.hmac.noauth.unlocked"
 
     override fun tag(label: DomainLabel, message: ByteArray): Outcome<ByteArray> = keystoreCall {
         val mac = Mac.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256)
@@ -93,6 +96,7 @@ class AndroidKeystoreKeyedHash(baseAlias: String) : KeyedHash {
     private fun generate(): SecretKey {
         val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
             .setKeySize(KEY_BITS)
+            .apply { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) setUnlockedDeviceRequired(true) }
             .build()
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, ANDROID_KEYSTORE).run {
             init(spec)

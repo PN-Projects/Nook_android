@@ -2,14 +2,25 @@ package nook.feature.call
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.view.accessibility.AccessibilityManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,12 +37,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -42,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -56,6 +70,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import nook.core.designsystem.component.NookIconButton
 import nook.core.designsystem.component.NookPrimaryButton
 import nook.core.designsystem.component.NookQuietButton
@@ -63,6 +78,7 @@ import nook.core.designsystem.component.UsMotif
 import nook.core.designsystem.icon.NookIcons
 import nook.core.designsystem.secure.ScreenCapture
 import nook.core.designsystem.theme.Nook
+import nook.core.designsystem.theme.inkOn
 import nook.core.rtc.CallView
 import nook.core.rtc.PathKind
 import nook.core.rtc.PeerState
@@ -195,8 +211,16 @@ fun CallScreen(viewModel: CallViewModel, quality: (@Composable (onClose: () -> U
     val view by viewModel.view.collectAsStateWithLifecycle()
     var showQuality by rememberSaveable { mutableStateOf(false) }
     KeepScreenOn()
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        val partnerVideo = view.state == PeerState.Connected && view.partner?.cameraOn == true
+    val partnerVideo = view.state == PeerState.Connected && view.partner?.cameraOn == true
+    // Over the partner's video the controls step aside after a few quiet seconds (ADR-085); never while covered, with
+    // the Quality Lab open, without video, or for a TalkBack user. Cover itself never hides (FR-CALL-4: one tap).
+    val chrome = rememberCallChrome(canHide = partnerVideo && !view.covered && !showQuality && !touchExploring())
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .pointerInput(chrome) { detectTapGestures { chrome.toggle() } },
+    ) {
         if (partnerVideo) {
             VideoSurface(viewModel.video, local = false, Modifier.fillMaxSize(), R.string.call_partner_video)
         } else {
@@ -205,14 +229,23 @@ fun CallScreen(viewModel: CallViewModel, quality: (@Composable (onClose: () -> U
         val selfVideo = view.state == PeerState.Connected && view.local.cameraOn && !view.covered
         if (selfVideo) SelfBubble(viewModel.video)
         Column(
-            Modifier.fillMaxSize().safeDrawingPadding().padding(Nook.spacing.md),
+            Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .padding(Nook.spacing.md)
+                .pointerInput(chrome) {
+                    // Watches touches without taking them: a touch while the controls show restarts the quiet time.
+                    awaitEachGesture { awaitFirstDown(requireUnconsumed = false).also { chrome.touched() } }
+                },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            StatusPill(view)
+            AnimatedVisibility(chrome.shown, enter = fadeIn(tween(FADE_MILLIS)), exit = fadeOut(tween(FADE_MILLIS))) {
+                StatusPill(view)
+            }
             Spacer(Modifier.weight(1f))
-            if (view.covered) Message(stringResource(R.string.call_covered), Color.White)
+            if (view.covered) Message(stringResource(R.string.call_covered), Nook.colors.onMedia)
             Spacer(Modifier.height(Nook.spacing.md))
-            Controls(view, viewModel, onQuality = quality?.let { { showQuality = true } })
+            Controls(view, viewModel, chrome.shown, onQuality = quality?.let { { showQuality = true } })
         }
         // The Quality Lab (feature:qualitylab, provided by the app) over the call; End stays one tap away behind it.
         if (showQuality && quality != null) {
@@ -250,19 +283,83 @@ private fun VideoSurface(video: CallVideo, local: Boolean, modifier: Modifier, d
     }
 }
 
+/**
+ * This phone's camera as a bubble that starts in the top end corner, follows a drag within the screen and settles in
+ * the nearest corner when let go, as video calls usually do (ADR-085).
+ */
 @Composable
 private fun SelfBubble(video: CallVideo) {
-    var offset by remember { mutableStateOf(Offset.Zero) }
-    Box(
-        Modifier
-            .safeDrawingPadding()
-            .padding(Nook.spacing.md)
-            .offset { IntOffset(offset.x.roundToInt(), offset.y.roundToInt()) }
-            .size(width = BUBBLE_WIDTH, height = BUBBLE_HEIGHT)
-            .clip(Nook.shapes.card)
-            .pointerInput(Unit) { detectDragGestures { _, drag -> offset += drag } },
-    ) {
-        VideoSurface(video, local = true, Modifier.fillMaxSize(), R.string.call_self_video)
+    BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().padding(Nook.spacing.md)) {
+        val density = LocalDensity.current
+        val maxX = with(density) { (maxWidth - BUBBLE_WIDTH).toPx() }.coerceAtLeast(0f)
+        val maxY = with(density) { (maxHeight - BUBBLE_HEIGHT).toPx() }.coerceAtLeast(0f)
+        val offset = remember(maxX, maxY) { Animatable(Offset(maxX, 0f), Offset.VectorConverter) }
+        val scope = rememberCoroutineScope()
+        Box(
+            Modifier
+                .offset { IntOffset(offset.value.x.roundToInt(), offset.value.y.roundToInt()) }
+                .size(width = BUBBLE_WIDTH, height = BUBBLE_HEIGHT)
+                .clip(Nook.shapes.card)
+                .pointerInput(maxX, maxY) {
+                    detectDragGestures(
+                        onDragEnd = {
+                            val corner = Offset(
+                                if (offset.value.x > maxX / 2) maxX else 0f,
+                                if (offset.value.y > maxY / 2) maxY else 0f,
+                            )
+                            scope.launch { offset.animateTo(corner) }
+                        },
+                    ) { change, drag ->
+                        change.consume()
+                        val next = offset.value + drag
+                        scope.launch { offset.snapTo(Offset(next.x.coerceIn(0f, maxX), next.y.coerceIn(0f, maxY))) }
+                    }
+                },
+        ) {
+            VideoSurface(video, local = true, Modifier.fillMaxSize(), R.string.call_self_video)
+        }
+    }
+}
+
+/**
+ * Whether the call's controls show now. [touched] on any touch only restarts the quiet time while they show: it must
+ * not show them, or the same tap's [toggle] (which runs after it, on release) would hide them again at once.
+ */
+@Stable
+private class CallChrome {
+    var shown by mutableStateOf(true)
+    var touchedAt by mutableLongStateOf(0L)
+
+    fun touched() {
+        if (shown) touchedAt = System.nanoTime()
+    }
+
+    fun toggle() {
+        shown = !shown
+        touchedAt = System.nanoTime()
+    }
+}
+
+@Composable
+private fun rememberCallChrome(canHide: Boolean): CallChrome {
+    val chrome = remember { CallChrome() }
+    LaunchedEffect(canHide, chrome.shown, chrome.touchedAt) {
+        if (!canHide) {
+            chrome.shown = true
+        } else if (chrome.shown) {
+            delay(HIDE_AFTER_MILLIS)
+            chrome.shown = false
+        }
+    }
+    return chrome
+}
+
+/** TalkBack and other touch-exploration services: controls that vanish on a timer would strand their users. */
+@Composable
+private fun touchExploring(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        context.getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled == true
     }
 }
 
@@ -327,10 +424,10 @@ private fun StatusPill(view: CallView) {
     Text(
         text = parts.joinToString(" · "),
         style = Nook.type.label,
-        color = Color.White,
+        color = Nook.colors.onMedia,
         modifier = Modifier
             .clip(Nook.shapes.pill)
-            .background(Color.Black.copy(alpha = SCRIM))
+            .background(Nook.colors.scrim)
             .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.xs),
     )
 }
@@ -349,65 +446,78 @@ private fun duration(millis: Long): String {
  * the sense the person must notice (muted, camera off, earpiece) is drawn filled.
  */
 @Composable
-private fun Controls(view: CallView, viewModel: CallViewModel, onQuality: (() -> Unit)?) {
-    val local = view.local
+private fun Controls(view: CallView, viewModel: CallViewModel, shown: Boolean, onQuality: (() -> Unit)?) {
     Row(
         horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().widthIn(max = CONTROLS_MAX_WIDTH),
     ) {
-        Chip(
-            if (view.lowData) R.string.call_low_data_on else R.string.call_low_data_off,
-            active = view.lowData,
-            onClick = viewModel::toggleLowData,
-        )
-        onQuality?.let { Chip(R.string.call_quality, active = false, onClick = it) }
-        // Cover is large and unmistakable (UX_SPEC.md 3.4).
+        AnimatedVisibility(shown, enter = fadeIn(tween(FADE_MILLIS)), exit = fadeOut(tween(FADE_MILLIS))) {
+            Row(horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
+                Chip(
+                    if (view.lowData) R.string.call_low_data_on else R.string.call_low_data_off,
+                    active = view.lowData,
+                    onClick = viewModel::toggleLowData,
+                )
+                onQuality?.let { Chip(R.string.call_quality, active = false, onClick = it) }
+            }
+        }
+        // Cover is large and unmistakable (UX_SPEC.md 3.4), and never hides with the rest (FR-CALL-4: one tap).
         Chip(
             if (view.covered) R.string.call_uncover else R.string.call_cover,
             active = view.covered,
             onClick = viewModel::toggleCover,
         )
     }
-    Spacer(Modifier.height(Nook.spacing.md))
-    Row(
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .widthIn(max = CONTROLS_MAX_WIDTH)
-            .clip(Nook.shapes.pill)
-            .background(Color.Black.copy(alpha = SCRIM))
-            .padding(horizontal = Nook.spacing.sm, vertical = Nook.spacing.sm),
-    ) {
-        RoundControl(
-            icon = if (view.speakerphone) NookIcons.Speaker else NookIcons.SpeakerOff,
-            label = if (view.speakerphone) R.string.call_earpiece else R.string.call_speaker,
-            active = !view.speakerphone,
-            onClick = viewModel::toggleSpeaker,
-        )
-        RoundControl(
-            icon = if (local.cameraOn) NookIcons.Video else NookIcons.VideoOff,
-            label = if (local.cameraOn) R.string.call_camera_off else R.string.call_camera_on,
-            active = !local.cameraOn,
-            onClick = viewModel::toggleCamera,
-        )
-        RoundControl(NookIcons.FlipCamera, R.string.call_flip, active = false, onClick = viewModel::switchCamera)
-        RoundControl(
-            icon = if (local.microphoneOn) NookIcons.Mic else NookIcons.MicOff,
-            label = if (local.microphoneOn) R.string.call_mute else R.string.call_unmute,
-            active = !local.microphoneOn,
-            onClick = viewModel::toggleMicrophone,
-        )
-        NookIconButton(
-            icon = NookIcons.CallEnd,
-            label = stringResource(R.string.call_end),
-            onClick = viewModel::hangup,
-            tint = Color.White,
-            container = Nook.colors.danger,
-            size = END_SIZE,
-            iconSize = END_ICON,
-        )
+    AnimatedVisibility(shown, enter = fadeIn(tween(FADE_MILLIS)), exit = fadeOut(tween(FADE_MILLIS))) {
+        ControlBar(view, viewModel)
+    }
+}
+
+@Composable
+private fun ControlBar(view: CallView, viewModel: CallViewModel) {
+    val local = view.local
+    Column {
+        Spacer(Modifier.height(Nook.spacing.md))
+        Row(
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = CONTROLS_MAX_WIDTH)
+                .clip(Nook.shapes.pill)
+                .background(Nook.colors.scrim)
+                .padding(horizontal = Nook.spacing.sm, vertical = Nook.spacing.sm),
+        ) {
+            RoundControl(
+                icon = if (view.speakerphone) NookIcons.Speaker else NookIcons.SpeakerOff,
+                label = if (view.speakerphone) R.string.call_earpiece else R.string.call_speaker,
+                active = !view.speakerphone,
+                onClick = viewModel::toggleSpeaker,
+            )
+            RoundControl(
+                icon = if (local.cameraOn) NookIcons.Video else NookIcons.VideoOff,
+                label = if (local.cameraOn) R.string.call_camera_off else R.string.call_camera_on,
+                active = !local.cameraOn,
+                onClick = viewModel::toggleCamera,
+            )
+            RoundControl(NookIcons.FlipCamera, R.string.call_flip, active = false, onClick = viewModel::switchCamera)
+            RoundControl(
+                icon = if (local.microphoneOn) NookIcons.Mic else NookIcons.MicOff,
+                label = if (local.microphoneOn) R.string.call_mute else R.string.call_unmute,
+                active = !local.microphoneOn,
+                onClick = viewModel::toggleMicrophone,
+            )
+            NookIconButton(
+                icon = NookIcons.CallEnd,
+                label = stringResource(R.string.call_end),
+                onClick = viewModel::hangup,
+                tint = inkOn(Nook.colors.danger),
+                container = Nook.colors.danger,
+                size = END_SIZE,
+                iconSize = END_ICON,
+            )
+        }
     }
 }
 
@@ -417,8 +527,8 @@ private fun RoundControl(icon: ImageVector, label: Int, active: Boolean, onClick
         icon = icon,
         label = stringResource(label),
         onClick = onClick,
-        tint = if (active) Color.Black else Color.White,
-        container = if (active) Color.White else Color.White.copy(alpha = CONTROL_ALPHA),
+        tint = if (active) inkOn(Nook.colors.onMedia) else Nook.colors.onMedia,
+        container = if (active) Nook.colors.onMedia else Nook.colors.onMedia.copy(alpha = CONTROL_ALPHA),
         size = CONTROL_SIZE,
     )
 }
@@ -428,12 +538,12 @@ private fun Chip(label: Int, active: Boolean, onClick: () -> Unit) {
     Text(
         text = stringResource(label),
         style = Nook.type.label,
-        color = if (active) Color.Black else Color.White,
+        color = if (active) inkOn(Nook.colors.onMedia) else Nook.colors.onMedia,
         textAlign = TextAlign.Center,
         modifier = Modifier
             .sizeIn(minHeight = Nook.spacing.minTouchTarget)
             .clip(Nook.shapes.pill)
-            .background(if (active) Color.White else Color.Black.copy(alpha = SCRIM))
+            .background(if (active) Nook.colors.onMedia else Nook.colors.scrim)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.sm),
     )
@@ -446,7 +556,8 @@ private val CONTROL_SIZE = 52.dp
 private val END_SIZE = 64.dp
 private val END_ICON = 30.dp
 private const val HALF = 0.5f
-private const val SCRIM = 0.45f
+private const val HIDE_AFTER_MILLIS = 4_000L
+private const val FADE_MILLIS = 220
 private const val CONTROL_ALPHA = 0.18f
 private const val TICK_MILLIS = 1_000L
 private const val MILLIS_PER_SECOND = 1_000L

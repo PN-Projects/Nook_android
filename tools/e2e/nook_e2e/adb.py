@@ -55,6 +55,9 @@ def redact(texts: Iterable[str]) -> list[str]:
 class Device:
     def __init__(self, serial: str):
         self.serial = serial
+        # In a call scenario: the controls fade over the partner's video (ADR-085) except Cover; a read that finds
+        # them hidden taps the video once to bring them back, so every check sees the whole call screen.
+        self.reveal_call_controls = False
 
     # --- raw adb -------------------------------------------------------------------------------------------------
     def adb(self, *args: str, check: bool = True, timeout: int = 120) -> str:
@@ -101,7 +104,19 @@ class Device:
         raise RuntimeError(f"{self.serial}: uiautomator dump failed")
 
     def nodes(self) -> list[ET.Element]:
-        return list(self.dump().iter("node"))
+        nodes = list(self.dump().iter("node"))
+        if self.reveal_call_controls and self._call_controls_hidden(nodes):
+            size = self.sh("wm size", check=False).strip().split()[-1]
+            width, height = (int(v) for v in size.split("x")) if "x" in size else (1080, 2400)
+            self.sh(f"input tap {width // 2} {height // 2}", check=False)
+            time.sleep(0.5)
+            nodes = list(self.dump().iter("node"))
+        return nodes
+
+    @staticmethod
+    def _call_controls_hidden(nodes: list[ET.Element]) -> bool:
+        """The call screen with only Cover showing: its End button (and the rest) faded over the video."""
+        return any(n.get("text") == "Cover" for n in nodes) and not any(n.get("content-desc") == "End" for n in nodes)
 
     def texts(self) -> list[str]:
         return [n.get("text") or n.get("content-desc") for n in self.nodes()

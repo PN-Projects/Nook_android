@@ -207,7 +207,7 @@ class RestoreDaoTest {
         assertNull(dao.setting(ChatSettingKeys.READ_MARKER))
         assertEquals("9", dao.setting(ChatSettingKeys.CHANGES_SENT_AT))
         assertEquals(NEW, dao.setting(RestoreKeys.SOURCE))
-        assertEquals("1", dao.setting(RestoreKeys.SHARED_HOLD))
+        assertEquals(RestoreKeys.HOLD_SOURCE, dao.setting(RestoreKeys.SHARED_HOLD))
         // Chat's read position is reset, but kept for the restore's read state; the swap time and a mailbox wipe owed.
         assertEquals(id(1), dao.setting(RestoreKeys.SOURCE_READ_MARKER))
         assertEquals("9", dao.setting(RestoreKeys.SOURCE_SWAPPED_AT))

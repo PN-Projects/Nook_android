@@ -27,6 +27,9 @@ object TestTypes {
     const val LIST = 1
     const val REGISTER = 2
     const val SET = 3
+
+    /** Owner-written, as Two Skies (ADR-103 amendment C): each phone writes only its own items. */
+    const val OWNED = 4
     const val ENTRY = 1
     const val HEADER = 2
     val ALL = SharedTypes(
@@ -34,6 +37,7 @@ object TestTypes {
             SharedType(LIST, setOf(ENTRY, HEADER)),
             SharedType(REGISTER, setOf(ENTRY)),
             SharedType(SET, setOf(ENTRY)),
+            SharedType(OWNED, setOf(ENTRY), ownerWritten = true),
         ),
     )
 }
@@ -47,7 +51,8 @@ object StringCodec : ValueCodec<String> {
 /** One phone: its store (which survives restarts) and its engine. */
 class Phone(
     val name: String,
-    val rank: Int,
+    /** The session (offerer) rank this phone's links carry; a restore may change it for the source (ADR-103). */
+    var rank: Int,
     private val test: TestScope,
     seed: Long,
     types: SharedTypes = TestTypes.ALL

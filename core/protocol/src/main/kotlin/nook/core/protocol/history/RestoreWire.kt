@@ -73,6 +73,74 @@ sealed interface RestoreMessage {
         override fun hashCode(): Int = items.hashCode()
         override fun toString(): String = "MediaDone"
     }
+
+    /**
+     * Source, to a partner that announced restored collections (Caps bit 29, ADR-103), before each round of the
+     * collection phase, after every message page was acknowledged: [collections] the restore gives in all (for
+     * progress), [rank] the requester's tie-break rank in this pairing (the opposite of the source's, so both phones
+     * order equal clocks alike), and [seq] the next page's sequence number (as [Plan]).
+     */
+    class SharedPlan(val collections: Long, val rank: Int, val seq: Long) : RestoreMessage {
+        override fun equals(other: Any?): Boolean =
+            other is SharedPlan && other.collections == collections && other.rank == rank && other.seq == seq
+
+        override fun hashCode(): Int = (31 * collections.hashCode() + rank) * 31 + seq.hashCode()
+
+        override fun toString(): String = "SharedPlan"
+    }
+
+    /** Source: page [seq] of shared collection records, in the source's export order (ADR-103). */
+    class SharedPage(val seq: Long, val records: List<SharedRecord>) : RestoreMessage {
+        override fun equals(other: Any?): Boolean = other is SharedPage && other.seq == seq && other.records == records
+
+        override fun hashCode(): Int = 31 * seq.hashCode() + records.hashCode()
+
+        override fun toString(): String = "SharedPage(records=${records.size})"
+    }
+
+    /** Requester: shared page [seq] is stored. */
+    class SharedAck(val seq: Long) : RestoreMessage {
+        override fun equals(other: Any?): Boolean = other is SharedAck && other.seq == seq
+
+        override fun hashCode(): Int = seq.hashCode()
+
+        override fun toString(): String = "SharedAck"
+    }
+
+    /**
+     * Source: every shared page was acknowledged; [collections] were given. Sent before Done in every round that ends
+     * the restore, so a lost one comes again. Only after it may the requester release its shared hold.
+     */
+    class SharedDone(val collections: Long) : RestoreMessage {
+        override fun equals(other: Any?): Boolean = other is SharedDone && other.collections == collections
+
+        override fun hashCode(): Int = collections.hashCode()
+
+        override fun toString(): String = "SharedDone"
+    }
+
+    /** Source, before each round's first Plan: what the person chose to give (ADR-103, section 3 step 5). */
+    class Scope(val scope: RestoreScope) : RestoreMessage {
+        override fun equals(other: Any?): Boolean = other is Scope && other.scope == scope
+
+        override fun hashCode(): Int = scope.hashCode()
+
+        override fun toString(): String = "Scope"
+    }
+
+    /**
+     * Requester, just before its Done in a restore whose scope gives collections (ADR-103 amendment, security
+     * re-review L-2): whether it [released] its shared hold, or kept it because its import was incomplete. The source
+     * releases its own hold only after `released`, and keeps it otherwise, so the two phones never diverge. A requester
+     * that finished already sends it again with its answer to a repeated Done.
+     */
+    class SharedReleased(val released: Boolean) : RestoreMessage {
+        override fun equals(other: Any?): Boolean = other is SharedReleased && other.released == released
+
+        override fun hashCode(): Int = released.hashCode()
+
+        override fun toString(): String = "SharedReleased"
+    }
 }
 
 /** The kinds a restore carries. Kinds after Text need Caps bit 21 (ADR-073); a new kind needs a new bit. */
@@ -200,6 +268,21 @@ object RestoreCodec {
     /** The first byte of an encoded Page, so a receiver can bound pages apart from the rest before decoding. */
     const val PAGE_TYPE: Byte = 2
 
+    /** The first byte of an encoded SharedPage (ADR-103), bounded with the pages. */
+    const val SHARED_PAGE_TYPE: Byte = 9
+
+    /** Records in one SharedPage at most. */
+    const val MAX_SHARED_RECORDS = RestoreSharedCodec.MAX_RECORDS
+
+    /** What a shared page holds before its records. */
+    const val SHARED_PAGE_OVERHEAD = 1 + 4 + 2
+
+    /** Whether [first] (an encoded message's first byte) starts a page of either kind. O(1). */
+    fun isPage(first: Byte?): Boolean = first == PAGE_TYPE || first == SHARED_PAGE_TYPE
+
+    /** The encoded size of [record] inside a shared page, so a sender can fill pages up to [MAX_MESSAGE]. O(value). */
+    fun recordSize(record: SharedRecord): Int = RestoreSharedCodec.size(record)
+
     private const val PLAN = 1
     private const val PAGE = PAGE_TYPE.toInt()
     private const val ACK = 3
@@ -207,6 +290,15 @@ object RestoreCodec {
     private const val CANCEL = 5
     private const val MEDIA_PLAN = 6
     private const val MEDIA_DONE = 7
+    private const val SHARED_PLAN = 8
+    private const val SHARED_PAGE = SHARED_PAGE_TYPE.toInt()
+    private const val SHARED_ACK = 10
+    private const val SHARED_DONE = 11
+    private const val SCOPE = 12
+    private const val SHARED_RELEASED = 13
+    private const val SHARED_RELEASED_SIZE = 1 + 1
+    private const val SHARED_PLAN_SIZE = 1 + 4 + 1 + 4
+    private const val SEQ_SIZE = 1 + 4
     private const val MINE = 1
     private const val READ = 2
     private const val EDITED = 4
@@ -278,6 +370,19 @@ object RestoreCodec {
                 ).toByteArray()
             is RestoreMessage.MediaDone -> WireWriter(COUNT_SIZE).u8(MEDIA_DONE).u32(count(message.items))
                 .toByteArray()
+            is RestoreMessage.SharedPlan -> {
+                require(message.rank in 0..1) { "Invariant: rank" }
+                WireWriter(SHARED_PLAN_SIZE).u8(SHARED_PLAN).u32(count(message.collections)).u8(message.rank)
+                    .u32(seq(message.seq)).toByteArray()
+            }
+            is RestoreMessage.SharedPage -> encodeSharedPage(message)
+            is RestoreMessage.SharedAck -> WireWriter(SEQ_SIZE).u8(SHARED_ACK).u32(seq(message.seq)).toByteArray()
+            is RestoreMessage.SharedDone -> WireWriter(COUNT_SIZE).u8(SHARED_DONE).u32(count(message.collections))
+                .toByteArray()
+            is RestoreMessage.Scope -> WireWriter(1 + RestoreSharedCodec.scopeSize(message.scope)).u8(SCOPE)
+                .also { RestoreSharedCodec.writeScope(it, message.scope) }.toByteArray()
+            is RestoreMessage.SharedReleased -> WireWriter(SHARED_RELEASED_SIZE).u8(SHARED_RELEASED)
+                .u8(if (message.released) 1 else 0).toByteArray()
         }
         require(bytes.size <= MAX_MESSAGE) { "Invariant: restore message size" }
         return bytes
@@ -290,6 +395,15 @@ object RestoreCodec {
         require(size <= MAX_MESSAGE) { "Invariant: restore message size" }
         val writer = WireWriter(size).u8(PAGE).u32(seq(page.seq)).u16(page.items.size)
         page.items.forEach { item -> writeItem(writer, item) }
+        return writer.toByteArray()
+    }
+
+    private fun encodeSharedPage(page: RestoreMessage.SharedPage): ByteArray {
+        require(page.records.size in 1..MAX_SHARED_RECORDS) { "Invariant: shared page size" }
+        val size = SHARED_PAGE_OVERHEAD + page.records.sumOf(RestoreSharedCodec::size)
+        require(size <= MAX_MESSAGE) { "Invariant: restore message size" }
+        val writer = WireWriter(size).u8(SHARED_PAGE).u32(seq(page.seq)).u16(page.records.size)
+        page.records.forEach { RestoreSharedCodec.write(writer, it) }
         return writer.toByteArray()
     }
 
@@ -373,7 +487,7 @@ object RestoreCodec {
     fun decode(bytes: ByteArray): Outcome<RestoreMessage> {
         if (bytes.size > MAX_MESSAGE) return failure(ErrorCode.PROTOCOL_OVERSIZE)
         return parseWire(bytes) { reader ->
-            when (reader.u8()) {
+            when (val type = reader.u8()) {
                 PLAN -> RestoreMessage.Plan(reader.count(), reader.u32())
                 PAGE -> readPage(reader)
                 ACK -> RestoreMessage.Ack(reader.u32(), reader.id())
@@ -387,9 +501,34 @@ object RestoreCodec {
                     RestoreMessage.MediaPlan(items, bytes)
                 }
                 MEDIA_DONE -> RestoreMessage.MediaDone(reader.count())
-                else -> throw WireException(ErrorCode.PROTOCOL_UNKNOWN_TYPE)
+                else -> readShared(reader, type)
             }
         }
+    }
+
+    /** The collection phase and scope (Caps bit 29, ADR-103), and nothing else. */
+    private fun readShared(reader: WireReader, type: Int): RestoreMessage = when (type) {
+        SHARED_PLAN -> {
+            val collections = reader.count()
+            val rank = reader.u8()
+            field(rank <= 1)
+            RestoreMessage.SharedPlan(collections, rank, reader.u32())
+        }
+        SHARED_PAGE -> {
+            val seq = reader.u32()
+            val count = reader.u16()
+            field(count in 1..MAX_SHARED_RECORDS)
+            RestoreMessage.SharedPage(seq, List(count) { RestoreSharedCodec.read(reader) })
+        }
+        SHARED_ACK -> RestoreMessage.SharedAck(reader.u32())
+        SHARED_DONE -> RestoreMessage.SharedDone(reader.count())
+        SCOPE -> RestoreMessage.Scope(RestoreSharedCodec.readScope(reader))
+        SHARED_RELEASED -> {
+            val released = reader.u8()
+            field(released <= 1)
+            RestoreMessage.SharedReleased(released == 1)
+        }
+        else -> throw WireException(ErrorCode.PROTOCOL_UNKNOWN_TYPE)
     }
 
     private fun readPage(reader: WireReader): RestoreMessage.Page {

@@ -75,8 +75,15 @@ object ProtocolFeatures {
     const val CAPTURE_NOTICE = 1L shl 28
 
     /**
+     * Restored collections, scope and delay: SharedPlan, SharedPage, SharedAck, SharedDone and Scope in restore
+     * payloads (PROTOCOL.md 16.4, ADR-103). Needs RESTORE and SHARED_SYNC; a source sends these kinds only to a partner
+     * that announced it, and a requester releases its shared hold only after SharedDone from such a partner.
+     */
+    const val RESTORE_SHARED = 1L shl 29
+
+    /**
      * Buddy backup: chat type 16, the partner's phone keeps this phone's opaque encrypted backup blob and returns it
-     * after re-pairing (PROTOCOL.md section 16.4, ADR-104). Needs ATTACHMENTS (the blob moves on the transfer
+     * after re-pairing (PROTOCOL.md section 16.5, ADR-104). Needs ATTACHMENTS (the blob moves on the transfer
      * channel). One bit, one meaning (ProtocolFeaturesTest).
      */
     const val BUDDY = 1L shl 30

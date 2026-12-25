@@ -230,11 +230,13 @@ class CallCoordinator(
         device = device?.state ?: MutableStateFlow(DeviceState()),
         // Shared sync (ADR-066), attachments (ADR-068), stickers (ADR-070), history checks (ADR-071), restore
         // (ADR-072), restored media (ADR-073), Watch Together in both modes (ADR-075, ADR-076), together signals
-        // (ADR-087), live reactions (ADR-090) and capture notices (ADR-101): all ride the session's own channels.
+        // (ADR-087), live reactions (ADR-090), capture notices (ADR-101), restored shared collections (ADR-103) and
+        // buddy backup (ADR-104): all ride the session's own channels.
         localFeatures = ProtocolFeatures.SHARED_SYNC or ProtocolFeatures.ATTACHMENTS or ProtocolFeatures.STICKERS or
             ProtocolFeatures.HISTORY or ProtocolFeatures.RESTORE or ProtocolFeatures.RESTORE_MEDIA or
             ProtocolFeatures.WATCH or ProtocolFeatures.WATCH_STREAM or ProtocolFeatures.TOGETHER or
-            ProtocolFeatures.OVERLAY or ProtocolFeatures.CAPTURE_NOTICE or ProtocolFeatures.BUDDY,
+            ProtocolFeatures.OVERLAY or ProtocolFeatures.CAPTURE_NOTICE or ProtocolFeatures.RESTORE_SHARED or
+            ProtocolFeatures.BUDDY,
         statusFeatures = {
             when {
                 !alertsOn() -> 0L

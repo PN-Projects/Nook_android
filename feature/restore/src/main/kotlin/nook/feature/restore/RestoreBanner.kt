@@ -24,6 +24,7 @@ import nook.core.designsystem.component.NookConfirmDialog
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.theme.Nook
 import nook.core.history.RestoreStatus
+import nook.core.protocol.history.RestoreScope
 import java.text.DateFormat
 import java.text.NumberFormat
 import java.util.Date
@@ -32,7 +33,9 @@ import java.util.Date
  * The restore in progress (HISTORY_AND_RESTORE.md section 3, ADR-072), on the room: what moves, how far it is, what
  * is not restored (FR-HIST-10), and "Cancel restore" on either phone (item 11). After the messages: the restored
  * photos and files waiting for the person's choice ([onRestoreMedia], ADR-073 item 4), or, on the partner's phone, the
- * grant serving them and "Stop" ([onStopServing], item 6). Shows nothing when none applies. Counts only: no content.
+ * grant serving them and "Stop" ([onStopServing], item 6). On the helping phone, the security delay's start time and
+ * "What to give" ([onChooseScope]) while nothing went yet (ADR-103); on the new phone, what the partner gives. Shows
+ * nothing when none applies. Counts only: no content.
  */
 @Composable
 fun RestoreBanner(
@@ -41,19 +44,87 @@ fun RestoreBanner(
     modifier: Modifier = Modifier,
     onRestoreMedia: () -> Unit = {},
     onStopServing: () -> Unit = {},
+    onChooseScope: (RestoreScope) -> Unit = {},
 ) {
     when (status) {
         RestoreStatus.None -> return
         is RestoreStatus.MediaWaiting -> return MediaBanner(status, onRestoreMedia, modifier)
         is RestoreStatus.Serving -> return ServingBanner(status, onStopServing, modifier)
+        is RestoreStatus.Waiting -> return WaitingBanner(status, onCancel, onChooseScope, modifier)
         is RestoreStatus.Giving, is RestoreStatus.Receiving -> Unit
     }
-    ProgressBanner(status, onCancel, onStopServing, modifier)
+    ProgressBanner(status, onCancel, onStopServing, onChooseScope, modifier)
+}
+
+/**
+ * The security delay runs on the helping phone (FR-HIST-6, ADR-103): when the transfer starts, what it gives, and
+ * "Cancel restore" for a restore the person did not start.
+ */
+@Composable
+private fun WaitingBanner(
+    status: RestoreStatus.Waiting,
+    onCancel: () -> Unit,
+    onChooseScope: (RestoreScope) -> Unit,
+    modifier: Modifier,
+) {
+    BannerCard(modifier) {
+        BannerTitle(stringResource(R.string.restore_waiting_title))
+        val now = System.currentTimeMillis()
+        BannerLine(
+            if (status.startsAt > now) {
+                stringResource(R.string.restore_waiting_starts, startTime(status.startsAt, now))
+            } else {
+                stringResource(R.string.restore_waiting_connect)
+            },
+        )
+        ScopeChoice(status.scope, open = true, onChooseScope = onChooseScope)
+        Spacer(Modifier.height(Nook.spacing.sm))
+        NookQuietButton(
+            text = stringResource(R.string.restore_cancel),
+            onClick = onCancel,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+/** What this restore gives, and "Change" while it [open]ly may (nothing went yet). */
+@Composable
+private fun ScopeChoice(scope: RestoreScope, open: Boolean, onChooseScope: (RestoreScope) -> Unit) {
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    Spacer(Modifier.height(Nook.spacing.xs))
+    Text(
+        text = scopeText(scope),
+        style = Nook.type.caption,
+        color = Nook.colors.textSecondary,
+    )
+    if (open) {
+        NookQuietButton(
+            text = stringResource(R.string.restore_scope_change),
+            onClick = { choosing = true },
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+    if (choosing && open) {
+        RestoreScopeDialog(
+            current = scope,
+            onChoose = {
+                choosing = false
+                onChooseScope(it)
+            },
+            onDismiss = { choosing = false },
+        )
+    }
 }
 
 /** A text restore in progress, on either phone; on the source, the grant serving files too, with its own "Stop". */
 @Composable
-private fun ProgressBanner(status: RestoreStatus, onCancel: () -> Unit, onStopServing: () -> Unit, modifier: Modifier) {
+private fun ProgressBanner(
+    status: RestoreStatus,
+    onCancel: () -> Unit,
+    onStopServing: () -> Unit,
+    onChooseScope: (RestoreScope) -> Unit,
+    modifier: Modifier,
+) {
     val format = NumberFormat.getIntegerInstance()
     Column(
         modifier
@@ -106,7 +177,32 @@ private fun ProgressBanner(status: RestoreStatus, onCancel: () -> Unit, onStopSe
             trackColor = Nook.colors.background,
             modifier = Modifier.fillMaxWidth(),
         )
+        if (status is RestoreStatus.Giving) {
+            ScopeChoice(status.scope, status.scopeOpen, onChooseScope)
+            // A change confirmed after the restore started sending was not taken (security re-review L-4).
+            if (status.scopeRefused) {
+                Text(
+                    text = stringResource(R.string.restore_scope_refused),
+                    style = Nook.type.caption,
+                    color = Nook.colors.textSecondary,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+        }
         if (status is RestoreStatus.Receiving) {
+            // What the partner chose to give (ADR-103), once its phone said.
+            status.scope?.takeIf { !it.everything }?.let { scope ->
+                Spacer(Modifier.height(Nook.spacing.sm))
+                Text(
+                    text = if (scope == RestoreScope.CHAT_ONLY) {
+                        stringResource(R.string.restore_scope_received_chat_only)
+                    } else {
+                        stringResource(R.string.restore_scope_received, rangeText(scope.from, scope.to))
+                    },
+                    style = Nook.type.caption,
+                    color = Nook.colors.textSecondary,
+                )
+            }
             Spacer(Modifier.height(Nook.spacing.sm))
             Text(
                 text = stringResource(R.string.restore_not_restored),

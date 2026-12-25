@@ -5,6 +5,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import nook.core.common.error.ErrorCode
 import nook.core.common.result.Outcome
+import nook.core.storage.db.RestoreKeys
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -16,7 +17,8 @@ import org.junit.Test
  * nothing of the value on the partner's phone, publishing is idempotent, and a crowded collection is bounded.
  */
 class PersonalRegisterTest {
-    private val collection = collection(TestTypes.REGISTER)
+    // Owner-written, as every PersonalRegister collection is (ADR-103 amendment C).
+    private val collection = collection(TestTypes.OWNED)
 
     private fun TestScope.pair(): Triple<Phone, Phone, TestWire> {
         val a = Phone("a", rank = 0, test = this, seed = SEED)
@@ -72,6 +74,63 @@ class PersonalRegisterTest {
         val ops = b.store.allOps(collection.text)
         assertTrue(items.none { it.value?.contentEquals(secret) == true })
         assertTrue(ops.none { it.value?.contentEquals(secret) == true })
+    }
+
+    @Test
+    fun `under a restore hold a change withdraws the old value, and a withdrawal is taken (re-review M-1)`() =
+        runTest {
+            val (a, b, wire) = pair()
+            wire.connect()
+            a.register().publish("Asia/Kolkata 23:00-07:00")
+            settle()
+            wire.disconnect()
+            a.store.transaction {
+                it.putSetting(RestoreKeys.SHARED_HOLD, RestoreKeys.HOLD_SOURCE)
+            }
+            val released = a.register().writable.first()
+            // The narrower value cannot be written while held, but the old one does not stay published.
+            val changed = a.register().publish("Asia/Kolkata")
+            assertEquals(ErrorCode.PEER_STATE_DIVERGED, (changed as Outcome.Failure).error.code)
+            assertNull(a.register().view.first().mine)
+            // A plain withdrawal is taken, and so is one with nothing left to withdraw.
+            assertEquals(Outcome.Success(Unit), a.register().publish(null))
+            // Released: the publisher is told, and the value it wants can be written again.
+            a.store.transaction { it.deleteSetting(RestoreKeys.SHARED_HOLD) }
+            a.engine.holdReleased()
+            assertTrue(a.register().writable.first() > released)
+            assertEquals(Outcome.Success(Unit), a.register().publish("Asia/Kolkata"))
+            wire.connect()
+            settle()
+            assertEquals("Asia/Kolkata", b.register().view.first().partner)
+            val old = "Asia/Kolkata 23:00-07:00".toByteArray()
+            assertTrue(b.store.allItems(collection.text).none { it.value?.contentEquals(old) == true })
+        }
+
+    @Test
+    fun `under the hold the outcome says whether the old value is still shared (security review L-E)`() = runTest {
+        val (a, _, wire) = pair()
+        wire.connect()
+        a.register().publish("Asia/Kolkata 23:00-07:00")
+        settle()
+        wire.disconnect()
+        fun Outcome<Unit>.code() = (this as? Outcome.Failure)?.error?.code
+        // The requester of a restore takes no write at all (L-A): the old value is still shared, and the code says so.
+        a.store.transaction {
+            it.putSetting(RestoreKeys.SHARED_HOLD, RestoreKeys.HOLD_REQUESTER)
+            it.putSetting(RestoreKeys.REQUESTER, "source")
+        }
+        assertEquals(ErrorCode.PEER_ILLEGAL_TRANSITION, a.register().publish("Asia/Kolkata").code())
+        assertEquals(ErrorCode.PEER_ILLEGAL_TRANSITION, a.register().publish(null).code())
+        assertEquals("Asia/Kolkata 23:00-07:00", a.register().view.first().mine)
+        // On the source the old value is withdrawn instead: PEER_STATE_DIVERGED says nothing of it stays shared.
+        a.store.transaction {
+            it.deleteSetting(RestoreKeys.REQUESTER)
+            it.putSetting(RestoreKeys.SHARED_HOLD, RestoreKeys.HOLD_SOURCE)
+        }
+        assertEquals(ErrorCode.PEER_STATE_DIVERGED, a.register().publish("Asia/Kolkata").code())
+        assertNull(a.register().view.first().mine)
+        // Nothing left to withdraw: the same code, and nothing written.
+        assertEquals(ErrorCode.PEER_STATE_DIVERGED, a.register().publish("Asia/Kolkata").code())
     }
 
     @Test

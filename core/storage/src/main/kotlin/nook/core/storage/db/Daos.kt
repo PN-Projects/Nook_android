@@ -435,7 +435,7 @@ interface PairingDao {
             // is held until shared restore exists (item 10).
             if (restoreRequester) {
                 upsertSetting(SettingEntity(RestoreKeys.REQUESTER, identityHash))
-                upsertSetting(SettingEntity(RestoreKeys.SHARED_HOLD, "1"))
+                upsertSetting(SettingEntity(RestoreKeys.SHARED_HOLD, RestoreKeys.HOLD_REQUESTER))
             }
         }
         return updated
@@ -527,7 +527,7 @@ interface PairingDao {
         pruneRevoked()
         upsertPartner(partner.copy(pairedAt = pairedAt))
         upsertSetting(SettingEntity(RestoreKeys.SOURCE, partner.identityHash))
-        upsertSetting(SettingEntity(RestoreKeys.SHARED_HOLD, "1"))
+        upsertSetting(SettingEntity(RestoreKeys.SHARED_HOLD, RestoreKeys.HOLD_SOURCE))
         upsertSetting(SettingEntity(RestoreKeys.SOURCE_SWAPPED_AT, now.toString()))
         readMarker?.let { upsertSetting(SettingEntity(RestoreKeys.SOURCE_READ_MARKER, it)) }
         upsertSetting(SettingEntity(RestoreKeys.MAILBOX_WIPE_OWED, "1"))

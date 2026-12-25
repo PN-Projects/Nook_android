@@ -36,10 +36,12 @@ import nook.feature.call.CallPresence
 import nook.feature.call.companion.CompanionLink
 import nook.feature.call.companion.CompanionSettings
 import nook.feature.call.presence
+import nook.feature.chat.ChatNotifier
 import nook.feature.chat.TransferEngine
 import nook.feature.lock.AppLockController
 import nook.feature.play.daily.DailyQuestions
 import nook.feature.play.games.Games
+import nook.feature.restore.RestoreDelayNotice
 import nook.feature.sealed.SealedReveals
 import nook.feature.together.skies.SkyPublisher
 import javax.inject.Inject
@@ -64,6 +66,10 @@ class NookApplication : Application() {
 
     @Inject
     lateinit var transferEngine: TransferEngine
+
+    /** Its choice to hide notifications also holds back the restore's delay notice (ADR-103 amendment). */
+    @Inject
+    lateinit var chatNotifier: ChatNotifier
 
     @Inject
     lateinit var buddyEngine: BuddyEngine
@@ -172,6 +178,17 @@ class NookApplication : Application() {
         background.launch(Dispatchers.IO) { archiveStaging.delete() }
         background.launch { restoreEngine.mediaChanged.collect { transferEngine.wake() } }
         background.launch { restoreEngine.mediaGivenUp.collect { transferEngine.sweepAbandoned() } }
+        // ADR-103: while the security delay runs, a notice names the start time and offers "Cancel restore"; a cancel
+        // pressed while Nook is locked shows "Cancelling" until the next unlock ends the restore (nothing goes before).
+        RestoreDelayNotice.install(
+            this,
+            restoreEngine.status,
+            restoreEngine.statusKnown,
+            restoreEngine.cancelPending,
+            chatNotifier.hidden,
+            restoreEngine::cancel,
+            background,
+        )
         // ADR-067: the Companion Link, when the person turned it on, runs while Nook is closed.
         CompanionLink.install(this, companionSettings)
     }

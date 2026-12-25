@@ -18,6 +18,15 @@
     <string name="settings_restore_body">This gives your partner\'s new phone a full copy of your private chat history. Do this only with your partner beside you or on a video call. You will both compare safety words, and their old phone will be blocked for good.</string>
     <string name="settings_restore_confirm">Continue</string>
     <string name="settings_restore_keep">Not now</string>
+    <string name="settings_restore_delay">Wait before giving a restore</string>
+    <string name="settings_restore_delay_help">After you help your partner\'s new phone, this phone waits this long before sending anything, and tells you when it starts. If someone else started it, you have time to cancel. A shorter wait counts only after the current wait has passed, so no one can turn it off just before starting a restore.</string>
+    <string name="settings_restore_delay_pending">%1$s. Changes to %2$s on %3$s.</string>
+    <string name="settings_restore_delay_none">No wait</string>
+    <plurals name="settings_restore_delay_hours">
+        <item quantity="one">%1$d hour</item>
+        <item quantity="other">%1$d hours</item>
+    </plurals>
+    <string name="settings_restore_delay_close">Done</string>
     <string name="settings_restore_failed">The restore code could not be made. Try again in a moment.</string>
     <string name="settings_back">Back</string>
     <!-- Screenshots (ADR-059) -->

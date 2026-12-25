@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Restore (ADR-072, ADR-103). No new permission: POST_NOTIFICATIONS is already allow-listed in
+  config/manifest/permission-allowlist.txt (chat's notification, ADR-083) and declared here so this module stands alone.
+  The security delay's notice (ADR-103) cancels through an explicit broadcast to a receiver declared here, so it works
+  after a process death too (ADR-103 amendment). It is not exported: only this app's own PendingIntent reaches it.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Runtime on Android 13+, asked by chat; refusing it only means no notice of the restore delay (the banner stays). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application>
+        <receiver
+            android:name="nook.feature.restore.RestoreCancelReceiver"
+            android:exported="false" />
+    </application>
+</manifest>

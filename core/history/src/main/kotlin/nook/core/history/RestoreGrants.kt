@@ -6,6 +6,7 @@ import nook.core.common.result.Outcome
 import nook.core.crypto.SecretBytes
 import nook.core.crypto.restore.RestoreTransferKeys
 import nook.core.protocol.chat.MessageId
+import nook.core.protocol.history.RestoreScope
 import nook.core.storage.db.MessageKind
 import nook.core.storage.db.RestoreDao
 import nook.core.storage.db.RestoreKeys
@@ -87,13 +88,21 @@ internal class RestoreGrants(
 
     override val generation: Long get() = ends.get()
 
-    /** Opens a grant for [partner] unless one serves it already or this restore's grant ended. */
-    suspend fun ensure(partner: String): GrantOpen {
+    /**
+     * Opens a grant for [partner] unless one serves it already or this restore's grant ended. The grant serves only
+     * what [scope], the restore's fixed scope, gives (security re-review L-5): it is stored with the grant, which
+     * outlives the text restore and its settings.
+     */
+    suspend fun ensure(partner: String, scope: RestoreScope): GrantOpen {
         val read = store.transaction { dao ->
             when {
                 ended(dao) -> GrantOpen.Ended
-                dao.setting(RestoreKeys.MEDIA_PARTNER) == partner && dao.setting(RestoreKeys.MEDIA_SECRET) != null ->
+                dao.setting(RestoreKeys.MEDIA_PARTNER) == partner && dao.setting(RestoreKeys.MEDIA_SECRET) != null -> {
+                    // The scope is fixed before any round, so this names the same scope again (or one a grant
+                    // opened before this build lacked).
+                    dao.putSetting(SettingEntity(RestoreKeys.MEDIA_SCOPE, RestoreScopes.encode(scope)))
                     GrantOpen.Live
+                }
                 else -> null
             }
         }
@@ -101,10 +110,10 @@ internal class RestoreGrants(
             is Outcome.Failure -> return GrantOpen.Later
             is Outcome.Success -> read.value
         }
-        return known ?: open(partner)
+        return known ?: open(partner, scope)
     }
 
-    private suspend fun open(partner: String): GrantOpen {
+    private suspend fun open(partner: String, scope: RestoreScope): GrantOpen {
         val secret = random.nextBytes(RestoreTransferKeys.SECRET_SIZE)
         val sealed = try {
             store.sealSecret(partner, secret)
@@ -122,6 +131,7 @@ internal class RestoreGrants(
                     dao.putSetting(SettingEntity(RestoreKeys.MEDIA_SECRET, sealed.toHex()))
                     dao.putSetting(SettingEntity(RestoreKeys.MEDIA_PARTNER, partner))
                     dao.putSetting(SettingEntity(RestoreKeys.MEDIA_UNTIL, until.toString()))
+                    dao.putSetting(SettingEntity(RestoreKeys.MEDIA_SCOPE, RestoreScopes.encode(scope)))
                     GrantOpen.Live
                 }
             }
@@ -165,8 +175,17 @@ internal class RestoreGrants(
         val sealed = live(dao, partner) ?: return null
         val until = dao.setting(RestoreKeys.MEDIA_UNTIL)?.toLongOrNull() ?: return null
         val item = dao.servable(messageId, true)?.takeIf(::held) ?: return null
+        // Only what the restore's fixed scope gave (security re-review L-5). A grant without a stored scope was opened
+        // by a build before scopes, which gave everything; one that does not read gives nothing.
+        val stored = dao.setting(RestoreKeys.MEDIA_SCOPE)
+        val scope = if (stored == null) RestoreScope.EVERYTHING else RestoreScopes.decode(stored) ?: return null
+        if (!inScope(item, scope)) return null
         return Found(partner, sealed, item, until)
     }
+
+    /** A file's kind and creation time inside [scope]: its dates, and photos and files or stickers. O(1). */
+    private fun inScope(item: RestoreServable, scope: RestoreScope): Boolean =
+        scope.covers(item.createdAt) && if (item.kind == MessageKind.Sticker) scope.stickers else scope.media
 
     /**
      * The grant ends (MediaDone, Cancel, Stop, expiry): its secret, and so every restore key, is gone, and it is not

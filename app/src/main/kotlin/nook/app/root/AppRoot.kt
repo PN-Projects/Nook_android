@@ -47,10 +47,13 @@ import nook.core.designsystem.icon.NookIcons
 import nook.core.designsystem.pip.LocalPictureInPicture
 import nook.core.designsystem.secure.ScreenCapture
 import nook.core.designsystem.theme.Nook
+import nook.core.history.RestoreDelay
+import nook.core.history.RestoreDelayChange
 import nook.core.history.RestoreEngine
 import nook.core.history.RestoreStatus
 import nook.core.media.LockFreshness
 import nook.core.media.reauthenticate
+import nook.core.protocol.history.RestoreScope
 import nook.core.storage.StorageSession
 import nook.core.storage.partner.IdentityStore
 import nook.core.storage.partner.PartnerStatus
@@ -94,6 +97,7 @@ import nook.feature.room.RoomScreen
 import nook.feature.sealed.SealedScreen
 import nook.feature.settings.PartnerSummary
 import nook.feature.settings.PrivacySettings
+import nook.feature.settings.RestoreDelaySetting
 import nook.feature.settings.SettingsScreen
 import nook.feature.settings.UpdateSettings
 import nook.feature.settings.UpdateStatus
@@ -169,6 +173,19 @@ class AppRootViewModel @Inject constructor(
 
     /** ADR-073 item 6: this phone stops serving restored files to the partner's new phone. */
     fun stopServing() = restoreEngine.stopServing()
+
+    /** ADR-103: what this phone gives a restore, while nothing went yet. */
+    fun chooseRestoreScope(scope: RestoreScope) = restoreEngine.chooseScope(scope)
+
+    /** ADR-103: the security delay before this phone gives a restore, in hours from the Settings choices. */
+    val restoreDelay: StateFlow<RestoreDelay> = restoreEngine.delay
+
+    /** ADR-103 amendment: a shorter delay waits for the current one to pass first. */
+    val restoreDelayChange: StateFlow<RestoreDelayChange?> = restoreEngine.delayChange
+
+    fun chooseRestoreDelay(hours: Int) {
+        RestoreDelay.entries.firstOrNull { it.hours == hours }?.let(restoreEngine::chooseDelay)
+    }
 
     /** The vault asks the lock whether the person authenticated recently (UX_SPEC.md 3.7). */
     val lockFreshness = LockFreshness(isFresh = lock::authenticatedWithin, onAuthenticated = lock::noteAuthenticated)
@@ -376,6 +393,8 @@ private fun PairedScreens(
         Page.Settings -> {
             val context = LocalContext.current
             val reauthTitle = stringResource(R.string.restore_reauth_title)
+            val delay by viewModel.restoreDelay.collectAsStateWithLifecycle()
+            val delayChange by viewModel.restoreDelayChange.collectAsStateWithLifecycle()
             SettingsScreen(
                 partner = if (verified) PartnerSummary.Verified else PartnerSummary.Unverified,
                 connection = { ConnectionSection(hiltViewModel()) },
@@ -387,6 +406,12 @@ private fun PairedScreens(
                 archive = { pages.open(Page.Archive) },
                 quickLock = { PanicSettingsSection(viewModel.panicSettings) },
                 watch = { WatchSettingsSection(hiltViewModel()) },
+                restoreDelay = RestoreDelaySetting(
+                    delay.hours,
+                    viewModel::chooseRestoreDelay,
+                    delayChange?.to?.hours,
+                    delayChange?.at,
+                ),
             )
         }
         null -> if (verified && !space) {
@@ -475,6 +500,7 @@ private fun Restoring(viewModel: AppRootViewModel) {
         onCancel = viewModel::cancelRestore,
         onRestoreMedia = viewModel::restoreMedia,
         onStopServing = viewModel::stopServing,
+        onChooseScope = viewModel::chooseRestoreScope,
     )
 }
 

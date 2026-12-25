@@ -50,9 +50,25 @@ class PersonalRegister<T>(
     val view: Flow<PersonalView<T>> = engine.items(collection, MAX_ITEMS).map { items -> viewOf(items) }
 
     /**
+     * Changes when a restore released the shared hold (ADR-103 amendment): a publisher whose write the hold refused
+     * publishes again then.
+     */
+    val writable: Flow<Long> = engine.holdReleases
+
+    /**
      * Makes this phone's value [value], or withdraws it when null. Idempotent: publishing what is already present
      * writes nothing. PLATFORM_RESOURCE_EXHAUSTED when the collection is crowded (see [PersonalView.crowded]) and a
      * new item would be needed; otherwise the engine's errors (STORAGE_LOCKED while locked, PROTOCOL_OVERSIZE).
+     *
+     * While a restore's shared hold stands (ADR-103) only a withdrawal is written, and only on the source of the
+     * restore in an owner-written type (amendment C). A different value is refused, and the value published before is
+     * withdrawn instead, so nothing the person no longer chose stays shared (CLAUDE.md rule 11). The caller publishes
+     * again once [writable] changes. The failure code says what is shared now (security review L-E):
+     * - PEER_STATE_DIVERGED: held, and nothing of this phone's stays shared (the old value was withdrawn, or there
+     *   was none).
+     * - PEER_ILLEGAL_TRANSITION: held, and the hold refused the withdrawal too (the requester of a restore, or an item
+     *   the partner also added): the old value is still shared until the release.
+     * - any other code: the withdrawal itself failed (STORAGE_LOCKED, for example) and the old value is still shared.
      *
      * Known limits (security review, ADR-092 item 1): the decision reads at most [MAX_ITEMS] items in identifier
      * order, outside the write transaction. A partner build that crowds the collection with lower identifiers can
@@ -68,16 +84,37 @@ class PersonalRegister<T>(
             bytes == null && mine.isEmpty() -> Outcome.Success(Unit)
             bytes != null && mine.size == 1 && keep?.value?.contentEquals(bytes) == true -> Outcome.Success(Unit)
             bytes != null && keep == null && items.size >= MAX_ITEMS -> failure(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED)
-            else -> engine.change(collection) {
-                // Extra items of this phone (none in normal use) are removed, so exactly one or none remains.
-                mine.forEach { if (bytes == null || it !== keep) remove(it.id) }
-                if (bytes != null) {
-                    val id = keep?.id ?: engine.newItemId()
-                    // Re-asserts presence, so a write concurrent with a stray remove keeps the value (add-wins).
-                    add(id, itemType)
-                    setValue(id, bytes)
+            else -> {
+                val written = engine.change(collection) {
+                    // Extra items of this phone (none in normal use) are removed, so exactly one or none remains.
+                    mine.forEach { if (bytes == null || it !== keep) remove(it.id) }
+                    if (bytes != null) {
+                        val id = keep?.id ?: engine.newItemId()
+                        // Re-asserts presence, so a write concurrent with a stray remove keeps the value (add-wins).
+                        add(id, itemType)
+                        setValue(id, bytes)
+                    }
+                }
+                val held = (written as? Outcome.Failure)?.error?.code == ErrorCode.PEER_STATE_DIVERGED
+                when {
+                    !held || mine.isEmpty() -> written
+                    // A withdrawal the hold refused: the old value stays shared until the release.
+                    bytes == null -> failure(ErrorCode.PEER_ILLEGAL_TRANSITION)
+                    // Held by a restore: the new value cannot be written, but the old one must not stay shared.
+                    else -> withdrawHeld(mine)
                 }
             }
+        }
+    }
+
+    /** Withdraws [mine] under the hold; the outcome follows the codes [publish] documents. */
+    private suspend fun withdrawHeld(mine: List<CollectionItem>): Outcome<Unit> {
+        val withdrawn = engine.change(collection) { mine.forEach { remove(it.id) } }
+        return when {
+            withdrawn is Outcome.Success -> failure(ErrorCode.PEER_STATE_DIVERGED)
+            (withdrawn as Outcome.Failure).error.code == ErrorCode.PEER_STATE_DIVERGED ->
+                failure(ErrorCode.PEER_ILLEGAL_TRANSITION)
+            else -> withdrawn
         }
     }
 

@@ -19,6 +19,7 @@ import nook.core.shared.LinkSend
 import nook.core.shared.SharedEngine
 import nook.core.shared.SharedLink
 import nook.core.shared.SharedTypes
+import nook.core.storage.db.RestoreKeys
 import nook.core.storage.sharing.SharedItem
 import nook.core.storage.sharing.SharingRows
 import nook.core.storage.sharing.SharingSettings
@@ -134,6 +135,35 @@ class SkyPublisherTest {
         a.sharing.setPaused(false)
         settle()
         assertEquals(SkyShare("Europe/London", night), b.view().partner)
+    }
+
+    @Test
+    fun `sleep hours turned off during a restore withdraw the share, and it returns after the release`() = runTest {
+        val (a, b, wire) = pair()
+        a.hours.save(night)
+        a.sharing.set(SharedItem.LocalTime, true)
+        a.sharing.set(SharedItem.SleepWindow, true)
+        wire.connect()
+        settle()
+        assertEquals(SkyShare(KOLKATA, night), b.view().partner)
+        wire.disconnect()
+        // A restore holds shared state (ADR-103): the narrower share cannot be written, so the old one is withdrawn
+        // rather than left with the partner (security re-review M-1).
+        // This phone is the restore's source (its key shares the settings table on a phone).
+        a.store.transaction {
+            it.putSetting(RestoreKeys.SHARED_HOLD, RestoreKeys.HOLD_SOURCE)
+        }
+        a.sharing.set(SharedItem.SleepWindow, false)
+        settle()
+        assertNull(a.view().mine)
+        // Released: the publisher decides again and shares what the person chose.
+        a.store.transaction { it.deleteSetting(RestoreKeys.SHARED_HOLD) }
+        a.engine.holdReleased()
+        settle()
+        assertEquals(SkyShare(KOLKATA, null), a.view().mine)
+        wire.connect()
+        settle()
+        assertEquals(SkyShare(KOLKATA, null), b.view().partner)
     }
 
     @Test

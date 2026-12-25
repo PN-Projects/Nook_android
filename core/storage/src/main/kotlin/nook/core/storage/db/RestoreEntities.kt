@@ -51,6 +51,12 @@ object RestoreKeys {
     const val MEDIA_PARTNER = "restore.media_partner"
     const val MEDIA_UNTIL = "restore.media_until"
 
+    /**
+     * Source: the fixed scope of the restore the grant serves (ADR-103 amendment, security re-review L-5): a file
+     * outside it is refused. Kept with the grant, which outlives the text restore's own settings.
+     */
+    const val MEDIA_SCOPE = "restore.media_scope"
+
     /** Requester: restored files are still to fetch or give up; MediaDone goes once none is (ADR-073 item 6). */
     const val MEDIA_PENDING = "restore.media_pending"
 
@@ -71,9 +77,65 @@ object RestoreKeys {
 
     /**
      * Both: shared collections are not synced after a restore until shared restore exists (ADR-072 item 10): the
-     * restored phone's counters would collide with its old operations.
+     * restored phone's counters would collide with its old operations. Any value means held; the value names this
+     * phone's role in the restore that set it ([HOLD_SOURCE], [HOLD_REQUESTER]) and outlives that restore's session,
+     * so a hold kept after it still says whose it is (ADR-103 amendment C8). "1", written by builds before, names no
+     * role.
      */
     const val SHARED_HOLD = "restore.shared_hold"
+    const val HOLD_SOURCE = "source"
+    const val HOLD_REQUESTER = "requester"
+
+    /**
+     * Source: where the export of shared collections stands, acknowledged (ADR-103); "end" once every collection was
+     * acknowledged. Opaque to everything but core:shared.
+     */
+    const val SOURCE_SHARED_CURSOR = "restore.source_shared_cursor"
+
+    /** Source: what the person chose to give (ADR-103, section 3 step 5), kept with the cursor so a resume keeps it. */
+    const val SOURCE_SCOPE = "restore.source_scope"
+
+    /**
+     * Source: the transfer starts at this time (epoch milliseconds), the security delay (FR-HIST-6, ADR-103). Stored
+     * when the restore is first seen, so a process death keeps the deadline; Cancel works throughout.
+     */
+    const val SOURCE_START_AT = "restore.source_start_at"
+
+    /**
+     * Source: the security delay as real time waited, `need,waited,boot,wall` in milliseconds (ADR-103 amendment):
+     * counted on the boot clock and never faster than the wall clock, so moving the clock forward or a reboot never
+     * shortens it. The transfer starts only once both this and [SOURCE_START_AT] have passed.
+     */
+    const val SOURCE_WAIT = "restore.source_wait"
+
+    /**
+     * Source: the scope is fixed (ADR-103 amendment). Written in the transaction before the first message of the first
+     * round goes, so a scope never changes once anything was sent; a resume keeps it.
+     */
+    const val SOURCE_SCOPE_LOCKED = "restore.source_scope_locked"
+
+    /** Requester: how many collections the source gives, the tie-break rank it named, and SharedDone arrived. */
+    const val REQUESTER_SHARED_TOTAL = "restore.requester_shared_total"
+    const val REQUESTER_SHARED_RANK = "restore.requester_shared_rank"
+    const val REQUESTER_SHARED_DONE = "restore.requester_shared_done"
+
+    /** Requester: collections imported so far (headers), for progress. */
+    const val REQUESTER_SHARED_RECEIVED = "restore.requester_shared_received"
+
+    /** Requester: what the source chose to give, as it said (ADR-103). */
+    const val REQUESTER_SCOPE = "restore.requester_scope"
+
+    /**
+     * Requester: some shared record could not be stored (a bound, or a record of a collection it never started), so
+     * the shared hold stays: nothing is lost, and nothing half-restored is synced (ADR-103).
+     */
+    const val SHARED_INCOMPLETE = "restore.shared_incomplete"
+
+    /**
+     * Requester whose restore was cancelled: its owner-written shared collections must still be dropped (ADR-103
+     * amendment C7), because storage refused when the cancel ran. Outlives the session it ended; cleared once dropped.
+     */
+    const val SHARED_KEEP_OWED = "restore.shared_keep_owed"
 
     val PAIRING_SCOPED = listOf(
         SOURCE,
@@ -90,25 +152,38 @@ object RestoreKeys {
         MEDIA_SECRET,
         MEDIA_PARTNER,
         MEDIA_UNTIL,
+        MEDIA_SCOPE,
         MEDIA_PENDING,
         REQUESTER_MEDIA_UNTIL,
         MEDIA_DONE_SENT,
         MEDIA_ENDED,
         SHARED_HOLD,
+        SOURCE_SHARED_CURSOR,
+        SOURCE_SCOPE,
+        SOURCE_START_AT,
+        SOURCE_WAIT,
+        SOURCE_SCOPE_LOCKED,
+        REQUESTER_SHARED_TOTAL,
+        REQUESTER_SHARED_RANK,
+        REQUESTER_SHARED_DONE,
+        REQUESTER_SHARED_RECEIVED,
+        REQUESTER_SCOPE,
+        SHARED_INCOMPLETE,
+        SHARED_KEEP_OWED,
     )
 
     /** Source: the media grant (ADR-073 item 6); it outlives the text restore and ends on its own terms. */
-    val MEDIA = listOf(MEDIA_SECRET, MEDIA_PARTNER, MEDIA_UNTIL, MEDIA_ENDED)
+    val MEDIA = listOf(MEDIA_SECRET, MEDIA_PARTNER, MEDIA_UNTIL, MEDIA_SCOPE, MEDIA_ENDED)
 
     /** Requester: the restored files still owed a MediaDone; they outlive the text restore too. */
     val REQUESTER_MEDIA =
         listOf(MEDIA_PENDING, REQUESTER_MEDIA_ITEMS, REQUESTER_MEDIA_BYTES, REQUESTER_MEDIA_UNTIL, MEDIA_DONE_SENT)
 
     /**
-     * The text restore's own state on either side, ended by Done or Cancel; the shared hold is released by part 2c and
-     * the media state ends by MediaDone, Cancel or expiry.
+     * The restore's own state on either side, ended by Done or Cancel; the shared hold is released only after a
+     * completed collection phase (ADR-103), and the media state ends by MediaDone, Cancel or expiry.
      */
-    val SESSION = PAIRING_SCOPED - SHARED_HOLD - MEDIA.toSet() - REQUESTER_MEDIA.toSet()
+    val SESSION = PAIRING_SCOPED - SHARED_HOLD - SHARED_KEEP_OWED - MEDIA.toSet() - REQUESTER_MEDIA.toSet()
 
     /**
      * Source: the mailbox must be crypto-shredded, because its keys were agreed with the lost phone (ADR-072
@@ -116,6 +191,20 @@ object RestoreKeys {
      * reset until the wipe is done.
      */
     const val MAILBOX_WIPE_OWED = "restore.mailbox_wipe_owed"
+
+    /**
+     * This person's choice in Settings: how long a restore this phone gives waits after the approval before it starts
+     * (FR-HIST-6, ADR-103). Not pairing-scoped: it is a preference of the phone, not state of a pairing.
+     */
+    const val DELAY = "restore.delay"
+
+    /**
+     * A shorter delay chosen in Settings, and the wait before it counts (`need,waited,boot,wall`, ADR-103 amendment): a
+     * decrease takes effect only after the delay chosen before it has passed, so whoever can start a restore cannot
+     * switch the delay off first. Not pairing-scoped, as [DELAY].
+     */
+    const val DELAY_PENDING = "restore.delay_pending"
+    const val DELAY_PENDING_WAIT = "restore.delay_pending_wait"
 }
 
 /** Stable codes stored as a System message's body; the chat screen shows each in the reader's language. */
@@ -216,6 +305,8 @@ data class RestoreServable(
     @ColumnInfo(name = "a_hash") val contentHash: ByteArray,
     @ColumnInfo(name = "a_held") val attachmentHeld: Boolean,
     @ColumnInfo(name = "s_held") val stickerHeld: Boolean,
+    /** When the message was created, so a grant serves only what its scope's dates gave (ADR-103 amendment). */
+    @ColumnInfo(name = "created_at") val createdAt: Long,
 ) {
     override fun equals(other: Any?): Boolean = other is RestoreServable && other.id == id
     override fun hashCode(): Int = id.hashCode()
@@ -273,6 +364,17 @@ interface RestoreDao {
     fun restorableCount(media: Boolean): Long
 
     /**
+     * As [restorableCount], for a restore's scope only (ADR-103): text, with photos, videos, voice notes and files when
+     * [files] and stickers when [stickers] (both only with [media]), created from [from] to [to] inclusive. What Plan
+     * counts, so it never tells the size of what the person kept back. O(n).
+     */
+    @Query(
+        "SELECT COUNT(*) FROM message WHERE $RESTORABLE AND +created_at >= :from AND +created_at <= :to " +
+            "AND (kind = 'Text' OR (kind = 'Sticker' AND :stickers) OR (kind != 'Sticker' AND :files))",
+    )
+    fun restorableCountIn(media: Boolean, files: Boolean, stickers: Boolean, from: Long, to: Long): Long
+
+    /**
      * The next rows, newest first, below [before]: a primary-key range read backwards, with each row's attachment and
      * sticker by primary key, O((k + s) log n) for k rows returned and s rows skipped as not restorable.
      */
@@ -293,12 +395,26 @@ interface RestoreDao {
     fun restorableMedia(media: Boolean): RestoreMediaTotals
 
     /**
+     * As [restorableMedia], for a restore's scope only (ADR-103): photos, videos, voice notes and files when [files],
+     * stickers when [stickers], created from [from] to [to] inclusive. MediaPlan describes nothing outside the scope.
+     * O(n log n), once a session.
+     */
+    @Query(
+        "SELECT COUNT(*) AS items, COALESCE(SUM(a.byte_size), 0) AS bytes $RESTORE_JOIN " +
+            "WHERE $RESTORABLE_M AND m.kind != 'Text' AND a.id IS NOT NULL " +
+            "AND +m.created_at >= :from AND +m.created_at <= :to " +
+            "AND ((m.kind = 'Sticker' AND :stickers) OR (m.kind != 'Sticker' AND :files)) " +
+            "AND (CASE WHEN m.kind = 'Sticker' THEN $STICKER_HELD ELSE $ATTACHMENT_HELD END) = 1",
+    )
+    fun restorableMediaIn(media: Boolean, files: Boolean, stickers: Boolean, from: Long, to: Long): RestoreMediaTotals
+
+    /**
      * One restored item this phone may serve (ADR-073 item 5): restorable media of this pairing, with whether its file
      * is held. O(log n).
      */
     @Query(
         "SELECT m.id AS id, m.kind AS kind, m.attachment_id AS attachment_id, a.content_hash AS a_hash, " +
-            "$ATTACHMENT_HELD AS a_held, $STICKER_HELD AS s_held $RESTORE_JOIN " +
+            "$ATTACHMENT_HELD AS a_held, $STICKER_HELD AS s_held, m.created_at AS created_at $RESTORE_JOIN " +
             "WHERE m.id = :id AND m.kind != 'Text' AND a.id IS NOT NULL AND $RESTORABLE_M",
     )
     fun servable(id: String, media: Boolean): RestoreServable?

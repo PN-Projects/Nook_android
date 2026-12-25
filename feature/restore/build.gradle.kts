@@ -5,6 +5,8 @@ plugins {
 dependencies {
     // Core modules only (ARCHITECTURE.md section 3): the restore's progress comes from core:history (ADR-072).
     implementation(project(":core:history"))
+    // ADR-103: the restore's scope (RestoreScope) is a wire type the banner shows and the source chooses.
+    implementation(project(":core:protocol"))
     // ADR-082: the archive screen's passphrase bounds, error codes and the device-credential check.
     implementation(project(":core:crypto"))
     implementation(project(":core:media"))

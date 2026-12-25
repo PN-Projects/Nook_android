@@ -14,6 +14,7 @@ import nook.core.crypto.restore.RestoreTransferKeys
 import nook.core.protocol.chat.MessageId
 import nook.core.protocol.history.RestoreCodec
 import nook.core.protocol.history.RestoreMessage
+import nook.core.protocol.history.RestoreScope
 import nook.core.protocol.shared.ProtocolFeatures
 import nook.core.storage.db.AttachmentEntity
 import nook.core.storage.db.AttachmentSource
@@ -294,6 +295,35 @@ class RestoreMediaTest {
     }
 
     @Test
+    fun `MediaPlan and Plan describe only what the scope gives, and a scope without files opens no grant`() = runTest {
+        // Stickers only: the photos, video and file are neither sent nor counted (security review L3).
+        val stickers = restore()
+        val fixture = stickers.source.mediaHistory()
+        stickers.source.dao.settings[RestoreKeys.SOURCE_SCOPE] =
+            RestoreScopes.encode(RestoreScope(media = false, stickers = true, collections = false))
+        var planned: Long? = null
+        stickers.wire.after = { _, message -> if (message is RestoreMessage.Plan) planned = message.messages }
+        stickers.wire.connect()
+        settle()
+        assertTrue(stickers.wire.trace.contains("s:MediaPlan2"))
+        assertTrue(stickers.wire.trace.none { it.startsWith("s:MediaPlan") && it != "s:MediaPlan2" })
+        assertEquals("the text and two stickers", 3L, planned)
+        val requester = stickers.requester.dao
+        assertEquals(setOf(fixture.sticker, fixture.sensitiveSticker), requester.attachments.keys)
+        assertEquals("2", requester.settings[RestoreKeys.REQUESTER_MEDIA_ITEMS])
+
+        // Chat only: no MediaPlan, and no grant or restore secret at all.
+        val chat = restore()
+        chat.source.mediaHistory()
+        chat.source.dao.settings[RestoreKeys.SOURCE_SCOPE] = RestoreScopes.encode(RestoreScope.CHAT_ONLY)
+        chat.wire.connect()
+        settle()
+        assertTrue(chat.wire.trace.none { it.startsWith("s:MediaPlan") })
+        assertNull(chat.source.dao.settings[RestoreKeys.MEDIA_SECRET])
+        assertTrue(chat.requester.dao.attachments.isEmpty())
+    }
+
+    @Test
     fun `the source serves only restorable items it holds, and only while the grant lives`() = runTest {
         val phones = restore()
         val fixture = phones.source.mediaHistory()
@@ -318,6 +348,56 @@ class RestoreMediaTest {
         advanceTimeBy(RestoreLimits.MEDIA_GRANT_MILLIS)
         runCurrent()
         assertEquals(RestoreAnswer.Refused, engine.serve(fixture.receivedVideo))
+    }
+
+    @Test
+    fun `the grant serves only what the fixed scope gave, kept past the text restore (re-review L-5)`() = runTest {
+        // Stickers only: a request for a photo or video the scope kept back is refused, a sticker is served.
+        val stickers = restore()
+        val fixture = stickers.source.mediaHistory()
+        stickers.source.dao.settings[RestoreKeys.SOURCE_SCOPE] =
+            RestoreScopes.encode(RestoreScope(media = false, stickers = true, collections = false))
+        stickers.wire.connect()
+        settle()
+        val engine = stickers.source.engine
+        // The text restore ended and its settings went; the grant keeps the scope it was opened for.
+        assertNull(stickers.source.dao.settings[RestoreKeys.SOURCE])
+        assertNotNull(stickers.source.dao.settings[RestoreKeys.MEDIA_SCOPE])
+        assertEquals(RestoreAnswer.Refused, engine.serve(fixture.sentPhoto))
+        assertEquals(RestoreAnswer.Refused, engine.serve(fixture.receivedVideo))
+        assertEquals(RestoreAnswer.Refused, engine.serve(fixture.file))
+        engine.served(fixture.sticker)!!.key.close()
+
+        // A date range: a file created before its first day is refused, one inside it is served.
+        val dated = restore()
+        val inside = dated.source.mediaHistory()
+        val from = dated.source.dao.messages.getValue(inside.receivedVideo).createdAt
+        dated.source.dao.settings[RestoreKeys.SOURCE_SCOPE] = RestoreScopes.encode(RestoreScope(from = from))
+        dated.wire.connect()
+        settle()
+        assertEquals(RestoreAnswer.Refused, dated.source.engine.serve(inside.sentPhoto))
+        dated.source.engine.served(inside.receivedVideo)!!.key.close()
+
+        // A stored scope that does not read serves nothing.
+        dated.source.dao.settings[RestoreKeys.MEDIA_SCOPE] = "not a scope"
+        assertEquals(RestoreAnswer.Refused, dated.source.engine.serve(inside.receivedVideo))
+    }
+
+    @Test
+    fun `Cancel stops a file being served at once and serves nothing until it settles (re-review L-5)`() = runTest {
+        val phones = restore()
+        val fixture = phones.source.mediaHistory()
+        phones.wire.connect()
+        settle()
+        val engine = phones.source.engine
+        engine.served(fixture.sentPhoto)!!.key.close()
+        val generation = engine.generation
+        // Pressed while Nook is locked: the request waits for storage, and nothing is served meanwhile.
+        phones.source.store.locked = true
+        engine.cancel()
+        assertTrue("a file being served stops", engine.generation != generation)
+        phones.source.store.locked = false
+        assertEquals("fail closed", RestoreAnswer.Refused, engine.serve(fixture.sentPhoto))
     }
 
     @Test

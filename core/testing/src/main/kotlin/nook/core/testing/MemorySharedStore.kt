@@ -78,6 +78,7 @@ class MemorySharedStore : SharedStore {
         ops.clear()
         items.clear()
         settings.remove(SharedSettingKeys.RANK)
+        settings.remove(SharedSettingKeys.RANK_FLIP)
         changes.value++
     }
 
@@ -142,6 +143,23 @@ class MemorySharedStore : SharedStore {
 
         override fun putSetting(key: String, value: String) {
             settings[key] = value
+        }
+
+        override fun deleteSetting(key: String) {
+            settings.remove(key)
+        }
+
+        override fun itemsAfter(collection: String, after: String, limit: Int) =
+            items.subMap(collection to after, false, collection to "\uFFFF", true).values.take(limit)
+
+        override fun opsAfter(collection: String, author: Int, after: Long, limit: Int) =
+            ops.subMap(Triple(collection, author, after), false, Triple(collection, author, Long.MAX_VALUE), true)
+                .values.take(limit)
+
+        override fun deleteCollection(collection: String) {
+            ops.keys.removeIf { it.first == collection }
+            items.keys.removeIf { it.first == collection }
+            collections.remove(collection)
         }
     }
 

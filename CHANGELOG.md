@@ -7,7 +7,8 @@ All notable changes, one section per milestone (docs/ROADMAP.md). Generated code
 ### Fixed
 - **Turning on discreet mode no longer leaves a stray notice** (ADR-102). A call, a delivery or "Ring when Nook is closed" each puts its own notification into the neutral "New activity" form, and only while it is still running. A service that stopped at that moment no longer leaves behind an ongoing notice that never goes away.
 - **The closed-Nook ring keeps its notice under discreet mode** (ADR-102). Turning on discreet mode while a call rings changes the ring's notice to "New activity" in place, with Silence still there and no second alert. Before, the notice disappeared while the ringtone kept playing.
-- **Locking hides content a moment earlier** (ADR-102). Content stops showing before the lock screen appears, so a screen recording noticed as protected screens close is no longer reported to your partner.
+- **Locking hides content a moment earlier** (ADR-102). Content stops showing before the lock screen appears, so a screen recording noticed as protected screens close is no longer reported to your partner. This also holds for a panic while Nook is still opening.
+- **A ring left behind is cleared** (ADR-102). If Nook was closed by Android during a ring, the ring's notice is removed when "Ring when Nook is closed" starts again. Turning on discreet mode in the last moments of a ring, or after its notice went away, now ends the ringtone.
 
 ### Not verified
 - Checked in JVM tests only; not on emulators or real phones. Not yet seen on a device: how the notifications change when discreet mode turns on, whether Android shows the ring's full-screen screen again when it changes in place, and the moment a service stops.

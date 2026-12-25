@@ -155,6 +155,12 @@ class AppLockController(
     fun processStarted() {
         // Synchronous part: hide content now if the delay has passed; keys are zeroed in order just below.
         if (mutableState.value == LockState.Unlocked && delayElapsed()) mutableState.value = LockState.Locked
+        if (inPictureInPicture) {
+            // Still in the small window (the screen came back on): not a return, so the delay keeps running from
+            // the window's opening (ADR-097). A delay that passed meanwhile locks now.
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { transitions.withLock { onStartedInPictureLocked() } }
+            return
+        }
         // Back in Nook after a panic: the lock screen may offer the prompt by itself again.
         promptHeldFlow.value = false
         // Back in Nook: the hold ends here, synchronously, so a queued foreground step can never end a hold that a
@@ -162,6 +168,51 @@ class AppLockController(
         // storage below, as without a hold.
         delivery?.returned()
         scope.launch(start = CoroutineStart.UNDISPATCHED) { transitions.withLock { onForegroundLocked() } }
+    }
+
+    /**
+     * Whether leaving Nook would lock it at once (the lock delay is Immediately): picture in picture is then refused,
+     * since the lock would engage the moment the window shrinks (ADR-097).
+     */
+    val locksOnLeave: Boolean get() = lockDelay.millis == 0L
+
+    /** Nook is in a picture-in-picture window (ADR-097): a process start meanwhile is not a return. */
+    @Volatile
+    private var inPictureInPicture = false
+
+    /**
+     * Picture in picture started ([entered]) or ended (ADR-097). Entering counts as leaving Nook for the lock: the
+     * chosen delay starts now, as at ON_STOP, but no delivery hold starts, since the process is still in front and
+     * nothing is cut off. While in the window, a process stop and start (the screen off and on again) never restart
+     * or cancel that delay: the departure time of entering is kept. Ending reports nothing by itself: a window
+     * expanded to full screen is a return the caller reports with [processStarted] when the activity resumes, and a
+     * closed one is followed by ON_STOP, which keeps the departure time too. Main thread.
+     *
+     * Returns whether Nook was in the window before this call. Ending a window that was never entered (or already
+     * ended) changes nothing, so a caller may end one it is unsure of (security review L-4): the departure time, a
+     * pending lock and the state are left as they are.
+     */
+    fun pictureInPicture(entered: Boolean): Boolean {
+        val wasIn = inPictureInPicture
+        inPictureInPicture = entered
+        if (entered) scope.launch(start = CoroutineStart.UNDISPATCHED) { transitions.withLock { onBackgroundLocked() } }
+        return wasIn
+    }
+
+    /**
+     * A process start while still in the window (the screen came back on). Not a return, but the screen lock may have
+     * been removed meanwhile (security review L1): that locks and refuses, exactly as [onForegroundLocked] does.
+     */
+    private suspend fun onStartedInPictureLocked() {
+        if (!deviceSecurity.isDeviceSecure()) {
+            cancelPendingLock()
+            lockLocked()
+            mutableState.value = LockState.DeviceNotSecure
+            return
+        }
+        if (backgroundedAt == null || !delayElapsed()) return
+        cancelPendingLock()
+        lockLocked(holdStorage = true)
     }
 
     /** Called by the lock screen before it shows the system prompt; false means the prompt must not be shown. */
@@ -260,9 +311,12 @@ class AppLockController(
 
     private suspend fun onBackgroundLocked() {
         if (mutableState.value != LockState.Unlocked) return
-        backgroundedAt = clock.bootElapsedMillis()
+        val now = clock.bootElapsedMillis()
+        // Already away (picture in picture, ADR-097): the delay runs from that departure, never from a later one.
+        val since = backgroundedAt ?: now
+        backgroundedAt = since
         cancelPendingLock()
-        val wait = effectiveDelay()
+        val wait = (effectiveDelay(since) - (now - since)).coerceAtLeast(0)
         if (wait == 0L) {
             lockLocked(holdStorage = true)
             return
@@ -318,6 +372,9 @@ class AppLockController(
         // A panic between the prompt's result and here (ADR-098) wins: nothing opens.
         if (!mutableState.compareAndSet(LockState.Authenticating, LockState.Opening)) return
         pickerUntil = null
+        // Authentication happens in front: no departure is pending, so the next one is measured afresh.
+        backgroundedAt = null
+        inPictureInPicture = false
         // Storage may still be open behind the lock screen (ADR-084): unlocking keeps it, and the hold is over.
         deferredClose?.cancel()
         deferredClose = null

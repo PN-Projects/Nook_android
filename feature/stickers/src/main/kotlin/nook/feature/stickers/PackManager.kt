@@ -21,7 +21,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,6 +43,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import nook.core.designsystem.component.NookDangerButton
+import nook.core.designsystem.component.NookDropdownMenu
 import nook.core.designsystem.component.NookPrimaryButton
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.component.NookTextField
@@ -310,7 +310,7 @@ private fun PackMenu(label: String, packs: List<PackRow>, onPick: (String) -> Un
     var open by remember { mutableStateOf(false) }
     Box {
         NookQuietButton(label, { open = true }, enabled = packs.isNotEmpty())
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        NookDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             packs.forEach { pack ->
                 DropdownMenuItem(
                     text = { Text(pack.name, style = Nook.type.body) },

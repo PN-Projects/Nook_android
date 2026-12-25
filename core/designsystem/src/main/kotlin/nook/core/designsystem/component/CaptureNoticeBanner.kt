@@ -3,6 +3,7 @@ package nook.core.designsystem.component
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -21,16 +22,20 @@ import nook.core.designsystem.theme.Nook
  * banner for [SHOWN_MILLIS], read politely by TalkBack, with OK to dismiss it sooner. [partnerTold] says whether the
  * chat will tell the partner (a verified partner); the copy says it is best effort either way. It appears after the
  * capture, so it is never in the image. Nothing animates. Place it once, over the unlocked screens.
+ *
+ * It shows [CaptureWatch.undisplayed], not a stream of events: a capture noticed while the banner is not composed (in
+ * picture in picture, ADR-097 amendment L3) waits there and shows when the banner next is.
  */
 @Composable
 fun CaptureNoticeBanner(partnerTold: Boolean, modifier: Modifier = Modifier) {
     var shown by remember { mutableStateOf<ScreenCaptureKind?>(null) }
-    var serial by remember { mutableStateOf(0) }
-    LaunchedEffect(Unit) {
-        CaptureWatch.events.collect { kind ->
-            shown = kind
-            serial++
-        }
+    var serial by remember { mutableStateOf(0L) }
+    val pending by CaptureWatch.undisplayed.collectAsState()
+    LaunchedEffect(pending) {
+        val capture = pending ?: return@LaunchedEffect
+        shown = capture.kind
+        serial = capture.serial
+        CaptureWatch.displayed(capture)
     }
     LaunchedEffect(serial) {
         if (shown != null) {

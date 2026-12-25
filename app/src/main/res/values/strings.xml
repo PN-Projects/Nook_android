@@ -49,4 +49,16 @@
     <string name="home_vault">Shared photos and files</string>
     <string name="home_settings">Settings</string>
     <string name="chat_attach_sealed">Sealed letter</string>
+
+    <!-- ADR-097: picture-in-picture actions. Titles and descriptions only; never a name or content. -->
+    <string name="pip_mute">Mute</string>
+    <string name="pip_mute_description">Mute your microphone</string>
+    <string name="pip_unmute">Unmute</string>
+    <string name="pip_unmute_description">Turn your microphone back on</string>
+    <string name="pip_hang_up">Hang up</string>
+    <string name="pip_hang_up_description">End the call</string>
+    <string name="pip_play">Play</string>
+    <string name="pip_play_description">Play the film for both of you</string>
+    <string name="pip_pause">Pause</string>
+    <string name="pip_pause_description">Pause the film for both of you</string>
 </resources>

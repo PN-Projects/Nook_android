@@ -3,7 +3,6 @@ package nook.core.designsystem.component
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -28,7 +27,7 @@ fun NookConfirmDialog(
     extraText: String? = null,
     onExtra: () -> Unit = {},
 ) {
-    AlertDialog(
+    NookAlertDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(securePolicy = SecureFlagPolicy.Inherit),
         containerColor = Nook.colors.surfaceRaised,

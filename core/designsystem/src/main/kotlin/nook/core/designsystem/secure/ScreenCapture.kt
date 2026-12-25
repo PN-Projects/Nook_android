@@ -54,6 +54,14 @@ object ScreenCapture {
      */
     val blocked: StateFlow<Boolean> = blockedFlow.asStateFlow()
 
+    private val protectingFlow = MutableStateFlow(false)
+
+    /**
+     * Whether any [protect] handle is open, whatever the person's choice: protected content is on screen. Picture in
+     * picture is refused meanwhile (ADR-097).
+     */
+    val protecting: StateFlow<Boolean> = protectingFlow.asStateFlow()
+
     /** Pure decision, unit-tested: capture is possible only when allowed and nothing on screen is protected. */
     fun isBlocked(allowed: Boolean, openProtectors: Int): Boolean = !allowed || openProtectors > 0
 
@@ -103,6 +111,7 @@ object ScreenCapture {
 
     private fun applyAll() {
         val blocked = isBlockedNow()
+        protectingFlow.value = protectors > 0
         blockedFlow.value = blocked
         windows.forEach { SecureWindow.setCaptureBlocked(it, blocked) }
         // ADR-101: a recording that started over protected content is noticed once nothing is protected.

@@ -1,6 +1,9 @@
 package nook.core.rtc.webrtc
 
 import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import nook.core.common.error.ErrorCode
 import nook.core.common.result.Outcome
 import nook.core.common.result.failure
@@ -27,17 +30,41 @@ import java.util.concurrent.atomic.AtomicBoolean
 interface CallVideo {
     val eglContext: EglBase.Context
 
+    /**
+     * The partner's picture as received, rotation applied; null before the first frame of a connection. Read for the
+     * picture-in-picture window's ratio (ADR-097).
+     */
+    val remoteFrameSize: StateFlow<VideoFrameSize?>
+
     fun attachLocal(sink: VideoSink?)
 
     fun attachRemote(sink: VideoSink?)
 }
 
-/** Forwards frames to a renderer that can come and go. Thread-safe: frames arrive on WebRTC threads. */
+/** A frame's width and height in pixels, as displayed (rotation applied). */
+data class VideoFrameSize(val width: Int, val height: Int)
+
+/**
+ * Forwards frames to a renderer that can come and go, and remembers the size of the last frame. Thread-safe: frames
+ * arrive on WebRTC threads. O(1) per frame; the size flow changes, and allocates, only when the size does.
+ */
 internal class ProxySink : VideoSink {
     @Volatile var target: VideoSink? = null
 
+    private val size = MutableStateFlow<VideoFrameSize?>(null)
+    val frameSize: StateFlow<VideoFrameSize?> = size.asStateFlow()
+
     override fun onFrame(frame: VideoFrame) {
+        val width = frame.rotatedWidth
+        val height = frame.rotatedHeight
+        val known = size.value
+        if (known == null || known.width != width || known.height != height) size.value = VideoFrameSize(width, height)
         target?.onFrame(frame)
+    }
+
+    /** A new connection: the last call's size no longer says anything. */
+    fun forgetFrameSize() {
+        size.value = null
     }
 }
 
@@ -56,6 +83,8 @@ class WebRtcEngine(context: Context) : RtcEngine, CallVideo {
     private val remote = ProxySink()
 
     override val eglContext: EglBase.Context get() = egl.eglBaseContext
+
+    override val remoteFrameSize: StateFlow<VideoFrameSize?> get() = remote.frameSize
 
     override fun attachLocal(sink: VideoSink?) {
         local.target = sink
@@ -90,6 +119,7 @@ class WebRtcEngine(context: Context) : RtcEngine, CallVideo {
 
     override fun open(config: IceConfig, media: MediaOptions, events: RtcEvents): Outcome<RtcConnection> {
         initialize(appContext)
+        remote.forgetFrameSize()
         return WebRtcConnection.open(appContext, egl, config, media, events, local, remote)
             ?.let { Outcome.Success(it) }
             ?: failure(ErrorCode.PEER_CONNECTION_FAILED)

@@ -24,7 +24,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -32,6 +31,7 @@ import kotlinx.coroutines.launch
 import nook.core.designsystem.component.CoverAndLockInWindow
 import nook.core.designsystem.component.HoldToReveal
 import nook.core.designsystem.component.NookConfirmDialog
+import nook.core.designsystem.component.NookDialog
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.secure.ProtectFromCapture
 import nook.core.designsystem.theme.Nook
@@ -57,7 +57,7 @@ typealias MakeSticker = @Composable (ref: VaultRef, gif: Boolean, sensitive: Boo
 internal fun VaultViewer(entry: VaultEntry, viewModel: VaultViewModel, makeSticker: MakeSticker?, onClose: () -> Unit) {
     var confirmDelete by remember { mutableStateOf(false) }
     var making by remember { mutableStateOf(false) }
-    Dialog(
+    NookDialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.Inherit),
     ) {

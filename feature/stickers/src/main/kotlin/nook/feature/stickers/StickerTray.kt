@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Text
@@ -40,6 +39,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import nook.core.designsystem.component.NookCompactButton
+import nook.core.designsystem.component.NookDropdownMenu
 import nook.core.designsystem.component.NookTextField
 import nook.core.designsystem.secure.ProtectFromCapture
 import nook.core.designsystem.theme.Nook
@@ -207,7 +207,7 @@ private fun Cell(
             revealed = revealed,
             description = description,
         )
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+        NookDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             val favorite = if (row.favorite) R.string.stickers_unfavorite else R.string.stickers_favorite
             Item(favorite) { viewModel.setFavorite(hash, !row.favorite).also { menu = false } }
             Item(R.string.stickers_add_to_pack) { onSaveToPack(hash).also { menu = false } }

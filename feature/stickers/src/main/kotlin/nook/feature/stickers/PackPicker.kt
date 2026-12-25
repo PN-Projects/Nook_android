@@ -25,7 +25,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.ViewModel
@@ -39,6 +38,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import nook.core.common.result.Outcome
 import nook.core.designsystem.component.NookConfirmDialog
+import nook.core.designsystem.component.NookDialog
 import nook.core.designsystem.component.NookPrimaryButton
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.component.NookTextField
@@ -141,7 +141,7 @@ fun PackPicker(viewModel: PackPickerViewModel, hash: StickerHash, onDone: () -> 
             onDone()
         }
     }
-    Dialog(
+    NookDialog(
         onDismissRequest = onDone,
         properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.Inherit),
     ) {

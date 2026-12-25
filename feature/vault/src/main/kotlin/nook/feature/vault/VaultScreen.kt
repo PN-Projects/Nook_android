@@ -21,7 +21,6 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -46,6 +45,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import nook.core.common.error.ErrorCode
 import nook.core.designsystem.component.NookConfirmDialog
+import nook.core.designsystem.component.NookDropdownMenu
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.theme.Nook
 import nook.core.media.BlurredPreview
@@ -132,7 +132,7 @@ private fun Header(viewModel: VaultViewModel, onBack: () -> Unit) {
         )
         Box {
             NookQuietButton(text = stringResource(R.string.vault_options), onClick = { menu = true })
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            NookDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 Column(
                     Modifier.padding(horizontal = Nook.spacing.sm),
                     verticalArrangement = Arrangement.spacedBy(Nook.spacing.xxs),

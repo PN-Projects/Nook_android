@@ -19,10 +19,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import nook.core.designsystem.component.NookDialog
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.theme.Nook
 import nook.core.media.VaultRef
@@ -66,7 +66,7 @@ fun StickerTrayHost(onSend: (StickerHash) -> Unit, onClose: () -> Unit) {
     }
     filing?.let { hash -> PackPicker(hiltViewModel(), hash) { filing = null } }
     if (managing) {
-        Dialog(
+        NookDialog(
             onDismissRequest = { managing = false },
             properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.SecureOn),
         ) {
@@ -123,7 +123,7 @@ private fun CreateChooser(onPick: (EditorRequest) -> Unit, onClose: () -> Unit) 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) onPick(EditorRequest.FromPicker(uri)) else onClose()
     }
-    Dialog(
+    NookDialog(
         onDismissRequest = onClose,
         properties = DialogProperties(securePolicy = SecureFlagPolicy.Inherit),
     ) {

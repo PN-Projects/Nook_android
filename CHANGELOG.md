@@ -35,6 +35,16 @@ All notable changes, one section per milestone (docs/ROADMAP.md). Generated code
 ### Not verified
 - Checked in JVM tests only; not on emulators or real phones. The tile, the shake on a real accelerometer, moving Nook to the background and how the notifications look have not been seen on a device.
 
+## Picture-in-Picture (2026-12-25)
+
+### Added
+- **Picture in picture** (ADR-097, FR-CALL-5, M10): going Home during a video call or while a film plays together shrinks Nook to a small window showing only your partner's video or the film. The window offers Mute (or Unmute) and Hang up during a call, and Play or Pause for the film; the sound carries on. Expanding the window brings the full screen back.
+- **Never in the small window:** a Private call, Cover, view-once or protected photos and videos, Intimacy Mode and other protected screens, a Sleep call, or a locked Nook. The window counts as leaving Nook for the app lock: the lock delay starts when it opens, and when the lock engages the window closes and Nook asks for the unlock next time. With screenshots turned off the window keeps the secure flag.
+- With the default lock delay (Immediately) the window never opens, since leaving Nook locks it at once; it becomes available once a longer lock delay can be chosen in Settings.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The window itself, its actions, its ratio and source hint, closing on lock, and the secure flag in the window have not been seen on a device. No lock delay other than Immediately can be chosen in the app yet, so the window cannot be reached on a phone today.
+
 ## Private and Sleep Calls (2026-12-25)
 
 ### Added

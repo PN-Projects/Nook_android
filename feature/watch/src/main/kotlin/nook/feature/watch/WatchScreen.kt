@@ -85,6 +85,7 @@ import nook.core.designsystem.component.NookIconButton
 import nook.core.designsystem.component.NookPrimaryButton
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.icon.NookIcons
+import nook.core.designsystem.pip.LocalPictureInPicture
 import nook.core.designsystem.reaction.ReactionTray
 import nook.core.designsystem.secure.ScreenCapture
 import nook.core.designsystem.theme.Nook
@@ -114,13 +115,16 @@ fun WatchScreen(viewModel: WatchViewModel, overlay: @Composable BoxScope.() -> U
     val coordinator = viewModel.coordinator
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     var confirmLeave by remember { mutableStateOf(false) }
+    // ADR-097: a dialog is a window of its own and would show in the small window over the film, so it closes there.
+    val pip = LocalPictureInPicture.current
+    LaunchedEffect(pip) { if (pip) confirmLeave = false }
     ImmersiveLandscape()
     // Awake only while the film runs: a paused or ended session lets the screen time out and the phone lock (review).
     KeepAwake(ui.phase == WatchPhase.Playing || ui.phase is WatchPhase.Countdown)
     BackHandler {
         if (ui.phase is WatchPhase.Ended) coordinator.dismiss() else confirmLeave = true
     }
-    if (confirmLeave) {
+    if (confirmLeave && !pip) {
         NookConfirmDialog(
             title = stringResource(R.string.watch_leave_title),
             body = stringResource(R.string.watch_leave_body),
@@ -152,7 +156,8 @@ fun WatchScreen(viewModel: WatchViewModel, overlay: @Composable BoxScope.() -> U
             )
             else -> Player(viewModel, ui, onLeave = { confirmLeave = true })
         }
-        overlay()
+        // ADR-097: picture in picture shows the film alone; the call pill stays on the full screen.
+        if (!pip) overlay()
     }
 }
 
@@ -163,6 +168,8 @@ private fun Player(viewModel: WatchViewModel, ui: WatchUi, onLeave: () -> Unit) 
     val coordinator = viewModel.coordinator
     val context = LocalContext.current
     val player = coordinator.currentPlayer
+    // ADR-097: in picture in picture only the film shows; the same video view stays, so its secure flag holds.
+    val pip = LocalPictureInPicture.current
     var controls by remember { mutableStateOf(true) }
     var locked by remember { mutableStateOf(false) }
     var picture by remember { mutableStateOf(PictureSize.Fit) }
@@ -204,6 +211,16 @@ private fun Player(viewModel: WatchViewModel, ui: WatchUi, onLeave: () -> Unit) 
     val reactions by viewModel.reactionsAvailable.collectAsStateWithLifecycle()
     var tray by remember { mutableStateOf(false) }
     LaunchedEffect(controls, locked, reactions) { if (!controls || locked || !reactions) tray = false }
+    LaunchedEffect(pip) {
+        if (pip) {
+            controls = false
+            tray = false
+            hud = null
+            seekPreview = null
+            tracks = false
+            speeds = false
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
         if (player != null) {
@@ -313,7 +330,7 @@ private fun Player(viewModel: WatchViewModel, ui: WatchUi, onLeave: () -> Unit) 
 
         // Gesture feedback (ADR-085): a level meter on the side being swiped, a ripple on the side skipped, or the seek
         // target in the centre.
-        when (val shown = hud) {
+        when (val shown = hud.takeUnless { pip }) {
             is Hud.Level -> LevelMeter(
                 shown,
                 label = if (shown.volume) volumeLabel else brightnessLabel,
@@ -339,13 +356,13 @@ private fun Player(viewModel: WatchViewModel, ui: WatchUi, onLeave: () -> Unit) 
         }
 
         // Over the picture, under the controls; takes no touches.
-        WatchReactionLayer(viewModel)
+        if (!pip) WatchReactionLayer(viewModel)
 
         StatusCenter(ui, Modifier.align(Alignment.Center))
 
         // Stream mode, as the guest: the link is slower than the film (ARCHITECTURE.md section 6.2).
         AnimatedVisibility(
-            ui.tooSlow,
+            ui.tooSlow && !pip,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 64.dp),
@@ -365,7 +382,7 @@ private fun Player(viewModel: WatchViewModel, ui: WatchUi, onLeave: () -> Unit) 
 
         if (locked) {
             AnimatedVisibility(
-                controls,
+                controls && !pip,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.CenterStart)
@@ -385,8 +402,8 @@ private fun Player(viewModel: WatchViewModel, ui: WatchUi, onLeave: () -> Unit) 
         } else {
             // Faded by alpha rather than AnimatedVisibility, whose exiting content takes no touches: a tap on a
             // button as the controls fade still presses it, instead of falling through and bringing them back.
-            val shown by animateFloatAsState(if (controls) 1f else 0f, label = "controls")
-            if (controls || shown > 0f) {
+            val shown by animateFloatAsState(if (controls && !pip) 1f else 0f, label = "controls")
+            if (!pip && (controls || shown > 0f)) {
                 Box(Modifier.fillMaxSize().graphicsLayer { alpha = shown }) {
                     Controls(
                         ui = ui,
@@ -463,8 +480,8 @@ private fun Player(viewModel: WatchViewModel, ui: WatchUi, onLeave: () -> Unit) 
             }
         }
     }
-    if (tracks && player != null) TracksDialog(player, onDismiss = { tracks = false })
-    if (speeds) {
+    if (tracks && player != null && !pip) TracksDialog(player, onDismiss = { tracks = false })
+    if (speeds && !pip) {
         SpeedDialog(
             current = ui.speedPermille,
             onPick = { permille ->

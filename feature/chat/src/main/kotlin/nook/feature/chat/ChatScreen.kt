@@ -40,7 +40,6 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Text
@@ -87,6 +86,7 @@ import kotlinx.coroutines.launch
 import nook.core.common.error.ErrorCode
 import nook.core.designsystem.component.NookAvatar
 import nook.core.designsystem.component.NookBadge
+import nook.core.designsystem.component.NookDropdownMenu
 import nook.core.designsystem.component.NookEmptyState
 import nook.core.designsystem.component.NookIcon
 import nook.core.designsystem.component.NookIconButton
@@ -444,7 +444,7 @@ private fun Overflow(media: ChatMediaViewModel, entries: List<ChatMenuEntry>) {
     var mediaSettings by remember { mutableStateOf(false) }
     Box {
         NookIconButton(NookIcons.More, stringResource(R.string.chat_more), onClick = { open = true })
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        NookDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.chat_media_settings), style = Nook.type.body) },
                 leadingIcon = { NookIcon(NookIcons.Timer) },
@@ -842,7 +842,7 @@ private fun Menu(
     val context = LocalContext.current
     // A card in Nook's surface: the reactions as one pill row, then the actions with icons, delete last in the
     // danger colour (ADR-085). The popup inherits the window's secure flag, as before.
-    DropdownMenu(
+    NookDropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
         shape = Nook.shapes.card,
@@ -852,7 +852,7 @@ private fun Menu(
             Action(R.string.chat_delete, NookIcons.Delete, danger = true) {
                 viewModel.delete(item.id).also { onDismiss() }
             }
-            return@DropdownMenu
+            return@NookDropdownMenu
         }
         ReactionBar(item.myReaction) { emoji ->
             viewModel.react(item.id, emoji)

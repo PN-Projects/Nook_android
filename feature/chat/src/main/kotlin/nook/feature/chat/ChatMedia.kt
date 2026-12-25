@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -49,7 +48,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.content.ContextCompat
@@ -59,6 +57,8 @@ import nook.core.designsystem.component.CoverAndLockInWindow
 import nook.core.designsystem.component.HoldToReveal
 import nook.core.designsystem.component.NookCompactButton
 import nook.core.designsystem.component.NookConfirmDialog
+import nook.core.designsystem.component.NookDialog
+import nook.core.designsystem.component.NookDropdownMenu
 import nook.core.designsystem.component.NookIconButton
 import nook.core.designsystem.component.NookMessageField
 import nook.core.designsystem.component.NookPrimaryButton
@@ -287,7 +287,7 @@ internal fun MediaViewer(item: ChatItem, viewModel: ChatMediaViewModel, onClose:
     val drag = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val dismissAt = with(LocalDensity.current) { DISMISS_DRAG.toPx() }
-    Dialog(
+    NookDialog(
         onDismissRequest = close,
         properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.Inherit),
     ) {
@@ -468,7 +468,7 @@ internal fun CameraOverlay(viewModel: ChatMediaViewModel, onClose: () -> Unit) {
         onDispose { }
     }
     if (!granted) return
-    Dialog(
+    NookDialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.Inherit),
     ) {
@@ -522,7 +522,7 @@ internal fun SendPreview(
     val canViewOnce = item.kind == AttachmentKind.Photo || item.kind == AttachmentKind.Video
     // Full screen, so the window behind never shows around it and the cover hides the whole of it (security
     // re-review L6).
-    Dialog(
+    NookDialog(
         onDismissRequest = viewModel::discardDraft,
         properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.Inherit),
     ) {
@@ -615,7 +615,7 @@ private fun Toggle(label: Int, checked: Boolean, enabled: Boolean, onChange: (Bo
 internal fun MediaSettingsMenu(viewModel: ChatMediaViewModel, expanded: Boolean, onDismiss: () -> Unit) {
     val settings by viewModel.mediaSettings.collectAsStateWithLifecycle()
     Box {
-        DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        NookDropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
             Column(
                 Modifier.padding(horizontal = Nook.spacing.sm),
                 verticalArrangement = Arrangement.spacedBy(Nook.spacing.xxs)

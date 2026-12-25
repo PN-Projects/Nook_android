@@ -65,28 +65,14 @@ style:
         reason: 'Use the redacting NookLogger; release builds log nothing.'
       - value: 'android.webkit.*'
         reason: 'WebViews load remote content and are forbidden.'
-      # ADR-097 amendment M1: dialog and popup windows only through core:designsystem's NookPopups.kt wrappers, the one
-      # file that suppresses this rule (config/forbidden-apis.txt exempts it alone and also bans fully qualified uses).
-      - value: 'androidx.compose.ui.window.Dialog'
-        reason: 'A dialog or popup is its own window, out of reach of the picture-in-picture blanking; use the design system wrappers (NookDialog, NookAlertDialog, NookDatePickerDialog, NookDropdownMenu).'
-      - value: 'androidx.compose.ui.window.Popup'
-        reason: 'A dialog or popup is its own window, out of reach of the picture-in-picture blanking; use the design system wrappers (NookDialog, NookAlertDialog, NookDatePickerDialog, NookDropdownMenu).'
-      - value: 'androidx.compose.material3.AlertDialog'
-        reason: 'A dialog or popup is its own window, out of reach of the picture-in-picture blanking; use the design system wrappers (NookDialog, NookAlertDialog, NookDatePickerDialog, NookDropdownMenu).'
-      - value: 'androidx.compose.material3.BasicAlertDialog'
-        reason: 'A dialog or popup is its own window, out of reach of the picture-in-picture blanking; use the design system wrappers (NookDialog, NookAlertDialog, NookDatePickerDialog, NookDropdownMenu).'
-      - value: 'androidx.compose.material3.DatePickerDialog'
-        reason: 'A dialog or popup is its own window, out of reach of the picture-in-picture blanking; use the design system wrappers (NookDialog, NookAlertDialog, NookDatePickerDialog, NookDropdownMenu).'
-      - value: 'androidx.compose.material3.TimePickerDialog'
-        reason: 'A dialog or popup is its own window, out of reach of the picture-in-picture blanking; use the design system wrappers (NookDialog, NookAlertDialog, NookDatePickerDialog, NookDropdownMenu).'
-      - value: 'androidx.compose.material3.DropdownMenu'
-        reason: 'A dialog or popup is its own window, out of reach of the picture-in-picture blanking; use the design system wrappers (NookDialog, NookAlertDialog, NookDatePickerDialog, NookDropdownMenu).'
-      - value: 'androidx.compose.material3.ExposedDropdownMenuBox'
-        reason: 'A dialog or popup is its own window, out of reach of the picture-in-picture blanking; use the design system wrappers (NookDialog, NookAlertDialog, NookDatePickerDialog, NookDropdownMenu).'
-      - value: 'androidx.compose.material3.ModalBottomSheet'
-        reason: 'A dialog or popup is its own window, out of reach of the picture-in-picture blanking; use the design system wrappers (NookDialog, NookAlertDialog, NookDatePickerDialog, NookDropdownMenu).'
-      - value: 'androidx.compose.material3.TooltipBox'
-        reason: 'A dialog or popup is its own window, out of reach of the picture-in-picture blanking; use the design system wrappers (NookDialog, NookAlertDialog, NookDatePickerDialog, NookDropdownMenu).'
+    # ADR-097 amendment M1, widened after security review M-1: window-creating imports are banned by pattern, mirroring
+    # config/forbidden-apis.txt (which also catches fully qualified uses, View.setTooltipText and every addView call,
+    # which an import ban cannot). One regex over the imported name: Compose dialog, popup, menu, tooltip, sheet, rail
+    # and search bar names except configuration types (suffix Defaults, Properties, State, Colors, Item, Scope,
+    # Provider); the platform's dialogs, popups, toasts, tooltips and window-opening widgets; a wildcard import of any
+    # of those packages (Detekt sees the bare package name). Only core:designsystem's NookPopups.kt suppresses the rule,
+    # as the updater's fetcher does for ADR-057.
+    forbiddenPatterns: '^(androidx\.compose\.(material3|material|ui\.window)\.(?!\w*(Defaults|Properties|State|Colors|Item|Scope|Provider)(\.|$))\w*(Dialog|Popup|DropdownMenu|SearchBar|NavigationRail|BottomSheet|Tooltip)\w*(\.\w+)*|androidx\.compose\.(material3|material|ui\.window)|(android\.(app|widget)|androidx\.(appcompat\.(app|widget)|fragment\.app|activity|core\.widget))\.\w*(Dialog|Popup|Toast|Tooltip)\w*(\.\w+)*|(android\.(app|widget)|androidx\.(appcompat\.(app|widget)|fragment\.app|activity|core\.widget))|(android\.app\.Presentation|android\.widget\.(Spinner|MediaController|ZoomButtonsController))(\.\w+)*|com\.google\.android\.material\.(dialog|bottomsheet|sidesheet|datepicker|timepicker)\..*)$'
     # The debug-only logcat sink (app/src/debug) is the single place allowed to touch android.util.Log. Network-owning
     # modules get no blanket exemption here; config/forbidden-apis.txt scopes raw networking per path instead.
     excludes: ['**/test/**', '**/androidTest/**', '**/app/src/debug/**']

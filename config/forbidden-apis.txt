@@ -42,7 +42,26 @@
 \.(setTrack|replaceTrack)\s*\(	A track attached to an existing sender would bypass frame encryption: track-less senders get no cryptor (ADR-062).	-
 \.(addTrack|addTransceiver)\s*\(	A sender created mid-call would exist before it could be protected; tracks are added only at setup, before any cryptor or offer (ADR-062).	core/rtc/src/main/kotlin/nook/core/rtc/webrtc/WebRtcConnection.kt
 \borg\.signal\.libsignal\.net\b	libsignal's network client connects to Signal's servers; Nook uses only the protocol library, never the network (ADR-064).	-
-# ADR-097 amendment M1: a dialog or popup is a window of its own, which the picture-in-picture blanking cannot reach.
-# Every one goes through the design system's wrappers (NookDialog, NookAlertDialog, NookDatePickerDialog,
-# NookDropdownMenu), which compose nothing in picture in picture and count as open dialog windows.
-\bandroidx\.compose\.ui\.window\.(Dialog|Popup)\b|\bandroidx\.compose\.material3\.(AlertDialog|BasicAlertDialog|DatePickerDialog|TimePickerDialog|DropdownMenu|ExposedDropdownMenuBox|ModalBottomSheet|TooltipBox)\b|\bimport\s+androidx\.compose\.(material3|ui\.window)\.\*	Raw dialog and popup windows escape the picture-in-picture blanking; use the design system's wrappers (ADR-097).	core/designsystem/src/main/kotlin/nook/core/designsystem/component/NookPopups.kt
+# ADR-097 amendment M1, widened after security review M-1: a dialog, popup, menu, tooltip, modal sheet, modal rail or
+# expanded search bar is a window of its own, which the picture-in-picture blanking cannot reach. Every one goes through
+# the design system's wrappers (NookDialog, NookAlertDialog, NookDatePickerDialog, NookDropdownMenu), which compose
+# nothing in picture in picture and count as open dialog windows. Banned by family rather than by list, so a composable
+# a later Material 3 adds is caught too (1.5.0 added DropdownMenuPopup, the ExpandedFullScreen and ExpandedDocked search
+# bars and ModalWideNavigationRail): every material3, material or ui.window name containing Dialog, Popup, DropdownMenu,
+# SearchBar, NavigationRail, BottomSheet or Tooltip. Only configuration types stay usable, by suffix: Defaults,
+# Properties, State, Colors, Item, Scope, Provider (DialogProperties, PopupProperties, AlertDialogDefaults, MenuDefaults,
+# TooltipDefaults, DropdownMenuItem, rememberModalBottomSheetState, DialogWindowProvider; SearchBarDefaults and
+# rememberSearchBarState pass this rule, though the ADR-050 rule above bans every search bar name). Members of a
+# family that open no window (NavigationRail, BottomSheetScaffold, PlainTooltip, SearchBar) are banned too: fail closed;
+# allowing one needs an ADR. Wildcard imports of these packages are banned, since they would hide every name.
+\bandroidx\.compose\.(material3|material|ui\.window)\.(?!\w*(Defaults|Properties|State|Colors|Item|Scope|Provider)\b)\w*(Dialog|Popup|DropdownMenu|SearchBar|NavigationRail|BottomSheet|Tooltip)\w*\b|\bimport\s+androidx\.compose\.(material3|material|ui\.window)\.\*	Dialog, popup, menu, tooltip, sheet, rail and search windows escape the picture-in-picture blanking; use the design system's wrappers (ADR-097).	core/designsystem/src/main/kotlin/nook/core/designsystem/component/NookPopups.kt
+# Security review M-1: the platform's own windows, for the same reason and with no exemption (Nook has no View dialogs,
+# toasts or popups): dialogs and dialog fragments (android.app, AppCompat, androidx.fragment, ComponentDialog), PopupWindow
+# and popup menus, Toast, tooltips (View.setTooltipText, TooltipCompat), Presentation, and the widgets that open a
+# window of their own (Spinner, MediaController, ZoomButtonsController), Material Components' dialog and sheet packages,
+# and wildcard imports of those packages.
+\b(android\.(app|widget)|androidx\.(appcompat\.(app|widget)|fragment\.app|activity|core\.widget))\.\w*(Dialog|Popup|Toast|Tooltip)\w*\b|\bandroid\.app\.Presentation\b|\bandroid\.widget\.(Spinner|MediaController|ZoomButtonsController)\b|\bcom\.google\.android\.material\.(dialog|bottomsheet|sidesheet|datepicker|timepicker)\.|\bTooltipCompat\b|\.setTooltipText\s*\(|\bimport\s+(android\.(app|widget)|androidx\.(appcompat\.(app|widget)|fragment\.app|activity|core\.widget))\.\*	Platform dialogs, popups, toasts and tooltips are windows of their own that escape the picture-in-picture blanking (ADR-097).	-
+# Security review M-1: WindowManager.addView puts a view in a window of its own. This scan has no types, so every
+# addView and updateViewLayout is banned whatever its receiver (ViewManager, WindowManager or a ViewGroup); Nook adds
+# no views by hand, and one that must needs an ADR and an exemption here.
+\b(addView|updateViewLayout)\b	WindowManager.addView opens a window of its own that escapes the picture-in-picture blanking (ADR-097); ViewGroup uses are caught too, since the receiver is unknown here.	-

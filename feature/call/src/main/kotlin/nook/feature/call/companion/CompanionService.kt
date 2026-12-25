@@ -11,7 +11,9 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -57,8 +59,9 @@ import javax.inject.Inject
  * an update (CompanionBootReceiver), and again by Android after it ended the process (START_STICKY, ADR-083).
  *
  * Discreet mode (ADR-102): this service alone posts its two notifications (the link and the ring) again in the neutral
- * form when the mode turns on, under [ringLock], which also orders their posts and their removal, so a re-post can
- * never follow the link's stop or the ring's end. The ring is never withdrawn while its ringtone plays.
+ * form when the mode turns on. [ringLock] orders each post, re-post and removal, so a re-post can never follow the
+ * link's stop or the ring's end; the binder work of a re-post (reading what shows, building the notification) runs
+ * outside it (security review L7). The ring is never left sounding with nothing on screen.
  */
 @AndroidEntryPoint
 class CompanionService : Service() {
@@ -112,10 +115,21 @@ class CompanionService : Service() {
     private val linkNotice = OwnedNotice(LINK_NOTIFICATION_ID)
     private val ringNotice = OwnedNotice(RING_NOTIFICATION_ID)
 
+    /** A refused link re-post is tried once more on the next main-loop turn (security review L4). */
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     private var destroyed = false
 
     @Volatile
     private var scope: CoroutineScope? = null
+
+    override fun onCreate() {
+        // A new instance never owns a ring. One left by a process that ended (Android then starts the link again,
+        // START_STICKY) has no ringtone, no Silence that matches and no owner to end it: withdraw it before anything
+        // else (security review L1).
+        runCatching { getSystemService(NotificationManager::class.java)?.cancel(RING_NOTIFICATION_ID) }
+        super.onCreate()
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -275,12 +289,12 @@ class CompanionService : Service() {
         // A tag of this notification's own, so its Silence names this ring only; unused if the ring does not go ahead.
         val tag = synchronized(ringLock) { ++silenceTags }
         val duration = (until - System.currentTimeMillis()).coerceIn(MIN_RING_MILLIS, MAX_RING_MILLIS)
+        // Built outside ringLock (security review L7); a switch after this read is caught by repostRing() below.
+        val discreet = DiscreetMode.on.value
+        val notification = ringNotification(tag, duration, discreet) ?: return
         synchronized(ringLock) {
             // Destroyed, or a newer ring was built meanwhile.
             if (destroyed || silenceTags != tag) return
-            // The mode is read under the lock that orders the re-post, so a switch now is seen below or by it.
-            val discreet = DiscreetMode.on.value
-            val notification = ringNotification(tag, duration, discreet) ?: return
             // A newer invitation replacing the one ringing: a Silence given to the old one does not carry over
             // (protocol review round 3, M1).
             val replaced = ringing?.let { previous -> !previous.contentEquals(hello.nonce) } == true
@@ -289,6 +303,8 @@ class CompanionService : Service() {
             ringEndsAt = SystemClock.elapsedRealtime() + duration
             if (replaced) ringer.newRing()
             val generation = ++ringGeneration
+            // Held before the post, so discreet mode never takes it for an orphan in between (ADR-102).
+            ringNotice.claim()
             manager.notify(RING_NOTIFICATION_ID, notification)
             ringNotice.posted(discreet)
             ringer.ring(CallRinger.Source.Mailbox, true)
@@ -298,9 +314,9 @@ class CompanionService : Service() {
                 // Checked and ended under one lock: a ring taken in between is never cancelled (review L1, round 2).
                 synchronized(ringLock) { if (ringGeneration == generation) cancelRing() }
             }
-            // The mode may have turned on since it was read: the ring goes neutral at once (ADR-102).
-            repostRingLocked()
         }
+        // The mode may have turned on since it was read: the ring goes neutral at once (ADR-102).
+        repostRing()
     }
 
     /**
@@ -352,60 +368,90 @@ class CompanionService : Service() {
     }
 
     /** Discreet mode turned on, or may have: both notifications this service shows go neutral (ADR-102). */
-    private fun repostIfNeeded() = synchronized(ringLock) {
-        repostLinkLocked()
-        repostRingLocked()
-    }
-
-    /** Caller holds [ringLock]. Only while the link runs: never after [onDestroy]. */
-    private fun repostLinkLocked() {
-        if (destroyed || !linkNotice.needsRepost(DiscreetMode.on.value)) return
-        try {
-            getSystemService(NotificationManager::class.java)
-                ?.notify(LINK_NOTIFICATION_ID, linkNotification(discreet = true))
-            linkNotice.posted(neutral = true)
-        } catch (_: RuntimeException) {
-            // Refused by the system: the ordinary words stay, which never name anyone.
-        }
+    private fun repostIfNeeded() {
+        repostLink()
+        repostRing()
     }
 
     /**
-     * Caller holds [ringLock]. The ring, re-posted in place and neutral while it still shows ([RingDiscreet]); ended
-     * (ringtone and notification together) when that cannot be done, so it never sounds with nothing on screen and
-     * never stays in the ordinary form. O(n) in Nook's few active notifications, only when the mode just turned on.
+     * The link notice, posted again in place and neutral only while the link runs (never after [onDestroy]). Built
+     * outside [ringLock]; under it only the re-check and the notify (security review L7). A refused re-post is tried
+     * once more on the next main-loop turn (security review L4); if that fails too the ordinary words stay, which
+     * never name anyone, until the link next starts: a foreground-service notice cannot be withdrawn while it runs.
      */
-    private fun repostRingLocked() {
-        val discreet = DiscreetMode.on.value
-        if (destroyed || !ringNotice.needsRepost(discreet)) return
+    private fun repostLink(retry: Boolean = true) {
+        if (!synchronized(ringLock) { !destroyed && linkNotice.needsRepost(DiscreetMode.on.value) }) return
+        val neutral = try {
+            linkNotification(discreet = true)
+        } catch (_: RuntimeException) {
+            null
+        }
+        val manager = getSystemService(NotificationManager::class.java)
+        val posted = synchronized(ringLock) {
+            if (destroyed || !linkNotice.needsRepost(DiscreetMode.on.value)) return
+            neutral != null && manager != null && notifyQuietly(manager, LINK_NOTIFICATION_ID, neutral)
+                .also { done -> if (done) linkNotice.posted(neutral = true) }
+        }
+        if (!posted && retry) mainHandler.post { repostLink(retry = false) }
+    }
+
+    /**
+     * The ring, posted again in place and neutral while it still shows ([RingDiscreet]); ended (ringtone and
+     * notification together) when that cannot be done safely, so it never sounds with nothing on screen and never stays
+     * in the ordinary form. What shows is read and the neutral form built outside [ringLock] (security review L7);
+     * under it the ring is checked to be the same one, still in the ordinary form, before the decision is applied.
+     * O(n) in Nook's few active notifications, only when the mode just turned on.
+     */
+    private fun repostRing() {
+        val ref = synchronized(ringLock) {
+            if (destroyed || !ringNotice.needsRepost(DiscreetMode.on.value)) return
+            RingRef(ringGeneration, ringingTag, ringEndsAt)
+        }
         val manager = getSystemService(NotificationManager::class.java)
         val shown = try {
             manager?.activeNotifications?.any { it.id == RING_NOTIFICATION_ID && it.tag == null }
         } catch (_: RuntimeException) {
             null
         }
-        val remaining = ringEndsAt - SystemClock.elapsedRealtime()
-        val decision = RingDiscreet.decide(
-            discreet = discreet,
-            ringing = ringing != null && ringNotice.isShowing,
-            shownNeutral = ringNotice.isNeutral,
-            stillShown = shown,
-            remainingMillis = remaining,
-        )
-        when (decision) {
-            RingDiscreet.Decision.None -> Unit
-            RingDiscreet.Decision.End -> cancelRing()
-            RingDiscreet.Decision.Repost -> {
-                val rebuilt = ringNotification(ringingTag, remaining, discreet = true)
-                val posted = rebuilt != null && manager != null && try {
-                    manager.notify(RING_NOTIFICATION_ID, rebuilt)
-                    true
-                } catch (_: RuntimeException) {
-                    false
+        val remaining = ref.endsAt - SystemClock.elapsedRealtime()
+        val rebuilt = if (shown == true && remaining >= RingDiscreet.REPOST_MARGIN_MILLIS) {
+            ringNotification(ref.tag, remaining, discreet = true)
+        } else {
+            null
+        }
+        synchronized(ringLock) {
+            val discreet = DiscreetMode.on.value
+            // Another ring, or this one ended or went neutral meanwhile: nothing read above applies to it.
+            if (destroyed || ringGeneration != ref.generation || !ringNotice.needsRepost(discreet)) return
+            val decision = RingDiscreet.decide(
+                discreet = discreet,
+                ringing = ringing != null && ringNotice.isShowing,
+                shownNeutral = ringNotice.isNeutral,
+                stillShown = shown,
+                remainingMillis = remaining,
+            )
+            when (decision) {
+                RingDiscreet.Decision.None -> Unit
+                RingDiscreet.Decision.End -> cancelRing()
+                RingDiscreet.Decision.Repost -> {
+                    val posted = rebuilt != null && manager != null &&
+                        notifyQuietly(manager, RING_NOTIFICATION_ID, rebuilt)
+                    if (posted) ringNotice.posted(neutral = true) else cancelRing()
                 }
-                if (posted) ringNotice.posted(neutral = true) else cancelRing()
             }
         }
     }
+
+    /** One notify; false when the system refuses it. */
+    private fun notifyQuietly(manager: NotificationManager, id: Int, notification: Notification): Boolean = try {
+        manager.notify(id, notification)
+        true
+    } catch (_: RuntimeException) {
+        false
+    }
+
+    /** The ring a re-post was prepared for: its generation, its Silence tag, and when it ends. */
+    private class RingRef(val generation: Long, val tag: Long, val endsAt: Long)
 
     /**
      * The ring channel, silent itself (CallRinger plays the looping ringtone and vibration for as long as the ring
@@ -446,8 +492,8 @@ class CompanionService : Service() {
     }
 
     /**
-     * False when Android refuses the foreground service (for example started from the background). Under [ringLock],
-     * so the link's post and its discreet re-post are ordered (ADR-102).
+     * False when Android refuses the foreground service (for example started from the background). The post and its
+     * record run under [ringLock], so the link's post and its discreet re-post are ordered (ADR-102).
      */
     private fun promote(): Boolean = try {
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -455,13 +501,15 @@ class CompanionService : Service() {
         } else {
             0
         }
+        val discreet = DiscreetMode.on.value
+        // Built outside ringLock (security review L7); under it only the post and its record.
+        val notification = linkNotification(discreet)
         synchronized(ringLock) {
-            val discreet = DiscreetMode.on.value
-            ServiceCompat.startForeground(this, LINK_NOTIFICATION_ID, linkNotification(discreet), type)
+            ServiceCompat.startForeground(this, LINK_NOTIFICATION_ID, notification, type)
             linkNotice.posted(discreet)
-            // The mode may have turned on after it was read: the notice then goes neutral at once.
-            repostLinkLocked()
         }
+        // The mode may have turned on after it was read: the notice then goes neutral at once.
+        repostLink()
         true
     } catch (_: IllegalStateException) {
         false

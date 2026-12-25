@@ -9,7 +9,7 @@ class RingDiscreetTest {
     @Test
     fun `a ring shown in the ordinary form is re-posted neutral in place while time is left`() {
         assertEquals(Decision.Repost, decide())
-        assertEquals(Decision.Repost, decide(remainingMillis = 1))
+        assertEquals(Decision.Repost, decide(remainingMillis = RingDiscreet.REPOST_MARGIN_MILLIS))
     }
 
     @Test
@@ -21,22 +21,25 @@ class RingDiscreetTest {
     }
 
     @Test
-    fun `a ring the person already put away is not brought back`() {
-        assertEquals(Decision.None, decide(stillShown = false))
-        assertEquals(Decision.None, decide(stillShown = false, remainingMillis = 0))
+    fun `a ring whose notice is gone ends, so the ringtone never sounds with nothing on screen`() {
+        // Security review L2: swiped, tapped, timed out by Android first, a blocked channel, or not listed yet.
+        assertEquals(Decision.End, decide(stillShown = false))
+        assertEquals(Decision.End, decide(stillShown = false, remainingMillis = 0))
     }
 
     @Test
-    fun `with no time left or no answer from Android the ring ends, ringtone and notice together`() {
+    fun `close to its end, with no time left or no answer from Android the ring ends`() {
+        // Security review L3: Android may remove it at its timeout before a re-post lands, which would alert afresh.
+        assertEquals(Decision.End, decide(remainingMillis = RingDiscreet.REPOST_MARGIN_MILLIS - 1))
         assertEquals(Decision.End, decide(remainingMillis = 0))
         assertEquals(Decision.End, decide(remainingMillis = -5_000))
         assertEquals(Decision.End, decide(stillShown = null))
     }
 
     @Test
-    fun `every combination - a re-post or an end only for an ordinary ring under way with the mode on`() {
+    fun `every combination - a re-post only for a shown ordinary ring with time left, an end otherwise`() {
         val shownValues = listOf(null, false, true)
-        val remainingValues = listOf(-1L, 0L, 1L, 90_000L)
+        val remainingValues = listOf(-1L, 0L, RingDiscreet.REPOST_MARGIN_MILLIS - 1, RingDiscreet.REPOST_MARGIN_MILLIS)
         // Every combination, enumerated by index: 2 * 2 * 2 * 3 * 4 cases.
         val cases = (0 until 2 * 2 * 2 * 3 * 4).map { index ->
             Case(
@@ -50,10 +53,14 @@ class RingDiscreetTest {
         assertEquals(2 * 2 * 2 * 3 * 4, cases.size)
         cases.forEach { case ->
             val decision = decide(case.discreet, case.ringing, case.neutral, case.shown, case.remaining)
-            val acts = case.discreet && case.ringing && !case.neutral && case.shown != false
-            assertEquals(case.toString(), acts, decision != Decision.None)
-            val repostAllowed = case.shown == true && case.remaining > 0
-            if (decision == Decision.Repost) assertEquals(case.toString(), true, repostAllowed)
+            val acts = case.discreet && case.ringing && !case.neutral
+            val repost = acts && case.shown == true && case.remaining >= RingDiscreet.REPOST_MARGIN_MILLIS
+            val expected = when {
+                !acts -> Decision.None
+                repost -> Decision.Repost
+                else -> Decision.End
+            }
+            assertEquals(case.toString(), expected, decision)
         }
     }
 

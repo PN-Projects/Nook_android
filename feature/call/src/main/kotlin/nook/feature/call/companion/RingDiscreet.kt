@@ -8,8 +8,14 @@ import nook.core.designsystem.secure.DiscreetNotice
  * not fire the delete intent and the ringtone would go on with nothing on screen and no Silence action. Pure, O(1).
  */
 internal object RingDiscreet {
+    /**
+     * Below this much time left the ring is ended instead of re-posted (security review L3): Android may remove it at
+     * its own timeout in the meantime, and a post after that would be a fresh alert (heads-up, full-screen screen).
+     */
+    const val REPOST_MARGIN_MILLIS = 2_000L
+
     enum class Decision {
-        /** Nothing to do: the mode is off, no ring, already neutral, or its notification is already gone. */
+        /** Nothing to do: the mode is off, no ring, or it is already neutral. */
         None,
 
         /** Post the ring again in place, neutral, with the same Silence action and full-screen intent rules. */
@@ -21,8 +27,9 @@ internal object RingDiscreet {
 
     /**
      * [ringing]: a ring is under way and its owner posted its notification. [shownNeutral]: it was built neutral.
-     * [stillShown]: whether Android still shows it (false once swiped, which silenced it, or tapped, which opened
-     * Nook), null when Android could not say. [remainingMillis]: what is left of the invitation.
+     * [stillShown]: whether Android still shows it; false once it is gone (swiped, tapped, timed out, a blocked
+     * channel, or a post not listed yet), null when Android could not say. [remainingMillis]: what is left of the
+     * invitation.
      */
     fun decide(
         discreet: Boolean,
@@ -32,10 +39,11 @@ internal object RingDiscreet {
         remainingMillis: Long,
     ): Decision = when {
         !DiscreetNotice.ownerReposts(discreet, ringing, shownNeutral) -> Decision.None
-        // Gone already: posting it again would bring back, as a fresh alert, what the person put away.
-        stillShown == false -> Decision.None
-        // Unknown, or no time left to show it for: end it rather than leave it in the ordinary form (fail closed).
-        stillShown == null || remainingMillis <= 0 -> Decision.End
+        // Gone, or unknown: posting it again could be a fresh alert, and leaving it would let the ringtone sound with
+        // nothing on screen (security review L2). End it; that never posts, and only stops this source's ringtone.
+        stillShown != true -> Decision.End
+        // Too close to its end to replace safely (security review L3).
+        remainingMillis < REPOST_MARGIN_MILLIS -> Decision.End
         else -> Decision.Repost
     }
 }

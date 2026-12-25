@@ -104,7 +104,7 @@
 
     <!-- Settings (ADR-105). -->
     <string name="watch_settings_section">Watch together</string>
-    <string name="watch_settings_footer">Nook remembers where the last 50 films you watched together stopped, on this phone only, so it can offer to resume. Film names are not kept.</string>
+    <string name="watch_settings_footer">Nook remembers where the last 50 films you watched together stopped, on this phone and in archives you export, so it can offer to resume. Film names are not kept.</string>
     <string name="watch_forget_positions">Forget watch positions</string>
     <string name="watch_forget_title">Forget watch positions?</string>
     <string name="watch_forget_body">Films you start again will start from the beginning. This only changes this phone.</string>

@@ -64,7 +64,7 @@ class WatchResumeTest {
         var locked = false
 
         override suspend fun read(key: String): Outcome<ResumeRow?> = guard {
-            dao.progress(key)?.let { ResumeRow(it.fingerprint, it.lastPositionMs, it.durationMs, it.lastWatchedAt) }
+            dao.progress(key)?.let { ResumeRow(it.fingerprint, it.lastPositionMs, it.lastWatchedAt) }
         }
 
         override suspend fun save(row: ResumeRow, cap: Int): Outcome<Unit> = guard {
@@ -72,7 +72,7 @@ class WatchResumeTest {
                 fingerprint = row.key,
                 displayName = "",
                 lastPositionMs = row.positionMillis,
-                durationMs = row.durationMillis,
+                durationMs = StorageResumeRows.NO_DURATION,
                 lastWatchedAt = row.watchedAtMillis,
                 audioLanguage = null,
                 subtitleLanguage = null,
@@ -155,6 +155,26 @@ class WatchResumeTest {
         other.remember(identity, 600_000, 7_200_000)
         assertNull(other.offerFor(film(8)))
         assertEquals(600_000L, other.offerFor(identity))
+    }
+
+    @Test
+    fun `rows keep no duration, so a row cannot be matched to a film by its length`() = runTest {
+        val resume = store()
+        resume.remember(film(1), 2_530_000, 7_212_345)
+        resume.remember(film(2), 600_000, 5_400_000)
+        assertTrue(rows.dao.rows.values.all { it.durationMs == 0L })
+        // The offer rule held when written; the offer needs no stored length.
+        assertEquals(2_530_000L, resume.offerFor(film(1)))
+        assertEquals(600_000L, resume.offerFor(film(2)))
+    }
+
+    @Test
+    fun `a row under a minute that this phone never wrote is not offered`() = runTest {
+        val resume = store()
+        resume.remember(film(1), 2_530_000, 7_200_000)
+        val key = rows.dao.rows.keys.single()
+        rows.dao.rows[key] = rows.dao.rows.getValue(key).copy(lastPositionMs = 59_999)
+        assertNull(resume.offerFor(film(1)))
     }
 
     @Test
@@ -252,6 +272,30 @@ class WatchResumeTest {
         keeper.closing(FilmPosition(film(1), 2_600_000, 7_200_000))
         advanceUntilIdle()
         assertEquals(2_600_000L, resume.offerFor(film(1)))
+    }
+
+    @Test
+    fun `after forget, a film still playing is not remembered again`() = runTest {
+        val resume = store()
+        val keeper = ResumeKeeper(resume, this, StandardTestDispatcher(testScheduler))
+        val second = 1_000_000_000L
+        val position = FilmPosition(film(1), 2_530_000, 7_200_000)
+        keeper.observe(WatchPhase.Playing, 0) { position }
+        keeper.observe(WatchPhase.Playing, 30 * second) { position }
+        advanceUntilIdle()
+        assertEquals(2_530_000L, resume.offerFor(film(1)))
+        assertTrue(resume.forget())
+        // The next scheduled write and the write at close come from a session started before the Forget.
+        keeper.observe(WatchPhase.Playing, 60 * second) { FilmPosition(film(1), 2_560_000, 7_200_000) }
+        keeper.closing(FilmPosition(film(1), 2_600_000, 7_200_000))
+        advanceUntilIdle()
+        assertTrue(rows.dao.rows.isEmpty())
+        assertNull(resume.offerFor(film(1)))
+        // A session started after the Forget is remembered as usual.
+        keeper.observe(WatchPhase.Playing, 100 * second) { position }
+        keeper.closing(FilmPosition(film(1), 2_700_000, 7_200_000))
+        advanceUntilIdle()
+        assertEquals(2_700_000L, resume.offerFor(film(1)))
     }
 
     @Test

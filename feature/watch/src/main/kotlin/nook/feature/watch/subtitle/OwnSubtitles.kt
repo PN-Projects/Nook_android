@@ -1,14 +1,17 @@
 package nook.feature.watch.subtitle
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** What the player shows of the person's own subtitle file (ADR-105). */
 data class SubtitleUi(
@@ -28,7 +31,9 @@ data class SubtitleUi(
 /**
  * The person's own subtitle file for one watch session (ADR-105): read on [io] through the reader the coordinator
  * gives, kept in memory only, never sent to the partner and never written anywhere. [clear] at the session's end drops
- * it and any read still running. Main thread; O(1) per call besides the read itself.
+ * it and any read still running. A read is bounded by [READ_TIMEOUT_MILLIS] and always ends the loading state, with
+ * the file's track or a typed problem: a provider that stalls or throws never leaves "Add a subtitle file" disabled.
+ * Main thread; O(1) per call besides the read itself.
  */
 internal class OwnSubtitles(private val scope: CoroutineScope, private val io: CoroutineDispatcher) {
     private val state = MutableStateFlow(SubtitleUi())
@@ -37,23 +42,46 @@ internal class OwnSubtitles(private val scope: CoroutineScope, private val io: C
     /** Bumped by [clear], so a read that finishes after its session ended is dropped. */
     private var generation = 0
     private var job: Job? = null
+    private var reading: Deferred<SubtitleResult>? = null
 
     /** Reads a file with [read] (blocking, run on [io]); [onShown] runs once its subtitles show. One read at a time. */
     fun load(read: () -> SubtitleResult, onShown: () -> Unit) {
         if (state.value.loading) return
         val mine = generation
         state.update { it.copy(loading = true, problem = null) }
+        // Not a child of the waiter below: a blocking read cannot be interrupted, so the bound releases the waiter (and
+        // the screen) while a stalled provider keeps only its IO thread until it answers or Nook stops.
+        val pending = scope.async(io) { readTotal(read) }
+        reading = pending
         job = scope.launch {
-            val result = withContext(io) { read() }
-            if (generation != mine) return@launch
-            when (result) {
-                // A new file starts with no delay: the last file's offset says nothing about this one.
-                is SubtitleResult.Parsed -> {
-                    state.value = SubtitleUi(track = result.track, shown = true)
-                    onShown()
-                }
-                is SubtitleResult.Refused -> state.update { it.copy(loading = false, problem = result.problem) }
+            var result: SubtitleResult = SubtitleResult.Refused(SubtitleProblem.Unreadable)
+            try {
+                withTimeoutOrNull(READ_TIMEOUT_MILLIS) { pending.await() }?.let { result = it }
+            } finally {
+                pending.cancel()
+                if (generation == mine) settle(result, onShown)
             }
+        }
+    }
+
+    /** [read]'s answer, or Unreadable when it throws: the read never fails its scope. Cancellation passes through. */
+    @Suppress("TooGenericExceptionCaught", "SwallowedException")
+    private fun readTotal(read: () -> SubtitleResult): SubtitleResult = try {
+        read()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: RuntimeException) {
+        SubtitleResult.Refused(SubtitleProblem.Unreadable)
+    }
+
+    private fun settle(result: SubtitleResult, onShown: () -> Unit) {
+        when (result) {
+            // A new file starts with no delay: the last file's offset says nothing about this one.
+            is SubtitleResult.Parsed -> {
+                state.value = SubtitleUi(track = result.track, shown = true)
+                onShown()
+            }
+            is SubtitleResult.Refused -> state.update { it.copy(loading = false, problem = result.problem) }
         }
     }
 
@@ -70,6 +98,13 @@ internal class OwnSubtitles(private val scope: CoroutineScope, private val io: C
         generation++
         job?.cancel()
         job = null
+        reading?.cancel()
+        reading = null
         state.value = SubtitleUi()
+    }
+
+    companion object {
+        /** A local file is read in well under this; a provider still silent by then is treated as unreadable. */
+        const val READ_TIMEOUT_MILLIS = 10_000L
     }
 }

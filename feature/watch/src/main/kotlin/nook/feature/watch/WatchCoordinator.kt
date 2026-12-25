@@ -131,7 +131,11 @@ class WatchCoordinator @Inject constructor(
     private val subtitles = OwnSubtitles(scope, dispatchers.io)
     val subtitleUi: StateFlow<SubtitleUi> = subtitles.ui
 
-    /** A picked film waiting for "Resume from" or "Start over" before its invitation goes (ADR-105). */
+    /**
+     * A picked film waiting for "Resume from" or "Start over" before its invitation goes (ADR-105). Dropped as soon as
+     * the question is out of date: a session starts (the partner invited first), the link is lost, Nook leaves the
+     * front or a panic lock runs. So an answer never proposes a film picked long before (security review).
+     */
     private var pendingStart: PendingStart? = null
 
     // Read by the stream threads too.
@@ -353,13 +357,20 @@ class WatchCoordinator @Inject constructor(
      * otherwise, so a second call changes nothing. Main thread, O(1).
      */
     fun pauseForPanic() = guarded {
-        if (startedOrPlaying()) run(session.pause(snapshot(), now()))
+        dropPendingStart()
+        if (startedOrPlaying()) run(session.pause(snapshot(), now())) else publish()
     }
 
     /** Nook came to the front ([visible]) or left it: playing on unseen is never what the person wants. */
     private fun setVisible(visible: Boolean) = guarded {
         background = !visible
+        // Leaving the front (and so any app lock) drops an unanswered resume offer.
+        if (!visible) dropPendingStart()
         run(session.setVisible(visible, now()))
+    }
+
+    private fun dropPendingStart() {
+        pendingStart = null
     }
 
     private fun startedOrPlaying(): Boolean =
@@ -450,6 +461,8 @@ class WatchCoordinator @Inject constructor(
         val previous = epoch
         epoch = current
         if (previous != null && current != previous) {
+            // An unanswered resume offer belongs to the lost link; the person picks again once it is back.
+            dropPendingStart()
             // The host needs no reset here: it follows the link its requests come on (review L6).
             streamClient?.linkLost()
             run(session.linkLost(now()))
@@ -528,6 +541,8 @@ class WatchCoordinator @Inject constructor(
 
     private fun run(effects: List<WatchEffect>) {
         effects.forEach(::apply)
+        // A session started (the partner's invitation came first): the unanswered resume offer is out of date.
+        if (session.active) dropPendingStart()
         holdWhileUnseen()
         keeper.observe(session.phase, now(), ::filmPosition)
         if (session.phase == WatchPhase.Idle) title = ""

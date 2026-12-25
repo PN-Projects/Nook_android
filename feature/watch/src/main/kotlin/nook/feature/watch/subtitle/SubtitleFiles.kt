@@ -5,6 +5,7 @@ import android.net.Uri
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.util.concurrent.CancellationException
 
 /**
  * Reads at most [max] bytes from [input]: the bytes, or null when the stream holds more (nothing past max + 1 bytes is
@@ -31,17 +32,11 @@ internal fun readAtMost(input: InputStream, max: Int): ByteArray? {
  * sees this URI (ADR-075 item 9 holds: it reads the film and nothing else).
  */
 internal object SubtitleFiles {
+    /** Total: any failure of the provider is Unreadable, never an exception (CLAUDE.md rule 6). */
     fun read(resolver: ContentResolver, uri: Uri): SubtitleResult {
         if (uri.scheme != ContentResolver.SCHEME_CONTENT) return SubtitleResult.Refused(SubtitleProblem.Unreadable)
-        val bytes = try {
-            resolver.openInputStream(uri)?.use { readAtMost(it, SubtitleParser.MAX_BYTES) ?: TOO_LARGE }
-        } catch (_: IOException) {
-            null
-        } catch (_: SecurityException) {
-            null
-        } catch (_: IllegalArgumentException) {
-            null
-        } ?: return SubtitleResult.Refused(SubtitleProblem.Unreadable)
+        val bytes = readBounded { resolver.openInputStream(uri) }
+            ?: return SubtitleResult.Refused(SubtitleProblem.Unreadable)
         if (bytes === TOO_LARGE) return SubtitleResult.Refused(SubtitleProblem.TooLarge)
         return try {
             SubtitleParser.parse(bytes)
@@ -50,8 +45,25 @@ internal object SubtitleFiles {
         }
     }
 
+    /**
+     * The bytes [open] gives, bounded at [SubtitleParser.MAX_BYTES] ([TOO_LARGE] past it), or null when it cannot be
+     * read. A provider's own failure crosses Binder as any runtime exception (IllegalStateException,
+     * NullPointerException, UnsupportedOperationException and others besides IO and security failures): every one is
+     * "unreadable" here (security review). Cancellation is not a failure and passes through.
+     */
+    @Suppress("TooGenericExceptionCaught", "SwallowedException")
+    internal fun readBounded(open: () -> InputStream?): ByteArray? = try {
+        open()?.use { readAtMost(it, SubtitleParser.MAX_BYTES) ?: TOO_LARGE }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: IOException) {
+        null
+    } catch (_: RuntimeException) {
+        null
+    }
+
     /** Marks "more than the bound"; never parsed. */
-    private val TOO_LARGE = ByteArray(0)
+    internal val TOO_LARGE = ByteArray(0)
 }
 
 private const val CHUNK = 16 * 1024

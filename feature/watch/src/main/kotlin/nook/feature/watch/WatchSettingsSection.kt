@@ -57,7 +57,7 @@ class WatchSettingsViewModel @Inject constructor(private val resume: WatchResume
 
 /**
  * Watch together in Settings (ADR-105): "Forget watch positions", confirmed first. The app places it under Privacy.
- * Positions are kept on this phone only; the footer says so.
+ * Positions are kept on this phone and in archives the person exports (ADR-082); the footer says so.
  */
 @Composable
 fun WatchSettingsSection(viewModel: WatchSettingsViewModel) {

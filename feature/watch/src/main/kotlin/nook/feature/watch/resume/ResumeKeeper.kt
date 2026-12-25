@@ -15,7 +15,9 @@ internal class FilmPosition(val film: FilmIdentity, val positionMillis: Long, va
  * remembered only once it has played in this session (a session that never started, or failed while preparing,
  * leaves the remembered position alone), then every [REMEMBER_EVERY_NANOS] while it plays and once more as the
  * session closes. Writes go through [WatchResume] off the main thread, each bounded by [WRITE_TIMEOUT_MILLIS]; at
- * most one is in flight, and a newer position simply replaces one still waiting. O(1) per call.
+ * most one is in flight, and a newer position simply replaces one still waiting. Each write carries the
+ * [WatchResume.generation] seen when the film started, so after "Forget watch positions" nothing from a session that
+ * started before it is written again. O(1) per call.
  */
 internal class ResumeKeeper(
     private val resume: WatchResume,
@@ -25,8 +27,11 @@ internal class ResumeKeeper(
     private var started = false
     private var rememberedAt = 0L
 
-    /** The latest position waiting to be written, and whether a writer runs. Main thread only. */
-    private var waiting: FilmPosition? = null
+    /** [WatchResume.generation] when this session's film started playing. */
+    private var since = 0L
+
+    /** The latest position waiting to be written (with its [since]), and whether a writer runs. Main thread only. */
+    private var waiting: Pair<FilmPosition, Long>? = null
     private var writing = false
 
     /** The position to offer for [film], or null (none, too early or late in the film, storage locked, too slow). */
@@ -40,6 +45,7 @@ internal class ResumeKeeper(
             // left within seconds, keeps what was remembered before.
             started = true
             rememberedAt = nowNanos
+            since = resume.generation
             return
         }
         if (nowNanos - rememberedAt < REMEMBER_EVERY_NANOS) return
@@ -55,17 +61,17 @@ internal class ResumeKeeper(
     }
 
     private fun write(position: FilmPosition) {
-        waiting = position
+        waiting = position to since
         if (writing) return
         writing = true
         scope.launch {
             try {
                 while (true) {
-                    val next = waiting ?: break
+                    val (next, generation) = waiting ?: break
                     waiting = null
                     withContext(io) {
                         withTimeoutOrNull(WRITE_TIMEOUT_MILLIS) {
-                            resume.remember(next.film, next.positionMillis, next.durationMillis)
+                            resume.remember(next.film, next.positionMillis, next.durationMillis, generation)
                         }
                     }
                 }

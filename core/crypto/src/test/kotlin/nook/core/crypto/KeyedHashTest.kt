@@ -2,6 +2,7 @@ package nook.core.crypto
 
 import nook.core.common.error.ErrorCode
 import nook.core.common.result.Outcome
+import nook.core.crypto.keystore.AndroidKeystoreKeyedHash
 import nook.core.crypto.keystore.KeyedHash
 import nook.core.crypto.keystore.SoftwareKeyedHash
 import org.junit.Assert.assertEquals
@@ -51,6 +52,19 @@ class KeyedHashTest {
         hash.destroy()
         val outcome = hash.tag(DomainLabel.WatchResume, ByteArray(1))
         assertEquals(ErrorCode.CRYPTO_KEY_UNAVAILABLE, (outcome as Outcome.Failure).error.code)
+    }
+
+    @Test
+    fun `the alias names the lock policy the key really has (ADR-036)`() {
+        assertEquals(
+            "nook.watch-resume.v1.hmac.noauth.unlocked",
+            AndroidKeystoreKeyedHash.aliasFor("watch-resume", unlockedDeviceRequired = true),
+        )
+        // Below API 28 the Keystore cannot refuse the key while locked, and the alias must not claim it does.
+        assertEquals(
+            "nook.watch-resume.v1.hmac.noauth.anylock",
+            AndroidKeystoreKeyedHash.aliasFor("watch-resume", unlockedDeviceRequired = false),
+        )
     }
 
     private fun ByteArray.hex(): String = joinToString("") { "%02x".format(it.toInt() and 0xFF) }

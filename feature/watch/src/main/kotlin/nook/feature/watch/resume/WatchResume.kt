@@ -55,8 +55,12 @@ object ResumeRules {
             positionMillis <= durationMillis - END_MARGIN_MILLIS
 }
 
-/** One remembered position. [key] is the keyed name (`w1.` and 64 hex digits), never the film's name. */
-class ResumeRow(val key: String, val positionMillis: Long, val durationMillis: Long, val watchedAtMillis: Long) {
+/**
+ * One remembered position. [key] is the keyed name (`w1.` and 64 hex digits), never the film's name. No duration: a
+ * film's exact length would name it next to the key (security review), and the offer rule was applied when it was
+ * written ([ResumeRules.offerable]).
+ */
+class ResumeRow(val key: String, val positionMillis: Long, val watchedAtMillis: Long) {
     override fun toString(): String = "ResumeRow(redacted)"
 }
 
@@ -75,11 +79,13 @@ interface ResumeRows {
 /**
  * Resume where you left off (ADR-105): this phone remembers where films watched together stopped, locally only, in
  * the encrypted database. A film is named by a keyed hash ([KeyedHash], a non-exportable Keystore HMAC key) of its
- * [FilmIdentity], so the table holds no names, URIs or fingerprints, and nobody holding a copy of the database without
- * that key can tell which film a row is about. At most [ResumeRules.CAP] rows; a position that would not be offered
- * (under a minute, or in the last three minutes) removes the film's row instead of being stored. "Forget watch
- * positions" deletes every row and the key. Every operation is serialized, runs off the main thread and fails soft
- * (nothing offered, nothing saved): a remembered position is a convenience, never a reason to stop a film.
+ * [FilmIdentity], so the table holds no names, URIs, fingerprints or durations: a row is the keyed name, a position
+ * and when it was watched. At most [ResumeRules.CAP] rows; the offer rule is applied when a position is written, and a
+ * position that would not be offered (under a minute, or in the last three minutes) removes the film's row instead of
+ * being stored, so the film's length is never kept. "Forget watch positions" deletes every row and the key, and drops
+ * any write still to come from a session started before it ([generation]). Every operation is serialized, runs off the
+ * main thread and fails soft (nothing offered, nothing saved): a remembered position is a convenience, never a reason
+ * to stop a film.
  */
 class WatchResume(
     private val hash: KeyedHash,
@@ -89,21 +95,39 @@ class WatchResume(
 ) {
     private val lock = Mutex()
 
-    /** The position to offer for [film], or null. O(1) database work. */
+    /**
+     * Bumped by every [forget], even one that fails: a write carrying an older value comes from a session started
+     * before the Forget and is dropped, so a film still playing cannot quietly undo it. Written under [lock].
+     */
+    @Volatile
+    var generation: Long = 0
+        private set
+
+    /**
+     * The position to offer for [film], or null. The offer rule held when the row was written, so the row needs no
+     * duration; a position under a minute (a row this phone never wrote) is never offered. O(1) database work.
+     */
     suspend fun offerFor(film: FilmIdentity): Long? = lock.withLock {
         val key = keyOf(film) ?: return@withLock null
         val row = (rows.read(key) as? Outcome.Success)?.value ?: return@withLock null
-        row.positionMillis.takeIf { ResumeRules.offerable(it, row.durationMillis) }
+        row.positionMillis.takeIf { it >= ResumeRules.MIN_POSITION_MILLIS }
     }
 
     /**
-     * Remembers [positionMillis] of [film] ([durationMillis] long) as watched now; a position that would not be offered
-     * forgets the film instead. True when stored or removed. O(cap log cap) database work.
+     * Remembers [positionMillis] of [film] ([durationMillis] long, checked here and never stored) as watched now; a
+     * position that would not be offered forgets the film instead. A write from before the last [forget] ([since] older
+     * than [generation]) does nothing. True when stored or removed. O(cap log cap) database work.
      */
-    suspend fun remember(film: FilmIdentity, positionMillis: Long, durationMillis: Long): Boolean = lock.withLock {
+    suspend fun remember(
+        film: FilmIdentity,
+        positionMillis: Long,
+        durationMillis: Long,
+        since: Long = generation,
+    ): Boolean = lock.withLock {
+        if (since != generation) return@withLock false
         val key = keyOf(film) ?: return@withLock false
         val outcome = if (ResumeRules.offerable(positionMillis, durationMillis)) {
-            rows.save(ResumeRow(key, positionMillis, durationMillis, clock.nowEpochMillis()), ResumeRules.CAP)
+            rows.save(ResumeRow(key, positionMillis, clock.nowEpochMillis()), ResumeRules.CAP)
         } else {
             rows.delete(key)
         }
@@ -112,6 +136,7 @@ class WatchResume(
 
     /** Deletes every remembered position, then the key that named them. True when both are gone. */
     suspend fun forget(): Boolean = lock.withLock {
+        generation++
         if (rows.clear() !is Outcome.Success) return@withLock false
         withContext(dispatchers.io) { hash.destroy() } is Outcome.Success
     }

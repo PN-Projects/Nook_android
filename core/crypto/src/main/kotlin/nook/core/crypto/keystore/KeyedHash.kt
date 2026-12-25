@@ -68,12 +68,19 @@ class SoftwareKeyedHash(private val key: SecretBytes) : KeyedHash {
  * asked for, because a tag is computed on the main path of opening a film and StrongBox HMAC is slow). The key needs
  * no user presence, since it only names records inside the encrypted database, which is itself open only after the
  * app lock; from API 28 it is unusable while the phone is locked. Created on first use; [destroy] deletes it, and the
- * next use creates a fresh one. Creation and deletion are
- * serialized per alias with the wrapping keys' locks, and a wipe's [NookKeystore.destroyAll] removes it too.
+ * next use creates a fresh one. Creation and deletion are serialized per alias with the wrapping keys' locks, and a
+ * wipe's [NookKeystore.destroyAll] removes it too.
+ *
+ * The alias names the policy the key really has (ADR-036): `.unlocked` only where the Keystore enforces it
+ * (API 28+), `.anylock` below. A key made under Android 8 keeps its weaker policy across an OS upgrade, so on API 28+
+ * such a key is deleted the first time the stronger one is made, and never used again.
  */
 class AndroidKeystoreKeyedHash(baseAlias: String) : KeyedHash {
-    // ADR-036's alias pattern: purpose, version, then the policy (no user presence; unusable while locked).
-    private val alias = "${NookKeystore.ALIAS_PREFIX}$baseAlias.v$FORMAT_VERSION.hmac.noauth.unlocked"
+    private val unlockedDeviceRequired = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+    private val alias = aliasFor(baseAlias, unlockedDeviceRequired)
+
+    /** On API 28+, the alias of a key made before an upgrade from Android 8 (weaker policy); null below API 28. */
+    private val weakerAlias = aliasFor(baseAlias, unlockedDeviceRequired = false).takeIf { unlockedDeviceRequired }
 
     override fun tag(label: DomainLabel, message: ByteArray): Outcome<ByteArray> = keystoreCall {
         val mac = Mac.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256)
@@ -82,7 +89,11 @@ class AndroidKeystoreKeyedHash(baseAlias: String) : KeyedHash {
     }
 
     override fun destroy(): Outcome<Unit> = keystoreCall {
-        synchronized(KeystoreAliasLocks.lockFor(alias)) { keyStore().deleteEntry(alias) }
+        synchronized(KeystoreAliasLocks.lockFor(alias)) {
+            val store = keyStore()
+            store.deleteEntry(alias)
+            retireWeaker(store)
+        }
     }
 
     private fun keyStore(): KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -90,13 +101,28 @@ class AndroidKeystoreKeyedHash(baseAlias: String) : KeyedHash {
     private fun existingKey(): Key? = (keyStore().getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.secretKey
 
     private fun getOrCreateKey(): Key = synchronized(KeystoreAliasLocks.lockFor(alias)) {
-        existingKey() ?: generate()
+        existingKey() ?: run {
+            // Names made under the weaker key can never be recomputed: they are simply never offered again.
+            retireWeaker(keyStore())
+            generate()
+        }
+    }
+
+    /** Deletes the weaker-policy key an upgrade from Android 8 may have left; nothing below API 28. */
+    private fun retireWeaker(store: KeyStore) {
+        val weaker = weakerAlias ?: return
+        synchronized(KeystoreAliasLocks.lockFor(weaker)) {
+            if (store.containsAlias(weaker)) store.deleteEntry(weaker)
+        }
     }
 
     private fun generate(): SecretKey {
         val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
             .setKeySize(KEY_BITS)
-            .apply { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) setUnlockedDeviceRequired(true) }
+            .apply {
+                // Only where the alias says so: below API 28 the Keystore cannot enforce it (ADR-036 alias pattern).
+                if (unlockedDeviceRequired) setUnlockedDeviceRequired(true)
+            }
             .build()
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, ANDROID_KEYSTORE).run {
             init(spec)
@@ -117,9 +143,17 @@ class AndroidKeystoreKeyedHash(baseAlias: String) : KeyedHash {
         failure(ErrorCode.CRYPTO_KEYSTORE_FAILURE, cause = provider)
     }
 
-    private companion object {
-        const val ANDROID_KEYSTORE = "AndroidKeyStore"
-        const val KEY_BITS = 256
-        const val FORMAT_VERSION = 1
+    companion object {
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val KEY_BITS = 256
+        private const val FORMAT_VERSION = 1
+
+        /**
+         * ADR-036's alias pattern: purpose, version, then the policy the key is created with (no user presence;
+         * `.unlocked` when unusable while the phone is locked, `.anylock` when the platform cannot enforce that).
+         */
+        internal fun aliasFor(baseAlias: String, unlockedDeviceRequired: Boolean): String =
+            "${NookKeystore.ALIAS_PREFIX}$baseAlias.v$FORMAT_VERSION.hmac.noauth." +
+                if (unlockedDeviceRequired) "unlocked" else "anylock"
     }
 }

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  App lock and panic lock (ADR-037, ADR-098). No permission is requested here.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <!--
+          Security (ADR-098): the "Lock Nook" Quick Settings tile. Android binds tile services from the system UI
+          process, so the platform requires exported="true"; android:permission restricts binding to holders of
+          BIND_QUICK_SETTINGS_TILE, a signature permission only the system has, so no other app can reach it. It has
+          no other intent filter, reads nothing private and can only lock. Allow-listed in
+          config/manifest/exported-allowlist.txt.
+        -->
+        <service
+            android:name="nook.feature.lock.LockTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_lock"
+            android:label="@string/panic_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

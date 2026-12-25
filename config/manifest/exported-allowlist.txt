@@ -1,3 +1,6 @@
 # Components that may be exported. Everything else must declare android:exported="false".
 # The launcher activity (and, from M10, the discreet-mode launcher alias).
 nook.app.MainActivity
+# The "Lock Nook" Quick Settings tile (ADR-098). Exported because the system UI binds it; android:permission
+# BIND_QUICK_SETTINGS_TILE (system only) keeps every other app out.
+nook.feature.lock.LockTileService

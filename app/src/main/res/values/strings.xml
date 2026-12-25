@@ -43,6 +43,8 @@
     <string name="cover_and_lock_tab">Lock</string>
     <string name="restore_reauth_title">Confirm it is you to help your partner restore</string>
     <string name="cover_and_lock_now">Cover and lock now</string>
+    <!-- TalkBack's name for pressing and holding the tab: the panic lock (FR-SEC-6, ADR-098). -->
+    <string name="cover_and_lock_panic">Lock and leave now</string>
     <string name="home_our_space">Our space</string>
     <string name="home_vault">Shared photos and files</string>
     <string name="home_settings">Settings</string>

@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import nook.app.network.AndroidNetworkMonitor
 import nook.core.common.platform.DeliveryHold
+import nook.core.designsystem.secure.DiscreetMode
 import nook.core.designsystem.secure.ScreenCapture
 import nook.core.designsystem.secure.SecureWindow
 import nook.core.history.RestoreEngine
@@ -92,6 +93,8 @@ class NookApplication : Application() {
         super.onCreate()
         // ADR-059: the screenshot choice is known before any activity window exists (blocked until read).
         ScreenCapture.load(this)
+        // ADR-098: discreet mode is known before any notification can be posted (neutral until read).
+        DiscreetMode.load(this)
         registerActivityLifecycleCallbacks(SecureEveryActivity)
         // ADR-055 (F4): only system components may capture Nook's playback, as the manifest's
         // allowAudioPlaybackCapture="false" already says; set at runtime too, as defence in depth.

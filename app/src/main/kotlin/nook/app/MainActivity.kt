@@ -13,6 +13,9 @@ import nook.core.designsystem.theme.NookTheme
 import nook.feature.lock.AppLockController
 import nook.feature.lock.BiometricAuthenticator
 import nook.feature.lock.LockGate
+import nook.feature.lock.PanicLock
+import nook.feature.lock.PanicSettings
+import nook.feature.lock.ShakeToLock
 import javax.inject.Inject
 
 /**
@@ -27,15 +30,28 @@ class MainActivity : FragmentActivity() {
     /** ADR-101: Android's screenshot and recording callbacks, registered while this activity is started. */
     private var captureWatch: AutoCloseable? = null
 
+    @Inject
+    lateinit var panicLock: PanicLock
+
+    @Inject
+    lateinit var panicSettings: PanicSettings
+
+    /** The panic lock's way off the screen while this activity lives (ADR-098); unbound in onDestroy. */
+    private var leave: AutoCloseable? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         SecureWindow.apply(this)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         // Created in onCreate, as androidx.biometric requires, so prompt results survive configuration changes.
         val authenticator = BiometricAuthenticator(this, lockController::authenticationFinished)
+        // A panic ends by moving Nook's task behind whatever was open before (the home screen, usually).
+        leave = panicLock.bindLeave { moveTaskToBack(true) }
         setContent {
             NookTheme {
                 LockGate(lockController, authenticator) {
+                    // Inside the gate: the accelerometer is read only while the app is unlocked and on screen.
+                    ShakeToLock(panicLock, panicSettings)
                     AppRoot()
                 }
             }
@@ -51,6 +67,12 @@ class MainActivity : FragmentActivity() {
         captureWatch?.close()
         captureWatch = null
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        leave?.close()
+        leave = null
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

@@ -12,4 +12,14 @@
     <string name="lock_insecure_title">Add a screen lock first</string>
     <string name="lock_insecure_body">Private things stay private only on a phone with a screen lock. Add a PIN, pattern or password in Settings, then come back.</string>
     <string name="lock_insecure_action">Open Settings</string>
+
+    <!-- Panic lock and discreet mode (FR-SEC-5, FR-SEC-6, ADR-098). Calm, plain, no promises beyond what it does. -->
+    <string name="panic_section">Quick lock and discretion</string>
+    <string name="panic_section_footer">To lock Nook and leave it at once, press and hold the Lock tab on the edge of the screen. You can also add the \"Lock Nook\" tile to Quick Settings. Locking ends a call that is running.</string>
+    <string name="panic_discreet">Discreet mode</string>
+    <string name="panic_discreet_help">Notifications say only \"New activity\" and stay off the lock screen. Nook\'s preview in recent apps stays hidden, which on older Android versions also blocks screenshots of Nook.</string>
+    <string name="panic_shake">Shake to lock</string>
+    <string name="panic_shake_help">Shake the phone firmly to lock Nook and leave it at once.</string>
+    <string name="panic_tile_label">Lock Nook</string>
+    <string name="panic_tile_label_discreet">Lock</string>
 </resources>

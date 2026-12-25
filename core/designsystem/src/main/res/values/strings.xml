@@ -31,4 +31,7 @@
     <string name="capture_notice_told">Nook tries to leave a note about it in your chat for your partner when your phones connect. Best effort: Android only tells Nook about some captures, and never about another camera.</string>
     <string name="capture_notice_local">Only this phone knows. Best effort: Android only tells Nook about some captures.</string>
     <string name="capture_notice_ok">OK</string>
+
+    <!-- Discreet mode (FR-SEC-5, ADR-098): the only words any Nook notification says while it is on. -->
+    <string name="discreet_notification_title">New activity</string>
 </resources>

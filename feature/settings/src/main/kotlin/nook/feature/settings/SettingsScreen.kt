@@ -43,7 +43,8 @@ enum class PartnerSummary { None, Unverified, Verified }
  * secure dialog that offers removing with or without blocking (ADR-047 item 7). [revokePartner] takes the block
  * choice and returns true when the partner was removed. [helpRestore] (ADR-072 item 2), offered with a verified
  * partner after a warning: it asks for the device credential and makes a restore code; true when the code is out.
- * [archive] opens Backup and archive (ADR-082).
+ * [archive] opens Backup and archive (ADR-082). [quickLock] is the panic lock and discreet mode group (ADR-098),
+ * supplied by the app from feature:lock and shown under Privacy.
  */
 @Composable
 fun SettingsScreen(
@@ -55,6 +56,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     helpRestore: (suspend () -> Boolean)? = null,
     archive: (() -> Unit)? = null,
+    quickLock: (@Composable () -> Unit)? = null,
 ) {
     BackHandler(onBack = onBack)
     var confirming by remember { mutableStateOf(false) }
@@ -93,6 +95,7 @@ fun SettingsScreen(
                 if (failed) Problem(stringResource(R.string.settings_revoke_failed))
                 archive?.let { open -> ArchiveGroup(open) }
                 PrivacySection(privacy)
+                quickLock?.invoke()
                 Spacer(Modifier.height(Nook.spacing.md))
                 UpdatesSection(updates)
                 Spacer(Modifier.height(Nook.spacing.md))

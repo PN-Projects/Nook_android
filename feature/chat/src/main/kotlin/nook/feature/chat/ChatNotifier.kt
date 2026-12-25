@@ -18,6 +18,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import nook.core.common.platform.NotificationQuiet
 import nook.core.common.result.Outcome
+import nook.core.designsystem.secure.DiscreetNotice
+import nook.core.designsystem.secure.NoticeText
 import nook.core.storage.db.ChatSettingKeys
 import nook.core.storage.notice.NoticeMirror
 
@@ -98,12 +100,16 @@ class ChatNotifier(private val context: Context, private val store: ChatStore) {
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(nook.core.assets.R.drawable.ic_launcher_monochrome)
-            .setContentTitle(context.getString(R.string.chat_notification))
-            // Private: a secure lock screen shows only that Nook has a notification.
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(open)
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
+            .let { builder ->
+                // Private: a secure lock screen shows only that Nook has a notification. Discreet mode: "New
+                // activity", hidden on the lock screen (ADR-098).
+                val ordinary = context.getString(R.string.chat_notification)
+                val text = NoticeText(ordinary, null, NotificationCompat.VISIBILITY_PRIVATE)
+                DiscreetNotice.apply(builder, context, text)
+            }
             .build()
         // The permission was checked just above; a revocation racing that check throws here and posts nothing.
         try {

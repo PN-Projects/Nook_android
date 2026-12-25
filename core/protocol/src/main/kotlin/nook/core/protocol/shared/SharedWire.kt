@@ -55,6 +55,12 @@ object ProtocolFeatures {
      */
     const val SMALL_CHAT = 1L shl 25
 
+    /**
+     * Live reactions on the overlay channel (PROTOCOL.md section 9, ADR-090). Both phones must announce it: an overlay
+     * frame from a partner that did not is a security failure of the session, as for Watch.
+     */
+    const val OVERLAY = 1L shl 26
+
     fun has(features: Long, feature: Long): Boolean = features and feature == feature
 }
 

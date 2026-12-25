@@ -31,6 +31,7 @@ import nook.core.common.log.debug
 import nook.core.common.platform.NookClock
 import nook.core.common.platform.PICKER_TRIP_MILLIS
 import nook.core.common.platform.SecureRandomSource
+import nook.core.common.ratelimit.TokenBucket
 import nook.core.common.result.Outcome
 import nook.core.common.result.failure
 import nook.core.crypto.SecretBytes
@@ -539,6 +540,8 @@ class PeerSessionManager(
 
         class TransferFrame(val bytes: ByteArray) : EngineEvent
         class StreamFrame(val bytes: ByteArray) : EngineEvent
+
+        class OverlayFrame(val bytes: ByteArray) : EngineEvent
         data object OversizeFrame : EngineEvent
         data object MediaProtectionFailed : EngineEvent
         data class PartnerFrames(val authentic: Boolean) : EngineEvent
@@ -600,6 +603,9 @@ class PeerSessionManager(
 
         /** The stream channel closed or was overrun: Stream mode waits for the next session (ADR-076). */
         var streamClosed = false
+
+        /** The overlay channel closed: live reactions wait for the next session, chat and the call go on (ADR-090). */
+        var overlayClosed = false
 
         /** The probe was started by a quiet Hello: if it fails, this phone joins that session instead of ringing. */
         var probeRoom = false
@@ -748,6 +754,12 @@ class PeerSessionManager(
     private val transferPacer = ChatPacer(TRANSFER_CALL_RATE_BYTES_PER_SECOND, TRANSFER_CALL_BURST_BYTES)
     private val streamIn = Channel<StreamInbound>(WatchTransport.STREAM_INBOUND_CAPACITY)
     private val streamPacer = ChatPacer(BulkBudget.MIN_BPS / BITS_PER_BYTE, STREAM_MIN_BURST_BYTES)
+    private val overlayIn = Channel<OverlayInbound>(OverlayTransport.OVERLAY_INBOUND_CAPACITY)
+
+    /** ADR-090: this phone's own ceiling for overlay frames, whatever its callers ask; used only on the loop. */
+    private val overlayBucket by lazy {
+        TokenBucket(OverlayTransport.OVERLAY_RATE_PER_SECOND, OverlayTransport.OVERLAY_BURST, clock.monotonicNanos())
+    }
 
     /** This phone serves a Stream mode film (ADR-076): the call's video ceiling is lowered while it does. */
     private var streaming = false
@@ -802,6 +814,9 @@ class PeerSessionManager(
 
     /** Opened stream plaintexts, in order (see [WatchTransport.streamInbound]). */
     val streamInbound: Flow<StreamInbound> = streamIn.receiveAsFlow()
+
+    /** Opened overlay payloads (see [OverlayTransport.overlayInbound]); lossy when the consumer is behind. */
+    val overlayInbound: Flow<OverlayInbound> = overlayIn.receiveAsFlow()
 
     private val streamClosedState = MutableStateFlow<Int?>(null)
 
@@ -930,6 +945,19 @@ class PeerSessionManager(
             // Sealed or dropped by now: the film's plaintext copy is not left behind (protocol re-review L-A).
             event.payload.fill(0)
         }
+    }
+
+    /**
+     * As [sendChat], on the overlay channel (ADR-090), but never waits for a busy channel: a reaction that cannot
+     * leave now is worth nothing later.
+     */
+    suspend fun sendOverlay(epoch: Int, payload: ByteArray): ChatSend {
+        if (payload.isEmpty() || payload.size > OverlayTransport.OVERLAY_PAYLOAD_MAX) return ChatSend.Closed
+        val reply = CompletableDeferred<ChatSend>()
+        val event = Event.ChatOut(epoch, payload.copyOf(), reply, SessionChannel.Overlay)
+        if (!chatOut.trySend(event).isSuccess) return ChatSend.Busy
+        return withTimeoutOrNull(CHAT_SEND_TIMEOUT) { reply.await() }
+            ?: if (event.claim()) timedOut(epoch) else reply.await()
     }
 
     private fun timedOut(epoch: Int): ChatSend = if (linkState.value?.epoch == epoch) ChatSend.Busy else ChatSend.Closed
@@ -1920,15 +1948,19 @@ class PeerSessionManager(
             }
 
             override fun onChannelClosed(channel: SessionChannel) {
-                if (channel !in READ_CHANNELS) return
+                if (channel !in READ_CHANNELS && channel != SessionChannel.Overlay) return
                 emit(EngineEvent.ChannelClosed(channel))
             }
 
-            /** Filtered before queueing: control, chat, transfer and stream are read, never above their maximum. */
+            /**
+             * Filtered before queueing: control, chat, transfer, stream and overlay are read, never above their
+             * maximum.
+             */
             override fun onChannelMessage(channel: SessionChannel, bytes: ByteArray) {
                 when {
-                    channel !in READ_CHANNELS -> Unit
+                    channel !in READ_CHANNELS && channel != SessionChannel.Overlay -> Unit
                     bytes.size > channel.maxFrame -> emit(EngineEvent.OversizeFrame)
+                    channel == SessionChannel.Overlay -> emit(EngineEvent.OverlayFrame(bytes))
                     channel == SessionChannel.Control -> emit(EngineEvent.Message(bytes))
                     channel == SessionChannel.Chat -> emit(EngineEvent.ChatFrame(bytes))
                     channel == SessionChannel.Stream -> emit(EngineEvent.StreamFrame(bytes))
@@ -1937,7 +1969,7 @@ class PeerSessionManager(
             }
 
             override fun onOversizeFrame(channel: SessionChannel) {
-                if (channel in READ_CHANNELS) emit(EngineEvent.OversizeFrame)
+                if (channel in READ_CHANNELS || channel == SessionChannel.Overlay) emit(EngineEvent.OversizeFrame)
             }
 
             override fun onMediaProtectionFailed() = emit(EngineEvent.MediaProtectionFailed)
@@ -2026,6 +2058,8 @@ class PeerSessionManager(
                 event.channel == SessionChannel.Transfer && current.confirmed -> current.transferClosed = true
                 // Stream mode waits for the next session; the watch session has its own reconnect wait (ADR-076).
                 event.channel == SessionChannel.Stream && current.confirmed -> closeStream(current)
+                // Live reactions wait for the next session; nothing else depends on them (ADR-090).
+                event.channel == SessionChannel.Overlay && current.confirmed -> current.overlayClosed = true
                 current.confirmed -> end(current, CallEnd.PartnerHungUp)
                 else -> fail(current, ErrorCode.PEER_CONNECTION_FAILED)
             }
@@ -2033,6 +2067,7 @@ class PeerSessionManager(
             is EngineEvent.ChatFrame -> onChatFrame(current, event.bytes)
             is EngineEvent.TransferFrame -> onTransferFrame(current, event.bytes)
             is EngineEvent.StreamFrame -> onStreamFrame(current, event.bytes)
+            is EngineEvent.OverlayFrame -> onOverlayFrame(current, event.bytes)
             EngineEvent.OversizeFrame -> fail(current, ErrorCode.PROTOCOL_OVERSIZE, security = true)
             EngineEvent.MediaProtectionFailed ->
                 fail(current, ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED, security = true)
@@ -2561,9 +2596,54 @@ class PeerSessionManager(
             ProtocolFeatures.has(localFeatures, ProtocolFeatures.WATCH_STREAM)
     }
 
+    /**
+     * An overlay frame (ADR-090). Lossy by design, so nothing is kept: before the partner's Ready and Caps, or after
+     * the channel closed, it is dropped unopened (no counter moves). Once Caps is known, a frame from a partner that
+     * did not announce the overlay, or to a phone that did not, is a broken or hostile sender (as for Watch). A frame
+     * that fails to open, forged or replayed, ends the session (section 4: authentication first, then the 64-entry
+     * window); the sender's bound keeps honest traffic far inside that window. A full inbound queue drops the newest.
+     */
+    private fun onOverlayFrame(current: Attempt, bytes: ByteArray) {
+        val session = current.session ?: return fail(current, ErrorCode.CRYPTO_HANDSHAKE_FAILED, security = true)
+        if (!current.confirmed || current.partnerCaps == null || current.overlayClosed) return
+        if (!overlayAgreed(current)) return fail(current, ErrorCode.PROTOCOL_UNKNOWN_TYPE, security = true)
+        when (val opened = session.cipher.open(SessionChannel.Overlay, bytes)) {
+            is Outcome.Failure -> fail(current, opened.error.code, security = true)
+            is Outcome.Success -> {
+                overlayIn.trySend(OverlayInbound(current.id, opened.value, clock.monotonicNanos()))
+                opened.value.fill(0)
+            }
+        }
+    }
+
+    private fun overlayAgreed(current: Attempt): Boolean {
+        val partner = current.partnerCaps?.features ?: return false
+        return ProtocolFeatures.has(partner, ProtocolFeatures.OVERLAY) &&
+            ProtocolFeatures.has(localFeatures, ProtocolFeatures.OVERLAY)
+    }
+
+    /**
+     * An overlay payload (ADR-090), only when both phones announced the overlay in this session, under this phone's
+     * own token bucket. Never paced behind media and never waits: a few 55-byte frames a second cannot crowd the
+     * voice (rule 16). A frame sealed but not sent leaves a gap in the overlay counters only, which the partner's
+     * sliding window tolerates: the session goes on.
+     */
+    private fun onOverlayOut(event: Event.ChatOut): ChatSend {
+        val current = attempt?.takeIf { it.id == event.epoch && it.confirmed && !it.overlayClosed }
+            ?: return ChatSend.Closed
+        if (!overlayAgreed(current)) return ChatSend.Closed
+        val session = current.session ?: return ChatSend.Closed
+        val connection = current.connection ?: return ChatSend.Closed
+        if (!connection.canSend(SessionChannel.Overlay)) return ChatSend.Busy
+        if (!overlayBucket.tryAcquire(clock.monotonicNanos())) return ChatSend.Busy
+        val frame = (session.cipher.seal(SessionChannel.Overlay, event.payload) as? Outcome.Success)?.value
+        return if (frame != null && connection.send(SessionChannel.Overlay, frame)) ChatSend.Sent else ChatSend.Busy
+    }
+
     /** Back-pressure is checked before sealing, so a full buffer never uses up a counter (section 4). */
     private fun onChatOut(event: Event.ChatOut): ChatSend {
         if (event.channel == SessionChannel.Control) return onWatchOut(event)
+        if (event.channel == SessionChannel.Overlay) return onOverlayOut(event)
         if (event.channel == SessionChannel.Stream) return onStreamOut(event)
         val transfer = event.channel == SessionChannel.Transfer
         val current = attempt?.takeIf {

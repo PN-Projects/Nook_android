@@ -602,6 +602,67 @@ class PeerSessionManagerTest {
     }
 
     @Test
+    fun overlayPayloadsFlowBetweenPhonesThatBothAnnouncedTheOverlay() = runTest {
+        // ADR-090: live reactions ride the overlay channel, opened under its own keys and sliding window.
+        val world = world(aFeatures = ProtocolFeatures.OVERLAY, bFeatures = ProtocolFeatures.OVERLAY)
+        val toB = mutableListOf<OverlayInbound>()
+        backgroundScope.launch { world.b.manager.overlayInbound.collect { toB += it } }
+        openRoom(world)
+        val epoch = world.a.epoch()
+        assertEquals(ChatSend.Sent, world.a.manager.sendOverlay(epoch, byteArrayOf(1, 1, 50)))
+        runCurrent()
+        assertEquals(listOf(listOf<Byte>(1, 1, 50)), toB.map { it.payload.toList() })
+        assertEquals(world.b.epoch(), toB.single().epoch)
+        assertEquals("payloads are redacted", "OverlayInbound(${world.b.epoch()}, size=3)", toB.single().toString())
+        assertEquals(ChatSend.Closed, world.a.manager.sendOverlay(epoch, ByteArray(0)))
+        assertEquals(
+            ChatSend.Closed,
+            world.a.manager.sendOverlay(epoch, ByteArray(OverlayTransport.OVERLAY_PAYLOAD_MAX + 1)),
+        )
+        assertEquals(ChatSend.Closed, world.a.manager.sendOverlay(epoch + 1, byteArrayOf(1)))
+        world.both.forEach { assertNotNull("the session stays up", it.manager.link.value) }
+    }
+
+    @Test
+    fun theOverlayIsNeverSentToAPartnerThatDidNotAnnounceIt() = runTest {
+        val world = world(aFeatures = ProtocolFeatures.OVERLAY)
+        openRoom(world)
+        assertEquals(ChatSend.Closed, world.a.manager.sendOverlay(world.a.epoch(), byteArrayOf(1, 1, 0)))
+        assertEquals(ChatSend.Closed, world.b.manager.sendOverlay(world.b.epoch(), byteArrayOf(1, 1, 0)))
+        world.both.forEach { assertNotNull("the session stays up", it.manager.link.value) }
+    }
+
+    @Test
+    fun overlayFromAPartnerThatNeverAnnouncedItIsASecurityFailure() = runTest {
+        // As for Watch and Stream mode: B speaks the overlay but its Caps leave the bit out; A must not take it.
+        val world = world(
+            aFeatures = ProtocolFeatures.OVERLAY,
+            bFeatures = ProtocolFeatures.OVERLAY,
+            bAnnounced = 0,
+        )
+        openRoom(world)
+        assertEquals(ChatSend.Sent, world.b.manager.sendOverlay(world.b.epoch(), byteArrayOf(1, 1, 0)))
+        settle()
+        assertTrue(world.a.manager.room.value.securityAlert)
+        assertNull(world.a.manager.link.value)
+    }
+
+    @Test
+    fun theSessionCapsOverlayFramesWhateverItsCallersAsk() = runTest {
+        // ADR-090: a flood from this phone's own code stops at the session's bucket, never at the partner.
+        val world = world(aFeatures = ProtocolFeatures.OVERLAY, bFeatures = ProtocolFeatures.OVERLAY)
+        val toB = mutableListOf<OverlayInbound>()
+        backgroundScope.launch { world.b.manager.overlayInbound.collect { toB += it } }
+        openRoom(world)
+        val epoch = world.a.epoch()
+        val sent = (0 until 100).count { world.a.manager.sendOverlay(epoch, byteArrayOf(1, 1, 0)) == ChatSend.Sent }
+        runCurrent()
+        assertEquals(OverlayTransport.OVERLAY_BURST, sent)
+        assertTrue("the partner's queue is bounded", toB.size <= OverlayTransport.OVERLAY_INBOUND_CAPACITY)
+        world.both.forEach { assertNotNull("the session stays up", it.manager.link.value) }
+    }
+
+    @Test
     fun streamPayloadsFlowBetweenPhonesThatBothAnnouncedStreamMode() = runTest {
         val both = ProtocolFeatures.WATCH or ProtocolFeatures.WATCH_STREAM
         val world = world(aFeatures = both, bFeatures = both)

@@ -50,7 +50,7 @@ Fingerprint of the video, language tag, label, encrypted file reference, source 
 Start time, end time, end reason code, ICE path type (host, server reflexive, relay), average and worst round-trip time, mode flags. Retention capped at the most recent 200 rows. No addresses stored.
 
 ### Setting
-Key and value pairs for user preferences. Typed accessors in core:storage.
+Key and value pairs for user preferences. Typed accessors in core:storage. Together (M9A, ADR-087) keeps one row, `together.state`: the pairing epoch it belongs to, a colon, and its state in Base64 (own signals waiting for an Ack, at most 16; own questions the partner stored and has not answered, at most 4; cards, at most 12; the partner's last 64 signal ids; the "Free to talk" window), at most about 5 KiB. The row is pairing-scoped (`TogetherKeys.PAIRING_SCOPED`): unpairing deletes it in the same transaction that advances the pairing epoch, and the Together engine drops its in-memory copy when the partner changes, so a new partner never sees the last one's signals. As a second guard, a value of another pairing epoch reads as empty and is deleted. A restore swap keeps the row, like history (same relationship).
 
 ### CrashRecord
 Redacted error code, module, time, short stack signature. Capped at 50 rows. Local only.

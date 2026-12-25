@@ -43,7 +43,7 @@ class ProtocolFeaturesTest {
             "WATCH_STREAM" to 23,
             "ALERTS" to 24,
             "SMALL_CHAT" to 25,
-            // Bit 26 is held for Together (ADR-087).
+            "TOGETHER" to 26,
             "OVERLAY" to 27,
         )
         assertEquals(frozen, features.mapValues { java.lang.Long.numberOfTrailingZeros(it.value) })

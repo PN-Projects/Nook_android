@@ -86,6 +86,7 @@ import nook.feature.settings.UpdateStatus
 import nook.feature.stickers.SaveToPackHost
 import nook.feature.stickers.StickerMakeHost
 import nook.feature.stickers.StickerTrayHost
+import nook.feature.together.TogetherPanel
 import nook.feature.vault.MakeSticker
 import nook.feature.vault.VaultScreen
 import nook.feature.watch.WatchBanner
@@ -316,6 +317,8 @@ private fun Screens(viewModel: AppRootViewModel, updates: UpdateViewModel, call:
                     onOpenVault = { vault = true },
                     onWatch = if (verified) startWatch else null,
                     callPanel = { RoomCallPanel(call, enabled = verified) },
+                    // Pulses and "Can you talk?" ride the chat ratchet, which runs only with a verified partner.
+                    together = { if (verified) TogetherPanel(hiltViewModel()) },
                     banners = { Restoring(viewModel) },
                 )
             }

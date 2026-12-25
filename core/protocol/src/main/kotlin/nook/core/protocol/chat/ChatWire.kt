@@ -8,6 +8,7 @@ import nook.core.protocol.ProtocolVersion
 import nook.core.protocol.WireBytes
 import nook.core.protocol.history.RestoreCodec
 import nook.core.protocol.text.StrictUtf8
+import nook.core.protocol.together.TogetherCodec
 import nook.core.protocol.wire.WireException
 import nook.core.protocol.wire.WireReader
 import nook.core.protocol.wire.WireWriter
@@ -494,6 +495,21 @@ sealed interface ChatMessage {
     }
 
     /**
+     * A Together signal (PROTOCOL.md section 14.1, ADR-087): a pulse, "Can you talk?", its answer or their
+     * acknowledgment, opaque here. Sent only to a partner whose session capabilities include the together feature:
+     * an older partner would refuse the type.
+     */
+    class Together(payload: ByteArray) : ChatMessage {
+        val payload: ByteArray = payload.copyOf()
+
+        override fun equals(other: Any?): Boolean = other is Together && other.payload.contentEquals(payload)
+
+        override fun hashCode(): Int = payload.contentHashCode()
+
+        override fun toString(): String = "Together(size=${payload.size})"
+    }
+
+    /**
      * A photo, video, voice note or file (PROTOCOL.md section 6.2, ADR-068). The file itself follows on the transfer
      * channel, sealed under [transferKey]; [contentHash] is checked before it enters the vault. Sent only to a partner
      * whose capabilities include attachments. Nothing about the content appears in toString.
@@ -619,6 +635,9 @@ object ChatCodec {
     /** The largest restore message (RestoreCodec.MAX_MESSAGE): one maximum text and its fields. */
     const val MAX_RESTORE_BYTES = RestoreCodec.MAX_MESSAGE
 
+    /** The largest Together signal (TogetherCodec.MAX_MESSAGE, ADR-087). */
+    const val MAX_TOGETHER_BYTES = TogetherCodec.MAX_MESSAGE
+
     /** Four weeks: the longest disappearing timer. */
     const val MAX_DISAPPEAR_SECONDS = 28 * 24 * 3600
 
@@ -660,6 +679,7 @@ object ChatCodec {
     private const val STICKER = 11
     private const val HISTORY = 12
     private const val RESTORE = 13
+    private const val TOGETHER = 14
     private const val CAPTURE_PROTECTED = 1
     private const val VIEW_ONCE = 2
     private const val SENSITIVE = 2
@@ -738,6 +758,12 @@ object ChatCodec {
             if (message.payload.isEmpty()) throw fieldError()
             if (message.payload.size > MAX_RESTORE_BYTES) throw WireException(ErrorCode.PROTOCOL_OVERSIZE)
             WireWriter(1 + 2 + message.payload.size).u8(RESTORE).u16(message.payload.size).bytes(message.payload)
+                .toByteArray()
+        }
+        is ChatMessage.Together -> {
+            if (message.payload.isEmpty()) throw fieldError()
+            if (message.payload.size > MAX_TOGETHER_BYTES) throw WireException(ErrorCode.PROTOCOL_OVERSIZE)
+            WireWriter(1 + 2 + message.payload.size).u8(TOGETHER).u16(message.payload.size).bytes(message.payload)
                 .toByteArray()
         }
         is ChatMessage.Attachment -> encodeAttachment(message)
@@ -895,6 +921,9 @@ object ChatCodec {
                 STICKER -> DecodedChat.Message(readSticker(reader, newer))
                 HISTORY -> DecodedChat.Message(ChatMessage.History(reader.bytes(reader.u16(), 1, MAX_SHARED_BYTES)))
                 RESTORE -> DecodedChat.Message(ChatMessage.Restore(reader.bytes(reader.u16(), 1, MAX_RESTORE_BYTES)))
+                TOGETHER -> DecodedChat.Message(
+                    ChatMessage.Together(reader.bytes(reader.u16(), 1, MAX_TOGETHER_BYTES)),
+                )
                 TYPING -> DecodedChat.Message(
                     ChatMessage.Typing(
                         when (reader.u8()) {

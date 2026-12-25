@@ -119,6 +119,8 @@ class ChatEngine(
     private val history: SharedSyncPort? = null,
     /** Partner-assisted restore, carried inside this ratchet (ADR-072); null: not part of this build. */
     private val restore: SharedSyncPort? = null,
+    /** Pulses and "Can you talk?", carried inside this ratchet (ADR-087); null: not part of this build. */
+    private val together: SharedSyncPort? = null,
     /** The files behind attachments, for crypto-shredding consumed and expired items (M6); null in text-only tests. */
     private val files: AttachmentFiles? = null,
     /** Called after an attachment offer is stored, so transfers look for work (M6). */
@@ -249,11 +251,12 @@ class ChatEngine(
     /** The partner's feature bits for the newest session it announced them in. */
     private var partnerFeatures: PartnerFeatures? = null
 
-    /** Shared sync, history checks and restore: each is linked to at most one session at a time. */
+    /** Shared sync, history checks, restore and together signals: each is linked to one session at a time. */
     private val ports: List<RatchetPort> = listOfNotNull(
         shared?.let { RatchetPort(it, ProtocolFeatures.SHARED_SYNC, ChatMessage::Shared) },
         history?.let { RatchetPort(it, ProtocolFeatures.HISTORY, ChatMessage::History, strict = true) },
         restore?.let { RatchetPort(it, ProtocolFeatures.RESTORE, ChatMessage::Restore, strict = true) },
+        together?.let { RatchetPort(it, ProtocolFeatures.TOGETHER, ChatMessage::Together) },
     )
 
     /** The partner is typing (cleared after [TYPING_TIMEOUT] without a refresh, or when the session ends). */
@@ -872,6 +875,7 @@ class ChatEngine(
         is ChatMessage.Shared -> Received(port = ProtocolFeatures.SHARED_SYNC to message.payload)
         is ChatMessage.History -> Received(port = ProtocolFeatures.HISTORY to message.payload)
         is ChatMessage.Restore -> Received(port = ProtocolFeatures.RESTORE to message.payload)
+        is ChatMessage.Together -> Received(port = ProtocolFeatures.TOGETHER to message.payload)
         is ChatMessage.Attachment -> {
             val row = incomingOffer(message, now, since)
             val stored = tx.insert(row)

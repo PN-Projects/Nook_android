@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -80,6 +81,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import nook.core.common.error.ErrorCode
 import nook.core.designsystem.component.NookAvatar
@@ -103,6 +105,7 @@ import nook.core.stickers.ui.StickerCache
 import nook.core.stickers.ui.StickerImage
 import nook.core.storage.db.MessageKind
 import nook.core.storage.db.SystemLines
+import java.time.Instant
 import java.time.ZoneId
 
 /** One entry of the conversation header's overflow menu, added by the app. */
@@ -497,6 +500,19 @@ private fun Messages(
 ) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    // A tapped quote scrolls to its original when it is loaded and lights it up briefly. O(n) once, on the tap.
+    var flash by remember { mutableStateOf<String?>(null) }
+    val showQuoted: (String) -> Unit = { id ->
+        val index = items.indexOfFirst { it.id == id }
+        if (index >= 0) {
+            scope.launch {
+                list.animateScrollToItem(index)
+                flash = id
+                delay(FLASH_MILLIS)
+                if (flash == id) flash = null
+            }
+        }
+    }
     // Newest first with a reversed layout: the newest message sits at the bottom, next to the composer.
     LaunchedEffect(list, items.size) {
         snapshotFlow { list.firstVisibleItemIndex == 0 }.collect { atNewest -> if (atNewest) viewModel.markRead() }
@@ -553,11 +569,14 @@ private fun Messages(
                             onReply = { onReply(item) },
                             onEdit = { onEdit(item) },
                             sticker = sticker,
+                            highlighted = flash == item.id,
+                            onQuote = showQuoted,
                         )
                     }
                 }
             }
         }
+        FloatingDate(list, items, Modifier.align(Alignment.TopCenter))
         val away by remember { derivedStateOf { list.firstVisibleItemIndex > JUMP_AFTER } }
         AnimatedVisibility(
             visible = away,
@@ -577,6 +596,36 @@ private fun Messages(
                 modifier = Modifier,
             )
         }
+    }
+}
+
+/**
+ * The day of the oldest message on screen, floating at the top while the list moves and for a moment after, as
+ * messengers show it (ADR-085). Reading it is O(1) per frame: the top row's time, converted only when it changes.
+ */
+@Composable
+private fun FloatingDate(list: LazyListState, items: List<ChatItem>, modifier: Modifier) {
+    val zone = remember { ZoneId.systemDefault() }
+    val top by remember(items) {
+        derivedStateOf { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?.let(items::getOrNull)?.timeMillis }
+    }
+    val day = remember(top) { top?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() } }
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(list.isScrollInProgress) {
+        if (list.isScrollInProgress) {
+            shown = true
+        } else {
+            delay(DATE_LINGER_MILLIS)
+            shown = false
+        }
+    }
+    AnimatedVisibility(
+        visible = shown && day != null,
+        enter = fadeIn(tween(Nook.motion.shortMillis)),
+        exit = fadeOut(tween(Nook.motion.shortMillis)),
+        modifier = modifier,
+    ) {
+        day?.let { DatePill(it) }
     }
 }
 
@@ -641,6 +690,8 @@ private fun Bubble(
     onReply: () -> Unit,
     onEdit: () -> Unit,
     sticker: StickerActions,
+    highlighted: Boolean = false,
+    onQuote: (String) -> Unit = {},
 ) {
     var menu by remember { mutableStateOf(false) }
     var revealed by remember(item.id) { mutableStateOf(false) }
@@ -651,8 +702,9 @@ private fun Bubble(
         onReply = onReply,
         onTap = { if (shownSticker?.sensitive == true && !revealed) revealed = true else menu = true },
         onLongPress = { menu = true },
+        highlighted = highlighted,
     ) {
-        item.reply?.let { ReplyQuote(it) }
+        item.reply?.let { reply -> ReplyQuote(reply, onShow = { reply.id?.let(onQuote) }) }
         val attachment = item.attachment
         if (attachment != null && !item.deleted) AttachmentContent(item, attachment, media, onOpen = onView)
         if (shownSticker != null) {
@@ -1038,3 +1090,6 @@ private fun Pinned(content: @Composable () -> Unit) {
 }
 
 private const val PINNED_SHARE = 0.4f
+
+private const val FLASH_MILLIS = 1_200L
+private const val DATE_LINGER_MILLIS = 1_000L

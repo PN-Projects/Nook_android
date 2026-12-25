@@ -34,7 +34,14 @@ import javax.inject.Inject
 enum class Presence { Offline, Connecting, Here, InCall }
 
 /** What the reply strip of a message shows. */
-class ReplyPreview(val body: String?, val mine: Boolean, val deleted: Boolean, val captureProtected: Boolean) {
+class ReplyPreview(
+    val body: String?,
+    val mine: Boolean,
+    val deleted: Boolean,
+    val captureProtected: Boolean,
+    /** The quoted message's id, so a tap can show it (ADR-085). */
+    val id: String? = null,
+) {
     override fun toString(): String = "ReplyPreview(redacted)"
 }
 
@@ -85,6 +92,7 @@ class ChatItem(
                     mine = row.replyDirection == Direction.Outgoing,
                     deleted = row.replyDeleted == true,
                     captureProtected = row.replyCaptureProtected == true && row.replyDeleted != true,
+                    id = it,
                 )
             }
             return ChatItem(

@@ -31,6 +31,7 @@
     <string name="chat_protect_on">Screenshots blocked for this message</string>
     <string name="chat_actions">Message options</string>
     <string name="chat_reply">Reply</string>
+    <string name="chat_quote_show">Show the original message</string>
     <string name="chat_copy">Copy</string>
     <string name="chat_edit">Edit</string>
     <string name="chat_delete">Delete on this phone</string>

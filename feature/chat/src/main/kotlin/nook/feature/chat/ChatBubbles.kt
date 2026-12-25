@@ -1,8 +1,11 @@
 package nook.feature.chat
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,6 +36,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
@@ -40,8 +45,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
@@ -52,6 +59,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.min
+import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
 import nook.core.designsystem.component.NookIcon
 import nook.core.designsystem.icon.NookIcons
@@ -151,10 +160,14 @@ internal fun TextWithMeta(
     }
 }
 
-/** The time, "edited", reactions and, on my messages, the delivery ticks; one TalkBack phrase for all of them. */
+/**
+ * The time, "edited" and, on my messages, the delivery ticks; one TalkBack phrase for all of them, which also speaks
+ * the reactions shown in the chip under the bubble ([ReactionChip]).
+ */
 @Composable
 internal fun BubbleMeta(item: ChatItem, onBubble: Boolean = true) {
-    val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(item.timeMillis))
+    // Formatted once per message, not on every recomposition.
+    val time = remember(item.timeMillis) { DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(item.timeMillis)) }
     val edited = if (item.edited && !item.deleted) stringResource(R.string.chat_edited) else null
     val state = if (item.mine) stringResource(item.state.label()) else null
     val reactions = listOfNotNull(item.myReaction, item.partnerReaction)
@@ -176,7 +189,6 @@ internal fun BubbleMeta(item: ChatItem, onBubble: Boolean = true) {
             )
             .semantics(mergeDescendants = true) { contentDescription = spoken },
     ) {
-        if (reactions.isNotEmpty()) Text(reactions.joinToString(""), style = Nook.type.caption)
         if (edited != null) Text(edited, style = Nook.type.caption, color = color)
         Text(time, style = Nook.type.caption, color = color)
         if (item.mine) Ticks(item.state)
@@ -237,13 +249,25 @@ internal fun BubbleRow(
     onReply: () -> Unit,
     onTap: () -> Unit,
     onLongPress: () -> Unit,
+    highlighted: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val swipe = rememberSwipeToReply(item.id, enabled = !item.deleted, onReply = onReply)
     val bubble = item.sticker == null || item.deleted
+    // A shown original (a tapped quote) lights its row up briefly.
+    val flash by animateColorAsState(
+        if (highlighted) Nook.colors.us.copy(alpha = HIGHLIGHT_ALPHA) else Color.Transparent,
+        tween(Nook.motion.shortMillis),
+        label = "flash",
+    )
+    // Wide enough for prose, narrow enough to tell the sides apart on any phone.
+    val maxWidth = with(LocalDensity.current) {
+        min(BUBBLE_MAX_WIDTH, (LocalWindowInfo.current.containerSize.width * BUBBLE_SHARE).toDp())
+    }
     Box(
         Modifier
             .fillMaxWidth()
+            .background(flash)
             .padding(top = if (shape.runTop) Nook.spacing.xs else 2.dp)
             .padding(horizontal = Nook.spacing.xs)
             .then(swipe.modifier),
@@ -258,23 +282,63 @@ internal fun BubbleRow(
                 .alpha(swipe.progress),
         )
         Column(
-            Modifier
-                .offset { IntOffset(swipe.offset.value.roundToInt(), 0) }
-                .widthIn(max = BUBBLE_MAX_WIDTH)
-                .then(if (bubble) Modifier.bubbleSurface(item.mine, shape) else Modifier)
-                .combinedClickable(
-                    onClickLabel = stringResource(R.string.chat_actions),
-                    onLongClick = onLongPress,
-                    onClick = onTap,
-                )
-                .padding(
-                    start = if (bubble && !item.mine) TAIL_WIDTH + BUBBLE_PAD_H else BUBBLE_PAD_H,
-                    end = if (bubble && item.mine) TAIL_WIDTH + BUBBLE_PAD_H else BUBBLE_PAD_H,
-                    top = BUBBLE_PAD_V,
-                    bottom = BUBBLE_PAD_V,
-                ),
-        ) { content() }
+            Modifier.offset { IntOffset(swipe.offset.value.roundToInt(), 0) },
+            horizontalAlignment = if (item.mine) Alignment.End else Alignment.Start,
+        ) {
+            BubbleBody(item, shape, bubble, maxWidth, onTap, onLongPress, content)
+            ReactionChip(item)
+        }
     }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun BubbleBody(
+    item: ChatItem,
+    shape: RowShape,
+    bubble: Boolean,
+    maxWidth: Dp,
+    onTap: () -> Unit,
+    onLongPress: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        Modifier
+            .widthIn(max = maxWidth)
+            .then(if (bubble) Modifier.bubbleSurface(item.mine, shape) else Modifier)
+            .combinedClickable(
+                onClickLabel = stringResource(R.string.chat_actions),
+                onLongClick = onLongPress,
+                onClick = onTap,
+            )
+            .padding(
+                start = if (bubble && !item.mine) TAIL_WIDTH + BUBBLE_PAD_H else BUBBLE_PAD_H,
+                end = if (bubble && item.mine) TAIL_WIDTH + BUBBLE_PAD_H else BUBBLE_PAD_H,
+                top = BUBBLE_PAD_V,
+                bottom = BUBBLE_PAD_V,
+            ),
+    ) { content() }
+}
+
+/**
+ * The reactions as a small pill overlapping the bubble's lower edge, on its author's side. Silent for TalkBack: the
+ * bubble's meta phrase already speaks them.
+ */
+@Composable
+private fun ReactionChip(item: ChatItem) {
+    val reactions = listOfNotNull(item.myReaction, item.partnerReaction)
+    if (reactions.isEmpty() || item.deleted) return
+    Text(
+        reactions.joinToString(" "),
+        style = Nook.type.caption,
+        modifier = Modifier
+            .zIndex(1f)
+            .offset(y = -REACTION_OVERLAP)
+            .padding(horizontal = TAIL_WIDTH + Nook.spacing.xs)
+            .background(Nook.colors.surfaceRaised, Nook.shapes.pill)
+            .padding(horizontal = Nook.spacing.xs, vertical = 2.dp)
+            .clearAndSetSemantics {},
+    )
 }
 
 @Composable
@@ -325,15 +389,22 @@ private fun rememberSwipeToReply(key: String, enabled: Boolean, onReply: () -> U
     return SwipeToReply(offset, trigger, gesture.then(action))
 }
 
-/** The quoted message above a reply: a bar in the shared colour and two lines of its text. */
+/**
+ * The quoted message above a reply: a bar in the shared colour and two lines of its text. A tap shows the original
+ * when it is loaded ([onShow]).
+ */
 @Composable
-internal fun ReplyQuote(reply: ReplyPreview) {
+internal fun ReplyQuote(reply: ReplyPreview, onShow: () -> Unit = {}) {
     val text = if (reply.deleted || reply.body == null) stringResource(R.string.chat_deleted) else reply.body
     Row(
         Modifier
             .padding(bottom = Nook.spacing.xxs)
+            // Tappable, so at least the 48 dp touch target even for a one-line quote.
+            .heightIn(min = Nook.spacing.minTouchTarget)
             .height(IntrinsicSize.Min)
-            .background(Nook.colors.background.copy(alpha = QUOTE_ALPHA), Nook.shapes.input),
+            .background(Nook.colors.background.copy(alpha = QUOTE_ALPHA), Nook.shapes.input)
+            .clickable(onClickLabel = stringResource(R.string.chat_quote_show), onClick = onShow),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.width(QUOTE_BAR).fillMaxHeight().background(Nook.colors.us))
         Text(
@@ -348,6 +419,9 @@ internal fun ReplyQuote(reply: ReplyPreview) {
 
 internal val TAIL_WIDTH = 6.dp
 internal val BUBBLE_MAX_WIDTH = 320.dp
+private const val BUBBLE_SHARE = 0.78f
+private const val HIGHLIGHT_ALPHA = 0.18f
+private val REACTION_OVERLAP = 6.dp
 private val BUBBLE_PAD_H = 10.dp
 private val BUBBLE_PAD_V = 6.dp
 private val META_GAP = 8.dp

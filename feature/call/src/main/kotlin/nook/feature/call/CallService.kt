@@ -21,11 +21,14 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import nook.core.designsystem.secure.DiscreetMode
 import nook.core.designsystem.secure.DiscreetNotice
 import nook.core.designsystem.secure.NoticeText
+import nook.core.designsystem.secure.OwnedNotice
 import nook.feature.call.mode.CallModes
 import nook.feature.call.mode.CallNotification
 import javax.inject.Inject
@@ -35,6 +38,10 @@ import javax.inject.Inject
  * connection owns both. Its notification is neutral and low importance: no partner name and no content, and it is
  * hidden on the lock screen (VISIBILITY_SECRET). The only action ends the call. Not exported: only Nook's own
  * intents and its notification's immutable pending intents reach it.
+ *
+ * Discreet mode (ADR-102): this service alone posts its notification again in the neutral form when the mode turns on,
+ * and only while it is in the foreground. Its post, re-post and stop all run on the main thread, so a re-post can never
+ * follow its stopForeground and leave a notification nobody owns.
  */
 @AndroidEntryPoint
 class CallService : Service() {
@@ -46,6 +53,17 @@ class CallService : Service() {
 
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
+
+    /** Main thread only: whether the notification shows, and in which form (ADR-102). */
+    private val notice = OwnedNotice()
+
+    /** Main thread: the re-post follows every post and stop in order. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    override fun onCreate() {
+        super.onCreate()
+        scope.launch { DiscreetMode.on.collect { repostIfNeeded() } }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -63,7 +81,11 @@ class CallService : Service() {
 
     /** False when Android refuses the foreground service (for example started from the background). */
     private fun promote(types: Int): Boolean = try {
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(), types)
+        val discreet = DiscreetMode.on.value
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(discreet), types)
+        notice.posted(discreet)
+        // The mode may have turned on after it was read: the notification then goes neutral at once.
+        repostIfNeeded()
         true
     } catch (_: IllegalStateException) {
         false
@@ -71,7 +93,23 @@ class CallService : Service() {
         false
     }
 
+    /**
+     * Main thread. Posts the notification again in place, neutral, only while this service still shows it (ADR-102):
+     * never after [stop] or [onDestroy]. A failure leaves the notification as it was; it already carries no name.
+     */
+    private fun repostIfNeeded() {
+        if (!notice.needsRepost(DiscreetMode.on.value)) return
+        try {
+            getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification(discreet = true))
+            notice.posted(neutral = true)
+        } catch (_: RuntimeException) {
+            // Refused by the system: the ordinary words stay, which never name anyone (ADR-096).
+        }
+    }
+
     private fun stop() {
+        // Before the notification goes: from here no re-post can bring it back (ADR-102).
+        notice.ended()
         releaseLocks()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -79,6 +117,11 @@ class CallService : Service() {
 
     /** Every exit (hang-up, the system stopping the service, the process ending its call) releases both locks. */
     override fun onDestroy() {
+        notice.ended()
+        scope.cancel()
+        // A stopService from outside removed the notification before this ran; a re-post in that instant would have
+        // posted it again with nobody to remove it, so it goes here, after which nothing re-posts (ADR-102).
+        runCatching { getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID) }
         releaseLocks()
         super.onDestroy()
     }
@@ -121,7 +164,7 @@ class CallService : Service() {
         wakeLock = null
     }
 
-    private fun notification(): Notification {
+    private fun notification(discreet: Boolean): Notification {
         val manager = getSystemService(NotificationManager::class.java)
         if (manager != null) {
             val channel = NotificationChannel(
@@ -152,9 +195,10 @@ class CallService : Service() {
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .let { builder ->
                 // ADR-096: the same neutral words in every mode, a Private call above all (no name, no content, no
-                // mode); discreet mode says "New activity" instead (ADR-098).
+                // mode); discreet mode says "New activity" instead (ADR-098), re-posted by this service (ADR-102).
                 val ordinary = getString(CallNotification.contentFor(modes.state.value.active).title)
-                DiscreetNotice.apply(builder, this, NoticeText(ordinary, null, NotificationCompat.VISIBILITY_SECRET))
+                val text = NoticeText(ordinary, null, NotificationCompat.VISIBILITY_SECRET)
+                DiscreetNotice.applyOwned(builder, this, text, discreet)
             }
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(open)

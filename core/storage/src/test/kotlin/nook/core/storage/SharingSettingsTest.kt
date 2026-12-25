@@ -1,7 +1,9 @@
 package nook.core.storage
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -26,8 +28,16 @@ class SharingSettingsTest {
         val rows = HashMap<String, String>()
         var failReads = false
 
-        override suspend fun read(key: String): Outcome<String?> =
-            if (failReads) failure(ErrorCode.STORAGE_IO) else Outcome.Success(rows[key])
+        /** When set, a read of [heldKey] takes its value and then waits here before returning it. */
+        var hold: CompletableDeferred<Unit>? = null
+        var heldKey: String? = null
+
+        override suspend fun read(key: String): Outcome<String?> {
+            if (failReads) return failure(ErrorCode.STORAGE_IO)
+            val value = rows[key]
+            if (key == heldKey) hold?.await()
+            return Outcome.Success(value)
+        }
 
         override suspend fun write(key: String, value: String): Outcome<Unit> {
             rows[key] = value
@@ -97,6 +107,69 @@ class SharingSettingsTest {
         assertTrue(again.paused.value)
         assertFalse(again.shared(SharedItem.LocalTime).value)
         assertTrue(again.choice(SharedItem.LocalTime).value)
+    }
+
+    @Test
+    fun `only local time and sleep hours end with the pairing`() {
+        assertEquals(listOf("share.localTime", "share.sleepWindow"), SharedItem.PAIRING_SCOPED_KEYS)
+    }
+
+    @Test
+    fun `a pairing reset turns the old partner's consent off before it runs and keeps the phone's own choices`() =
+        runTest {
+            unlocked.value = true
+            val settings = settings()
+            settings.set(SharedItem.LocalTime, true)
+            settings.set(SharedItem.SleepWindow, true)
+            settings.set(SharedItem.Presence, false)
+            var seenDuringReset: Boolean? = null
+            val result = settings.resettingPairing {
+                seenDuringReset = settings.shared(SharedItem.LocalTime).value ||
+                    settings.shared(SharedItem.SleepWindow).value
+                // What PairingDao.resetPairingData does to these rows.
+                SharedItem.PAIRING_SCOPED_KEYS.forEach { rows.rows.remove(it) }
+                Outcome.Success(Unit)
+            }
+            assertEquals(Outcome.Success(Unit), result)
+            assertEquals("off before the rows go", false, seenDuringReset)
+            assertTrue(settings.ready.value)
+            assertFalse(settings.choice(SharedItem.LocalTime).value)
+            assertFalse(settings.choice(SharedItem.SleepWindow).value)
+            assertFalse("the phone's own choice stays", settings.choice(SharedItem.Presence).value)
+            assertTrue(settings.choice(SharedItem.TypingAndRead).value)
+            // A new partner starts from the defaults: nothing about the person's day is shared.
+            val next = settings()
+            assertFalse(next.shared(SharedItem.LocalTime).value)
+            assertFalse(next.shared(SharedItem.SleepWindow).value)
+        }
+
+    @Test
+    fun `a pairing reset that fails brings the kept choices back`() = runTest {
+        unlocked.value = true
+        val settings = settings()
+        settings.set(SharedItem.LocalTime, true)
+        val result = settings.resettingPairing { failure(ErrorCode.STORAGE_IO) }
+        assertTrue(result is Outcome.Failure)
+        assertTrue(settings.shared(SharedItem.LocalTime).value)
+    }
+
+    @Test
+    fun `a pause pressed while the choices are being read stays on`() = runTest {
+        val settings = settings()
+        val gate = CompletableDeferred<Unit>()
+        rows.hold = gate
+        rows.heldKey = "share.pausedAll"
+        // The reload reads the pause row as not paused, then waits.
+        unlocked.value = true
+        runCurrent()
+        val pausing = backgroundScope.launch { settings.setPaused(true) }
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(pausing.isCompleted)
+        assertEquals("on", rows.rows["share.pausedAll"])
+        assertTrue("the stale read never undoes the pause", settings.paused.value)
+        assertTrue(settings.sharedNow().values.none { it })
     }
 
     @Test

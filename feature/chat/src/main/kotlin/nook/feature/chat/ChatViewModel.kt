@@ -190,10 +190,12 @@ class ChatViewModel @Inject constructor(
         ratchet || room.securityAlert
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MILLIS), false)
     val notificationsHidden: StateFlow<Boolean> = notifier.hidden
-    val typingAndReadShared: StateFlow<Boolean> = sharing.shared(SharedItem.TypingAndRead)
-    val presenceShared: StateFlow<Boolean> = sharing.shared(SharedItem.Presence)
-    val writeAlertsShared: StateFlow<Boolean> = sharing.shared(SharedItem.WriteAlerts)
-    val earlyTextsShared: StateFlow<Boolean> = sharing.shared(SharedItem.EarlyTexts)
+
+    // The person's own choices, as Settings shows them: kept, and shown, while sharing is paused (ADR-092 item 4).
+    val typingAndReadChoice: StateFlow<Boolean> = sharing.choice(SharedItem.TypingAndRead)
+    val presenceChoice: StateFlow<Boolean> = sharing.choice(SharedItem.Presence)
+    val writeAlertsChoice: StateFlow<Boolean> = sharing.choice(SharedItem.WriteAlerts)
+    val earlyTextsChoice: StateFlow<Boolean> = sharing.choice(SharedItem.EarlyTexts)
 
     /** Applied at once: the next typing, receipt or quiet session follows the new choice. */
     fun setShared(item: SharedItem, on: Boolean) {

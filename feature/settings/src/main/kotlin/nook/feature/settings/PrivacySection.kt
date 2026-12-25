@@ -65,7 +65,10 @@ internal fun PrivacySection(privacy: PrivacySettings) {
     }
 }
 
-/** One row per shared item; while sharing is paused they read off and cannot be changed. */
+/**
+ * One row per shared item, showing the person's kept choice; while sharing is paused the rows are greyed out and cannot
+ * be changed, so the person sees what turning the pause off shares again.
+ */
 @Composable
 private fun SharedItemRows(privacy: PrivacySettings, enabled: Boolean) {
     NookSwitchRow(

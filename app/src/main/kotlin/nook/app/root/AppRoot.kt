@@ -466,12 +466,14 @@ private fun privacySettings(chat: ChatViewModel, skies: SkiesViewModel): Privacy
     val context = LocalContext.current
     val allowed by ScreenCapture.allowed.collectAsState()
     val hidden by chat.notificationsHidden.collectAsStateWithLifecycle()
-    val typingAndRead by chat.typingAndReadShared.collectAsStateWithLifecycle()
-    val presence by chat.presenceShared.collectAsStateWithLifecycle()
-    val writeAlerts by chat.writeAlertsShared.collectAsStateWithLifecycle()
-    val earlyTexts by chat.earlyTextsShared.collectAsStateWithLifecycle()
-    val localTime by skies.localTimeShared.collectAsStateWithLifecycle()
-    val sleepHours by skies.sleepShared.collectAsStateWithLifecycle()
+    // The kept choices, not the effective values: under "Pause all sharing" each row shows what turning the pause
+    // off would share again (ADR-092 item 4).
+    val typingAndRead by chat.typingAndReadChoice.collectAsStateWithLifecycle()
+    val presence by chat.presenceChoice.collectAsStateWithLifecycle()
+    val writeAlerts by chat.writeAlertsChoice.collectAsStateWithLifecycle()
+    val earlyTexts by chat.earlyTextsChoice.collectAsStateWithLifecycle()
+    val localTime by skies.localTimeChoice.collectAsStateWithLifecycle()
+    val sleepHours by skies.sleepChoice.collectAsStateWithLifecycle()
     val paused by skies.paused.collectAsStateWithLifecycle()
     return PrivacySettings(
         screenCaptureAllowed = allowed,

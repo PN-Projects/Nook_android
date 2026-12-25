@@ -121,6 +121,30 @@ class PersonalRegisterTest {
         assertEquals(Outcome.Success(Unit), a.register().publish(null))
     }
 
+    @Test
+    fun `an item without a value is neither person's and never carries or loses this phone's value`() = runTest {
+        val (a, b, wire) = pair()
+        // A partner build adds an item and never gives it a value: its value author reads as this phone's.
+        val stray = b.engine.newItemId()
+        assertEquals(Outcome.Success(Unit), b.engine.change(collection) { add(stray, TestTypes.ENTRY) })
+        wire.connect()
+        settle()
+        assertNull(a.register().view.first().mine)
+        assertEquals(Outcome.Success(Unit), a.register().publish("Asia/Kolkata"))
+        settle()
+        val mine = a.store.visible(collection.text).filter { it.item != stray.text }
+        assertEquals("a new item of this phone's, not the partner's", 1, mine.size)
+        assertEquals("Asia/Kolkata", b.register().view.first().partner)
+        assertEquals(Outcome.Success(Unit), a.register().publish(null))
+        settle()
+        assertNull(b.register().view.first().partner)
+        assertEquals(
+            "the partner's item is not this phone's to remove",
+            listOf(stray.text),
+            a.store.visible(collection.text).map { it.item },
+        )
+    }
+
     private companion object {
         const val SEED = 92L
     }

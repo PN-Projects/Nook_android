@@ -26,6 +26,7 @@ import nook.core.testing.MemorySharedStore
 import nook.core.testing.SchedulerClock
 import nook.core.testing.SeededRandomSource
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -185,6 +186,35 @@ class SkyPublisherTest {
     }
 
     @Test
+    fun `consent given to one partner is never carried to the next`() = runTest {
+        val (a, b, wire) = pair()
+        a.hours.save(night)
+        a.sharing.set(SharedItem.LocalTime, true)
+        a.sharing.set(SharedItem.SleepWindow, true)
+        wire.connect()
+        settle()
+        assertEquals(SkyShare(KOLKATA, night), b.view().partner)
+        wire.disconnect()
+        // Remove partner: what PartnerRecords does, the shared tables and the pairing-scoped rows in one transaction.
+        a.sharing.resettingPairing {
+            a.store.wipe()
+            a.rows.delete(SharedItem.PAIRING_SCOPED_KEYS)
+        }
+        settle()
+        assertFalse(a.sharing.shared(SharedItem.LocalTime).value)
+        assertFalse(a.sharing.shared(SharedItem.SleepWindow).value)
+        // Pair again, with someone else.
+        val c = SkyPhone(rank = 1, test = this, seed = 3, zone = ZoneId.of(SYDNEY))
+        runCurrent()
+        val next = SkyWire(a, c)
+        next.connect()
+        settle()
+        assertTrue("no 0x0401 value left this phone for the new partner", next.valuesFromA.isEmpty())
+        assertNull(c.view().partner)
+        assertNoTraceOf(c, KOLKATA)
+    }
+
+    @Test
     fun `the plan follows the choices`() {
         val zone = ZoneId.of(KOLKATA)
         val known = SleepState.Known(night)
@@ -239,7 +269,8 @@ class SkyPhone(val rank: Int, test: TestScope, seed: Long, zone: ZoneId) {
     ).also { it.start() }
     val unlocked = MutableStateFlow(true)
     val visible = MutableStateFlow(true)
-    val sharing = SharingSettings(MemoryRows(), unlocked, test.backgroundScope)
+    val rows = MemoryRows()
+    val sharing = SharingSettings(rows, unlocked, test.backgroundScope)
     val hours = SleepHours(MemorySleepRow(), unlocked, test.backgroundScope)
     val board = SharedSkyBoard(engine)
 
@@ -269,6 +300,10 @@ class MemoryRows : SharingRows {
     override suspend fun write(key: String, value: String): Outcome<Unit> {
         rows[key] = value
         return Outcome.Success(Unit)
+    }
+
+    fun delete(keys: List<String>) {
+        keys.forEach(rows::remove)
     }
 }
 

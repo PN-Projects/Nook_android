@@ -13,6 +13,7 @@ import nook.core.storage.db.SharedCollectionEntity
 import nook.core.storage.db.SharedItemEntity
 import nook.core.storage.db.SharedOpEntity
 import nook.core.storage.db.SharedSettingKeys
+import nook.core.storage.sharing.SharedItem
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -104,6 +105,22 @@ class SharedDaoTest {
         assertTrue(shared.allItems(LIST).isEmpty())
         assertNull(shared.setting(SharedSettingKeys.RANK))
         assertEquals("42", shared.setting(ChatSettingKeys.CHANGES_SENT_AT))
+    }
+
+    @Test
+    fun aPairingResetEndsConsentGivenToThatPartnerOnly() = runBlocking {
+        val shared = database.sharedDao()
+        SharedItem.PAIRING_SCOPED_KEYS.forEach { shared.putSetting(SettingEntity(it, "on")) }
+        shared.putSetting(SettingEntity("share.pausedAll", "on"))
+        shared.putSetting(SettingEntity("share.presence", "off"))
+
+        database.pairingDao().resetPairingData(now = 42)
+
+        // Local time and sleep hours were shared with the partner who is gone (ADR-092 item 10).
+        SharedItem.PAIRING_SCOPED_KEYS.forEach { assertNull(it, shared.setting(it)) }
+        // The pause and the older toggles are this phone's own.
+        assertEquals("on", shared.setting("share.pausedAll"))
+        assertEquals("off", shared.setting("share.presence"))
     }
 
     private fun collection(id: String, origin: Int = SharedAuthor.MINE, bytes: Long = 0) =

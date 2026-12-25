@@ -717,7 +717,7 @@ A value that breaks any of these rules, or has another version, is skipped by th
 | sleep minute | u16 | with bit 1 only: minute of the person's own day they usually fall asleep, 0 to 1439 |
 | wake minute | u16 | with bit 1 only: minute they usually wake, 0 to 1439, not equal to the sleep minute (smaller: the window crosses midnight) |
 
-- A field is in the bytes only while its own sharing toggle is on ("Local time and time zone", "Sleep hours") and sharing is not paused; with local time off nothing is written at all, and a value written before is removed (the item's Remove clears the value on both phones). A sleep window is never sent without the zone (ADR-092 item 3).
+- A field is in the bytes only while its own sharing toggle is on ("Local time and time zone", "Sleep hours") and sharing is not paused; with local time off nothing is written at all, and a value written before is removed (the item's Remove clears the value on both phones). This covers the 0x0401 share only: a countdown (0x0201) saved with "Show my time zone" keeps its zone until it is edited (ADR-092 Consequences). A sleep window is never sent without the zone (ADR-092 item 3). Both toggles end with the pairing, so nothing is written for a new partner until the person turns them on again (ADR-092 item 10).
 - A value that breaks any rule, has another version, or names a zone the receiver's time zone database does not know reads as "not shared", never shown wrong.
 - **Extension rule (frozen item types).** As for 0x5E01, the item-type set of 0x0401 is frozen at {1}; new fields (mood, battery band, home city) go in a new value version or a new collection type, never a new item type.
 

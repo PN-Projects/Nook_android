@@ -1,12 +1,15 @@
 package nook.core.storage.sharing
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import nook.core.common.platform.DispatcherProvider
 import nook.core.common.result.Outcome
@@ -14,7 +17,15 @@ import nook.core.storage.StorageSession
 import nook.core.storage.db.SettingEntity
 
 /** What one person may share about themselves with the partner (COUPLE_FEATURES.md section 4, CLAUDE.md rule 11). */
-enum class SharedItem(internal val key: String, internal val defaultOn: Boolean = true) {
+enum class SharedItem(
+    internal val key: String,
+    internal val defaultOn: Boolean = true,
+    /**
+     * The choice ends with the pairing ([SharingSettings.resettingPairing], ADR-092 item 10): consent to share it was
+     * given to one partner, never to whoever pairs next.
+     */
+    internal val pairingScoped: Boolean = false,
+) {
     /** "Typing…" and read receipts. Off: neither is ever sent. */
     TypingAndRead("share.typingAndRead"),
 
@@ -40,13 +51,22 @@ enum class SharedItem(internal val key: String, internal val defaultOn: Boolean 
      * This phone's time zone, for the partner's Two Skies and the overlap finder (ADR-092). Off by default: the zone
      * is not in any value sent, and turning it off withdraws the one shared before.
      */
-    LocalTime("share.localTime", defaultOn = false),
+    LocalTime("share.localTime", defaultOn = false, pairingScoped = true),
 
     /**
      * The person's usual sleep window (ADR-092); sent only while [LocalTime] is shared too, since wall-clock hours mean
      * nothing without their zone. Off by default.
      */
-    SleepWindow("share.sleepWindow", defaultOn = false),
+    SleepWindow("share.sleepWindow", defaultOn = false, pairingScoped = true),
+    ;
+
+    companion object {
+        /**
+         * Setting rows deleted with the pairing ([nook.core.storage.db.PairingDao.resetPairingData]): the choices
+         * consented to for one partner only. The pause and the older toggles are this phone's own and stay.
+         */
+        val PAIRING_SCOPED_KEYS: List<String> = entries.filter { it.pairingScoped }.map { it.key }
+    }
 }
 
 /**
@@ -88,6 +108,9 @@ interface SharingRows {
  *
  * Until storage unlocks and the choices are read ([ready]), every item reads as off, so nothing is shared before the
  * person's choice is known (the more private default). Reads are O(1) state; a change is one row.
+ *
+ * [load], [set], [setPaused] and [resettingPairing] run one at a time ([io]), so a reload that read the rows before a
+ * change can never apply its stale values after it (a pause pressed during the read stays on).
  */
 class SharingSettings(
     private val rows: SharingRows,
@@ -98,6 +121,7 @@ class SharingSettings(
         this(DatabaseSharingRows(session, dispatchers), session.isUnlocked, scope)
 
     private val lock = Any()
+    private val io = Mutex()
     private val choices = SharedItem.entries.associateWith { MutableStateFlow(false) }
     private val effective = SharedItem.entries.associateWith { MutableStateFlow(false) }
     private val pausedState = MutableStateFlow(false)
@@ -131,6 +155,10 @@ class SharingSettings(
      * (fail closed) and nothing is withdrawn on its account; the next unlock reads again.
      */
     suspend fun load() {
+        io.withLock { loadLocked() }
+    }
+
+    private suspend fun loadLocked() {
         val rowsRead = SharedItem.entries.associateWith { item -> rows.read(item.key) }
         val pause = rows.read(PAUSED_KEY)
         val complete = pause is Outcome.Success && rowsRead.values.all { it is Outcome.Success }
@@ -154,17 +182,32 @@ class SharingSettings(
     }
 
     /** Applies at once; the stored choice survives restarts. */
-    suspend fun set(item: SharedItem, on: Boolean): Outcome<Unit> {
+    suspend fun set(item: SharedItem, on: Boolean): Outcome<Unit> = io.withLock {
         val saved = rows.write(item.key, if (on) ON else OFF)
         if (saved is Outcome.Success) update { choices.getValue(item).value = on }
-        return saved
+        saved
     }
 
     /** Pauses or resumes every shared item at once; the individual choices are kept. */
-    suspend fun setPaused(on: Boolean): Outcome<Unit> {
+    suspend fun setPaused(on: Boolean): Outcome<Unit> = io.withLock {
         val saved = rows.write(PAUSED_KEY, if (on) ON else OFF)
         if (saved is Outcome.Success) update { pausedState.value = on }
-        return saved
+        saved
+    }
+
+    /**
+     * Runs [reset], the transaction that ends a pairing and deletes [SharedItem.PAIRING_SCOPED_KEYS] with it
+     * (ADR-092 item 10). The pairing-scoped items read off in memory before [reset] starts, so no sender acts on the
+     * old consent while or after the rows go, and the choices are read again afterwards, whatever [reset] did (a
+     * failed reset keeps the rows, and they come back). Nothing else changes the choices meanwhile.
+     */
+    suspend fun <R> resettingPairing(reset: suspend () -> R): R = io.withLock {
+        update { SharedItem.entries.filter { it.pairingScoped }.forEach { choices.getValue(it).value = false } }
+        try {
+            reset()
+        } finally {
+            withContext(NonCancellable) { loadLocked() }
+        }
     }
 
     /**

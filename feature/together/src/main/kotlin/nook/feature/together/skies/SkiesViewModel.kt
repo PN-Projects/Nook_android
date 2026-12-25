@@ -53,8 +53,9 @@ class SkiesViewModel @Inject constructor(
     /** The last save of the sleep hours failed (storage locked or unavailable): one quiet line. */
     val saveFailed: StateFlow<Boolean> = failed.asStateFlow()
 
-    val localTimeShared: StateFlow<Boolean> = sharing.shared(SharedItem.LocalTime)
-    val sleepShared: StateFlow<Boolean> = sharing.shared(SharedItem.SleepWindow)
+    /** The person's own choices, as Settings shows them: kept, and shown, while sharing is paused (ADR-092 item 4). */
+    val localTimeChoice: StateFlow<Boolean> = sharing.choice(SharedItem.LocalTime)
+    val sleepChoice: StateFlow<Boolean> = sharing.choice(SharedItem.SleepWindow)
     val paused: StateFlow<Boolean> = sharing.paused
 
     fun setLocalTimeShared(on: Boolean) = launchSave { sharing.set(SharedItem.LocalTime, on) }

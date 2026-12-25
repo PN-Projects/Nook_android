@@ -170,10 +170,14 @@ object CoreProviders {
         dispatchers: DispatcherProvider,
     ): StorageSession = StorageSession(context, random, dispatchers)
 
-    /** Partner, identity and pairing rows in the encrypted database (ADR-045). */
+    /**
+     * Partner, identity and pairing rows in the encrypted database (ADR-045). Ending a pairing also ends the sharing
+     * choices made for that partner, in memory before the rows go (ADR-092 item 10).
+     */
     @Provides
     @Singleton
-    fun partnerRecords(session: StorageSession): PartnerRecords = RoomPartnerRecords(session)
+    fun partnerRecords(session: StorageSession, sharing: SharingSettings): PartnerRecords =
+        RoomPartnerRecords(session, sharing)
 
     /** What this person shares with the partner (COUPLE_FEATURES.md section 4); read by chat and calls alike. */
     @Provides

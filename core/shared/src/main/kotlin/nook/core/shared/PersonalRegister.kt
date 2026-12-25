@@ -53,10 +53,15 @@ class PersonalRegister<T>(
      * Makes this phone's value [value], or withdraws it when null. Idempotent: publishing what is already present
      * writes nothing. PLATFORM_RESOURCE_EXHAUSTED when the collection is crowded (see [PersonalView.crowded]) and a
      * new item would be needed; otherwise the engine's errors (STORAGE_LOCKED while locked, PROTOCOL_OVERSIZE).
+     *
+     * Known limits (security review, ADR-092 item 1): the decision reads at most [MAX_ITEMS] items in identifier
+     * order, outside the write transaction. A partner build that crowds the collection with lower identifiers can
+     * push this phone's item out of that window, and a read that comes back empty (the shared state hidden, a query
+     * error) looks like "nothing of mine"; a withdrawal then writes nothing until the next change of input.
      */
     suspend fun publish(value: T?): Outcome<Unit> = writes.withLock {
         val items = engine.items(collection, MAX_ITEMS).first()
-        val mine = items.filter { !it.valueByPartner }
+        val mine = items.filter(::isMine)
         val bytes = value?.let(codec::encode)
         val keep = mine.firstOrNull()
         when {
@@ -86,7 +91,7 @@ class PersonalRegister<T>(
         for (item in items) {
             if (item.valueByPartner) {
                 if (partner == null || item.id.text > partner.id.text) partner = item
-            } else if (mine == null) {
+            } else if (mine == null && isMine(item)) {
                 mine = item
             }
         }
@@ -96,6 +101,13 @@ class PersonalRegister<T>(
             crowded = items.size >= MAX_ITEMS,
         )
     }
+
+    /**
+     * This phone's own item: one whose value this phone wrote. An item without a value is neither person's (its value
+     * author reads as this phone's by default, but a partner build may have added it): it is never chosen to carry
+     * this phone's value and never removed by a withdrawal.
+     */
+    private fun isMine(item: CollectionItem): Boolean = !item.valueByPartner && item.value != null
 
     companion object {
         /** Items read at most: one per phone, with room for a stray one while a fix travels. */

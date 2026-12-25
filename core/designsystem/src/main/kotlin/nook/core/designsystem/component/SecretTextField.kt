@@ -6,6 +6,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.contextmenu.data.TextContextMenuKeys
 import androidx.compose.foundation.text.contextmenu.modifier.filterTextContextMenuComponents
 import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.KeyboardActionHandler
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
@@ -115,11 +116,14 @@ fun NookTextField(
     modifier: Modifier = Modifier,
     keyboardType: KeyboardType = KeyboardType.Uri,
     imeAction: ImeAction = ImeAction.Next,
+    /** Runs on the keyboard's action key instead of its default (for example, adding a list item on Done). */
+    onImeAction: (() -> Unit)? = null,
 ) {
     InterceptPlatformTextInput(NoPersonalizedLearning) {
         OutlinedTextField(
             state = state,
             inputTransformation = InputTransformation.maxLengthTrim(maxLength),
+            onKeyboardAction = onImeAction?.let { action -> KeyboardActionHandler { action() } },
             label = { Text(label, style = Nook.type.label) },
             textStyle = Nook.type.body,
             lineLimits = TextFieldLineLimits.SingleLine,

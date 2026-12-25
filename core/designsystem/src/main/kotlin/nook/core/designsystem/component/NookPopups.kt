@@ -33,9 +33,10 @@ import nook.core.designsystem.pip.LocalPictureInPicture
  * Every dialog and popup window in Nook (ADR-097 amendment M1). A dialog or popup is a window of its own, which the
  * activity's picture-in-picture layers cannot blank, so each wrapper:
  * - composes nothing while the activity is in picture in picture ([LocalPictureInPicture]): a dialog that would open
- *   then never gets a window, and one already open is removed the moment the window opens (its caller's state is
- *   kept, so it shows again once Nook is full screen and the lock has checked the return);
- * - holds a [DialogWindows] handle for as long as its window can exist, so picture in picture is refused meanwhile.
+ *   then never gets a window;
+ * - holds a [DialogWindows] handle for as long as its window can exist, so picture in picture is refused meanwhile,
+ *   and a window that opens while one is open is closed at once (the activity and its task finish; the dialog may
+ *   draw in the small window for a frame or two before the recomposition removes it).
  *
  * Parameters and defaults are those of the wrapped composables, so a call site changes only the name. O(1) each.
  */

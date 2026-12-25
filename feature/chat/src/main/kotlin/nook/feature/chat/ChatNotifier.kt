@@ -16,14 +16,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import nook.core.common.platform.NotificationQuiet
 import nook.core.common.result.Outcome
 import nook.core.storage.db.ChatSettingKeys
 import nook.core.storage.notice.NoticeMirror
 
 /**
  * The chat notification (FR-CHAT-9): always the same words, "New message", never a name, never content, never a
- * count; hidden on a secure lock screen; none while the chat is on screen; none at all when the person turned them
- * off. One notification is replaced, never stacked.
+ * count; hidden on a secure lock screen; none while the chat is on screen; none during a Private call
+ * ([NotificationQuiet], ADR-096); none at all when the person turned them off. One notification is replaced, never
+ * stacked.
  */
 class ChatNotifier(private val context: Context, private val store: ChatStore) {
     /**
@@ -84,7 +86,7 @@ class ChatNotifier(private val context: Context, private val store: ChatStore) {
     }
 
     fun onIncoming(count: Int) {
-        val wanted = count > 0 && !chatVisible && !hiddenState.value
+        val wanted = shouldPost(count, chatVisible, hiddenState.value, NotificationQuiet.quiet.value)
         if (!wanted || !allowed()) return
         ensureChannel()
         val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
@@ -140,13 +142,20 @@ class ChatNotifier(private val context: Context, private val store: ChatStore) {
         manager.createNotificationChannel(channel)
     }
 
-    private companion object {
-        const val CHANNEL_ID = "nook.chat"
-        const val NOTIFICATION_ID = 2
-        const val REQUEST_OPEN = 20
-        const val HIDDEN = ChatSettingKeys.NOTIFICATIONS_HIDDEN
-        const val ON = "1"
-        const val OFF = "0"
-        const val WAITING_GAP_MILLIS = 60_000L
+    internal companion object {
+        /**
+         * Whether a message notice may be posted (pure, tested): something arrived, the chat is not on screen, the
+         * person did not hide notices, and no Private call is running ([quiet], ADR-096). O(1).
+         */
+        fun shouldPost(count: Int, chatVisible: Boolean, hidden: Boolean, quiet: Boolean): Boolean =
+            count > 0 && !chatVisible && !hidden && !quiet
+
+        private const val CHANNEL_ID = "nook.chat"
+        private const val NOTIFICATION_ID = 2
+        private const val REQUEST_OPEN = 20
+        private const val HIDDEN = ChatSettingKeys.NOTIFICATIONS_HIDDEN
+        private const val ON = "1"
+        private const val OFF = "0"
+        private const val WAITING_GAP_MILLIS = 60_000L
     }
 }

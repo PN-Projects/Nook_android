@@ -11,9 +11,11 @@ import java.time.ZoneId
  *
  * - [Standard]: a voice or video call as before.
  * - [Private]: the secure window flag for the whole call whatever the screenshot setting (ADR-059), video surfaces
- *   secure too, no snapshot affordance, and the neutral call notification.
- * - [Sleep]: audio only, the Quiet Voice Opus profile (CALL_QUALITY.md section 3.2), a near-black minimal screen that
- *   is allowed to turn off, and an optional timer that ends the call.
+ *   secure too, no snapshot affordance, the neutral call notification, and no other Nook notification posted while
+ *   it runs (NotificationQuiet).
+ * - [Sleep]: audio only, the Quiet Voice Opus profile (CALL_QUALITY.md section 3.2), a near-black, very dim minimal
+ *   screen kept on like every call's (it goes dark only against a cheek on the earpiece), and an optional timer that
+ *   ends the call.
  */
 enum class CallMode { Standard, Private, Sleep }
 
@@ -75,10 +77,14 @@ sealed interface CallModeEvent {
  * - A mode is chosen before its call starts ([CallModeState.Armed]) and takes effect when the call becomes active, if
  *   that happens within [ARM_WINDOW_MILLIS]; a call that becomes active otherwise (joined from the ringing strip, or
  *   after a stale choice) is [CallMode.Standard].
+ * - Except Private, which is never downgraded (security review M-2): a Private choice holds until the next call
+ *   becomes active or a new choice replaces it, however long the call takes to start. Private only adds
+ *   restrictions, so a late one costs nothing; Sleep has side effects (a timer that hangs up, another audio profile),
+ *   so only Sleep lapses with its window.
  * - A choice during a running call is ignored: the mode of a running call changes only by [CallModeEvent.MakePrivate].
  * - The end of a running call always returns to [CallModeState.Idle], so nothing of a mode outlives its call. A
- *   choice not yet in force survives a "no call" and lapses by [CallModeEvent.Expire]: a Private choice is never
- *   silently dropped by the order in which the call's first state is seen.
+ *   choice not yet in force survives a "no call"; a lapsing one ends by [CallModeEvent.Expire]: a Private choice is
+ *   never silently dropped by the order in which the call's first state is seen, nor by a slow start.
  */
 object CallModeMachine {
     /** The permission prompt comes before the choice, so the call starts at once; this bounds a call that never did. */
@@ -90,14 +96,20 @@ object CallModeMachine {
         is CallModeEvent.CallActive -> when (state) {
             is CallModeState.Running -> state
             is CallModeState.Armed ->
-                CallModeState.Running(if (fresh(state, event.atMillis)) state.mode else CallMode.Standard)
+                CallModeState.Running(
+                    if (!lapses(state.mode) || fresh(state, event.atMillis)) state.mode else CallMode.Standard,
+                )
             CallModeState.Idle -> CallModeState.Running(CallMode.Standard)
         }
         // A choice waits for its call even through a "no call" seen first (the call's state is collected
         // asynchronously, and its first value is no call); it lapses only by Expire.
         CallModeEvent.CallEnded -> if (state is CallModeState.Armed) state else CallModeState.Idle
         is CallModeEvent.Expire ->
-            if (state is CallModeState.Armed && !fresh(state, event.atMillis)) CallModeState.Idle else state
+            if (state is CallModeState.Armed && lapses(state.mode) && !fresh(state, event.atMillis)) {
+                CallModeState.Idle
+            } else {
+                state
+            }
         CallModeEvent.MakePrivate ->
             if (state is CallModeState.Running && state.mode == CallMode.Standard) {
                 CallModeState.Running(CallMode.Private)
@@ -113,6 +125,9 @@ object CallModeMachine {
                 state
             }
     }
+
+    /** Whether a choice of [mode] lapses after [ARM_WINDOW_MILLIS]; a Private choice never does (fail closed). */
+    fun lapses(mode: CallMode): Boolean = mode != CallMode.Private
 
     /** Within the window, measured forwards only (a boot-elapsed clock never goes back, but stay total anyway). */
     private fun fresh(armed: CallModeState.Armed, nowMillis: Long): Boolean =
@@ -135,6 +150,15 @@ object CallModePolicy {
 
     /** A consented snapshot (COUPLE_FEATURES.md H1, not built yet) is never offered in a Private call. */
     fun snapshotAllowed(state: CallModeState): Boolean = state.active != CallMode.Private
+
+    /**
+     * Every call screen, Sleep included, keeps the screen on (security review H-1). A screen timeout stops the
+     * activity; the app lock then locks storage and ADR-061 ends the call, which no mode may weaken. A Sleep call's
+     * screen goes dark only by the proximity sensor on the earpiece, and is otherwise very dim.
+     */
+    fun keepsScreenOn(mode: CallMode): Boolean = when (mode) {
+        CallMode.Standard, CallMode.Private, CallMode.Sleep -> true
+    }
 
     /** Live reactions (ADR-090) are live-only and never stored, so a Private call keeps them; Sleep hides them. */
     fun showsReactions(state: CallModeState): Boolean = state.active != CallMode.Sleep

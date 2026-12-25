@@ -7,6 +7,7 @@ import android.os.PowerManager
 import android.text.format.DateFormat
 import android.view.WindowManager
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -48,16 +49,22 @@ import nook.core.designsystem.component.NookIconButton
 import nook.core.designsystem.icon.NookIcons
 import nook.core.designsystem.theme.Nook
 import nook.core.designsystem.theme.inkOn
+import nook.feature.call.mode.CallMode
+import nook.feature.call.mode.CallModePolicy
 import nook.feature.call.mode.CallModeState
 import nook.feature.call.mode.SleepTimerOption
 
 /**
  * A Sleep call (ADR-096, COUPLE_FEATURES.md section F): a near-black screen with a dim night clock, the call's status,
- * the timer choices and large Speaker, Mute and End buttons (88 dp for Mute and End, never smaller than 48 dp).
+ * the timer choices, Cover (one tap, FR-CALL-4) and large Speaker, Mute and End buttons (88 dp for Mute and End,
+ * never smaller than 48 dp).
  *
- * - The screen is not kept on (unlike other calls): it may time out, and the call goes on behind it (CallService).
+ * - The screen is kept on, as in every call ([CallModePolicy.keepsScreenOn]): a screen timeout stops the activity,
+ *   the app lock then locks storage and ADR-061 ends the call (security review H-1). Sleep never weakens that.
  * - While it shows, the window's brightness is turned right down, and put back when it leaves.
  * - On the earpiece, a proximity wake lock turns the screen off against a cheek or a pillow; never on the speaker.
+ *   That is the only way the screen goes dark during a Sleep call (not yet checked on a device that it does not stop
+ *   the activity).
  * - Nothing on it moves (only the clock's digits change once a minute), so reduce motion has nothing to remove.
  *   Live reactions do not float here (a flash on a dark screen at night is not wanted); they are live-only anyway.
  */
@@ -65,6 +72,7 @@ import nook.feature.call.mode.SleepTimerOption
 internal fun SleepCallScreen(viewModel: CallViewModel) {
     val view by viewModel.view.collectAsStateWithLifecycle()
     val mode by viewModel.mode.collectAsStateWithLifecycle()
+    if (CallModePolicy.keepsScreenOn(CallMode.Sleep)) KeepScreenOn()
     DimWindow()
     ProximityScreenOff(enabled = !view.speakerphone)
     Column(
@@ -89,6 +97,17 @@ internal fun SleepCallScreen(viewModel: CallViewModel) {
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
+        if (view.covered) {
+            // A cover carried over from an earlier call is never silent here (FR-CALL-4).
+            Spacer(Modifier.height(Nook.spacing.sm))
+            Text(
+                stringResource(R.string.call_covered),
+                style = Nook.type.body,
+                color = dim(),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
         Spacer(Modifier.weight(1f))
         SleepTimerChoices(mode, viewModel)
         Spacer(Modifier.height(Nook.spacing.md))
@@ -98,7 +117,9 @@ internal fun SleepCallScreen(viewModel: CallViewModel) {
             color = dim(),
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(Nook.spacing.lg))
+        Spacer(Modifier.height(Nook.spacing.md))
+        CoverChip(view.covered, viewModel::toggleCover)
+        Spacer(Modifier.height(Nook.spacing.md))
         SleepControls(view.speakerphone, view.local.microphoneOn, viewModel)
     }
 }
@@ -177,6 +198,23 @@ private fun TimerChip(option: SleepTimerOption, selected: Boolean, onClick: () -
             .background(if (selected) ink else Nook.colors.scrim)
             .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.sm),
+    )
+}
+
+/** Cover and Uncover, one tap away and never hidden (FR-CALL-4, UX_SPEC.md 3.4), at least 48 dp tall. */
+@Composable
+private fun CoverChip(covered: Boolean, onClick: () -> Unit) {
+    val ink = Nook.colors.onMedia.copy(alpha = DIM_ALPHA)
+    Text(
+        text = stringResource(if (covered) R.string.call_uncover else R.string.call_cover),
+        style = Nook.type.label,
+        color = if (covered) inkOn(ink) else ink,
+        modifier = Modifier
+            .sizeIn(minHeight = Nook.spacing.minTouchTarget, minWidth = Nook.spacing.minTouchTarget)
+            .clip(Nook.shapes.pill)
+            .background(if (covered) ink else Nook.colors.scrim)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = Nook.spacing.lg, vertical = Nook.spacing.sm),
     )
 }
 

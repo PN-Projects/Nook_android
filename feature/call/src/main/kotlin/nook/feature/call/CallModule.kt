@@ -29,6 +29,7 @@ import nook.core.common.log.debug
 import nook.core.common.platform.DeliveryHold
 import nook.core.common.platform.DispatcherProvider
 import nook.core.common.platform.NookClock
+import nook.core.common.platform.NotificationQuiet
 import nook.core.common.platform.SecureRandomSource
 import nook.core.crypto.DomainLabel
 import nook.core.crypto.keystore.AndroidKeystoreKeyWrapper
@@ -299,7 +300,15 @@ object CallModule {
 
             override fun hangup() = coordinator.hangup()
         }
-        return CallModes(controls, clock, ZoneId::systemDefault, scope, ScreenCapture::protect).also { it.start() }
+        // A Private call holds the secure flag and the notification quiet (ADR-096) for exactly as long as it runs.
+        return CallModes(
+            controls,
+            clock,
+            ZoneId::systemDefault,
+            scope,
+            ScreenCapture::protect,
+            NotificationQuiet::hold,
+        ).also { it.start() }
     }
 
     /** One ringer for the process: the room connection and the Companion Link share its single sound. */

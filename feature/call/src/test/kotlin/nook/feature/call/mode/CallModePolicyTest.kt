@@ -64,6 +64,21 @@ class CallModePolicyTest {
         assertFalse("no format argument", title.contains('%'))
     }
 
+    /** Security review H-1: no mode lets the screen time out, since a timeout locks Nook and ends the call. */
+    @Test
+    fun everyModeKeepsTheScreenOn() {
+        for (mode in CallMode.entries) assertTrue(mode.toString(), CallModePolicy.keepsScreenOn(mode))
+    }
+
+    /** CLAUDE.md rule 20 (security review H-1): the Sleep copy never promises the call outlives a lock. */
+    @Test
+    fun theSleepCopySaysALockEndsTheCall() {
+        val hint = string("call_sleep_hint")
+        assertFalse(hint.contains("call goes on", ignoreCase = true))
+        assertTrue(hint.contains("ends the call"))
+        assertFalse(string("call_mode_sleep_note").contains("may turn off"))
+    }
+
     @Test
     fun sleepUsesQuietVoiceOrDataSaverAndOtherModesKeepThePersonsProfile() {
         assertEquals(AudioProfile.QuietVoice, CallAudio.profileFor(CallMode.Sleep, lowData = false))

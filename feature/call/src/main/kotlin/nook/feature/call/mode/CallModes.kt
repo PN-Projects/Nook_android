@@ -37,8 +37,9 @@ interface CallModeControls {
 /**
  * The call's Date Mode on this phone (ADR-096): runs [CallModeMachine] and carries out what each state needs.
  *
- * - **Private:** holds one [protect] handle (ScreenCapture.protect, ADR-059) from the moment the call is active until
- *   it ends, so every window and every video surface is secure for the whole call, whatever the screenshot setting.
+ * - **Private:** holds one [protect] handle (ScreenCapture.protect, ADR-059) and one [quiet] handle
+ *   (NotificationQuiet.hold) from the moment the call is active until it ends, so every window and every video
+ *   surface is secure for the whole call, whatever the screenshot setting, and no notifier posts meanwhile.
  * - **Sleep:** replaces the Opus profile for that call only ([CallAudio]) and puts the person's own profile back when
  *   the call ends or the choice lapses, unless they changed it during the call (the Quality Lab). A timer ends the
  *   call by an ordinary hang-up; the call's partial wake lock (CallService) keeps the process awake for it.
@@ -54,11 +55,13 @@ class CallModes(
     private val zone: () -> ZoneId,
     private val scope: CoroutineScope,
     private val protect: () -> AutoCloseable,
+    private val quiet: () -> AutoCloseable,
 ) {
     private val stateFlow = MutableStateFlow<CallModeState>(CallModeState.Idle)
     val state: StateFlow<CallModeState> = stateFlow.asStateFlow()
 
     private var protection: AutoCloseable? = null
+    private var quieting: AutoCloseable? = null
     private var timer: Job? = null
     private var timerEnd: Long? = null
     private var expiry: Job? = null
@@ -119,14 +122,20 @@ class CallModes(
         scheduleExpiry(next)
     }
 
-    /** Protection is taken in the same call that makes the call Private, before anything else runs on the thread. */
+    /**
+     * Protection and quiet are taken in the same call that makes the call Private, before anything else runs on the
+     * thread, and released together when it is no longer Private.
+     */
     private fun protectIfNeeded(state: CallModeState) {
         val wanted = CallModePolicy.protectsWindow(state)
-        if (wanted && protection == null) {
-            protection = protect()
-        } else if (!wanted) {
+        if (wanted) {
+            if (protection == null) protection = protect()
+            if (quieting == null) quieting = quiet()
+        } else {
             protection?.let { handle -> runCatching { handle.close() } }
             protection = null
+            quieting?.let { handle -> runCatching { handle.close() } }
+            quieting = null
         }
     }
 
@@ -166,7 +175,8 @@ class CallModes(
     private fun scheduleExpiry(state: CallModeState) {
         expiry?.cancel()
         expiry = null
-        val armed = state as? CallModeState.Armed ?: return
+        // A Private choice never lapses (CallModeMachine): there is nothing to schedule, and no Expire loop.
+        val armed = (state as? CallModeState.Armed)?.takeIf { CallModeMachine.lapses(it.mode) } ?: return
         expiry = scope.launch {
             delay((armed.armedAtMillis + CallModeMachine.ARM_WINDOW_MILLIS + 1 - now()).coerceAtLeast(0))
             dispatch(CallModeEvent.Expire(now()))

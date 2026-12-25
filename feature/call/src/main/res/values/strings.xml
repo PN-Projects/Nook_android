@@ -125,14 +125,14 @@
     <string name="call_mode_voice_note">Just your voices.</string>
     <string name="call_mode_video_note">See each other.</string>
     <string name="call_mode_private">Private video call</string>
-    <string name="call_mode_private_note">No screenshots or screen recording on this phone for the whole call, and the notification only says a call is in progress. Your partner\'s phone follows its own settings.</string>
+    <string name="call_mode_private_note">No screenshots, screen recording or new Nook notifications on this phone for the whole call, and the call\'s own notification only says a call is in progress. Your partner\'s phone follows its own settings.</string>
     <string name="call_mode_sleep">Sleep call</string>
-    <string name="call_mode_sleep_note">Voice only, a dark screen that may turn off, and a timer if you like.</string>
+    <string name="call_mode_sleep_note">Voice only, a very dim screen that turns off against your cheek, and a timer if you like.</string>
     <string name="call_mode_movie">Movie night</string>
     <string name="call_mode_movie_note">Watch a film together.</string>
     <string name="call_mode_cancel">Not now</string>
     <string name="call_private_chip">Private</string>
-    <string name="call_private_on">Private call: no screenshots or screen recording on this phone until the call ends.</string>
+    <string name="call_private_on">Private call: no screenshots, screen recording or new Nook notifications on this phone until the call ends.</string>
     <string name="call_make_private">Make private</string>
     <string name="call_sleep_title">Sleep call</string>
     <string name="call_sleep_timer">End the call</string>
@@ -144,5 +144,5 @@
     <string name="call_sleep_ends_in">Ends in %1$s</string>
     <string name="call_sleep_left_hours">%1$d h %2$02d min</string>
     <string name="call_sleep_left_minutes">%1$d min</string>
-    <string name="call_sleep_hint">The screen can turn off. Your call goes on.</string>
+    <string name="call_sleep_hint">The screen stays very dim and turns off against your cheek on the earpiece. Leaving Nook or locking your phone ends the call, as with any call.</string>
 </resources>

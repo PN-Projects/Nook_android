@@ -77,12 +77,14 @@ class CallModesTest {
     private class Fixture(scope: TestScope) {
         val controls = FakeControls()
         val protections = Protections()
+        val quiets = Protections()
         val modes = CallModes(
             controls,
             SchedulerClock(scope.testScheduler),
             { ZoneOffset.UTC },
             scope.backgroundScope,
             protections::protect,
+            quiets::protect,
         ).also {
             it.start()
             // As in the app: the call's first state (no call) is seen before anything is chosen.
@@ -102,10 +104,12 @@ class CallModesTest {
         runCurrent()
         assertEquals(CallMode.Private, f.modes.state.value.active)
         assertEquals(1, f.protections.open)
+        assertEquals("notifications are quiet for the whole call", 1, f.quiets.open)
         f.controls.active.value = false
         runCurrent()
         assertEquals(CallModeState.Idle, f.modes.state.value)
         assertEquals("released when the call ends", 0, f.protections.open)
+        assertEquals("notifications come back when the call ends", 0, f.quiets.open)
         assertEquals("the person's profile is untouched", AudioProfile.HighFidelity, f.controls.profile)
     }
 
@@ -115,15 +119,43 @@ class CallModesTest {
         f.controls.active.value = true
         runCurrent()
         assertEquals(CallMode.Standard, f.modes.state.value.active)
+        assertEquals("a standard call does not quiet notifications", 0, f.quiets.open)
         f.modes.makePrivate()
         assertEquals("synchronously, in the same call", 1, f.protections.open)
+        assertEquals(1, f.quiets.open)
         f.modes.makePrivate()
         assertEquals(1, f.protections.taken)
+        assertEquals(1, f.quiets.taken)
         f.modes.place(CallModeOption.Voice, cameraGranted = true)
         assertEquals("a choice mid-call keeps it private", 1, f.protections.open)
         f.controls.active.value = false
         runCurrent()
         assertEquals(0, f.protections.open)
+        assertEquals(0, f.quiets.open)
+    }
+
+    /** Security review M-2: a slow start never turns a Private choice into a standard call. */
+    @Test
+    fun aPrivateChoiceSurvivesASlowStart() = runTest {
+        val f = Fixture(this)
+        f.modes.place(CallModeOption.PrivateVideo, cameraGranted = true)
+        advanceTimeBy(10 * CallModeMachine.ARM_WINDOW_MILLIS)
+        runCurrent()
+        assertEquals(CallModeState.Armed(CallMode.Private, 0), f.modes.state.value)
+        f.controls.active.value = true
+        runCurrent()
+        assertEquals(CallMode.Private, f.modes.state.value.active)
+        assertEquals(1, f.protections.open)
+        assertEquals(1, f.quiets.open)
+    }
+
+    @Test
+    fun aSleepCallQuietsNothing() = runTest {
+        val f = Fixture(this)
+        f.modes.place(CallModeOption.Sleep, cameraGranted = false)
+        f.controls.active.value = true
+        runCurrent()
+        assertEquals(0, f.quiets.open)
     }
 
     @Test

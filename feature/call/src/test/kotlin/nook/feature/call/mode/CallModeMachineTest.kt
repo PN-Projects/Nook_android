@@ -33,13 +33,28 @@ class CallModeMachineTest {
     }
 
     @Test
-    fun aCallWithoutAFreshChoiceIsStandard() {
+    fun aCallWithoutAFreshSleepChoiceIsStandard() {
         assertEquals(CallMode.Standard, reduce(idle, CallModeEvent.CallActive(0)).active)
-        val stale = CallModeState.Armed(CallMode.Private, armedAtMillis = 0)
+        val stale = CallModeState.Armed(CallMode.Sleep, armedAtMillis = 0)
         assertEquals(CallMode.Standard, reduce(stale, CallModeEvent.CallActive(ARM_WINDOW_MILLIS + 1)).active)
-        assertEquals(CallMode.Private, reduce(stale, CallModeEvent.CallActive(ARM_WINDOW_MILLIS)).active)
+        assertEquals(CallMode.Sleep, reduce(stale, CallModeEvent.CallActive(ARM_WINDOW_MILLIS)).active)
         // A clock that went backwards (never with boot time) is not trusted either.
         assertEquals(CallMode.Standard, reduce(stale, CallModeEvent.CallActive(-1)).active)
+    }
+
+    /** Security review M-2: a Private choice is never downgraded by a slow start, a stale clock or an Expire. */
+    @Test
+    fun aPrivateChoiceIsNeverDowngraded() {
+        val armed = CallModeState.Armed(CallMode.Private, armedAtMillis = 0)
+        for (at in listOf(-1L, 0L, ARM_WINDOW_MILLIS, ARM_WINDOW_MILLIS + 1, Long.MAX_VALUE)) {
+            assertEquals(CallMode.Private, reduce(armed, CallModeEvent.CallActive(at)).active)
+            assertEquals("a Private choice does not lapse", armed, reduce(armed, CallModeEvent.Expire(at)))
+        }
+        val expiredFirst = reduce(armed, CallModeEvent.Expire(ARM_WINDOW_MILLIS + 1))
+        assertEquals(CallMode.Private, reduce(expiredFirst, CallModeEvent.CallActive(ARM_WINDOW_MILLIS + 2)).active)
+        // Only a new choice replaces it.
+        val replaced = reduce(armed, CallModeEvent.Choose(CallMode.Standard, 5))
+        assertEquals(CallMode.Standard, reduce(replaced, CallModeEvent.CallActive(6)).active)
     }
 
     @Test
@@ -47,6 +62,8 @@ class CallModeMachineTest {
         val armed = CallModeState.Armed(CallMode.Sleep, armedAtMillis = 100)
         assertEquals(armed, reduce(armed, CallModeEvent.Expire(100 + ARM_WINDOW_MILLIS)))
         assertEquals(idle, reduce(armed, CallModeEvent.Expire(101 + ARM_WINDOW_MILLIS)))
+        val standard = CallModeState.Armed(CallMode.Standard, armedAtMillis = 100)
+        assertEquals(idle, reduce(standard, CallModeEvent.Expire(101 + ARM_WINDOW_MILLIS)))
         val running = CallModeState.Running(CallMode.Sleep)
         assertEquals("a running call never expires", running, reduce(running, CallModeEvent.Expire(Long.MAX_VALUE)))
     }
@@ -103,7 +120,10 @@ class CallModeMachineTest {
         assertEquals(CallMode.Private, reduce(still, CallModeEvent.CallActive(10)).active)
     }
 
-    /** Invariants over any sequence: total, no mode survives an end, Private never lifts mid-call. */
+    /**
+     * Invariants over any sequence: total, no mode survives an end, Private never lifts mid-call, and a Private choice
+     * is never downgraded before its call (security review M-2).
+     */
     @Test
     fun randomSequencesKeepTheInvariants() = runTest {
         checkAll(PropTestConfig(seed = SEED, iterations = PROPERTY_RUNS), Arb.list(events, 0..40)) { sequence ->
@@ -112,6 +132,10 @@ class CallModeMachineTest {
                 val next = reduce(state, event)
                 if (event == CallModeEvent.CallEnded) {
                     assertEquals(if (state is CallModeState.Armed) state else idle, next)
+                }
+                if (state is CallModeState.Armed && state.mode == CallMode.Private && event !is CallModeEvent.Choose) {
+                    val kept = next == state || next == CallModeState.Running(CallMode.Private)
+                    assertTrue("a Private choice is kept until its call or a new choice", kept)
                 }
                 if (state is CallModeState.Running && next is CallModeState.Running) {
                     if (state.mode == CallMode.Private) assertEquals(CallMode.Private, next.mode)

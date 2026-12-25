@@ -296,7 +296,7 @@ fun CallScreen(viewModel: CallViewModel, quality: (@Composable (onClose: () -> U
 }
 
 @Composable
-private fun KeepScreenOn() {
+internal fun KeepScreenOn() {
     val host = LocalView.current
     DisposableEffect(host) {
         host.keepScreenOn = true

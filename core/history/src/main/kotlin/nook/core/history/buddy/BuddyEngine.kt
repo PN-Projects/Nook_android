@@ -671,7 +671,7 @@ class BuddyEngine(
     private suspend fun onMessage(current: Session, payload: ByteArray) {
         val message = when (val decoded = BuddyCodec.decode(payload)) {
             is Outcome.Success -> decoded.value
-            // PROTOCOL.md section 16.4: bit 30 means exactly these four messages (a new type, reason or flag needs a
+            // PROTOCOL.md section 16.5: bit 30 means exactly these four messages (a new type, reason or flag needs a
             // new Caps bit), so a type 16 payload that does not decode is authenticated by the ratchet yet malformed,
             // which only a broken or hostile peer sends: the session ends as a security failure (security re-review
             // L1, ENGINEERING_STANDARDS 2.9: no unbounded stream of silently dropped input).

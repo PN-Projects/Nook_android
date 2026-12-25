@@ -6,6 +6,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
@@ -34,7 +35,8 @@ import java.time.ZoneId
 object SkyCollections {
     val skies: CollectionId = CollectionId.singleton(SkyCodec.COLLECTION_TYPE)
 
-    val type: SharedType = SharedType(SkyCodec.COLLECTION_TYPE, setOf(SkyCodec.ITEM_SHARE))
+    // Owner-written: each phone writes only its own person's share (ADR-103 amendment C).
+    val type: SharedType = SharedType(SkyCodec.COLLECTION_TYPE, setOf(SkyCodec.ITEM_SHARE), ownerWritten = true)
 
     /** Unreadable values (another version, a broken one) decode to null and count as nothing shared. */
     val codec: ValueCodec<SkyShare> = object : ValueCodec<SkyShare> {
@@ -51,6 +53,9 @@ interface SkyBoard {
 
     /** Makes this phone's share [share], or withdraws it when null. */
     suspend fun publish(share: SkyShare?): Outcome<Unit>
+
+    /** Changes when writes are taken again after a restore's shared hold (ADR-103 amendment): decide again then. */
+    val writable: Flow<Long> get() = flowOf(0L)
 }
 
 /** [SkyBoard] over a [PersonalRegister] of the shared collections engine (CLAUDE.md rule 12). */
@@ -60,6 +65,8 @@ class SharedSkyBoard(engine: SharedEngine) : SkyBoard {
     override val view: Flow<PersonalView<SkyShare>> = register.view
 
     override suspend fun publish(share: SkyShare?): Outcome<Unit> = register.publish(share)
+
+    override val writable: Flow<Long> = register.writable
 }
 
 /**
@@ -75,6 +82,11 @@ class SharedSkyBoard(engine: SharedEngine) : SkyBoard {
  * hours), so steady state costs nothing; the zone is read again whenever [zoneChanges] fires or the gate opens. A
  * failed write is retried by a bounded back-off ([RETRY_DELAYS_MILLIS]) and then waits for the next change. Every
  * write is one shared-engine transaction with a timeout ([WRITE_TIMEOUT_MILLIS]). O(1) per decision.
+ *
+ * While a restore holds shared state (ADR-103) only a withdrawal is written: a changed share withdraws the one
+ * published (the board does that), and the wanted share is published again once the hold is released
+ * ([SkyBoard.writable]), so turning a toggle off during a restore never leaves the old share with the partner (security
+ * re-review M-1).
  */
 // Every argument is a distinct input of the decision.
 @Suppress("LongParameterList")
@@ -118,7 +130,7 @@ class SkyPublisher(
         val present = board.view.map { it.mine }.distinctUntilChanged()
         job = scope.launch {
             var attempt: Job? = null
-            combine(choices, present) { plan, mine -> plan to mine }.collect { (plan, mine) ->
+            combine(choices, present, board.writable) { plan, mine, _ -> plan to mine }.collect { (plan, mine) ->
                 attempt?.cancel()
                 if (plan is Plan.Publish && plan.share != mine) attempt = launch { publish(plan.share) }
             }

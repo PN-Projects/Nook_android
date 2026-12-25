@@ -610,7 +610,7 @@ sealed interface ChatMessage {
     data class CaptureNotice(val id: MessageId, val sentAtMillis: Long, val kind: CaptureKind) : ChatMessage
 
     /**
-     * Buddy backup (PROTOCOL.md section 16.4, ADR-104): an offer, what the partner keeps, a delete or a fetch, opaque
+     * Buddy backup (PROTOCOL.md section 16.5, ADR-104): an offer, what the partner keeps, a delete or a fetch, opaque
      * here. Sent and accepted only on a session where the partner announced the buddy feature: an older partner
      * would refuse the type.
      */

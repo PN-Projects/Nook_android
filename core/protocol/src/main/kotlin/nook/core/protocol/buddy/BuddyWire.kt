@@ -38,7 +38,7 @@ enum class BuddyDeleteReason(val wire: Int) {
 }
 
 /**
- * Buddy backup messages (ADR-104, PROTOCOL.md section 16.4), the payload of chat type 16 inside the chat ratchet,
+ * Buddy backup messages (ADR-104, PROTOCOL.md section 16.5), the payload of chat type 16 inside the chat ratchet,
  * never under a static key (CLAUDE.md rule 19). They only announce and steer: the blob itself moves on the transfer
  * channel (PROTOCOL.md section 7) under the offer's [Offer.id] and [Offer.transferKey], hash-verified and resumable.
  * The blob is opaque to everyone but its owner: these messages carry its size and hash, never anything inside it.
@@ -183,7 +183,7 @@ object BuddyCodec {
     /** The largest time a [BuddyMessage.Held] may carry: the 48 bits a message identifier's clock has. */
     const val MAX_TIME = (1L shl 48) - 1
 
-    /** The Offer's type byte (PROTOCOL.md section 16.4). */
+    /** The Offer's type byte (PROTOCOL.md section 16.5). */
     const val OFFER_TYPE = 1
     private const val OFFER = OFFER_TYPE
     private const val HAVE = 2

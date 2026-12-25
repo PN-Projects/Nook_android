@@ -148,6 +148,8 @@ dependencies {
     implementation(project(":core:common"))
     implementation(project(":core:designsystem"))
     implementation(project(":core:history"))
+    // ADR-103: the restore scope the helping phone chooses is a wire type (RestoreScope).
+    implementation(project(":core:protocol"))
     implementation(project(":core:media"))
     implementation(project(":core:storage"))
     implementation(project(":core:signaling"))

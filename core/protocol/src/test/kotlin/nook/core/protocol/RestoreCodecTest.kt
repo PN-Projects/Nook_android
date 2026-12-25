@@ -112,7 +112,9 @@ class RestoreCodecTest {
     fun `out of bound fields are refused with typed errors`() {
         val one = "20".repeat(16) + "0001" + "0000000000000001" + "0001" + "41"
         val refused = listOf(
-            "08" to ErrorCode.PROTOCOL_UNKNOWN_TYPE,
+            // Types 8 to 13 are the collection phase, scope and release word (Caps bit 29, ADR-103): 14 is the first
+            // unknown one.
+            "0e" to ErrorCode.PROTOCOL_UNKNOWN_TYPE,
             // A count beyond 2^31 - 1.
             "0180000000" to ErrorCode.PROTOCOL_INVALID_FIELD,
             // An empty page, and a page claiming 401 items.
@@ -303,6 +305,8 @@ object RestoreGenerators {
             RestoreMessage.MediaPlan(items, if (items == 0L) 0L else Arb.long(0L..RestoreCodec.MAX_BYTES).bind())
         },
         arbitrary { RestoreMessage.MediaDone(Arb.long(0L..RestoreCodec.MAX_COUNT).bind()) },
+        RestoreSharedGenerators.message,
+        RestoreSharedGenerators.page,
     )
 
     fun seeds(seed: Long, count: Int): List<ByteArray> {

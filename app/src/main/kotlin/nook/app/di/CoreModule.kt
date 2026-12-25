@@ -34,6 +34,7 @@ import nook.core.common.result.getOrElse
 import nook.core.crypto.identity.IdentityKeyManager
 import nook.core.history.HistoryEngine
 import nook.core.history.HistorySyncPort
+import nook.core.history.RestoreCancelRequest
 import nook.core.history.RestoreEngine
 import nook.core.history.RestoreMediaGrant
 import nook.core.history.RestoreSyncPort
@@ -43,6 +44,7 @@ import nook.core.history.buddy.BuddyEngine
 import nook.core.rtc.IceDefaults
 import nook.core.shared.RoomSharedStore
 import nook.core.shared.SharedEngine
+import nook.core.shared.SharedRestore
 import nook.core.shared.SharedSyncPort
 import nook.core.shared.SharedType
 import nook.core.shared.SharedTypes
@@ -50,6 +52,7 @@ import nook.core.signaling.BrokerFanout
 import nook.core.signaling.Brokers
 import nook.core.storage.StorageSession
 import nook.core.storage.db.VerificationState
+import nook.core.storage.notice.RestoreCancelMirror
 import nook.core.storage.partner.IdentityStore
 import nook.core.storage.partner.PartnerRecords
 import nook.core.storage.partner.PartnerTrust
@@ -272,18 +275,49 @@ object CoreProviders {
      */
     @Provides
     @Singleton
+    @Suppress("LongParameterList") // Each is one injected collaborator.
     fun restoreEngine(
+        @ApplicationContext context: Context,
         session: StorageSession,
         trust: PartnerTrust,
         dispatchers: DispatcherProvider,
         random: SecureRandomSource,
         clock: NookClock,
         logger: NookLogger,
+        sharedEngine: SharedEngine,
+        types: Set<@JvmSuppressWildcards SharedType>,
     ): RestoreEngine {
         // ENGINEERING_STANDARDS 2.10: a fault is logged by code only and never takes the app down.
         val faults = CoroutineExceptionHandler { _, _ -> logger.debug(RESTORE, RESTORE_FAULT) }
         val scope = CoroutineScope(SupervisorJob() + dispatchers.default + faults)
-        return RestoreEngine(RoomRestoreStore(session, dispatchers), random, clock, scope, logger).also { engine ->
+        // ADR-103: shared collections go through core:shared, over every registered type; when the hold ends, the
+        // shared engine starts the runs it halted.
+        val sharedRestore = SharedRestore(
+            RoomSharedStore(session, dispatchers),
+            SharedTypes(types.sortedBy { it.id }),
+            onReleased = sharedEngine::holdReleased,
+            // ADR-103 amendment C8: a share withdrawn while an earlier hold refused it goes before the export.
+            onStarted = sharedEngine::restoreStarted,
+        )
+        val store = RoomRestoreStore(session, dispatchers)
+        // ADR-103 amendment: "Cancel restore" is kept where a locked Nook can write it (one switch, no content).
+        val mirror = RestoreCancelMirror(context)
+        val cancelRequest = object : RestoreCancelRequest {
+            override fun requested(): Boolean = mirror.requested()
+
+            override fun request() = mirror.request()
+
+            override fun clear() = mirror.clear()
+        }
+        return RestoreEngine(
+            store,
+            random,
+            clock,
+            scope,
+            logger,
+            sharedRestore = sharedRestore,
+            cancelRequest = cancelRequest,
+        ).also { engine ->
             engine.start()
             scope.launch { trust.status.collect { engine.refresh() } }
         }

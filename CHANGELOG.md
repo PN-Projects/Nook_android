@@ -2,6 +2,42 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Restore of Shared Collections, Scope and Delay (2026-12-25)
+
+### Added
+- **Shared lists, plans, countdowns and letters come with a restore** (ADR-103). Both phones need this version (capability bit 29). After the messages, the helping phone sends every shared collection in acknowledged pages, with each item's author turned round. Shared features then sync again on both phones. Before, they stayed held for good after a restore. Sealed letters stay sealed until their time. An interrupted restore resumes where it stopped, and a page that comes twice changes nothing. With an older partner, nothing changes.
+- **The hold ends only when both phones finish.** It is released after the Done handshake. Cancelling, a failure, or a choice without collections keeps the shared hold on both phones, so nothing is lost.
+- **What to give** (HISTORY_AND_RESTORE.md step 5). On the helping phone, "Change what to give" offers Everything (the default), Chat only, or a choice of dates, photos and files, stickers, and shared lists and plans. It can be changed until the restore starts sending, and is fixed before anything goes. The new phone is told what it receives, and a resumed restore keeps the choice.
+- **A wait before giving a restore** (FR-HIST-6). In Settings, under Partner: No wait (the default), 1, 4 or 24 hours. The helping phone shows "Restore for your partner's new phone starts at 21:40" with "Cancel restore", on its banner and as a notification that names no content. The start time is stored, so closing Nook or changing the setting never moves it.
+
+### Security (review of this part, ADR-103 amendment)
+- The scope is fixed before the first message goes; a later change is refused instead of being shown while the old scope still went.
+- "Cancel restore" pressed while Nook is locked is kept: nothing but Cancel is sent, the notification says "Cancelling the restore", and the restore ends at the next unlock. The notification's button works after a process death too.
+- The wait is counted in real time: moving the clock forward or rebooting does not shorten it, and a shorter wait in Settings counts only after the current one has passed.
+- A stored choice that cannot be read gives Chat only (never everything) and the longest wait.
+- While a phone holds shared collections after a restore, it refuses shared writes instead of keeping changes that would never sync.
+- The restore importer refuses collection and item types this phone does not register; the chosen dates are local days; Plan and MediaPlan count only what the scope gives.
+- **Call log:** Nook keeps no shared call history (only each phone's own connection diagnostics), so there is nothing to restore. The restore banner now says the call log is not restored.
+
+### Security (re-review of this part, ADR-103 amendment B)
+- Turning off Local time or Sleep hours while a restore holds shared state now withdraws your Two Skies share at once, and the new phone never receives the old one. Other shared changes still wait until the restore ends; a changed sky share is withdrawn until then and shared again after.
+- The helping phone ends its hold only when the new phone says it ended its own, so the two never get out of step.
+- The restore's first message no longer counts messages you chose not to give.
+- A restore that could not start because Nook was locked starts shortly after, or at the next unlock, instead of waiting for the next connection.
+- Changing what to give after the restore started sending says it was not applied, and the option disappears as soon as sending starts.
+- Restored photos and files are served only within what you chose to give, and nothing is served while a cancel waits for Nook to unlock.
+- The restore wait notification held back by hidden notifications or a Private call now appears once they end.
+
+### Security (third review of this part, ADR-103 amendment C)
+- While a restore holds shared state, only the helping phone can withdraw, and only its own Two Skies share. A shared list item, a set member or a register the partner also wrote can no longer be removed then, even if this phone wrote its value last.
+- A new phone whose restore could not take everything, or was cancelled, also drops the Two Skies shares it received, so a share withdrawn on the helping phone after it was sent does not stay there. If Nook was locked at the cancel, this happens after the unlock.
+- Withdrawing a sky share during a restore now reports whether the old share is still shared.
+- After a restore that ended with shared state still held, the helping phone can still withdraw its Two Skies share, so a later restore never gives the withdrawn share to the next new phone.
+- A restore whose answer could not be read because Nook was locked answers again after the unlock instead of never; an Ack wait that keeps meeting a locked Nook stops after ten tries and resumes at the unlock; a restore session whose partner changed ends.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The scope dialog, the delay row and the notification have not been seen on a device.
+
 ## Buddy Backup (2026-12-25)
 
 ### Added

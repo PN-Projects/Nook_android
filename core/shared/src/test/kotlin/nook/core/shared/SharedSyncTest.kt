@@ -6,6 +6,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import nook.core.common.error.ErrorCode
 import nook.core.common.result.Outcome
+import nook.core.protocol.chat.MessageId
 import nook.core.protocol.shared.CollectionId
 import nook.core.storage.db.RestoreKeys
 import nook.core.storage.db.SharedAuthor
@@ -26,6 +27,7 @@ class SharedSyncTest {
     private val register = collection(TestTypes.REGISTER)
     private val set = collection(TestTypes.SET)
     private val secondList = collection(TestTypes.LIST, instance = 1)
+    private val owned = collection(TestTypes.OWNED)
     private val all = listOf(list, register, set, secondList)
 
     private fun TestScope.phones(seed: Long): Pair<Phone, Phone> =
@@ -148,11 +150,14 @@ class SharedSyncTest {
     }
 
     @Test
-    fun `a restore hold stops sync on that phone and loses nothing (ADR-072 item 10)`() = runTest {
+    fun `a restore hold stops sync on that phone, refuses its writes and loses nothing (ADR-072 item 10)`() = runTest {
         val (a, b) = phones(SEED)
         val wire = TestWire(a, b)
-        a.store.transaction { it.putSetting(RestoreKeys.SHARED_HOLD, "1") }
         SharedSet(a.engine, set, TestTypes.ENTRY, StringCodec).put(a.engine.newItemId(), "held")
+        a.store.transaction { it.putSetting(RestoreKeys.SHARED_HOLD, "1") }
+        // A held phone takes no write (ADR-103 amendment): it would never be sent, so the feature is told at once.
+        val refused = SharedSet(a.engine, set, TestTypes.ENTRY, StringCodec).put(a.engine.newItemId(), "never sent")
+        assertEquals(ErrorCode.PEER_STATE_DIVERGED, (refused as Outcome.Failure).error.code)
         SharedSet(b.engine, set, TestTypes.ENTRY, StringCodec).put(b.engine.newItemId(), "waiting")
         wire.connect()
         settle()
@@ -165,6 +170,133 @@ class SharedSyncTest {
         assertEquals("held", a.state(set).single().split('/')[2])
         assertEquals("waiting", b.state(set).single().split('/')[2])
     }
+
+    @Test
+    fun `a held phone takes only the withdrawal of its own item (security re-review M-1)`() = runTest {
+        val (a, b) = phones(SEED)
+        val wire = TestWire(a, b)
+        val own = a.engine.newItemId()
+        val partners = b.engine.newItemId()
+        SharedSet(a.engine, owned, TestTypes.ENTRY, StringCodec).put(own, "mine")
+        SharedSet(b.engine, owned, TestTypes.ENTRY, StringCodec).put(partners, "theirs")
+        wire.connect()
+        settle()
+        wire.disconnect()
+        assertEquals(2, a.state(owned).size)
+        // The source of a restore (its key, in the settings table the restore shares on a phone).
+        a.store.transaction {
+            it.putSetting(RestoreKeys.SHARED_HOLD, RestoreKeys.HOLD_SOURCE)
+        }
+        val onA = SharedSet(a.engine, owned, TestTypes.ENTRY, StringCodec)
+        // Anything that is not a withdrawal of this phone's own value is refused: a new item, a new value, the
+        // partner's item, a collection this phone does not have, and a change that mixes a withdrawal with a write.
+        assertEquals(ErrorCode.PEER_STATE_DIVERGED, onA.put(a.engine.newItemId(), "new").code())
+        assertEquals(ErrorCode.PEER_STATE_DIVERGED, onA.put(own, "changed").code())
+        assertEquals(ErrorCode.PEER_STATE_DIVERGED, onA.remove(partners).code())
+        assertEquals(
+            ErrorCode.PEER_STATE_DIVERGED,
+            SharedRegister(a.engine, register, TestTypes.ENTRY, StringCodec).set("fresh").code(),
+        )
+        val mixed = a.engine.change(owned) {
+            remove(own)
+            setValue(partners, "overwritten".toByteArray())
+        }
+        assertEquals(ErrorCode.PEER_STATE_DIVERGED, mixed.code())
+        assertEquals("nothing of a refused change stays", 2, a.state(owned).size)
+        // The withdrawal of its own item is taken, and reaches the partner once the hold is gone.
+        assertEquals(Outcome.Success(Unit), onA.remove(own))
+        assertEquals(listOf("theirs"), a.state(owned).map { it.split('/')[2] })
+        a.store.transaction { it.deleteSetting(RestoreKeys.SHARED_HOLD) }
+        a.engine.holdReleased()
+        assertEquals(1L, a.engine.holdReleases.value)
+        wire.connect()
+        settle()
+        assertEquals(listOf("theirs"), b.state(owned).map { it.split('/')[2] })
+        assertConverged(a, b, "after the hold")
+        assertEquals(a.state(owned), b.state(owned))
+    }
+
+    @Test
+    fun `under the hold nothing co-owned is removed, whoever wrote its value last (security review M-A)`() =
+        runTest {
+            val (a, b) = phones(SEED)
+            val wire = TestWire(a, b)
+            // The partner adds a member of an owner-written collection; this phone then writes its value.
+            val theirs = b.engine.newItemId()
+            SharedSet(b.engine, owned, TestTypes.ENTRY, StringCodec).put(theirs, "theirs")
+            // A co-edited set member and a co-owned register, both of whose values this phone wrote last.
+            val member = a.engine.newItemId()
+            SharedSet(a.engine, set, TestTypes.ENTRY, StringCodec).put(member, "mine")
+            SharedRegister(b.engine, register, TestTypes.ENTRY, StringCodec).set("theirs")
+            wire.connect()
+            settle()
+            assertEquals(Outcome.Success(Unit), a.engine.change(owned) { setValue(theirs, "set here".toByteArray()) })
+            val reg = SharedRegister(a.engine, register, TestTypes.ENTRY, StringCodec)
+            assertEquals(Outcome.Success(Unit), reg.set("mine"))
+            settle()
+            wire.disconnect()
+            // The source, which may withdraw its own items: these are refused for what they are.
+            a.store.transaction {
+                it.putSetting(RestoreKeys.SHARED_HOLD, RestoreKeys.HOLD_SOURCE)
+            }
+            val tracked = listOf(owned, set, register)
+            val before = tracked.associateWith { a.state(it) }
+            // A Remove clears every Add it has seen, the partner's too: none of these is this phone's to remove.
+            val partnerAdded = SharedSet(a.engine, owned, TestTypes.ENTRY, StringCodec).remove(theirs)
+            assertEquals(ErrorCode.PEER_STATE_DIVERGED, partnerAdded.code())
+            val coEdited = SharedSet(a.engine, set, TestTypes.ENTRY, StringCodec).remove(member)
+            assertEquals(ErrorCode.PEER_STATE_DIVERGED, coEdited.code())
+            assertEquals(ErrorCode.PEER_STATE_DIVERGED, reg.clear().code())
+            assertEquals("nothing changed under the hold", before, tracked.associateWith { a.state(it) })
+            assertTrue(before.values.all { it.isNotEmpty() })
+        }
+
+    @Test
+    fun `only a hold that names the source takes a withdrawal (security review L-A, amendments C7 and C8)`() =
+        runTest {
+            val (a, _) = phones(SEED)
+            val onA = SharedSet(a.engine, owned, TestTypes.ENTRY, StringCodec)
+            suspend fun hold(value: String, vararg markers: String) = a.store.transaction { tx ->
+                tx.putSetting(RestoreKeys.SHARED_HOLD, value)
+                listOf(RestoreKeys.REQUESTER, RestoreKeys.SOURCE, RestoreKeys.SOURCE_SWAPPED_AT).forEach {
+                    if (it in markers) tx.putSetting(it, "b") else tx.deleteSetting(it)
+                }
+            }
+            suspend fun mine(): MessageId {
+                a.store.transaction { it.deleteSetting(RestoreKeys.SHARED_HOLD) }
+                val id = a.engine.newItemId()
+                assertEquals(Outcome.Success(Unit), onA.put(id, "mine"))
+                return id
+            }
+            val own = mine()
+            // Refused: the requester's hold (with or without its key, even with a source key beside it), and a hold
+            // of an earlier build ("1") with no source marker, which fails closed.
+            for (refused in listOf(
+                listOf(RestoreKeys.HOLD_REQUESTER, RestoreKeys.REQUESTER),
+                listOf(RestoreKeys.HOLD_REQUESTER),
+                listOf(RestoreKeys.HOLD_REQUESTER, RestoreKeys.SOURCE),
+                listOf("1"),
+                listOf("1", RestoreKeys.REQUESTER),
+                listOf(RestoreKeys.HOLD_SOURCE, RestoreKeys.REQUESTER),
+            )) {
+                hold(refused[0], *refused.drop(1).toTypedArray())
+                assertEquals("$refused", ErrorCode.PEER_STATE_DIVERGED, onA.remove(own).code())
+                assertEquals(1, a.state(owned).size)
+            }
+            // Taken: the source's hold with no marker left (its session ended, the hold kept), and an earlier build's
+            // hold with either source marker.
+            hold(RestoreKeys.HOLD_SOURCE)
+            assertEquals(Outcome.Success(Unit), onA.remove(own))
+            assertTrue(a.state(owned).isEmpty())
+            for (marker in listOf(RestoreKeys.SOURCE, RestoreKeys.SOURCE_SWAPPED_AT)) {
+                val next = mine()
+                hold("1", marker)
+                assertEquals(marker, Outcome.Success(Unit), onA.remove(next))
+                assertTrue(a.state(owned).isEmpty())
+            }
+        }
+
+    private fun Outcome<Unit>.code() = (this as? Outcome.Failure)?.error?.code
 
     @Test
     fun `concurrent add and remove of one member keeps it, and the later value write wins`() = runTest {

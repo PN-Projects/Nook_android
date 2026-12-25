@@ -69,6 +69,17 @@ interface SharedTx {
     fun setting(key: String): String?
 
     fun putSetting(key: String, value: String)
+
+    fun deleteSetting(key: String)
+
+    /** A restore's export (ADR-103): items after [after] in identifier order, deleted ones too. O(limit + log n). */
+    fun itemsAfter(collection: String, after: String, limit: Int): List<SharedItemEntity>
+
+    /** A restore's export (ADR-103): [author]'s operations after [after] in counter order. O(limit + log n). */
+    fun opsAfter(collection: String, author: Int, after: Long, limit: Int): List<SharedOpEntity>
+
+    /** A restore's import starting [collection] afresh (ADR-103): its row, items and operations go. O(k + log n). */
+    fun deleteCollection(collection: String)
 }
 
 /** Where shared collections live. STORAGE_LOCKED while storage is locked; a throwing block rolls back. */
@@ -158,4 +169,19 @@ private class RoomSharedTx(database: NookDatabase) : SharedTx {
     override fun setting(key: String) = dao.setting(key)
 
     override fun putSetting(key: String, value: String) = dao.putSetting(SettingEntity(key, value))
+
+    override fun deleteSetting(key: String) {
+        dao.deleteSetting(key)
+    }
+
+    override fun itemsAfter(collection: String, after: String, limit: Int) = dao.itemsAfter(collection, after, limit)
+
+    override fun opsAfter(collection: String, author: Int, after: Long, limit: Int) =
+        dao.opsAfter(collection, author, after, limit)
+
+    override fun deleteCollection(collection: String) {
+        dao.deleteCollectionOps(collection)
+        dao.deleteCollectionItems(collection)
+        dao.deleteCollectionRow(collection)
+    }
 }

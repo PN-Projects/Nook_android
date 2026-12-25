@@ -45,7 +45,8 @@ enum class PartnerSummary { None, Unverified, Verified }
  * partner after a warning: it asks for the device credential and makes a restore code; true when the code is out.
  * [archive] opens Backup and archive (ADR-082). [quickLock] is the panic lock and discreet mode group (ADR-098),
  * supplied by the app from feature:lock and shown under Privacy. [watch] is Watch together's group ("Forget watch
- * positions", ADR-105), supplied by the app from feature:watch and shown after it.
+ * positions", ADR-105), supplied by the app from feature:watch and shown after it. [restoreDelay] is the security
+ * delay before this phone gives a restore (ADR-103), shown with helping a restore.
  */
 @Composable
 fun SettingsScreen(
@@ -59,6 +60,7 @@ fun SettingsScreen(
     archive: (() -> Unit)? = null,
     quickLock: (@Composable () -> Unit)? = null,
     watch: (@Composable () -> Unit)? = null,
+    restoreDelay: RestoreDelaySetting? = null,
 ) {
     BackHandler(onBack = onBack)
     var confirming by remember { mutableStateOf(false) }
@@ -92,6 +94,7 @@ fun SettingsScreen(
                     canHelpRestore = partner == PartnerSummary.Verified && helpRestore != null,
                     onRemove = { confirming = true },
                     onHelpRestore = { restoring = true },
+                    restoreDelay = restoreDelay,
                 )
                 if (restoreFailed) Problem(stringResource(R.string.settings_restore_failed))
                 if (failed) Problem(stringResource(R.string.settings_revoke_failed))
@@ -159,6 +162,7 @@ private fun PartnerGroup(
     canHelpRestore: Boolean,
     onRemove: () -> Unit,
     onHelpRestore: () -> Unit,
+    restoreDelay: RestoreDelaySetting?,
 ) {
     NookGroup(
         header = stringResource(R.string.settings_partner_section),
@@ -182,6 +186,7 @@ private fun PartnerGroup(
                 onClick = if (busy) null else onHelpRestore,
                 trailing = { NookChevron() },
             )
+            restoreDelay?.let { RestoreDelayRow(it, enabled = !busy) }
         }
         if (partner != PartnerSummary.None) {
             NookListRow(

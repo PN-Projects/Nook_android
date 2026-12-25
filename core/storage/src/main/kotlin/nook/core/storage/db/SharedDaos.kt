@@ -31,7 +31,14 @@ object SharedSettingKeys {
      */
     const val GAME_OPENINGS = "games.openings"
 
-    val PAIRING_SCOPED = listOf(RANK, SEALED_RECORDS, DAILY_RECORDS, GAME_OPENINGS)
+    /**
+     * Set by a partner-assisted restore of shared collections (ADR-103) when this phone's [RANK] (which orders equal
+     * clocks, and so the compacted state) is the opposite of the session's offerer rank: the new phone's identity may
+     * sort the other way round, yet the pairing's tie-break order must never change.
+     */
+    const val RANK_FLIP = "shared.rank_flip"
+
+    val PAIRING_SCOPED = listOf(RANK, SEALED_RECORDS, DAILY_RECORDS, GAME_OPENINGS, RANK_FLIP)
 }
 
 /**
@@ -160,4 +167,33 @@ interface SharedDao {
 
     @Upsert
     fun putSetting(setting: SettingEntity)
+
+    /** O(log s). */
+    @Query("DELETE FROM setting WHERE `key` = :key")
+    fun deleteSetting(key: String): Int
+
+    /** A restore's export (ADR-103): items after [after] in identifier order, deleted ones too. O(limit + log n). */
+    @Query("SELECT * FROM shared_item WHERE collection = :collection AND item > :after ORDER BY item LIMIT :limit")
+    fun itemsAfter(collection: String, after: String, limit: Int): List<SharedItemEntity>
+
+    /** A restore's export (ADR-103): one author's operations after [after]: a primary-key range, O(limit + log n). */
+    @Query(
+        """
+        SELECT * FROM shared_op WHERE collection = :collection AND author = :author AND counter > :after
+        ORDER BY counter LIMIT :limit
+        """,
+    )
+    fun opsAfter(collection: String, author: Int, after: Long, limit: Int): List<SharedOpEntity>
+
+    /** A restore's import starting a collection afresh (ADR-103): its operations go. O(k + log n). */
+    @Query("DELETE FROM shared_op WHERE collection = :collection")
+    fun deleteCollectionOps(collection: String): Int
+
+    /** As [deleteCollectionOps], for its items. O(k + log n). */
+    @Query("DELETE FROM shared_item WHERE collection = :collection")
+    fun deleteCollectionItems(collection: String): Int
+
+    /** As [deleteCollectionOps], for its row. O(log c). */
+    @Query("DELETE FROM shared_collection WHERE collection = :collection")
+    fun deleteCollectionRow(collection: String): Int
 }

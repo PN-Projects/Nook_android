@@ -7,8 +7,12 @@ import nook.core.protocol.shared.SharedCodec
  * A collection type a feature registers (COUPLE_FEATURES.md section 2): its identifier, which is stable forever, and
  * the item types its operations may carry. Built-in, read-only content is never a shared collection, so every
  * registered type is editable by both partners (PROTOCOL.md section 12.3).
+ *
+ * [ownerWritten] marks a type whose items each phone writes only for its own person (a [PersonalRegister], such as
+ * Two Skies): no item there is ever co-owned, so under a restore's shared hold this phone may still withdraw its own
+ * share (ADR-103 amendment C). Every other type is co-edited and takes no write at all under the hold.
  */
-class SharedType(val id: Int, itemTypes: Set<Int>) {
+class SharedType(val id: Int, itemTypes: Set<Int>, val ownerWritten: Boolean = false) {
     val itemTypes: Set<Int> = itemTypes.toSet()
 
     init {

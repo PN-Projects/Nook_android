@@ -6,7 +6,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import nook.core.common.error.ErrorCode
@@ -164,6 +168,9 @@ class SharedEngine(
         /** [request]: the request's number; a run opened after it already covers it. */
         class Resync(val epoch: Int, val request: Long) : Event
 
+        /** A restore released the shared hold (ADR-103): a run halted by it starts again. */
+        data object Released : Event
+
         /** The watchdog's heartbeat: restarts a stalled sync (see [SharedLimits.STALL_MILLIS]). */
         class Tick(val epoch: Int) : Event
     }
@@ -198,6 +205,9 @@ class SharedEngine(
 
         var halted = false
         var haltCode: ErrorCode? = null
+
+        /** Halted only by a restore's shared hold, so its release starts the run again (ADR-103). */
+        var held = false
         var progressAt = clock.monotonicNanos()
 
         /** The partner's collection types: set when its summary is complete; nothing is sent before. */
@@ -237,6 +247,15 @@ class SharedEngine(
     private val gcCursor = HashMap<String, String>()
     private var sync: Sync? = null
     private var started = false
+
+    private val releasesState = MutableStateFlow(0L)
+
+    /**
+     * Counts the restore releases of the shared hold in this process (ADR-103 amendment, security re-review M-1), and
+     * the restores this phone starts giving (amendment C8): a feature whose write the hold refused decides again when
+     * this changes, since writes (or its withdrawal) may be taken now.
+     */
+    val holdReleases: StateFlow<Long> = releasesState.asStateFlow()
 
     /** False once the actor has ended (it never should): the port then drops input rather than failing chat. */
     @Volatile
@@ -298,6 +317,23 @@ class SharedEngine(
         return true
     }
 
+    /**
+     * A restore released the shared hold (ADR-103): a run halted by it starts again in this session, counted as a
+     * restart so the partner's summary is answered. Never blocks.
+     */
+    fun holdReleased() {
+        events.trySend(Event.Released)
+        releasesState.update { it + 1 }
+    }
+
+    /**
+     * This phone starts giving a restore (ADR-103 amendment C8): owner-written features decide again, so a share
+     * withdrawn while an earlier hold refused it is withdrawn before the export. Never blocks.
+     */
+    fun restoreStarted() {
+        releasesState.update { it + 1 }
+    }
+
     override fun resync(epoch: Int) {
         val request = resyncRequests.incrementAndGet()
         // Coalesced at the door (security review, second round, L1): one waiting request per session at a time.
@@ -317,8 +353,9 @@ class SharedEngine(
      * Writes the operations [block] makes to [collection] in one transaction: all or none. PROTOCOL_UNKNOWN_TYPE for
      * an unregistered collection type, PROTOCOL_INVALID_FIELD for an item type the collection does not have or a
      * different type for an existing item, PROTOCOL_OVERSIZE for a value too large, PLATFORM_RESOURCE_EXHAUSTED at a
-     * bound, STORAGE_LOCKED while locked. On success the partner receives the operations at once when a link is up,
-     * otherwise at the next session.
+     * bound, STORAGE_LOCKED while locked. PEER_STATE_DIVERGED while a restore's shared hold stands, unless the change
+     * only withdraws what this phone itself shared (see [LocalWriter]). On success the partner receives the operations
+     * at once when a link is up, otherwise at the next session.
      */
     suspend fun change(collection: CollectionId, block: SharedWriter.() -> Unit): Outcome<Unit> {
         val type = types[collection.type] ?: return failure(ErrorCode.PROTOCOL_UNKNOWN_TYPE)
@@ -381,7 +418,33 @@ class SharedEngine(
         private val type: SharedType,
     ) : SharedWriter {
         private val text = collection.text
+
+        /**
+         * While a restore's shared hold stands, neither phone writes shared state (ADR-103 amendment, security review
+         * M5): the halted sync would never send it, and on the new phone a later restore's import wipes it. The write
+         * is refused, so the feature says it did not save instead of keeping it in silence. One kind of write is
+         * taken, and only on the source of the restore: in an owner-written type ([SharedType.ownerWritten]),
+         * removing an item only this phone added and whose current value this phone wrote, which only narrows what
+         * this person shares (CLAUDE.md rule 11, ADR-103 amendments B1 and C). On the source a restore's export sends
+         * the changed collection again (its fingerprint changed) or, once past it, live sync sends the removal after
+         * the release. The requester takes nothing: its owners re-decide once the hold is released. "The source" is
+         * the role the hold itself names, which outlives the restore's session, so a source that kept its hold can
+         * still withdraw before a later restore exports again (ADR-103 amendment C8). A hold of an earlier build
+         * ("1") names no role: it counts as the source's only with a positive marker (the restore's source key or its
+         * swap time), so a held phone that is neither never qualifies (amendment C7).
+         */
+        private val hold = tx.setting(RestoreKeys.SHARED_HOLD)
+        private val held = hold != null
+        private val withdrawing = held && type.ownerWritten && tx.setting(RestoreKeys.REQUESTER) == null &&
+            when (hold) {
+                RestoreKeys.HOLD_SOURCE -> true
+                RestoreKeys.HOLD_REQUESTER -> false
+                else -> tx.setting(RestoreKeys.SOURCE) != null || tx.setting(RestoreKeys.SOURCE_SWAPPED_AT) != null
+            }
+
         private val state = tx.collection(text)?.let(::CollectionState) ?: run {
+            // Nothing to withdraw in a collection this phone does not have.
+            if (held) throw Refused(ErrorCode.PEER_STATE_DIVERGED)
             if (tx.collectionCount() >= SharedLimits.MAX_COLLECTIONS) {
                 throw Refused(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED)
             }
@@ -420,6 +483,7 @@ class SharedEngine(
             value: ByteArray? = null,
             position: String? = null,
         ) {
+            if (held && !(kind == OpKind.Remove && withdrawable(id))) throw Refused(ErrorCode.PEER_STATE_DIVERGED)
             val full = ++written > SharedLimits.MAX_CHANGE_OPS || state.opCount >= SharedLimits.MAX_OPS ||
                 state.ownCounter >= SharedCodec.MAX_COUNTER || state.clock >= SharedCodec.MAX_CLOCK
             if (full) throw Refused(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED)
@@ -441,6 +505,21 @@ class SharedEngine(
             }
         }
 
+        /**
+         * A present item only this phone added and whose current value this phone wrote: removing it withdraws only
+         * this person's own share. A Remove clears every Add it has seen, the partner's included (Materializer), so an
+         * item with a surviving partner Add is not this phone's to remove; neither is a value never written (clock 0)
+         * or written by the partner (ADR-103 amendment C, M-A). Only ever on the source, in an owner-written type
+         * ([withdrawing]). O(log n).
+         */
+        private fun withdrawable(id: MessageId): Boolean {
+            if (!withdrawing) return false
+            val row = tx.item(text, id.text) ?: return false
+            val onlyMine = row.addPartner <= row.clearedPartner && row.addMine > row.clearedMine
+            return !row.deleted && onlyMine && row.value != null && row.valueClock > 0 &&
+                row.valueAuthor == SharedAuthor.MINE
+        }
+
         /** True when anything was written. */
         fun finish(): Boolean {
             if (written > 0) tx.putCollection(state.toEntity())
@@ -449,6 +528,13 @@ class SharedEngine(
     }
 
     private fun rank(tx: SharedTx): Int = tx.setting(SharedSettingKeys.RANK)?.toIntOrNull()?.takeIf { it in 0..1 } ?: 0
+
+    /**
+     * The session rank this pairing's stored [rank] belongs with: the same, unless a restore found the new phone's
+     * identity sorting the other way (ADR-103), when the tie-break rank stays and the session rank is its opposite.
+     */
+    private fun linkRankOf(stored: Int, tx: SharedTx): Int =
+        if (tx.setting(SharedSettingKeys.RANK_FLIP) != null) 1 - stored else stored
 
     // ---- Actor ------------------------------------------------------------------------------------------------------
 
@@ -473,6 +559,11 @@ class SharedEngine(
                 }
             }
             is Event.Tick -> sync?.takeIf { it.link.epoch == event.epoch }?.let { onTick(it) }
+            Event.Released -> sync?.takeIf { it.halted && it.held }?.let {
+                val next = Sync(it.link, it)
+                drop()
+                begin(next, fresh = false)
+            }
         }
     }
 
@@ -551,14 +642,18 @@ class SharedEngine(
         // Halted, the run sends nothing and drops what arrives, so nothing is lost or corrupted meanwhile.
         when (val held = store.transaction { tx -> tx.setting(RestoreKeys.SHARED_HOLD) != null }) {
             is Outcome.Failure -> return halt(current, held.error.code)
-            is Outcome.Success -> if (held.value) return halt(current, ErrorCode.PEER_STATE_DIVERGED)
+            is Outcome.Success -> if (held.value) {
+                halt(current, ErrorCode.PEER_STATE_DIVERGED)
+                current.held = true
+                return
+            }
         }
         // The rank is the pairing's (identity order): stored once, and it can never change within one pairing. A
         // restart never stores it: a rank wiped by a pairing reset under this session stays wiped (security review M2).
         val stored = store.transaction { tx ->
             tx.setting(SharedSettingKeys.RANK)?.toIntOrNull().also {
                 if (it == null && fresh) tx.putSetting(SharedSettingKeys.RANK, link.rank.toString())
-            }
+            }?.let { linkRankOf(it, tx) }
         }
         val known = when (stored) {
             is Outcome.Failure -> return halt(current, stored.error.code)
@@ -819,7 +914,7 @@ class SharedEngine(
         type: SharedType,
         ops: List<WireOp>,
     ): Applied? {
-        if (tx.setting(SharedSettingKeys.RANK)?.toIntOrNull() != linkRank) return null
+        if (tx.setting(SharedSettingKeys.RANK)?.toIntOrNull()?.let { linkRankOf(it, tx) } != linkRank) return null
         val text = collection.text
         // A batch is the sender's operations in counter order without gaps (repeats included).
         if (ops.zipWithNext().any { (a, b) -> b.counter != a.counter + 1 }) {
@@ -836,7 +931,8 @@ class SharedEngine(
             sent = maxOf(sent, state.acked),
             room = SharedLimits.MAX_TOTAL_BYTES - (tx.totalBytes() - state.bytes),
         )
-        val materializer = Materializer(tx, linkRank, SharedLimits.MAX_ITEMS * SharedLimits.PARTNER_HEADROOM)
+        // The pairing's tie-break rank, which a restore may have kept apart from the session's (ADR-103).
+        val materializer = Materializer(tx, rank(tx), SharedLimits.MAX_ITEMS * SharedLimits.PARTNER_HEADROOM)
         var error: ErrorCode? = null
         for (op in ops) {
             error = applyOne(tx, materializer, state, type, limits, op)

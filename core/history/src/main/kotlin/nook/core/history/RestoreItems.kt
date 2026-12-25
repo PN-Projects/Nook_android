@@ -7,6 +7,7 @@ import nook.core.protocol.history.RestoreCodec
 import nook.core.protocol.history.RestoreItem
 import nook.core.protocol.history.RestoreKind
 import nook.core.protocol.history.RestoreMedia
+import nook.core.protocol.history.RestoreScope
 import nook.core.protocol.history.RestoreSticker
 import nook.core.storage.db.AttachmentEntity
 import nook.core.storage.db.AttachmentSource
@@ -26,6 +27,16 @@ import nook.core.storage.db.TransferState
 internal object RestoreItems {
     /** Stickers travel as canonical WebP (ADR-070). */
     const val STICKER_TYPE = "image/webp"
+
+    /**
+     * Whether [row] is inside the source's chosen [scope] (ADR-103): its creation time in the date range, and
+     * photos, videos, voice notes and files only with media, stickers only with stickers. O(1).
+     */
+    fun inScope(row: RestoreRow, scope: RestoreScope): Boolean = scope.covers(row.createdAt) && when (row.kind) {
+        MessageKind.Sticker -> scope.stickers
+        MessageKind.Photo, MessageKind.Video, MessageKind.VoiceNote, MessageKind.File -> scope.media
+        else -> true
+    }
 
     /**
      * One row as the requester will hold it: the direction turns around and read state is conservative. [key] gives

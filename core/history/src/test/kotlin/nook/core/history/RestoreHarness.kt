@@ -1,7 +1,10 @@
 package nook.core.history
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.TestScope
 import nook.core.common.error.ErrorCode
+import nook.core.common.platform.NookClock
 import nook.core.common.result.Outcome
 import nook.core.common.result.failure
 import nook.core.crypto.SecretBytes
@@ -9,6 +12,9 @@ import nook.core.protocol.history.RestoreCodec
 import nook.core.protocol.history.RestoreMessage
 import nook.core.shared.LinkSend
 import nook.core.shared.SharedLink
+import nook.core.shared.SharedRestore
+import nook.core.shared.SharedType
+import nook.core.shared.SharedTypes
 import nook.core.storage.db.ARCHIVE_EPOCH
 import nook.core.storage.db.AttachmentEntity
 import nook.core.storage.db.AttachmentSource
@@ -23,7 +29,8 @@ import nook.core.storage.db.RestoreServable
 import nook.core.storage.db.SettingEntity
 import nook.core.storage.db.StickerEntity
 import nook.core.storage.db.TransferState
-import nook.core.testing.SchedulerClock
+import nook.core.testing.FakeClock
+import nook.core.testing.MemorySharedStore
 import nook.core.testing.SeededRandomSource
 import java.util.TreeMap
 
@@ -126,14 +133,36 @@ class FakeRestoreDao : RestoreDao {
 
     override fun restorableCount(media: Boolean): Long = messages.values.count { restorable(it, media) }.toLong()
 
+    override fun restorableCountIn(media: Boolean, files: Boolean, stickers: Boolean, from: Long, to: Long): Long =
+        messages.values.count { restorable(it, media) && it.createdAt in from..to && kindIn(it, files, stickers) }
+            .toLong()
+
+    private fun kindIn(m: MessageEntity, files: Boolean, stickers: Boolean) = when (m.kind) {
+        MessageKind.Text -> true
+        MessageKind.Sticker -> stickers
+        else -> files
+    }
+
+    override fun restorableMediaIn(media: Boolean, files: Boolean, stickers: Boolean, from: Long, to: Long) =
+        totalsOf(
+            messages.values.filter {
+                restorable(it, media) && it.kind != MessageKind.Text && it.createdAt in from..to &&
+                    kindIn(it, files, stickers)
+            },
+        )
+
     override fun restorable(before: String, limit: Int, media: Boolean): List<RestoreRow> =
         messages.headMap(before, false).descendingMap().values.asSequence().filter { restorable(it, media) }
             .take(limit).map(::rowOf).toList()
 
-    override fun restorableMedia(media: Boolean): RestoreMediaTotals {
-        // Only files this phone holds, as the query counts them.
-        val files = messages.values.filter { restorable(it, media) && it.kind != MessageKind.Text }
-            .mapNotNull { m -> m.attachmentId?.let(attachments::get)?.let { a -> a.takeIf { heldFile(m, it) } } }
+    override fun restorableMedia(media: Boolean): RestoreMediaTotals =
+        totalsOf(messages.values.filter { restorable(it, media) && it.kind != MessageKind.Text })
+
+    /** Only files this phone holds, as the query counts them. */
+    private fun totalsOf(rows: List<MessageEntity>): RestoreMediaTotals {
+        val files = rows.mapNotNull { m ->
+            m.attachmentId?.let(attachments::get)?.let { a -> a.takeIf { heldFile(m, it) } }
+        }
         return RestoreMediaTotals(files.size.toLong(), files.sumOf { it.byteSize })
     }
 
@@ -157,6 +186,7 @@ class FakeRestoreDao : RestoreDao {
             contentHash = a.contentHash,
             attachmentHeld = held(a),
             stickerHeld = s?.let { it.vaultFileName != null && it.wrappedFileKey != null } == true,
+            createdAt = m.createdAt,
         )
     }
 
@@ -230,6 +260,14 @@ class FakeRestoreDao : RestoreDao {
     }
 }
 
+/**
+ * Collection types the restore tests register: a list, sealed letters' type (ADR-089), and an owner-written type as
+ * Two Skies' (ADR-103 amendment C).
+ */
+val RESTORE_TEST_TYPES = SharedTypes(
+    listOf(SharedType(1, setOf(1)), SharedType(0x5E01, setOf(1)), SharedType(0x0401, setOf(1), ownerWritten = true)),
+)
+
 fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
 
 /**
@@ -257,13 +295,77 @@ class FakeRestoreStore(val dao: FakeRestoreDao = FakeRestoreDao()) : RestoreStor
     }
 }
 
-/** One phone of a restore: its store and engine. */
-class RestorePhone(val name: String, test: TestScope, seed: Long) {
+/**
+ * Virtual time as a phone sees it: the wall clock may be moved ([wallShift], a person editing the system time) and the
+ * boot clock may restart ([reboot]); both otherwise follow the test scheduler.
+ */
+@OptIn(ExperimentalCoroutinesApi::class) // currentTime
+class PhoneClock(private val scheduler: TestCoroutineScheduler) : NookClock {
+    var wallShift = 0L
+    private var bootBase = 0L
+
+    override fun nowEpochMillis(): Long = FakeClock.DEFAULT_START_MILLIS + scheduler.currentTime + wallShift
+
+    override fun monotonicNanos(): Long = bootElapsedMillis() * NANOS_PER_MILLI
+
+    override fun bootElapsedMillis(): Long = scheduler.currentTime - bootBase
+
+    /** The phone restarted: the boot clock starts again from zero. */
+    fun reboot() {
+        bootBase = scheduler.currentTime
+    }
+
+    private companion object {
+        const val NANOS_PER_MILLI = 1_000_000L
+    }
+}
+
+/** One phone of a restore: its store and engine, and its shared tables (ADR-103). */
+class RestorePhone(val name: String, private val test: TestScope, private val seed: Long) {
     val store = FakeRestoreStore()
     val dao get() = store.dao
-    val clock = SchedulerClock(test.testScheduler)
-    val engine = RestoreEngine(store, SeededRandomSource(seed), clock, test.backgroundScope, startDelayMillis = 0)
-        .also { it.start() }
+    val clock = PhoneClock(test.testScheduler)
+
+    /** "Cancel restore" kept outside the database; it outlives a [restart], as the app's preference does. */
+    val cancelRequest = MemoryRestoreCancelRequest()
+
+    /** The shared tables; in the app they share the setting table with [dao], here each keeps its own. */
+    val shared = MemorySharedStore()
+
+    /** Called when this phone's restore released the shared hold. */
+    var onReleased: () -> Unit = {}
+    var releases = 0
+        private set
+
+    /** Restores this phone started giving (ADR-103 amendment C8). */
+    var starts = 0
+        private set
+
+    var engine = newEngine()
+        private set
+
+    private fun newEngine() = RestoreEngine(
+        store,
+        SeededRandomSource(seed),
+        clock,
+        test.backgroundScope,
+        startDelayMillis = 0,
+        sharedRestore = SharedRestore(
+            shared,
+            RESTORE_TEST_TYPES,
+            onReleased = {
+                releases++
+                onReleased()
+            },
+            onStarted = { starts++ },
+        ),
+        cancelRequest = cancelRequest,
+    ).also { it.start() }
+
+    /** A process death: a new engine over the same stores (the old one only ever hears links it already had). */
+    fun restart() {
+        engine = newEngine()
+    }
 
     /** The System lines this phone holds, by code. */
     fun lines(): List<String> = dao.messages.values.filter { it.kind == MessageKind.System }.mapNotNull { it.body }
@@ -344,5 +446,11 @@ class RestoreWire(private val a: RestorePhone, private val b: RestorePhone) {
         RestoreMessage.Cancel -> "Cancel"
         is RestoreMessage.MediaPlan -> "MediaPlan${message.items}"
         is RestoreMessage.MediaDone -> "MediaDone${message.items}"
+        is RestoreMessage.SharedPlan -> "SharedPlan"
+        is RestoreMessage.SharedPage -> "SharedPage${message.seq}"
+        is RestoreMessage.SharedAck -> "SharedAck${message.seq}"
+        is RestoreMessage.SharedDone -> "SharedDone${message.collections}"
+        is RestoreMessage.Scope -> "Scope"
+        is RestoreMessage.SharedReleased -> "SharedReleased${message.released}"
     }
 }

@@ -211,8 +211,16 @@ Status, part 2b (2026-12-24, ADR-073): the restore of attachments and stickers i
 - The source serves restored files through a grant without touching its own rows, and shows it with "Stop". The grant ends on MediaDone, Cancel, Stop, 14 days after the swap, or an unpairing.
 - Tests: the derived-key known answer, the codec (goldens, refusals, generators, fuzz), the engine (12 media cases), the transfer engine (7 restored-item cases), and the restore DAO on SQLite.
 
+Status, part 2c (2026-12-25, ADR-103): the restore of shared collections, the scope choice and the security delay are built and tested in JVM tests only.
+- On a session where both phones announce capability bit 29, after the messages the source sends every registered shared collection (restore types 8 to 11). The collections go as a snapshot of the compacted state with authorship turned round, in acknowledged, resumable pages. The shared hold ends on both phones only after the Done handshake, the source's only on the requester's word that its own ended (type 13); Cancel, failure, an older partner or a scope without collections keep it. Sealed letters keep their seal.
+- The source chooses Everything, Chat only or its own scope (dates, photos and files, stickers, collections). The scope is stored with the cursor and announced to the new phone (type 12).
+- An optional delay of 1, 4 or 24 hours runs from the swap, with a stored deadline, a notice without content and "Cancel restore".
+- The call log is not restored: none exists beyond each phone's own diagnostics.
+- Tests: the codec (goldens, property, refusals, fuzz), core:shared (randomized export and import, convergence after release, idempotent pages, the authorship transform), and core:history (8 cases: hold only after Done, Cancel, randomized interruption, an older partner, scope across a restart, the delay, a lost SharedDone).
+
 Still open:
-- the restore of shared collections, sealed items and the call log (part 2c); the restore scope choice and security delay; buddy backup, encrypted export and import, and the disclosure screens;
+- the restore of sticker packs and the partner profile; buddy backup, scheduled export and the disclosure screens;
+- emulator and device runs of part 2c;
 - a "delete for both" whose notice was lost is not repaired by the checks (ADR-071, needs owner sign-off);
 - two physical phones.
 

@@ -74,6 +74,16 @@ Two paths: "Invite my partner" and "I have an invitation". The invite screen sho
 - **Restoring (the new phone).** The pair home page hints where to get a restore code. A restore code goes into "I have an invitation"; the joining screen reads "Restoring from your partner".
 - **Progress.** While a restore runs, a banner at the top of the chat shows progress on both phones ("Sent 120 of 3,400 messages" or "Restored 120 of 3,400 messages. The newest come first.") with "Cancel restore". The new phone's banner also says what is not restored yet and what is never restored.
 - **Chat lines.** The chat shows centred, quiet lines that cannot be replied to or reacted to: "Safety code changed: your partner restored their history" (permanent, on the helping phone), "History restored" and "Restore cancelled".
+- **What to give and the wait (M6B part 2c, ADR-103).**
+  - **What to give.** Until the restore starts sending (while the wait runs, or before the phones connect), the helping phone's banner shows what it gives ("Giving everything.") and "Change what to give". This opens a dialog with:
+    - "Everything" and "Chat only" as quick choices;
+    - switches for photos and files, stickers, and shared lists, plans and letters;
+    - a Dates row that opens a date range picker, with "Use all dates" to clear it;
+    - "Give this" and "Back".
+  - A change confirmed after the restore started sending is not applied: the banner then reads "The restore had already started sending, so your change was not applied. It gives what is shown here."
+  - **The new phone** says "Your partner chose to give part of your history: …" or "…the chat only" under its progress.
+  - **The wait.** Settings, Partner, "Wait before giving a restore" (with helping a restore) opens a dialog to choose No wait, 1 hour, 4 hours or 24 hours, with a short reason. The chosen row is marked with a check and read as selected. A shorter wait counts only after the current one has passed; meanwhile the row reads "24 hours. Changes to No wait on 27 Dec, 21:40."
+  - **While the wait runs,** the helping phone's banner reads "Restore for your partner's new phone", "Starts at 21:40, as you chose in Settings. If you did not start this, cancel it.", what it gives, "Change what to give" and "Cancel restore". A notification says the same without content, with "Cancel restore". It is private on the lock screen and follows discreet mode. It is not shown while notifications are hidden or during a Private call, and appears once neither applies if the wait still runs. Pressing Cancel there while Nook is locked turns it into "Cancelling the restore. Nothing is sent. Unlock Nook to finish." until the next unlock ends the restore.
 
 ### 3.3 Our space (formerly Room)
 Reached from the conversation header (ADR-074). A calm hero area: partner nickname, presence line (Offline, Online, In a call, Watching), connection quality, and one dominant Connect button that becomes Join when the partner is already waiting. Beneath: quick actions Start Call, Watch Together, Send Something. A small banner shows queued outgoing messages count. A diagnostics entry lives in Settings, not here. Once the partner is verified, a "Sealed letters" row (envelope icon) opens section 3.10 (ADR-089).

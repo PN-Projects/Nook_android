@@ -32,7 +32,7 @@ import java.io.File
 import kotlin.random.Random
 
 /**
- * Buddy backup messages (ADR-104, PROTOCOL.md section 16.4) and their chat type 16 wrapper: round trips, a frozen
+ * Buddy backup messages (ADR-104, PROTOCOL.md section 16.5) and their chat type 16 wrapper: round trips, a frozen
  * golden corpus, every truncation and single-byte mutation, refusals and a mutation fuzzer. The parser is total.
  */
 class BuddyCodecTest {

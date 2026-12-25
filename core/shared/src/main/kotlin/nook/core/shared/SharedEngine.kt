@@ -88,8 +88,18 @@ interface SharedSyncPort {
     fun resync(epoch: Int)
 }
 
-/** One present item as a feature sees it. [value] may be personal: never printed. */
-class CollectionItem(val id: MessageId, val type: Int, value: ByteArray?, val position: String?) {
+/**
+ * One present item as a feature sees it. [value] may be personal: never printed. [valueByPartner]: the current value
+ * was written by the partner's phone (it arrived over the ratchet), not by this one; features that deliver from one
+ * partner to the other (sealed letters, ADR-089) tell sent from received by it.
+ */
+class CollectionItem(
+    val id: MessageId,
+    val type: Int,
+    value: ByteArray?,
+    val position: String?,
+    val valueByPartner: Boolean = false,
+) {
     private val bytes: ByteArray? = value?.copyOf()
 
     val value: ByteArray? get() = bytes?.copyOf()
@@ -1036,7 +1046,7 @@ class SharedEngine(
 }
 
 internal fun SharedItemEntity.toItem(): CollectionItem? =
-    MessageId.parse(item)?.let { CollectionItem(it, type, value, position) }
+    MessageId.parse(item)?.let { CollectionItem(it, type, value, position, valueAuthor == SharedAuthor.PARTNER) }
 
 internal fun SharedOpEntity.toWire(): WireOp {
     val kind = OpKind.entries.first { it.id == kind }

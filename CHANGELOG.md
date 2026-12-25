@@ -2,6 +2,21 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Sealed Deliveries (2026-12-25)
+
+### Added
+- **Sealed letters** (ADR-089, COUPLE_FEATURES.md C1): from Our space, write a letter and choose when it opens.
+  - By default the time is in your partner's time zone ("23:59 their time"), without either phone ever sending its zone. Switch it off to choose one exact moment for both of you.
+  - The letter goes to their phone the next time you are both online, inside the same end-to-end encrypted chat session, and is kept in their encrypted database.
+  - Until its time it shows only as a sealed envelope with a countdown. Then a quiet "Something for you" notification appears, with no words, name or count, and the envelope opens with a short animation (none with reduce motion).
+  - You can take a letter back before its time. It goes from your phone at once and from theirs the next time you are both online, so if its time comes on their phone first they may read it, and Nook says so. After its time you can still delete it from both phones, and Nook says they may already have read it. Your partner can delete it after opening it.
+  - Text only for now. Photo, voice and sticker letters, "Open when…" letters and anniversary surprises come later.
+- **Clock checks** for sealed letters: setting the phone's clock back keeps letters sealed, with a calm note, until the time looks right. Moving it forward opens nothing early while the phone stays on, however long it stays moved: letters open by the time actually passed until the clock is set right. A clock moved forward before a restart is not detected. This is a gentle lock, not a safe: the receiving phone holds the letter.
+- **Reveal alarm** that comes back after a reboot. It is exact below Android 12; from Android 12 it may come a few minutes late, and opening Nook always checks at once. No new permission. The upcoming opening times it needs while Nook is locked are kept encrypted under their own Keystore key, never in the clear.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The reboot path, the alarm timing in Doze, the notification and the animation have not been seen on a device. The security review of this change is still owed.
+
 ## Shared Countdowns (2026-12-25)
 
 ### Added

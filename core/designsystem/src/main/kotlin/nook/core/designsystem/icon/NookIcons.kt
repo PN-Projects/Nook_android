@@ -149,6 +149,13 @@ object NookIcons {
     val Heart: ImageVector by lazy {
         line("Heart", "M12 19.5s-7.5-4.5-7.5-10a4 4 0 0 1 7.5-2 4 4 0 0 1 7.5 2c0 5.5-7.5 10-7.5 10z")
     }
+    val Envelope: ImageVector by lazy {
+        line(
+            "Envelope",
+            "M5 6h14a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 19 18H5a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 5 6z " +
+                "M4 7l8 6.5L20 7",
+        )
+    }
     val EyeOff: ImageVector by lazy {
         line(
             "EyeOff",

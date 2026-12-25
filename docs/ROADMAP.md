@@ -244,6 +244,8 @@ Acceptance: all P0 FR-LD items in these areas pass; DST and time zone change tes
 Deliverables: scheduled reveal, open-when letters, anniversary surprises, voice alarm with exact alarm handling, sealed envelope UI and reveal animation, tamper-evidence checks.
 Acceptance: items arrive while sealed, reveal at the right instant in the receiver's time zone, survive reboot and process death, detect clock rewind, and open correctly when the phone was offline at reveal time.
 
+Status (2026-12-25, ADR-089): scheduled reveal for text letters is built. That covers the sealed envelope UI and reveal animation, rewind and forward-jump detection, and the reveal alarm with an inexact fallback (no exact-alarm permission). The acceptance cases pass in JVM tests with two in-memory phones; reboot is covered only as far as the boot receiver's code (not run on a device). Not built: open-when letters, anniversary surprises, the voice alarm and media letters.
+
 ## M9C — Shared Planner and Play
 
 Deliverables: shared lists and templates; date planner with dual time zones and local reminders; journal and timeline; starred and pinned messages; daily question commit-reveal; decks; quick games; shared doodle board.

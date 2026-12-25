@@ -80,6 +80,8 @@ Removing or replacing the partner deletes all three tables' rows and the stored 
 ### SealedItem
 Identifier, direction (ToPartner, FromPartner), kind (Scheduled, OpenWhen, VoiceAlarm, Anniversary), label, reveal instant (UTC) or condition label, payload attachment identifier, state (Sealed, Revealed, Opened), opened time, tamper flag.
 
+Implementation (M9B, text only, ADR-089): sealed letters are items of the singleton shared collection type 0x5E01 in `shared_item`, so the text is stored in the encrypted database on both phones; there is no separate table. Each phone keeps its own view in two settings rows: `sealed.records` (per letter: phase Sealed, Ready or Opened, and the instant pinned at arrival; records of letters no longer in the collection are dropped, at most 512 entries; pairing-scoped, so an unpairing deletes it) and `sealed.clock` (the clock guard: highest wall clock seen, the anchor of wall clock, elapsed realtime and boot count, and the hold start; the phone's own, kept across pairings). A small preferences file (`nook_sealed_alarm`) holds up to 16 upcoming reveal instants without content or identifiers, AES-256-GCM-wrapped under their own no-auth Keystore key, so alarms can be re-armed after a reboot before the database is unlocked. Evaluation is O(n log n) in the number of letters (n at most 256).
+
 ### PresenceSnapshot
 Partner's last shared presence fields (time zone, sleep window, mood, battery band, city, activity) with the time received. Single row.
 

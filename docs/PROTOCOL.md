@@ -679,6 +679,7 @@ Each feature registers its types from its own Hilt module (ADR-088). Identifiers
 | Type | Feature | Items | Value |
 |------|---------|-------|-------|
 | `0x0201` | feature:planner countdowns and special dates (ADR-088), one singleton collection | 1: countdown | below |
+| `0x5E01` | feature:sealed letters (ADR-089), one singleton collection | 1: letter | below |
 
 **Countdown value** (version 1, big-endian, nothing may follow, at most 317 bytes):
 - version (u8, 1), kind (u8: 1 At, 2 OnDay, 3 Yearly), flags (u8: bit 0 a zone follows the title, At only; other bits zero);
@@ -687,6 +688,22 @@ Each feature registers its types from its own Hilt module (ADR-088). Identifiers
 - At: epoch milliseconds (i64); OnDay: year (u16), month (u8), day (u8); Yearly: month (u8), day (u8, February 29 allowed), first year (u16, 0 when years are not counted). Years are 1900 to 2200.
 
 A value that breaks any of these rules, or has another version, is skipped by the receiver (never shown); a zone the receiver's time zone database does not know is dropped and the moment kept.
+
+**Sealed letter value (type 0x5E01, item type 1).** The SetValue register of one letter (COUPLE_FEATURES.md C1). Big-endian, nothing may follow, at most 2,013 bytes:
+
+| Field | Size | Meaning |
+|-------|------|---------|
+| version | u8 | 1; any other value is refused (PROTOCOL_UNSUPPORTED_VERSION) |
+| kind | u8 | 1 = text; any other kind is skipped, never shown (PROTOCOL_UNKNOWN_TYPE) |
+| mode | u8 | 1 = moment, 2 = local minute; anything else is PROTOCOL_INVALID_FIELD |
+| time | i64 | moment: Unix epoch milliseconds; local minute: minutes since 1970-01-01T00:00 as a local date and time with no zone. Either way within 2020-01-01 and 2200-01-01 |
+| text length | u16 | 1 to 2,000 |
+| text | n | strict UTF-8 |
+
+- The sender is never on the wire: the engine knows which phone wrote the value.
+- A local minute opens at that wall-clock time in the receiving phone's current zone, and never earlier than in the zone it was in when the letter arrived. The partner's zone is never sent.
+- Each phone keeps when a letter opens and whether it was opened, locally, never shared. Either phone may remove a letter (the sender's take-back, or the receiver's delete after opening), which removes it on both.
+- **Extension rule (frozen item types).** The item-type set of 0x5E01 is frozen at {1}: a build refuses an Add operation with any other item type for this collection (PROTOCOL_INVALID_FIELD), which stops the collection's sync for the session. New letter kinds (photo, voice, sticker) must therefore use the value's kind byte under item type 1, which older builds skip without stalling. Adding an item type needs a new collection type.
 
 ## 13. Sticker Messages and Pack Sharing
 
@@ -698,7 +715,7 @@ A value that breaks any of these rules, or has another version, is skipped by th
 
 ## 14. Presence Extensions (control channel)
 
-Presence adds optional, individually gated fields: time zone identifier, local sleep window, mood, battery band, home city identifier, activity. A field is sent only if its sharing toggle is on. Additional control messages: **Pulse** (thinking of you, with haptic pattern identifier; as built it is a chat-ratchet signal, section 14.1), **CheckIn** (kind and optional short note), **TalkRequest** and **TalkAnswer** (as built TalkAsk and TalkReply, section 14.1), **HoldHands** (touch state with timestamps), **TouchStroke** on the overlay channel (batched points, bounded rate), **SnapshotRequest, SnapshotAccept, SnapshotDecline, SnapshotCountdown**, **SealedDeliver** (sealed item transfer descriptor), **SealedOpened** (receipt), **DeckAnswerCommit and DeckAnswerReveal** (commit hash first, plaintext after both commits). All are gated by capability exchange so older versions ignore them.
+Presence adds optional, individually gated fields: time zone identifier, local sleep window, mood, battery band, home city identifier, activity. A field is sent only if its sharing toggle is on. Additional control messages: **Pulse** (thinking of you, with haptic pattern identifier; as built it is a chat-ratchet signal, section 14.1), **CheckIn** (kind and optional short note), **TalkRequest** and **TalkAnswer** (as built TalkAsk and TalkReply, section 14.1), **HoldHands** (touch state with timestamps), **TouchStroke** on the overlay channel (batched points, bounded rate), **SnapshotRequest, SnapshotAccept, SnapshotDecline, SnapshotCountdown**, **DeckAnswerCommit and DeckAnswerReveal** (commit hash first, plaintext after both commits). All are gated by capability exchange so older versions ignore them. Sealed items need no control message: they travel as the shared collection of section 12.5 (ADR-089).
 
 
 ### 14.1 Together Signals: Implementation and Wire Format (M9A, ADR-087)

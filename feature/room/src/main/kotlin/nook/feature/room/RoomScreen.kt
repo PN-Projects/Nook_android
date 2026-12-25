@@ -49,6 +49,8 @@ fun RoomScreen(
     onOpenVault: (() -> Unit)? = null,
     /** Watch together (ADR-075); null until the pair is verified. */
     onWatch: (() -> Unit)? = null,
+    /** Sealed letters (ADR-089); null until the pair is verified. */
+    onSealed: (() -> Unit)? = null,
     callPanel: @Composable () -> Unit = {},
     /** Pulses and "Can you talk?" (ADR-087); empty until the pair is verified. */
     together: @Composable () -> Unit = {},
@@ -118,6 +120,9 @@ fun RoomScreen(
                 ) {
                     onWatch?.let {
                         SpaceRow(NookIcons.Watch, R.string.room_watch, R.string.room_watch_hint, onClick = it)
+                    }
+                    onSealed?.let {
+                        SpaceRow(NookIcons.Envelope, R.string.room_sealed, R.string.room_sealed_hint, onClick = it)
                     }
                     onOpenVault?.let {
                         SpaceRow(NookIcons.Vault, R.string.room_vault, R.string.room_vault_hint, onClick = it)

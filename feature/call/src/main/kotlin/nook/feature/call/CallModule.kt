@@ -33,8 +33,10 @@ import nook.core.crypto.DomainLabel
 import nook.core.crypto.keystore.AndroidKeystoreKeyWrapper
 import nook.core.crypto.keystore.WrappingPolicy
 import nook.core.rtc.ChatTransport
+import nook.core.rtc.OverlayTransport
 import nook.core.rtc.TransferTransport
 import nook.core.rtc.WatchTransport
+import nook.core.rtc.overlay.LiveReactions
 import nook.core.rtc.quality.QualityControls
 import nook.core.rtc.webrtc.CallVideo
 import nook.core.rtc.webrtc.WebRtcEngine
@@ -81,6 +83,29 @@ object CallModule {
     /** Watch Together's pipe, the same session's control channel (ADR-075). */
     @Provides
     fun watchTransport(coordinator: CallCoordinator): WatchTransport = coordinator
+
+    /** Live reactions' pipe, the same session's overlay channel (ADR-090). */
+    @Provides
+    fun overlayTransport(coordinator: CallCoordinator): OverlayTransport = coordinator
+
+    /**
+     * Live reactions for every screen that floats them (ADR-090): the call and the player share one source, so
+     * feature:watch takes it from here without importing this feature. Its faults are dropped quietly (no details).
+     */
+    @Provides
+    @Singleton
+    fun liveReactions(
+        overlay: OverlayTransport,
+        clock: NookClock,
+        random: SecureRandomSource,
+        dispatchers: DispatcherProvider,
+        logger: NookLogger,
+    ): LiveReactions {
+        val scope = CoroutineScope(
+            SupervisorJob() + dispatchers.default + CoroutineExceptionHandler { _, _ -> logger.debug(TAG, FAULT) },
+        )
+        return LiveReactions(overlay, clock, random, scope)
+    }
 
     @Provides
     @Singleton

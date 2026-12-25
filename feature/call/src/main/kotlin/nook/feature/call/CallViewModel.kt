@@ -3,15 +3,21 @@ package nook.feature.call
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import nook.core.common.error.ErrorCode
+import nook.core.protocol.overlay.ReactionKind
 import nook.core.rtc.CallEnd
 import nook.core.rtc.CallView
 import nook.core.rtc.PeerState
+import nook.core.rtc.overlay.LiveReaction
+import nook.core.rtc.overlay.LiveReactions
 import nook.core.rtc.webrtc.CallVideo
 import javax.inject.Inject
 
@@ -67,8 +73,18 @@ fun CallView.presence(): CallPresence = when {
 class CallViewModel @Inject constructor(
     private val coordinator: CallCoordinator,
     val video: CallVideo,
+    private val live: LiveReactions,
 ) : ViewModel() {
     val view: StateFlow<CallView> = coordinator.view
+
+    /** Live reactions over the call (ADR-090): mine as they leave, the partner's as they arrive. Never stored. */
+    val reactions: SharedFlow<LiveReaction> get() = live.reactions
+
+    /** Whether the partner can see a reaction sent now; the tray shows only then. */
+    val reactionsAvailable: StateFlow<Boolean> get() = live.available
+
+    /** At most one press-and-hold stream at a time; a new one replaces it. */
+    private var stream: Job? = null
     private val dismissed = MutableStateFlow(false)
 
     /** How the last attempt ended, until the person closes the notice or calls again. */
@@ -114,6 +130,19 @@ class CallViewModel @Inject constructor(
     fun cover() = coordinator.setCovered(true)
 
     fun toggleLowData() = coordinator.setLowData(!view.value.lowData)
+
+    /** A tap in the tray ([code] as in PROTOCOL.md section 9): throttled and best effort, its answer is not shown. */
+    fun react(code: Int) {
+        val kind = ReactionKind.fromId(code) ?: return
+        viewModelScope.launch { live.send(kind) }
+    }
+
+    /** Press and hold in the tray: a short, bounded stream of one reaction. */
+    fun reactStream(code: Int) {
+        val kind = ReactionKind.fromId(code) ?: return
+        stream?.cancel()
+        stream = viewModelScope.launch { live.stream(kind) }
+    }
 
     private companion object {
         const val STOP_TIMEOUT_MILLIS = 5_000L

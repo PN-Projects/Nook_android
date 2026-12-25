@@ -135,6 +135,8 @@ Either phone can be **Host** (owns the file) in Stream mode. In Sync mode both p
 
 Reactions and on-screen text are tiny envelopes on the overlay channel, rendered by a Compose layer positioned above the player surface. Incoming overlay events pass through a rate limiter and a bounded ring buffer so a flood can never exhaust memory or frame time.
 
+As built for reactions (M9, ADR-090): core:protocol `OverlayCodec` defines the wire; core:rtc's `OverlayTransport` (the session's overlay channel) feeds one app-wide `LiveReactions` (sender and receiver token buckets, staleness, a malformed-message latch), provided by feature:call's module and injected into both the call and the player, so neither feature imports the other; core:designsystem's `ReactionTray`, `FloatingReactions` and the bounded `ReactionStage` (12 on screen, oldest dropped) render them on either screen.
+
 ## 7. Storage Architecture
 
 - One encrypted database. Key material: a random database key wrapped by an Android Keystore key. When the app lock is set to "require biometric to unlock keys", the wrapping key requires user authentication.

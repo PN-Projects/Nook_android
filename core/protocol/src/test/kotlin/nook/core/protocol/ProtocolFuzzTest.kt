@@ -10,6 +10,9 @@ import nook.core.protocol.chat.ChatFrames
 import nook.core.protocol.history.HistoryCodec
 import nook.core.protocol.history.RestoreCodec
 import nook.core.protocol.mailbox.MailboxCodec
+import nook.core.protocol.overlay.OverlayCodec
+import nook.core.protocol.overlay.OverlayMessage
+import nook.core.protocol.overlay.ReactionKind
 import nook.core.protocol.pairing.Invitation
 import nook.core.protocol.pairing.InvitationCodec
 import nook.core.protocol.pairing.PairingEnvelope
@@ -180,6 +183,16 @@ class ProtocolFuzzTest {
         fuzz("watch", WatchGenerators.seeds(seed, 32)) { input -> WatchCodec.decode(input) }
         val padded = WatchGenerators.seeds(seed, 16).map { (WatchCodec.padding.pad(it) as Outcome.Success).value }
         fuzz("watch-padded", padded) { input -> WatchCodec.decodePadded(input) }
+    }
+
+    @Test
+    fun `overlay parser survives mutation`() {
+        val seeds = ReactionKind.entries.flatMap { kind ->
+            listOf(0, 1, 50, OverlayCodec.MAX_POSITION).map { position ->
+                (OverlayCodec.encode(OverlayMessage.Reaction(kind, position)) as Outcome.Success).value
+            }
+        }
+        fuzz("overlay", seeds) { input -> OverlayCodec.decode(input) }
     }
 
     @Test

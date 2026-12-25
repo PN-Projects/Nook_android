@@ -85,6 +85,7 @@ import nook.core.designsystem.component.NookIconButton
 import nook.core.designsystem.component.NookPrimaryButton
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.icon.NookIcons
+import nook.core.designsystem.reaction.ReactionTray
 import nook.core.designsystem.secure.ScreenCapture
 import nook.core.designsystem.theme.Nook
 import nook.core.media.watch.WatchEnd
@@ -149,7 +150,7 @@ fun WatchScreen(viewModel: WatchViewModel, overlay: @Composable BoxScope.() -> U
                 onAction = coordinator::dismiss,
                 busy = false,
             )
-            else -> Player(coordinator, ui, onLeave = { confirmLeave = true })
+            else -> Player(viewModel, ui, onLeave = { confirmLeave = true })
         }
         overlay()
     }
@@ -158,7 +159,8 @@ fun WatchScreen(viewModel: WatchViewModel, overlay: @Composable BoxScope.() -> U
 @OptIn(UnstableApi::class)
 @Composable
 @Suppress("LongMethod", "CyclomaticComplexMethod")
-private fun Player(coordinator: WatchCoordinator, ui: WatchUi, onLeave: () -> Unit) {
+private fun Player(viewModel: WatchViewModel, ui: WatchUi, onLeave: () -> Unit) {
+    val coordinator = viewModel.coordinator
     val context = LocalContext.current
     val player = coordinator.currentPlayer
     var controls by remember { mutableStateOf(true) }
@@ -198,6 +200,10 @@ private fun Player(coordinator: WatchCoordinator, ui: WatchUi, onLeave: () -> Un
         }
     }
     val touch = { touchedAt = System.nanoTime() }
+    // Live reactions (ADR-090): the tray belongs to the controls, closing when they fade or nobody could see it.
+    val reactions by viewModel.reactionsAvailable.collectAsStateWithLifecycle()
+    var tray by remember { mutableStateOf(false) }
+    LaunchedEffect(controls, locked, reactions) { if (!controls || locked || !reactions) tray = false }
 
     Box(Modifier.fillMaxSize()) {
         if (player != null) {
@@ -332,6 +338,9 @@ private fun Player(coordinator: WatchCoordinator, ui: WatchUi, onLeave: () -> Un
             null -> Unit
         }
 
+        // Over the picture, under the controls; takes no touches.
+        WatchReactionLayer(viewModel)
+
         StatusCenter(ui, Modifier.align(Alignment.Center))
 
         // Stream mode, as the guest: the link is slower than the film (ARCHITECTURE.md section 6.2).
@@ -413,6 +422,16 @@ private fun Player(coordinator: WatchCoordinator, ui: WatchUi, onLeave: () -> Un
                         },
                         onTracks = { tracks = true },
                         onSpeed = { speeds = true },
+                        reactionsToggle = if (reactions) {
+                            {
+                                WatchReactionToggle(open = tray) {
+                                    tray = !tray
+                                    touch()
+                                }
+                            }
+                        } else {
+                            null
+                        },
                         onRotate = {
                             landscape = !landscape
                             context.findActivity()?.requestedOrientation = if (landscape) {
@@ -423,6 +442,23 @@ private fun Player(coordinator: WatchCoordinator, ui: WatchUi, onLeave: () -> Un
                             touch()
                         },
                     )
+                    // Under the top bar, away from the centre transport buttons in either orientation.
+                    if (tray) {
+                        ReactionTray(
+                            onReact = { code ->
+                                viewModel.react(code)
+                                touch()
+                            },
+                            onStream = { code ->
+                                viewModel.reactStream(code)
+                                touch()
+                            },
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .safeDrawingPadding()
+                                .padding(top = TRAY_TOP, end = Nook.spacing.md),
+                        )
+                    }
                 }
             }
         }
@@ -594,6 +630,7 @@ private fun Controls(
     onTracks: () -> Unit,
     onSpeed: () -> Unit,
     onRotate: () -> Unit,
+    reactionsToggle: (@Composable () -> Unit)? = null,
 ) {
     var remaining by remember { mutableStateOf(false) }
     val total = formatTime(ui.durationMillis)
@@ -618,6 +655,7 @@ private fun Controls(
                 )
                 SyncLine(ui)
             }
+            reactionsToggle?.invoke()
             NookIconButton(
                 NookIcons.Subtitles,
                 stringResource(R.string.watch_tracks),
@@ -934,6 +972,9 @@ private fun speedText(permille: Int): String {
 }
 
 private val SPEEDS = listOf(500, 750, 1_000, 1_250, 1_500, 2_000)
+
+/** The top bar's height: the reactions tray opens just below it. */
+private val TRAY_TOP = 60.dp
 private val SYNC_GREEN = Color(0xFF7BD88F)
 private val SYNC_AMBER = Color(0xFFFFC857)
 private const val DECIMALS = 3

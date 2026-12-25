@@ -2,6 +2,17 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Live Reactions (2026-12-25)
+
+### Added
+- **Send a reaction during a call or a film** (ADR-090): tap the smile button to open a tray of six reactions (heart, kiss, laugh, fire, tear, blush). Tap one to send it, or press and hold to send a few in a row. It floats up on both phones, yours in your colour and your partner's in theirs, and your phone gives a light tick when your partner's arrives.
+- **Calm by design:** at most twelve reactions show at once, sending is gently limited, and a flood from the other phone is cut short without slowing the call.
+- **Accessible:** every reaction is labelled for TalkBack, your partner's reactions are read out politely (at most every two seconds), and with reduce motion on they fade in place instead of rising.
+- **Live only:** reactions are never saved, never appear in the chat history and never show in a notification.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. Frame time during a flood and TalkBack announcements have not been measured on a device.
+
 ## Photo Viewer (2026-12-25)
 
 ### Changed

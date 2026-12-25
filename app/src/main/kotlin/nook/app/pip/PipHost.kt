@@ -132,7 +132,7 @@ internal class PipHost(
             },
         )
         // Security review (Medium): no mode-change callback reports a window that was open before this activity.
-        adoptWindow()
+        if (activity.isInPictureInPictureMode) adoptWindow() else endUnseenWindow()
         activity.lifecycleScope.launch {
             merge(
                 calls.view,
@@ -281,6 +281,20 @@ internal class PipHost(
     private fun adoptWindow() {
         if (closing || inWindow || !activity.isInPictureInPictureMode) return
         enteredWindow()
+    }
+
+    /**
+     * A new activity outside any window (security review L-4). The previous activity may have been destroyed in a
+     * window for a configuration change ([destroyed] leaves the window to its successor then) and the window ended
+     * before this one was created, with no callback to either: the lock would otherwise still think Nook is in the
+     * window. Ending it is a no-op when Nook was not in one. When it was, the window ended unseen, so the next resume
+     * (an expansion) is a return, checked as after any expansion before the full screen is drawn; a stop first (a
+     * closed window) clears that, and the next process start is the return, as after any closed window.
+     */
+    private fun endUnseenWindow() {
+        if (!lock.pictureInPicture(entered = false)) return
+        inPictureInPicture = true
+        leftWindow = true
     }
 
     private fun enteredWindow() {

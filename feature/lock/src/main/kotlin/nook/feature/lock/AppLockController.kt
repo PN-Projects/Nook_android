@@ -187,10 +187,16 @@ class AppLockController(
      * or cancel that delay: the departure time of entering is kept. Ending reports nothing by itself: a window
      * expanded to full screen is a return the caller reports with [processStarted] when the activity resumes, and a
      * closed one is followed by ON_STOP, which keeps the departure time too. Main thread.
+     *
+     * Returns whether Nook was in the window before this call. Ending a window that was never entered (or already
+     * ended) changes nothing, so a caller may end one it is unsure of (security review L-4): the departure time, a
+     * pending lock and the state are left as they are.
      */
-    fun pictureInPicture(entered: Boolean) {
+    fun pictureInPicture(entered: Boolean): Boolean {
+        val wasIn = inPictureInPicture
         inPictureInPicture = entered
         if (entered) scope.launch(start = CoroutineStart.UNDISPATCHED) { transitions.withLock { onBackgroundLocked() } }
+        return wasIn
     }
 
     /**

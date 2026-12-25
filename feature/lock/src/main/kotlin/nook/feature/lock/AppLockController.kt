@@ -295,9 +295,10 @@ class AppLockController(
                 LockState.Unlocked, LockState.Authenticating, LockState.Opening -> Unit
                 else -> return
             }
-            // Veiled before Locked is published, so contentShown is false before the UI can react (ADR-102). Should
-            // the compare-and-set lose, the state left Unlocked only for a lock, which closes storage (and the veil).
-            if (current == LockState.Unlocked) storage.veil(true)
+            // Veiled before Locked is published, so contentShown is false before the UI can react (ADR-102), also
+            // while Opening, when storage may already be open (security review L5). Should the compare-and-set lose,
+            // the state moved only towards a lock; the veil stays until the next unlock lifts it (fail closed).
+            storage.veil(true)
             if (mutableState.compareAndSet(current, LockState.Locked)) return
         }
         // Still contended after every attempt: hide anyway (fail closed); the lock that follows settles the state.
@@ -380,6 +381,11 @@ class AppLockController(
         // Authentication happens in front: no departure is pending, so the next one is measured afresh.
         backgroundedAt = null
         inPictureInPicture = false
+
+        // Veiled before storage opens: StorageSession publishes contentShown as storage opens, and the unlock sweeps
+        // run after that, so only showIfStillOpening may show content (security review L5). The sweeps use the
+        // unlocked storage, not the veiled content view, so they still run.
+        storage.veil(true)
         // Storage may still be open behind the lock screen (ADR-084): unlocking keeps it, and the hold is over.
         deferredClose?.cancel()
         deferredClose = null
@@ -428,7 +434,8 @@ class AppLockController(
      * Caller holds [transitions]. Storage is veiled first, so StorageSession.contentShown is false before anything that
      * follows the state can react (ADR-102: a capture reported while protected views go away must not find content
      * still shown), then the state changes so content leaves the screen before keys are zeroed. Veiling twice changes
-     * nothing; closing storage clears the veil, and every unlock lifts it in [showIfStillOpening]. With
+     * nothing; closing open storage clears the veil, and one left on closed storage stays until the next unlock lifts
+     * it in [showIfStillOpening] (fail closed). With
      * [holdStorage] (a lock that comes from leaving Nook) and a delivery hold running, storage closes when the hold
      * ends instead (ADR-084); every other lock ends any hold and closes storage now.
      */

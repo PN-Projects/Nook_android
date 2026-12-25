@@ -16,6 +16,7 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import nook.core.common.log.LogEvent
@@ -41,6 +42,14 @@ import javax.inject.Singleton
  */
 fun interface TogetherAwayNotice {
     fun post()
+}
+
+/**
+ * Whether a call between the two phones is connected now (ADR-093: "call me when you're free" clears when a call
+ * starts). The app binds it to the call feature's state, because features never import each other.
+ */
+fun interface TogetherCalls {
+    fun connected(): Flow<Boolean>
 }
 
 /** Plays a pulse's soft haptic from the fixed table ([PulseWaveforms]); silent when the ringer is silent. */
@@ -84,6 +93,7 @@ object TogetherModule {
         sharing: SharingSettings,
         trust: PartnerTrust,
         notice: TogetherAwayNotice,
+        calls: TogetherCalls,
         random: SecureRandomSource,
         clock: NookClock,
         dispatchers: DispatcherProvider,
@@ -116,6 +126,7 @@ object TogetherModule {
             },
             effects = effects,
             logger = logger,
+            callConnected = calls.connected(),
         ).also { it.start() }
     }
 

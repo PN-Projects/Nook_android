@@ -1,23 +1,16 @@
 package nook.feature.together
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import nook.core.common.error.ErrorCode
 import nook.core.common.result.Outcome
-import nook.core.common.result.failure
 import nook.core.protocol.together.PulsePattern
 import nook.core.protocol.together.TalkAnswer
 import nook.core.protocol.together.TogetherCodec
 import nook.core.protocol.together.TogetherMessage
-import nook.core.shared.LinkSend
-import nook.core.shared.SharedLink
-import nook.core.testing.SchedulerClock
-import nook.core.testing.SeededRandomSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -31,104 +24,6 @@ import org.junit.Test
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class TogetherEngineTest {
-
-    private class MemoryStore : TogetherStore {
-        var bytes: ByteArray? = null
-        var broken = false
-
-        override suspend fun load(): Outcome<ByteArray?> =
-            if (broken) failure(ErrorCode.STORAGE_LOCKED) else Outcome.Success(bytes?.copyOf())
-
-        override suspend fun save(state: ByteArray): Outcome<Unit> {
-            if (broken) return failure(ErrorCode.STORAGE_LOCKED)
-            bytes = state.copyOf()
-            return Outcome.Success(Unit)
-        }
-    }
-
-    private class Effects : TogetherEffects {
-        val haptics = mutableListOf<PulsePattern>()
-        var notices = 0
-
-        override fun haptic(pattern: PulsePattern) {
-            haptics += pattern
-        }
-
-        override fun away() {
-            notices++
-        }
-    }
-
-    /** One direction of the chat pipe: what one phone sends reaches [to] while [open]. */
-    private class Link(override val epoch: Int, override val rank: Int) : SharedLink {
-        lateinit var to: TogetherEngine
-        var open = true
-        val sent = mutableListOf<TogetherMessage>()
-        var aborted: Boolean? = null
-
-        override suspend fun send(payload: ByteArray): LinkSend {
-            if (!open) return LinkSend.Closed
-            sent += (TogetherCodec.decode(payload) as Outcome.Success).value
-            to.receive(epoch, payload)
-            return LinkSend.Sent
-        }
-
-        override fun abort(security: Boolean) {
-            aborted = security
-        }
-    }
-
-    private inner class Phone(val test: TestScope, seed: Long, val store: MemoryStore = MemoryStore()) {
-        val unlocked = MutableStateFlow(true)
-        val pairing = MutableStateFlow<String?>("partner")
-        var presence = false
-        var inFront = true
-        val effects = Effects()
-        val engine = TogetherEngine(
-            store = store,
-            random = SeededRandomSource(seed),
-            clock = SchedulerClock(test.testScheduler, START),
-            scope = test.backgroundScope,
-            unlocked = unlocked,
-            pairing = pairing,
-            presenceShared = { presence },
-            foreground = { inFront },
-            effects = effects,
-        ).also { it.start() }
-
-        fun send(action: suspend TogetherEngine.() -> SendResult): SendResult {
-            var result: SendResult? = null
-            test.backgroundScope.launch { result = engine.action() }
-            test.runCurrent()
-            return checkNotNull(result)
-        }
-    }
-
-    private inner class World(val test: TestScope) {
-        val a = Phone(test, 1)
-        val b = Phone(test, 2)
-        var epoch = 0
-        lateinit var ab: Link
-        lateinit var ba: Link
-
-        fun connect() {
-            epoch++
-            ab = Link(epoch, 0).also { it.to = b.engine }
-            ba = Link(epoch, 1).also { it.to = a.engine }
-            a.engine.linkUp(ab)
-            b.engine.linkUp(ba)
-            test.runCurrent()
-        }
-
-        fun disconnect() {
-            ab.open = false
-            ba.open = false
-            a.engine.linkDown(epoch)
-            b.engine.linkDown(epoch)
-            test.runCurrent()
-        }
-    }
-
     private fun TestScope.world(): World = World(this).also { runCurrent() }
 
     @Test

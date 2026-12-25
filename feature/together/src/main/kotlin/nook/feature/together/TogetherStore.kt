@@ -28,8 +28,8 @@ interface TogetherStore {
  * slice needs no schema migration. The value is the pairing epoch the state belongs to, a colon, and the state in
  * Base64. Unpairing deletes the row and advances that epoch in one transaction (`resetPairingData`), so a new partner
  * never sees the last one's pulses or questions; the epoch check is a second guard: a value of another epoch reads as
- * none and is deleted, and a save under a stale epoch deletes instead of writing. One row of at most about 5 KiB;
- * O(n) to read or write.
+ * none and is deleted, and a save under a stale epoch deletes instead of writing. One row of at most 8 KiB (ADR-093:
+ * check-in notes); O(n) to read or write.
  */
 class RoomTogetherStore(
     private val session: StorageSession,

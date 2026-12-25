@@ -4,12 +4,17 @@ import nook.core.common.error.ErrorCode
 import nook.core.common.result.Outcome
 import nook.core.common.result.failure
 import nook.core.protocol.chat.MessageId
+import nook.core.protocol.together.CheckInKind
 import nook.core.protocol.together.PulsePattern
 import nook.core.protocol.together.TalkAnswer
 import nook.core.protocol.together.TogetherCodec
 import nook.core.protocol.together.TogetherMessage
 
-/** What a card in Our space shows. Never content beyond a pattern or a preset answer (COUPLE_FEATURES.md A4, B4). */
+/**
+ * What a card in Our space shows: a pattern, a preset answer, a check-in kind with the partner's short note, or a
+ * "call me when you're free" (COUPLE_FEATURES.md A4, B3, B4, H3). A note is the person's words: it is shown on the card
+ * and nowhere else, never in toString, logs or notifications.
+ */
 sealed interface TogetherCard {
     /** The card's identifier: the partner's signal that made it (a merged pulse card keeps its first one). */
     val id: MessageId
@@ -41,17 +46,54 @@ sealed interface TogetherCard {
         val answer: TalkAnswer,
         val freeToTalk: Boolean,
     ) : TogetherCard
+
+    /** The partner checked in (ADR-093): [kind] and an optional [note] ("" for none). */
+    data class CheckIn(
+        override val id: MessageId,
+        override val atMillis: Long,
+        override val receivedAtMillis: Long,
+        val kind: CheckInKind,
+        val note: String,
+    ) : TogetherCard {
+        override fun toString(): String = "CheckIn"
+    }
+
+    /**
+     * The partner asks to be called when this person is free (ADR-093). It shows until [untilMillis] (this phone's
+     * clock), until the partner takes it back, or until a call connects, whichever comes first.
+     */
+    data class CallMe(override val id: MessageId, override val atMillis: Long, override val receivedAtMillis: Long) :
+        TogetherCard {
+        val untilMillis: Long get() = atMillis + TogetherLimits.CALL_ME_SPAN_MILLIS
+    }
 }
+
+/** This person's own "call me when you're free" (ADR-093): the request [id], set at [setAtMillis] by this phone. */
+data class CallRequest(val id: MessageId, val setAtMillis: Long) {
+    val untilMillis: Long get() = setAtMillis + TogetherLimits.CALL_ME_SPAN_MILLIS
+
+    fun active(nowMillis: Long): Boolean = nowMillis in setAtMillis until untilMillis
+}
+
+/** The identifier a signal names itself with; null for an Ack or a Features message, which are never queued. */
+internal val TogetherMessage.signalId: MessageId?
+    get() = when (this) {
+        is TogetherMessage.Pulse -> id
+        is TogetherMessage.TalkAsk -> id
+        is TogetherMessage.TalkReply -> id
+        is TogetherMessage.CheckIn -> id
+        is TogetherMessage.CallMe -> id
+        is TogetherMessage.CallMeDone -> id
+        is TogetherMessage.Ack, is TogetherMessage.Features -> null
+    }
+
+/** A type a partner may receive only after announcing [TogetherCodec.FEATURE_CHECK_INS] (ADR-093). */
+internal val TogetherMessage.needsCheckIns: Boolean
+    get() = this is TogetherMessage.CheckIn || this is TogetherMessage.CallMe || this is TogetherMessage.CallMeDone
 
 /** One own signal waiting for the partner's Ack. [left]: it was handed to a link at least once (never merged into). */
 internal class Outgoing(val message: TogetherMessage, val left: Boolean) {
-    val id: MessageId
-        get() = when (message) {
-            is TogetherMessage.Pulse -> message.id
-            is TogetherMessage.TalkAsk -> message.id
-            is TogetherMessage.TalkReply -> message.id
-            is TogetherMessage.Ack -> error("Invariant: acks are never queued")
-        }
+    val id: MessageId get() = checkNotNull(message.signalId) { "Invariant: acks and features are never queued" }
 }
 
 /** When the partner said they are free to talk, by this phone's clock: [fromMillis] until [untilMillis]. */
@@ -69,6 +111,9 @@ internal sealed interface Applied {
 
     /** Stored (a new card, or merged into the newest pulse card when [merged]). */
     data class Stored(val card: TogetherCard, val merged: Boolean) : Applied
+
+    /** The partner took back a request this phone showed: its card is gone (kept, acknowledged, nothing played). */
+    data object Withdrawn : Applied
 
     /** An Ack: [removed] own signals are now stored on the partner's phone. */
     data class Acknowledged(val removed: Int) : Applied
@@ -100,6 +145,15 @@ object TogetherLimits {
     /** "Now" means free for this long; "In 10 minutes" from 10 minutes for the same span. */
     const val FREE_SPAN_MILLIS = 30 * 60_000L
     const val SOON_MILLIS = 10 * 60_000L
+
+    /** Own check-ins waiting for an Ack (ADR-093); the outbox keeps room for pulses, questions and answers. */
+    const val MAX_WAITING_CHECK_INS = 4
+
+    /** Check-in cards kept; the oldest check-in goes first (the newest says where the partner is now). */
+    const val MAX_CHECK_IN_CARDS = 3
+
+    /** A "call me when you're free" lasts this long on both phones, each by its own clock (ADR-093). */
+    const val CALL_ME_SPAN_MILLIS = 12 * 3_600_000L
 }
 
 /**
@@ -119,6 +173,8 @@ internal class TogetherBook(
     free: FreeWindow? = null,
     /** Own questions the partner stored (acknowledged) and has not answered yet, oldest first. */
     asked: List<MessageId> = emptyList(),
+    /** This person's own "call me when you're free", if set (ADR-093). */
+    calling: CallRequest? = null,
 ) {
     private val queue = ArrayDeque(outbox.takeLast(TogetherLimits.MAX_OUTBOX))
     private val shown = ArrayDeque(cards.takeLast(TogetherLimits.MAX_CARDS))
@@ -126,6 +182,9 @@ internal class TogetherBook(
     private val open = LinkedHashSet(asked.takeLast(TogetherLimits.MAX_OPEN_ASKS))
 
     var free: FreeWindow? = free
+        private set
+
+    var calling: CallRequest? = calling
         private set
 
     /** Own signals not yet acknowledged, oldest first. */
@@ -215,6 +274,95 @@ internal class TogetherBook(
     }
 
     /**
+     * Queues a check-in (ADR-093). [note] must already be a valid note ([TogetherCodec.fitNote]).
+     * PLATFORM_RESOURCE_EXHAUSTED when the outbox is full or [TogetherLimits.MAX_WAITING_CHECK_INS] check-ins wait.
+     * O(k).
+     */
+    fun addCheckIn(kind: CheckInKind, note: String, nowMillis: Long, id: MessageId): Outcome<Unit> {
+        val waitingCheckIns = queue.count { it.message is TogetherMessage.CheckIn }
+        if (queue.size >= TogetherLimits.MAX_OUTBOX || waitingCheckIns >= TogetherLimits.MAX_WAITING_CHECK_INS) {
+            return failure(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED)
+        }
+        queue.addLast(Outgoing(TogetherMessage.CheckIn(id, nowMillis.wire(), kind, note), left = false))
+        return Outcome.Success(Unit)
+    }
+
+    /**
+     * Restamps an own "call me when you're free" whose message waits and never left (O(k)), so asking again while
+     * apart sends one message and spends no rate token. False when there is none (the caller [setCallMe]s).
+     */
+    fun refreshCallMe(nowMillis: Long): Boolean {
+        val own = calling ?: return false
+        val index = queue.indexOfFirst { !it.left && it.id == own.id }
+        if (index < 0) return false
+        queue[index] = Outgoing(TogetherMessage.CallMe(own.id, nowMillis.wire()), left = false)
+        calling = CallRequest(own.id, nowMillis)
+        return true
+    }
+
+    /**
+     * Sets this person's "call me when you're free" as [id]; one that is already set is replaced (the partner's card
+     * follows the newest). PLATFORM_RESOURCE_EXHAUSTED when the outbox is full. O(k).
+     */
+    fun setCallMe(nowMillis: Long, id: MessageId): Outcome<Unit> {
+        if (queue.size >= TogetherLimits.MAX_OUTBOX) return failure(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED)
+        // An older request that never left is simply dropped; one that left is replaced on the partner's phone.
+        calling?.let { old -> queue.removeAll { !it.left && it.id == old.id } }
+        queue.addLast(Outgoing(TogetherMessage.CallMe(id, nowMillis.wire()), left = false))
+        calling = CallRequest(id, nowMillis)
+        return Outcome.Success(Unit)
+    }
+
+    /**
+     * Ends this person's own request, taken back ([tellPartner]) or because a call connected (the partner's phone
+     * clears its card itself then). A request that never left is only dropped; one that left but is not acknowledged
+     * yet is followed by a CallMeDone [id], so a late arrival never outlives the request. O(k). False when none was
+     * set.
+     */
+    fun endCallMe(nowMillis: Long, id: MessageId, tellPartner: Boolean): Boolean {
+        val own = calling ?: return false
+        calling = null
+        val index = queue.indexOfFirst { it.id == own.id }
+        val inFlight = index >= 0 && queue[index].left
+        if (index >= 0) queue.removeAt(index)
+        val partnerHolds = index < 0 // Acknowledged: stored on the partner's phone.
+        val tell = inFlight || (partnerHolds && tellPartner)
+        if (tell && queue.size < TogetherLimits.MAX_OUTBOX) {
+            queue.addLast(Outgoing(TogetherMessage.CallMeDone(id, own.id, nowMillis.wire()), left = false))
+        }
+        return true
+    }
+
+    /**
+     * A call connected (COUPLE_FEATURES.md H3: the request clears when a call starts). Both phones see the call, so
+     * each clears its own side: this person's request and the partner's card. O(k). True when anything changed.
+     */
+    fun callConnected(nowMillis: Long, id: MessageId): Boolean {
+        val own = endCallMe(nowMillis, id, tellPartner = false)
+        val card = shown.removeAll { it is TogetherCard.CallMe }
+        return own || card
+    }
+
+    /**
+     * Drops what has run out by this phone's clock: an own request past [TogetherLimits.CALL_ME_SPAN_MILLIS] (its
+     * message too, if it never left) and the partner's request cards past theirs. O(k). True when anything changed.
+     */
+    fun expire(nowMillis: Long): Boolean {
+        var changed = false
+        calling?.let { own ->
+            if (!own.active(nowMillis)) {
+                calling = null
+                queue.removeAll { !it.left && it.id == own.id }
+                changed = true
+            }
+        }
+        if (shown.removeAll { it is TogetherCard.CallMe && nowMillis !in it.atMillis until it.untilMillis }) {
+            changed = true
+        }
+        return changed
+    }
+
+    /**
      * Takes "Free to talk" off every answer still waiting (CLAUDE.md rule 11): presence sharing is off now, so the
      * flag must not leave the phone, even on an answer queued while it was on. The answer keeps its id, so a partner
      * that already holds it changes nothing. True when one changed (the caller keeps the change before sending). O(k).
@@ -258,6 +406,35 @@ internal class TogetherBook(
             // Not an answer to anything this phone asked: no card and no "Free to talk" window. O(k).
             if (message.id in recent) Applied.Duplicate else Applied.Ignored
         }
+        is TogetherMessage.CheckIn -> fresh(message.id) { receiveCheckIn(message, nowMillis) }
+        is TogetherMessage.CallMe -> fresh(message.id) { receiveCallMe(message, nowMillis) }
+        is TogetherMessage.CallMeDone -> fresh(message.id) {
+            if (shown.removeAll { it is TogetherCard.CallMe && it.id == message.request }) {
+                Applied.Withdrawn
+            } else {
+                Applied.Ignored
+            }
+        }
+        // Link-scoped, handled by the engine; never part of the book.
+        is TogetherMessage.Features -> Applied.Ignored
+    }
+
+    private fun receiveCheckIn(message: TogetherMessage.CheckIn, nowMillis: Long): Applied {
+        val kept = shown.count { it is TogetherCard.CheckIn }
+        if (kept >= TogetherLimits.MAX_CHECK_IN_CARDS) {
+            shown.removeAt(shown.indexOfFirst { it is TogetherCard.CheckIn })
+        }
+        val at = clamp(message.sentAtMillis, nowMillis)
+        return add(TogetherCard.CheckIn(message.id, at, nowMillis, message.kind, message.note))
+    }
+
+    private fun receiveCallMe(message: TogetherMessage.CallMe, nowMillis: Long): Applied {
+        val card = TogetherCard.CallMe(message.id, clamp(message.sentAtMillis, nowMillis), nowMillis)
+        // Already over (sent long before this session): acknowledged, nothing shown.
+        if (nowMillis >= card.untilMillis) return Applied.Ignored
+        // Only the newest request matters: an older one is replaced.
+        shown.removeAll { it is TogetherCard.CallMe }
+        return add(card)
     }
 
     /** [question] is an own question that waits or that the partner stored and has not answered. O(k). */

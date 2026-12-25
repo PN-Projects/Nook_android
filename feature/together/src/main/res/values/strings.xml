@@ -72,4 +72,26 @@
     <string name="skies_save_failed">Could not save right now. Try again in a moment.</string>
     <string name="skies_mine_hidden">Your partner does not see your sky. You can share your local time in Settings.</string>
     <string name="skies_paused">Sharing is paused. Your partner sees nothing about your day.</string>
+
+    <string name="together_check_in">Check in</string>
+    <string name="together_check_in_close">Not now</string>
+    <string name="together_check_in_note">Add a note (optional)</string>
+    <string name="together_check_in_arrived">Arrived safely</string>
+    <string name="together_check_in_home">Home</string>
+    <string name="together_check_in_bed">Going to bed</string>
+    <string name="together_check_in_awake">Awake</string>
+    <string name="together_check_in_leaving">Leaving now</string>
+    <string name="together_card_check_in_arrived">Your partner arrived safely</string>
+    <string name="together_card_check_in_home">Your partner is home</string>
+    <string name="together_card_check_in_bed">Your partner is going to bed</string>
+    <string name="together_card_check_in_awake">Your partner is awake</string>
+    <string name="together_card_check_in_leaving">Your partner is leaving now</string>
+    <string name="together_call_me">Call me when free</string>
+    <string name="together_call_me_clear">Take back</string>
+    <string name="together_call_me_set">You asked your partner to call when they are free. It lasts 12 hours, and ends when you talk.</string>
+    <string name="together_card_call_me">Your partner would love a call when you are free</string>
+    <string name="together_call_now">Call</string>
+    <string name="together_partner_update">Check-ins reach your partner once their Nook is updated.</string>
+    <string name="together_live_checked_in">Your partner checked in</string>
+    <string name="together_live_call_me">Your partner asks you to call when you are free</string>
 </resources>

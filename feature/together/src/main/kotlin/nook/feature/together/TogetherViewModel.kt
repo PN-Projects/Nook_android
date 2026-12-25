@@ -10,11 +10,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import nook.core.common.platform.NookClock
 import nook.core.protocol.chat.MessageId
+import nook.core.protocol.together.CheckInKind
 import nook.core.protocol.together.PulsePattern
 import nook.core.protocol.together.TalkAnswer
 import javax.inject.Inject
 
-/** Our space's handle on the app-wide [TogetherEngine] (ADR-087). No logic: every rule lives in the engine. */
+/** Our space's handle on the app-wide [TogetherEngine] (ADR-087, ADR-093). No logic: every rule lives in the engine. */
 @HiltViewModel
 class TogetherViewModel @Inject constructor(
     private val engine: TogetherEngine,
@@ -38,6 +39,12 @@ class TogetherViewModel @Inject constructor(
     fun answer(question: MessageId, answer: TalkAnswer) = launchAct { engine.answer(question, answer) }
 
     fun dismiss(card: MessageId) = engine.dismiss(card)
+
+    fun checkIn(kind: CheckInKind, note: String) = launchAct { engine.checkIn(kind, note) }
+
+    fun callMeWhenFree() = launchAct { engine.callMeWhenFree() }
+
+    fun clearCallMe() = launchAct { engine.clearCallMe() }
 
     private fun launchAct(act: suspend () -> SendResult) {
         viewModelScope.launch { outcome.value = act() }

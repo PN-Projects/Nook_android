@@ -2,6 +2,17 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Private and Sleep Calls (2026-12-25)
+
+### Added
+- **Call modes** (ADR-096, COUPLE_FEATURES.md section F): "More ways to call" under Our space's Call button, or a long press on a call button in the conversation header, offers Voice call, Video call, Private video call, Sleep call and Movie night. The one-tap Voice and Video buttons work as before.
+- **Private video call:** no screenshots or screen recording on this phone for the whole call, whatever your screenshot setting, and the notification only says "Call in progress". A small "Private" chip shows on the call screen, and "Make private" turns an ordinary call private until it ends. Your partner's phone follows its own settings unless they choose Private too. Live reactions still work.
+- **Sleep call:** voice only, a near-black screen with a dim clock that is allowed to turn off (and turns off against your cheek on the earpiece), large Mute and End buttons, and a timer that ends the call in 30 minutes, 1 hour, 2 hours or in the morning (7:00). It uses the Quiet Voice audio profile, or Data Saver with low data on; your own profile comes back afterwards.
+- **Movie night** in the same list opens Watch together.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The dimming, the proximity screen-off, the timer's end in Doze and the screens themselves have not been seen on a device. The security review of this change is still owed.
+
 ## Daily Question (2026-12-25)
 
 ### Added

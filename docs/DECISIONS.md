@@ -2066,3 +2066,48 @@ Status: Accepted (2026-12-25). It builds the first traffic of the overlay channe
 - Older builds never announce bit 27, so they are never sent a reaction, and their phones never show the tray.
 - Not built: the custom favourite reaction, TextBubble and CoverPulse (still planned in PROTOCOL.md section 9), sticker reactions over video (M9D), and a setting to turn reaction haptics off (the system's haptic setting applies).
 - Not measured: frame time under a flood on a real phone (the ROADMAP's "no frame drops beyond threshold") and TalkBack's announcements on a device. Checked in JVM tests only.
+
+## ADR-091 — Messenger-grade voice notes: hold to record, inline player, waveform computed on each phone
+
+Status: Accepted (2026-12-25). Context: voice notes worked (M6) but felt like files. You tapped the microphone, pressed Stop, confirmed a send preview, and the note arrived as a blurred "Voice note · 42 KB · Tap to view" tile that opened a full-screen player with only Play and Pause. The owner asked for voice notes in the conventions of popular messengers (conventions only, as in ADR-085: no third-party code, icons, artwork or names).
+
+Decision:
+1. **Recording (feature:chat `VoiceGesture`, `VoiceComposer`).**
+   - Holding the microphone records. Releasing sends. Sliding left past 120 dp cancels. Sliding up past 80 dp locks the recording hands-free, and the strip then offers Cancel and Send.
+   - Anything shorter than 600 ms counts as a tap: it is discarded and a hint explains "hold to record".
+   - While recording, a pulsing red dot (steady when motion is reduced) and the elapsed time replace the text field.
+   - The attach menu's Voice note and TalkBack's activate action both start a hands-free recording, since a screen reader cannot hold.
+   - The gesture is a pure state machine with O(1) work per event, tested without a device. The recorder, the private temporary file, and its shredding on every path that does not send (cancel, too short, the screen paused or gone, lock or cover through `StorageSession.contentShown`) are unchanged from M6 (security review M7).
+   - The microphone permission is asked on the first press, as before.
+2. **Release sends without a preview.** The note goes through the same import, stripping and offer as any recording (`ChatMediaViewModel.sendVoiceNote`), with the composer's reply and its screenshot-protection chip.
+   - Until the person has seen the first-media notice, the note opens the send preview instead, so that notice still comes first (INTIMATE_MEDIA_PROTECTION.md section 6).
+   - Voice notes were never view-once, and still are not.
+3. **Inline player (feature:chat `VoicePlaybackCoordinator`, core:media `VaultVoiceTracks`).** The bubble has:
+   - a 48 dp play and pause button;
+   - waveform bars that fill with progress, where a tap or drag seeks (a 48 dp strip, a slider for TalkBack, mirrored right to left);
+   - the elapsed or total time;
+   - a speed chip that cycles 1x, 1.5x and 2x and stays chosen for the following notes.
+
+   **One note plays at a time.** Starting another note releases the first. A note opened after another was chosen is released as soon as its open ends. Opening is bounded by 10 seconds.
+
+   **Playback pauses** when the screen pauses, when a call starts (the conversation's presence turns to In call), and when another app or a phone call takes the audio (transient audio focus). Playback is released, and the bars dropped, when content may no longer be shown (lock, cover, a delivery hold) and when the screen goes.
+
+   **Same stack as before.** It is the platform `MediaPlayer` reading the vault's decrypting channel, as `VaultPlayer` did: no file path and no new dependency (Media3 is not added to core:media).
+
+   **Protected notes need a fresh lock.** A note whose sender protected it plays only with a fresh lock or a new authentication, the same rule as the viewer (UX_SPEC.md 3.7).
+
+   Notes that are still being offered or received keep their existing tiles. The full-screen viewer still plays any note opened from elsewhere.
+4. **Waveform (core:media `PeakEnvelope`, `VoiceWaveforms`), computed on each phone, not sent.**
+   - The vault's decrypting stream feeds the platform decoder (MediaExtractor and MediaCodec), and its 16-bit PCM is folded into exactly 48 peak bars in one streaming pass.
+   - Buckets of frames keep only their peak. When the 2 × 48 slots fill, neighbouring pairs merge and the bucket size doubles. This is O(n) time and O(bars) memory with no length known in advance, and the result does not depend on how the bytes were chunked.
+   - No plaintext file is written, and no audio is held.
+   - Only the bars are cached: in memory, in an LRU of at most 128 notes keyed by the attachment's random id, owned by the conversation's view model and cleared with the player. One decode runs at a time, each bounded by 20 seconds. A bubble that scrolls away cancels its own decode.
+   - **Why not sent.** The Attachment message (PROTOCOL.md section 6, kind 8) has no optional metadata slot. Reusing the thumbnail field would hand bytes that are not a picture to every receiver's image decoder, and adding a field is a protocol change for a cosmetic gain. Computing locally costs one decode per note per phone and needs no wire change.
+5. **Reduce motion.** The theme's `reduceMotion` is honoured. Because it is not yet wired to the system setting everywhere, the voice UI also treats the system animator duration scale set to 0 (Settings.Global) as reduced motion.
+
+Consequences:
+- **No wire, storage or dependency change.** The bubble reads the duration the offer already carried (`att_duration`).
+- **Security controls unchanged, except one flagged change:** the send preview no longer appears for voice notes after the first-media notice. Recipient verification, stripping, the vault and shredding are untouched. A voice note sent by holding no longer shows "Encrypted for [partner], who you verified" before it goes. The conversation header and safety notices still show the pairing's state, and the chat engine still refuses an attachment to a partner who is not verified, as for any attachment.
+- **Bars are derived from intimate media.** They never leave memory, never reach logs or notifications, and are dropped behind the lock. They reveal only loudness over time.
+- **Residual.** At the recorder's 15-minute cap the platform recorder stops capturing, but the strip's clock keeps counting until the person sends or cancels. What happens to the file at that point is the same as in M6, and it has not been checked on a device.
+- **Not verified on real phones or emulators.** Checked in JVM tests only: the envelope algorithm (silence, sine, clipping, exact bar counts, chunk boundaries as a property), the single-player state machine, the speed cycle and the gesture state machine. The MediaCodec decode and the gestures on a screen are untested.

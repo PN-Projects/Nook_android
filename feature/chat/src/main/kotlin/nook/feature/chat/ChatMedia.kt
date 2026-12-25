@@ -74,7 +74,6 @@ import nook.core.media.InAppCamera
 import nook.core.media.VaultImage
 import nook.core.media.VaultPlayer
 import nook.core.media.VaultRef
-import nook.core.media.VoiceRecorder
 import nook.core.protocol.chat.AttachmentKind
 import nook.core.protocol.chat.ChatCodec
 import nook.core.protocol.transfer.AbortReason
@@ -82,7 +81,8 @@ import nook.core.storage.db.AttachmentSource
 import nook.core.storage.db.ChatRow
 import nook.core.storage.db.MessageKind
 import nook.core.storage.db.TransferState
-import java.io.File
+import nook.feature.chat.voice.LocalVoiceNotes
+import nook.feature.chat.voice.VoiceNoteBubble
 import java.io.FileNotFoundException
 import kotlin.math.roundToInt
 
@@ -117,6 +117,8 @@ class AttachmentView(
     val mediaType: String? = null,
     /** Restored from the partner's phone, fetched only when the person chooses (ADR-073 item 4). */
     val restored: Boolean = false,
+    /** The length the offer stated (video, voice note); 0 when unknown. */
+    val durationMillis: Long = 0,
 ) {
     val thumbnail: ByteArray? = thumbnail?.copyOf()
 
@@ -145,6 +147,7 @@ class AttachmentView(
                 consumed = message.viewOnceConsumed,
                 mediaType = row.attachmentType,
                 restored = row.attachmentSource == AttachmentSource.Restored,
+                durationMillis = row.attachmentDuration ?: 0,
             )
         }
     }
@@ -183,9 +186,27 @@ internal fun AttachmentContent(
                 attachment,
                 viewModel
             )
-            else -> Openable(attachment, label, onOpen)
+            else -> Ready(item, attachment, label, onOpen)
         }
         if (attachment.viewOnce && state != null) Caption(stringResource(R.string.media_view_once))
+    }
+}
+
+/** A held item: a voice note plays inline in the conversation (ADR-091); anything else opens the viewer. */
+@Composable
+private fun Ready(item: ChatItem, attachment: AttachmentView, label: String, onOpen: () -> Unit) {
+    val voice = LocalVoiceNotes.current
+    val ref = attachment.ref
+    if (attachment.kind == MessageKind.VoiceNote && voice != null && ref != null) {
+        VoiceNoteBubble(
+            id = item.id,
+            ref = ref,
+            protected = item.captureProtected,
+            knownDurationMillis = attachment.durationMillis,
+            voice = voice,
+        )
+    } else {
+        Openable(attachment, label, onOpen)
     }
 }
 
@@ -540,71 +561,6 @@ internal fun CameraOverlay(viewModel: ChatMediaViewModel, onClose: () -> Unit) {
                 .safeDrawingPadding(),
         )
         CoverAndLockInWindow()
-    }
-}
-
-/** Recording a voice note: started on show, sent to the preview on Stop, shredded on Cancel. */
-@Composable
-internal fun VoiceBar(viewModel: ChatMediaViewModel, onDone: () -> Unit) {
-    val context = LocalContext.current
-    val recorder = remember { VoiceRecorder(context) }
-    var file by remember { mutableStateOf<File?>(null) }
-    var granted by remember {
-        mutableStateOf(hasPermission(context, Manifest.permission.RECORD_AUDIO))
-    }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        granted = ok
-        if (!ok) onDone()
-    }
-    DisposableEffect(granted) {
-        val target = if (granted) viewModel.newRecording("m4a") else null
-        if (!granted) {
-            ask.launch(Manifest.permission.RECORD_AUDIO)
-        } else if (target == null || !recorder.start(target)) {
-            onDone()
-        } else {
-            file = target
-        }
-        onDispose {
-            // Left while recording (locked, the screen gone): the partial plaintext is shredded now (security M7).
-            if (recorder.isRecording) {
-                recorder.cancel()
-                target?.let(viewModel::discardRecording)
-            }
-        }
-    }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(Nook.spacing.sm),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs),
-    ) {
-        Text(
-            stringResource(R.string.media_recording),
-            style = Nook.type.body,
-            color = Nook.colors.danger,
-            modifier = Modifier.weight(1f)
-        )
-        NookPrimaryButton(text = stringResource(R.string.camera_stop), onClick = {
-            val recorded = file
-            val usable = recorder.stop()
-            if (recorded != null) {
-                // Nothing captured (stopped at once): the empty file is shredded, never offered.
-                if (usable) {
-                    viewModel.importRecording(recorded, AttachmentKind.VoiceNote)
-                } else {
-                    viewModel.discardRecording(recorded)
-                }
-            }
-            onDone()
-        })
-        NookQuietButton(text = stringResource(R.string.chat_cancel), onClick = {
-            recorder.cancel()
-            // The importer shreds the file whatever happens; a cancelled one is never offered.
-            file?.let { viewModel.discardRecording(it) }
-            onDone()
-        })
     }
 }
 

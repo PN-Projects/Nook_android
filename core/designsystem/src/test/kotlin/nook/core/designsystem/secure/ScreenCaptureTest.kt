@@ -35,4 +35,14 @@ class ScreenCaptureTest {
         b.close()
         assertEquals(before, ScreenCapture.openProtections)
     }
+
+    @Test
+    fun protectingFollowsTheOpenHandles() {
+        // ADR-097: picture in picture is refused exactly while a protect handle is open.
+        assertEquals(ScreenCapture.openProtections > 0, ScreenCapture.protecting.value)
+        val handle = ScreenCapture.protect()
+        assertTrue(ScreenCapture.protecting.value)
+        handle.close()
+        assertEquals(ScreenCapture.openProtections > 0, ScreenCapture.protecting.value)
+    }
 }

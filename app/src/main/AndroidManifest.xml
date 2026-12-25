@@ -51,11 +51,19 @@
         android:usesCleartextTraffic="false"
         tools:targetApi="36">
 
+        <!--
+          ADR-097: picture in picture for a video call or a film, only where PipPolicy allows it (never with the lock
+          about to engage, protected content, a Private call or Cover). The small window is this activity's own
+          window, so it keeps the secure flag; configChanges already cover the resize, so nothing is recreated.
+          Its actions are immutable broadcasts to a receiver registered at runtime, not exported: nothing new here
+          is exported and no permission is added.
+        -->
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"
             android:exported="true"
             android:launchMode="singleTask"
+            android:supportsPictureInPicture="true"
             android:theme="@style/Theme.Nook"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

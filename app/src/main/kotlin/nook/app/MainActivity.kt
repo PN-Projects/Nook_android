@@ -3,15 +3,21 @@ package nook.app
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
+import nook.app.pip.PipHost
 import nook.app.root.AppRoot
+import nook.core.designsystem.pip.LocalPictureInPicture
 import nook.core.designsystem.secure.CaptureWatch
 import nook.core.designsystem.secure.SecureWindow
 import nook.core.designsystem.secure.SensitiveClipboard
 import nook.core.designsystem.theme.NookTheme
+import nook.core.rtc.webrtc.CallVideo
+import nook.feature.call.CallCoordinator
+import nook.feature.call.mode.CallModes
 import nook.feature.lock.AppLockController
 import nook.feature.lock.BiometricAuthenticator
 import nook.feature.lock.LockGate
@@ -21,6 +27,7 @@ import nook.feature.lock.PanicLock
 import nook.feature.lock.PanicRecentsGuard
 import nook.feature.lock.PanicSettings
 import nook.feature.lock.ShakeToLock
+import nook.feature.watch.WatchCoordinator
 import javax.inject.Inject
 
 /**
@@ -47,6 +54,19 @@ class MainActivity : FragmentActivity() {
     /** The panic lock's way off the screen while this activity lives (ADR-098); unbound in onDestroy. */
     private var leave: AutoCloseable? = null
 
+    // ADR-097: picture in picture joins the call, the film and the lock here.
+    @Inject
+    lateinit var callCoordinator: CallCoordinator
+
+    @Inject
+    lateinit var callModes: CallModes
+
+    @Inject
+    lateinit var callVideo: CallVideo
+
+    @Inject
+    lateinit var watchCoordinator: WatchCoordinator
+
     override fun onCreate(savedInstanceState: Bundle?) {
         SecureWindow.apply(this)
         enableEdgeToEdge()
@@ -64,12 +84,16 @@ class MainActivity : FragmentActivity() {
         lifecycleScope.launch {
             lockController.state.collect { state -> if (state == LockState.Unlocked) recentsGuard.release() }
         }
+        val pip = PipHost(this, lockController, callCoordinator, callModes, callVideo, watchCoordinator)
+        pip.start()
         setContent {
             NookTheme {
-                LockGate(lockController, authenticator) {
-                    // Inside the gate: the accelerometer is read only while the app is unlocked and on screen.
-                    ShakeToLock(panicLock, panicSettings)
-                    AppRoot()
+                CompositionLocalProvider(LocalPictureInPicture provides pip.inPictureInPicture) {
+                    LockGate(lockController, authenticator) {
+                        // Inside the gate: the accelerometer is read only while the app is unlocked and on screen.
+                        ShakeToLock(panicLock, panicSettings)
+                        AppRoot()
+                    }
                 }
             }
         }

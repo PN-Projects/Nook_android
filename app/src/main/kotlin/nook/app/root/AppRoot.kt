@@ -44,6 +44,7 @@ import nook.core.designsystem.component.CoverAndLock
 import nook.core.designsystem.component.CoverAndLockTab
 import nook.core.designsystem.component.LocalCoverAndLock
 import nook.core.designsystem.icon.NookIcons
+import nook.core.designsystem.pip.LocalPictureInPicture
 import nook.core.designsystem.secure.ScreenCapture
 import nook.core.designsystem.theme.Nook
 import nook.core.history.RestoreEngine
@@ -262,14 +263,19 @@ private fun RootContent(
             )
             CallScreen(call, quality = { onClose -> QualityLabPanel(hiltViewModel(), onClose) })
         }
+        // ADR-097: picture in picture shows the picture alone; the banner and the tab come back when it expands.
+        val inPictureInPicture = LocalPictureInPicture.current
         // ADR-101: a screenshot or recording Android reports is told here, over every unlocked screen and a call.
         val partner by viewModel.partner.collectAsStateWithLifecycle()
-        CaptureNoticeBanner(
-            partnerTold = (partner as? PartnerStatus.Paired)?.verified == true,
-            modifier = Modifier.align(Alignment.TopCenter).safeDrawingPadding(),
-        )
-        // FR-MEDIA-16: above everything, a running call included.
-        CoverAndLockTab(cover)
+        if (!inPictureInPicture) {
+            CaptureNoticeBanner(
+                partnerTold = (partner as? PartnerStatus.Paired)?.verified == true,
+                modifier = Modifier.align(Alignment.TopCenter).safeDrawingPadding(),
+            )
+        }
+        // FR-MEDIA-16: above everything, a running call included. Not in picture in picture, which is refused while
+        // covered (ADR-097).
+        if (!inPictureInPicture) CoverAndLockTab(cover)
     }
 }
 

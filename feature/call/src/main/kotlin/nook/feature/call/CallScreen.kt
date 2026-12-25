@@ -20,6 +20,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -78,6 +79,7 @@ import nook.core.designsystem.component.NookPrimaryButton
 import nook.core.designsystem.component.NookQuietButton
 import nook.core.designsystem.component.UsMotif
 import nook.core.designsystem.icon.NookIcons
+import nook.core.designsystem.pip.LocalPictureInPicture
 import nook.core.designsystem.secure.ScreenCapture
 import nook.core.designsystem.theme.Nook
 import nook.core.designsystem.theme.inkOn
@@ -250,48 +252,70 @@ fun CallScreen(viewModel: CallViewModel, quality: (@Composable (onClose: () -> U
         } else {
             PartnerPlaceholder(view)
         }
-        val selfVideo = view.state == PeerState.Connected && view.local.cameraOn && !view.covered
-        if (selfVideo) SelfBubble(viewModel.video)
-        // Live reactions float over the video and under the controls, taking no touches (ADR-090).
-        CallReactionLayer(viewModel)
-        Column(
-            Modifier
-                .fillMaxSize()
-                .safeDrawingPadding()
-                .padding(Nook.spacing.md)
-                .pointerInput(chrome) {
-                    // Watches touches without taking them: a touch while the controls show restarts the quiet time.
-                    awaitEachGesture { awaitFirstDown(requireUnconsumed = false).also { chrome.touched() } }
-                },
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            AnimatedVisibility(chrome.shown, enter = fadeIn(tween(FADE_MILLIS)), exit = fadeOut(tween(FADE_MILLIS))) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    StatusPill(view)
-                    if (privateCall) PrivateChip()
-                }
-            }
-            Spacer(Modifier.weight(1f))
-            if (view.covered) Message(stringResource(R.string.call_covered), Nook.colors.onMedia)
-            Spacer(Modifier.height(Nook.spacing.md))
-            Controls(
+        // ADR-097: in picture in picture only the partner shows. The video view above stays the same one, so its
+        // secure flag holds and no frame is lost; everything over it is left out.
+        if (!LocalPictureInPicture.current) {
+            CallOverVideo(
                 view,
                 viewModel,
-                chrome.shown,
+                chrome,
+                privateCall,
                 onQuality = quality?.let { { showQuality = true } },
-                onMakePrivate = if (privateCall) null else viewModel::makePrivate,
             )
+            // The Quality Lab (feature:qualitylab, provided by the app) over the call; End stays one tap away.
+            if (showQuality && quality != null) {
+                Box(
+                    Modifier.fillMaxSize().safeDrawingPadding().padding(Nook.spacing.md),
+                    contentAlignment = Alignment.BottomCenter,
+                ) { quality { showQuality = false } }
+            }
         }
-        // The Quality Lab (feature:qualitylab, provided by the app) over the call; End stays one tap away behind it.
-        if (showQuality && quality != null) {
-            Box(
-                Modifier.fillMaxSize().safeDrawingPadding().padding(Nook.spacing.md),
-                contentAlignment = Alignment.BottomCenter,
-            ) { quality { showQuality = false } }
+    }
+}
+
+/** Everything over the partner's video: the self bubble, reactions, the status pill and the controls. */
+@Composable
+private fun BoxScope.CallOverVideo(
+    view: CallView,
+    viewModel: CallViewModel,
+    chrome: CallChrome,
+    privateCall: Boolean,
+    onQuality: (() -> Unit)?,
+) {
+    val selfVideo = view.state == PeerState.Connected && view.local.cameraOn && !view.covered
+    if (selfVideo) SelfBubble(viewModel.video)
+    // Live reactions float over the video and under the controls, taking no touches (ADR-090).
+    CallReactionLayer(viewModel)
+    Column(
+        Modifier
+            .fillMaxSize()
+            .safeDrawingPadding()
+            .padding(Nook.spacing.md)
+            .pointerInput(chrome) {
+                // Watches touches without taking them: a touch while the controls show restarts the quiet time.
+                awaitEachGesture { awaitFirstDown(requireUnconsumed = false).also { chrome.touched() } }
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        AnimatedVisibility(chrome.shown, enter = fadeIn(tween(FADE_MILLIS)), exit = fadeOut(tween(FADE_MILLIS))) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StatusPill(view)
+                if (privateCall) PrivateChip()
+            }
         }
+        Spacer(Modifier.weight(1f))
+        if (view.covered) Message(stringResource(R.string.call_covered), Nook.colors.onMedia)
+        Spacer(Modifier.height(Nook.spacing.md))
+        Controls(
+            view,
+            viewModel,
+            chrome.shown,
+            onQuality = onQuality,
+            onMakePrivate = if (privateCall) null else viewModel::makePrivate,
+        )
     }
 }
 

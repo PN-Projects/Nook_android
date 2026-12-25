@@ -16,3 +16,9 @@ res/drawable/ic_launcher_monochrome.xml	Original-Nook	Original artwork drawn for
 res/mipmap-anydpi/ic_launcher.xml	Original-Nook	Original artwork drawn for Nook (Us motif, COUPLE_UI_AND_ASSETS.md 3.5)
 assets/decks/daily_questions.tsv	Original-Nook	Original daily question deck written for Nook (ADR-095), project license
 res/drawable/ic_tile_lock.xml	Original-Nook	Original artwork drawn for Nook (the NookIcons Lock glyph for the Quick Settings tile, ADR-098)
+
+res/drawable/ic_pip_mic.xml	Original-Nook	Original artwork drawn for Nook (the NookIcons Mic shape as a vector drawable, ADR-097)
+res/drawable/ic_pip_mic_off.xml	Original-Nook	Original artwork drawn for Nook (the NookIcons MicOff shape as a vector drawable, ADR-097)
+res/drawable/ic_pip_call_end.xml	Original-Nook	Original artwork drawn for Nook (the NookIcons CallEnd shape as a vector drawable, ADR-097)
+res/drawable/ic_pip_play.xml	Original-Nook	Original artwork drawn for Nook (the NookIcons Play shape as a vector drawable, ADR-097)
+res/drawable/ic_pip_pause.xml	Original-Nook	Original artwork drawn for Nook (the NookIcons Pause shape as a vector drawable, ADR-097)

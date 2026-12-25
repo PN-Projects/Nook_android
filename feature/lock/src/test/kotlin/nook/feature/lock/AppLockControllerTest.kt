@@ -494,6 +494,181 @@ class AppLockControllerTest {
     }
 
     @Test
+    fun `leaving locks at once only with the Immediately delay`() = runTest {
+        val immediate = controller()
+        immediate.unlockNow()
+        assertTrue("the default delay: picture in picture is refused", immediate.locksOnLeave)
+        storage.delay = LockDelay.ThirtySeconds.storageValue
+        val timed = controller()
+        timed.unlockNow()
+        assertFalse(timed.locksOnLeave)
+    }
+
+    @Test
+    fun `picture in picture starts the lock delay and the lock fires inside it`() = runTest {
+        // ADR-097: the small window counts as having left Nook.
+        storage.delay = LockDelay.ThirtySeconds.storageValue
+        val lock = controller()
+        lock.unlockNow()
+        lock.pictureInPicture(entered = true)
+        runCurrent()
+        clock.advanceMillis(29_000)
+        advanceTimeBy(29_000)
+        assertEquals(LockState.Unlocked, lock.state.value)
+        clock.advanceMillis(1_000)
+        advanceTimeBy(1_001)
+        assertEquals("the delay passed in the window", LockState.Locked, lock.state.value)
+        assertFalse(storage.open)
+    }
+
+    @Test
+    fun `closing the window never extends the delay that entering started`() = runTest {
+        storage.delay = LockDelay.ThirtySeconds.storageValue
+        val lock = controller()
+        lock.unlockNow()
+        lock.pictureInPicture(entered = true)
+        runCurrent()
+        clock.advanceMillis(20_000)
+        advanceTimeBy(20_000)
+        // The window is closed: ON_STOP follows, 20 s into the delay.
+        lock.processStopped()
+        runCurrent()
+        clock.advanceMillis(10_000)
+        advanceTimeBy(10_001)
+        assertEquals("30 s after entering, not after closing", LockState.Locked, lock.state.value)
+        assertFalse(storage.open)
+    }
+
+    @Test
+    fun `a late timer behind a window that closed still locks on return`() = runTest {
+        storage.delay = LockDelay.ThirtySeconds.storageValue
+        val lock = controller()
+        lock.unlockNow()
+        lock.pictureInPicture(entered = true)
+        runCurrent()
+        clock.advanceMillis(25_000)
+        lock.processStopped()
+        runCurrent()
+        // Deep sleep: the boot clock passed the delay counted from entering; the timer has not fired.
+        clock.advanceMillis(6_000)
+        lock.processStarted()
+        assertEquals("hidden synchronously", LockState.Locked, lock.state.value)
+    }
+
+    @Test
+    fun `expanding the window is a return checked on the boot clock`() = runTest {
+        storage.delay = LockDelay.ThirtySeconds.storageValue
+        val lock = controller()
+        lock.unlockNow()
+        lock.pictureInPicture(entered = true)
+        runCurrent()
+        clock.advanceMillis(10_000)
+        advanceTimeBy(10_000)
+        lock.pictureInPicture(entered = false)
+        lock.processStarted() // The activity resumed full screen.
+        runCurrent()
+        assertEquals("back within the delay", LockState.Unlocked, lock.state.value)
+        // The timer was cancelled: staying in front never locks.
+        clock.advanceMillis(60_000)
+        advanceTimeBy(60_000)
+        assertEquals(LockState.Unlocked, lock.state.value)
+        // Entering again starts a fresh delay; expanding after it (a late timer) hides content at once.
+        lock.pictureInPicture(entered = true)
+        runCurrent()
+        clock.advanceMillis(31_000)
+        lock.pictureInPicture(entered = false)
+        lock.processStarted()
+        assertEquals(LockState.Locked, lock.state.value)
+        runCurrent()
+        assertFalse(storage.open)
+    }
+
+    @Test
+    fun `the screen going off and on in the window neither restarts nor cancels the delay`() = runTest {
+        storage.delay = LockDelay.ThirtySeconds.storageValue
+        val lock = controller()
+        lock.unlockNow()
+        lock.pictureInPicture(entered = true)
+        runCurrent()
+        clock.advanceMillis(10_000)
+        advanceTimeBy(10_000)
+        // Screen off: the process stops; screen on: the window shows again and the process starts.
+        lock.processStopped()
+        runCurrent()
+        clock.advanceMillis(5_000)
+        advanceTimeBy(5_000)
+        lock.processStarted()
+        runCurrent()
+        assertEquals(LockState.Unlocked, lock.state.value)
+        clock.advanceMillis(15_000)
+        advanceTimeBy(15_001)
+        assertEquals("30 s after the window opened", LockState.Locked, lock.state.value)
+        assertFalse(storage.open)
+    }
+
+    @Test
+    fun `a delay that passed while the screen was off locks when the window shows again`() = runTest {
+        storage.delay = LockDelay.ThirtySeconds.storageValue
+        val lock = controller()
+        lock.unlockNow()
+        lock.pictureInPicture(entered = true)
+        runCurrent()
+        lock.processStopped()
+        runCurrent()
+        // Deep sleep: the boot clock moved on, the coroutine timer has not fired.
+        clock.advanceMillis(40_000)
+        lock.processStarted()
+        assertEquals("hidden synchronously", LockState.Locked, lock.state.value)
+        runCurrent()
+        assertFalse(storage.open)
+    }
+
+    @Test
+    fun `a window that ended is followed by ordinary returns`() = runTest {
+        storage.delay = LockDelay.ThirtySeconds.storageValue
+        val lock = controller()
+        lock.unlockNow()
+        lock.pictureInPicture(entered = true)
+        runCurrent()
+        // Closed (the call ended): ON_STOP follows, then the person opens Nook again within the delay.
+        lock.pictureInPicture(entered = false)
+        lock.processStopped()
+        runCurrent()
+        clock.advanceMillis(10_000)
+        advanceTimeBy(10_000)
+        lock.processStarted()
+        runCurrent()
+        assertEquals(LockState.Unlocked, lock.state.value)
+        // A real return cancelled the timer: staying in Nook never locks under the person.
+        clock.advanceMillis(60_000)
+        advanceTimeBy(60_000)
+        assertEquals(LockState.Unlocked, lock.state.value)
+    }
+
+    @Test
+    fun `picture in picture with the Immediately delay locks at once`() = runTest {
+        // Defence in depth: the policy refuses this, and the lock fails closed if it happened anyway.
+        val lock = controller()
+        lock.unlockNow()
+        lock.pictureInPicture(entered = true)
+        runCurrent()
+        assertEquals(LockState.Locked, lock.state.value)
+        assertFalse(storage.open)
+    }
+
+    @Test
+    fun `picture in picture starts no delivery hold`() = runTest {
+        storage.delay = LockDelay.ThirtySeconds.storageValue
+        val hold = hold()
+        val lock = controller(hold)
+        lock.unlockNow()
+        owed = true
+        lock.pictureInPicture(entered = true)
+        runCurrent()
+        assertFalse("the process is still in front", hold.holding.value)
+    }
+
+    @Test
     fun `stored lock delay parsing is total and defaults to the most private choice`() {
         assertEquals(LockDelay.Immediately, LockDelay.parse(null))
         assertEquals(LockDelay.Immediately, LockDelay.parse("-1"))

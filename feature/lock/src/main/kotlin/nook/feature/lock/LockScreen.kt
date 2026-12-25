@@ -41,6 +41,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import nook.core.designsystem.pip.LocalPictureInPicture
 import nook.core.designsystem.theme.Nook
 
 /**
@@ -72,8 +73,11 @@ fun LockGate(controller: AppLockController, authenticator: BiometricAuthenticato
             }
         }
     }
-    LaunchedEffect(state, promptedThisVisit, promptHeld) {
-        if (shouldAutoPrompt(state, promptedThisVisit, promptHeld)) {
+    // ADR-097: a lock that fires in picture in picture never prompts from the small window; the window closes and
+    // the prompt comes when the person opens Nook again. ADR-098: nor does a panic, until the person comes back.
+    val pip = LocalPictureInPicture.current
+    LaunchedEffect(state, promptedThisVisit, promptHeld, pip) {
+        if (!pip && shouldAutoPrompt(state, promptedThisVisit, promptHeld)) {
             promptedThisVisit = true
             startAuthentication()
         }

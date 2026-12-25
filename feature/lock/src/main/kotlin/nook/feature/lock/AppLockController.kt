@@ -50,7 +50,8 @@ interface LockableStorage {
  * App lock policy (FR-SEC-1, FR-MEDIA-10; SECURITY_AND_THREAT_MODEL.md sections 4.5 and 5; ADR-037).
  *
  * - The process starts locked. Content exists only in [LockState.Unlocked].
- * - Locking switches the state first (so the UI removes content), then closes storage and zeroes keys.
+ * - Locking veils storage first (content flows empty, ADR-102), then switches the state (so the UI removes content),
+ *   then closes storage and zeroes keys.
  * - Background time is measured with the boot-elapsed clock, which keeps counting in deep sleep, and is checked again
  *   on return, synchronously, so no frame of content is drawn after the delay has passed even if the timer was late.
  * - While the system prompt is showing (device credential screens are separate activities), background transitions
@@ -153,8 +154,12 @@ class AppLockController(
 
     /** ProcessLifecycleOwner ON_START (main thread, before the first frame of the returning activity). */
     fun processStarted() {
-        // Synchronous part: hide content now if the delay has passed; keys are zeroed in order just below.
-        if (mutableState.value == LockState.Unlocked && delayElapsed()) mutableState.value = LockState.Locked
+        // Synchronous part: hide content now if the delay has passed; keys are zeroed in order just below. Veiled
+        // first, so contentShown is false before anything that follows the state can react (ADR-102).
+        if (mutableState.value == LockState.Unlocked && delayElapsed()) {
+            storage.veil(true)
+            mutableState.value = LockState.Locked
+        }
         if (inPictureInPicture) {
             // Still in the small window (the screen came back on): not a return, so the delay keeps running from
             // the window's opening (ADR-097). A delay that passed meanwhile locks now.
@@ -290,14 +295,14 @@ class AppLockController(
                 LockState.Unlocked, LockState.Authenticating, LockState.Opening -> Unit
                 else -> return
             }
-            if (mutableState.compareAndSet(current, LockState.Locked)) {
-                if (current == LockState.Unlocked) storage.veil(true)
-                return
-            }
+            // Veiled before Locked is published, so contentShown is false before the UI can react (ADR-102). Should
+            // the compare-and-set lose, the state left Unlocked only for a lock, which closes storage (and the veil).
+            if (current == LockState.Unlocked) storage.veil(true)
+            if (mutableState.compareAndSet(current, LockState.Locked)) return
         }
         // Still contended after every attempt: hide anyway (fail closed); the lock that follows settles the state.
-        mutableState.value = LockState.Locked
         storage.veil(true)
+        mutableState.value = LockState.Locked
     }
 
     /** Panic lock, second half: [lockNow] in the controller's own scope, so no screen going away can cancel it. */
@@ -420,18 +425,22 @@ class AppLockController(
     }
 
     /**
-     * Caller holds [transitions]. State changes first so content leaves the screen before keys are zeroed. With
+     * Caller holds [transitions]. Storage is veiled first, so StorageSession.contentShown is false before anything that
+     * follows the state can react (ADR-102: a capture reported while protected views go away must not find content
+     * still shown), then the state changes so content leaves the screen before keys are zeroed. Veiling twice changes
+     * nothing; closing storage clears the veil, and every unlock lifts it in [showIfStillOpening]. With
      * [holdStorage] (a lock that comes from leaving Nook) and a delivery hold running, storage closes when the hold
      * ends instead (ADR-084); every other lock ends any hold and closes storage now.
      */
     private suspend fun lockLocked(holdStorage: Boolean = false) {
         authenticatedAt = null
         pickerUntil = null // A stale announcement never outlives a lock (security review L1).
+        // Content flows empty before Locked is published (ADR-102), as on the hold and panic paths.
+        storage.veil(true)
         if (mutableState.value != LockState.DeviceNotSecure) mutableState.value = LockState.Locked
         val hold = delivery
         if (holdStorage && hold != null && hold.holding.value) {
-            // Content leaves memory now; only keys and the session wait for the delivery (ADR-084).
-            storage.veil(true)
+            // Content leaves memory now (veiled above); only keys and the session wait for the delivery (ADR-084).
             storage.shredWhileVeiled()
             closeAfterHold(hold)
             return

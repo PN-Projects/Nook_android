@@ -2251,3 +2251,64 @@ Status: Accepted (2026-12-25). It builds COUPLE_FEATURES.md A1 (Two Skies hero) 
 - The partner learns, from the absence of a share, only that the person does not share (or paused). The pause itself is not announced.
 - Not built: the "time zone changed" announcement, "Probably asleep" (A3), quiet hours, mood, battery, city and activity rows, the per-row preview, clouds and continuous sky animation.
 - Checked in JVM tests only; not on emulators or real phones. The receiver, the dialog and the card have not been seen on a device; there is no Compose UI test yet.
+
+## ADR-093 — Check-ins and "Call me when free" extend the Together signals (M9A, FR-LD-6, FR-LD-12)
+
+Status: Accepted (2026-12-25). Builds COUPLE_FEATURES.md B3 (check-ins, FR-LD-6) and H3 ("call me when free", FR-LD-12) from roadmap M9A in feature:together, as three new Together message types on ADR-087's channel. It uses no new Caps bit and no new chat type: a Together feature exchange inside the existing channel gates the new types (item 2). It refines PROTOCOL.md sections 14 and 14.1 (CheckIn as built) and UX_SPEC.md section 3.3.
+
+**Context.** A check-in ("Arrived safely", "Home", "Going to bed", "Awake", "Leaving now", with an optional short note) and a "call me when you're free" are, like a pulse, tiny explicit asynchronous signals: queued while apart, shown once, never lost silently. ADR-087 already carries such signals in the chat ratchet (chat type 14, Caps bit 26) with an outbox, Acks, de-duplication and rate limits. No Caps bit was available for this slice. ADR-087's decoder refuses an unknown Together type as a broken partner and ends the session (ADR-060), so a phone must never send a new type to a partner whose build predates it, and bit 26 alone cannot tell the two builds apart. ADR-087 is not released yet, but it may ship before this change does. feature:together may not import feature:call (ARCHITECTURE.md section 3).
+
+**Decision.**
+1. **Wire (PROTOCOL.md 14.1).**
+   - Type 5 CheckIn: id, sent, kind (u8, 1 to 5), note length (u8, 0 to 200) and the note in strict UTF-8.
+   - Type 6 CallMe: id and sent.
+   - Type 7 CallMeDone: id, the CallMe it takes back, and sent.
+
+   The note is one calm line: at most 80 characters and 200 bytes, with no control characters, line or paragraph separators, bidi embeddings, overrides or isolates, or unpaired surrogates. Both the encoder and the decoder enforce this. `TogetherCodec.fitNote` turns what the person typed into such a line. The largest check-in is 227 bytes, inside ADR-087's 258-byte payload, and its padded body stays in the 256-byte bucket. Kinds are a closed enumeration: a new kind needs a new feature bit. The codec stays total, and a round-trip property, frozen golden bytes, every truncation, every single-byte mutation and the fuzzer cover the new types.
+2. **Gating without a Caps bit: a Together feature exchange.**
+   - **The Features message.** On every link, and again after every resync, the engine first sends a Features message. Its bit set is u32; bit 0 means check-ins and types 5 to 7, and every other bit is reserved and sent as 0. On the wire it is an Ack of count 1 naming one reserved identifier: a zero clock (no phone makes one, since identifiers start with the sender's clock), the tag "nookTF", and the bits. ADR-087's decoder reads that as a valid Ack of an identifier it never sent: it removes nothing, writes nothing and answers nothing. So an older build ignores it safely, and its session goes on.
+   - **The gate.** Types 5 to 7 leave only once the partner has announced bit 0 on the current link. That knowledge is forgotten when the link goes down. Until then they wait in the outbox like any signal while apart, and leave in the same session once the partner announces the bit.
+   - **Older partners.** A newer build always sends Features first on a link, before any Ack. So when a partner's first message on a link is anything else, its build predates this change, and Our space says "Check-ins reach your partner once their Nook is updated." This line is display only: the gate depends on receiving Features, never on this guess.
+   - **Unknown types still fail closed.** A newer phone still treats an unknown type as a broken partner. Later Together features gate their types on a new feature bit in the same way.
+3. **Not ambient state (CLAUDE.md rule 11).** A check-in and a call request leave only when the person taps them. They say nothing the person did not choose to say, and nothing is sent on a timer, from a sensor or from location. No location is attached (COUPLE_FEATURES.md B3). They therefore need no sharing toggle. The tests show that nothing leaves the phone without a tap: a request taken back before it left never reaches the wire. The note is the person's own words. It shows only on the partner's card: never in a notification, log, toString or diagnostics. The notice for a closed or backgrounded Nook is ADR-087's neutral "New message", at most once a minute.
+4. **"Call me when free" lifecycle.**
+   - **Set.** "Call me when free" sets one request. Setting it again replaces the request (or restamps it, if it has not left yet), and the partner's card follows the newest one.
+   - **Partner's card.** It reads "Your partner would love a call when you are free", with Call and Dismiss.
+   - **Calling.** Call starts a voice call through the app's call entry, a lambda slot of `TogetherPanel` that AppRoot fills with the conversation header's voice-call path, so the call permissions work the same way. Only the call feature ever starts a call.
+   - **Clearing.** A request clears when a call connects. The app binds the call feature's state into feature:together through `TogetherCalls` (a Provider, so there is no cycle in the object graph). Both phones see the call, so each clears its own side without sending anything. If the request was in flight but not yet acknowledged when the call connected, a CallMeDone follows it. "Take back" sends a CallMeDone, unless the request never left, in which case it is only dropped.
+   - **Expiry.** A request expires 12 hours after it was set: by the asker's clock on the asker's phone, and by the partner's send time (clamped to the past week, never the future) on the partner's phone. A CallMe that arrives already expired is acknowledged and shows nothing.
+5. **Bounds** (ADR-087 item 4 carries over; ENGINEERING_STANDARDS.md section 4):
+   - At most 4 own check-ins wait for an Ack, inside the outbox of 16.
+   - Check-ins are rate limited to 4 at once, then one a minute.
+   - Setting a request is rate limited to 2 at once, then one a minute. Taking a request back is never limited: it only ends one, and each request cost a token.
+   - At most 3 check-in cards are kept, the oldest dropped first, and at most one partner request card. The cards together stay within the 12 of ADR-087.
+   - A Features message is applied before the receive limit, like an Ack. It only replaces one in-memory value and flushes once.
+   - Received check-ins and requests count toward ADR-087's receive limit and de-duplication window.
+6. **Storage.** ADR-087's `together.state` row moves to state version 3. Version 3 adds the person's own request (identifier and time set) and two card kinds, check-in (kind and note) and call request. Version 2 still reads. The state stays pairing-scoped, total and bounded, at most 8 KiB. The row is still in the encrypted database, and no schema migration is needed.
+7. **UI (UX_SPEC.md 3.3).**
+   - **Buttons.** Under the heart row are two buttons: "Check in" and "Call me when free". While a request lasts, the second becomes "Take back", with a caption that the request lasts 12 hours and ends when the two talk.
+   - **Check-in chooser.** "Check in" opens a one-line optional note field (80 characters, no personalised keyboard learning) and the five kinds. One tap on a kind sends.
+   - **Cards.** Check-in cards show the kind ("Your partner is home"), the note and the time, with Dismiss.
+   - **Arrivals.** While Our space is on screen, an arrival is announced politely to screen readers. There is no haptic and no animation, so reduce motion has nothing to change.
+   - **Touch targets and labels.** Every target is at least 48 dp, and icon-only controls are labelled.
+
+**Consequences.**
+- **No new Caps bit, chat type or mailbox kind.** Chat type 15 stays free. ProtocolFeaturesTest's frozen table and PROTOCOL.md section 5 are unchanged.
+- **Not built.**
+  - Check-ins do not appear in the chat timeline or as a presence line (COUPLE_FEATURES.md B3), and they are not mirrored by the history engine (HISTORY_AND_RESTORE.md lists check-ins). Both would need the chat or core:history, outside this module.
+  - Nothing reaches a closed Nook through the mailbox yet. As with pulses, a check-in waits in the sender's outbox until both phones have a session.
+  - The partner's request card shows no "free to talk" presence.
+- **Residual risks.**
+  - **Lost Features.** If the partner's Features message is lost on a link, the new types wait until the next link or resync. This costs only delay.
+  - **A full outbox.** If 16 signals wait, a CallMeDone may not fit. The partner's card then lasts until a call or the 12-hour expiry.
+  - **Partner clock.** As for "Free to talk", a partner's clock far behind shortens the card's 12 hours. A clock ahead is clamped to now.
+  - **A tampered build.** A hostile partner could announce bit 0 without implementing it. It only hurts itself: the new types are still authenticated ratchet messages, and the receiver checks them.
+- **Cost.** Each signal is O(k) over the bounded lists of item 5. Each change makes one state write of at most 8 KiB. Fitting a note is O(n) in what was typed.
+- **Not verified on real phones or emulators** (RISKS R3). Checked in JVM tests only:
+  - the codec's goldens, mutations and property (including that Features is a valid ADR-087 Ack);
+  - the gate against a simulated older partner that would end the session on an unknown type;
+  - rate limits and bounds;
+  - the request's lifecycle: set, seen, call connected, taken back, taken back while apart, and expiry after 12 hours;
+  - state version 3 and the reading of version 2.
+
+  The panel, the call through the card and the notice have not been seen on a device, and the security review of this change is still owed.

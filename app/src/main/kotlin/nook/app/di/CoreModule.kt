@@ -43,6 +43,7 @@ import nook.core.rtc.IceDefaults
 import nook.core.shared.RoomSharedStore
 import nook.core.shared.SharedEngine
 import nook.core.shared.SharedSyncPort
+import nook.core.shared.SharedType
 import nook.core.shared.SharedTypes
 import nook.core.signaling.BrokerFanout
 import nook.core.signaling.Brokers
@@ -198,8 +199,8 @@ object CoreProviders {
 
     /**
      * The one shared collections engine (M5A, ADR-066), carried by chat's ratchet. Features register their collection
-     * types here as they arrive (COUPLE_FEATURES.md section 2); none is registered yet, so the engine only exchanges
-     * empty summaries with the partner.
+     * types (COUPLE_FEATURES.md section 2) into the `Set<SharedType>` multibinding from their own Hilt modules
+     * (ADR-088); the set is declared in SharedTypesModule so it may be empty.
      */
     @Provides
     @Singleton
@@ -209,6 +210,7 @@ object CoreProviders {
         random: SecureRandomSource,
         clock: NookClock,
         logger: NookLogger,
+        types: Set<@JvmSuppressWildcards SharedType>,
     ): SharedEngine {
         // ENGINEERING_STANDARDS 2.10: a fault is logged by code only and never takes the app down.
         val scope = CoroutineScope(
@@ -216,7 +218,7 @@ object CoreProviders {
         )
         return SharedEngine(
             RoomSharedStore(session, dispatchers),
-            SharedTypes(emptyList()),
+            SharedTypes(types.sortedBy { it.id }),
             random,
             clock,
             scope,

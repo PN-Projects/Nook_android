@@ -37,6 +37,8 @@ import nook.feature.planner.R
 @Composable
 fun NextCountdownCard(viewModel: CountdownViewModel, onOpen: () -> Unit, modifier: Modifier = Modifier) {
     val ui by viewModel.state.collectAsStateWithLifecycle()
+    // Nothing until the list is read, so the card never flashes "add one" over a countdown that exists.
+    if (!ui.loaded) return
     val next = ui.next
     val openLabel = stringResource(R.string.countdowns_card_open)
     val base = modifier

@@ -5,6 +5,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import nook.core.common.result.Outcome
@@ -34,9 +35,17 @@ class AppLockPanicTest {
 
         override suspend fun lock() {
             locks++
+            // As StorageSession.lockLocked: closing open storage clears the veil; a lock of closed storage returns
+            // early and leaves it, until the next unlock lifts it.
+            if (open) veiled = false
             open = false
-            veiled = false
         }
+
+        /** StorageSession.contentShown: open and not veiled. */
+        val contentShown: Boolean get() = open && !veiled
+
+        /** When set, the unlock sweeps wait for it: storage is open, content not yet shown. */
+        var sweepGate: CompletableDeferred<Unit>? = null
 
         /** When set, runs inside veil(false): the moment an unlock shows content again. */
         var onUnveil: (() -> Unit)? = null
@@ -48,7 +57,9 @@ class AppLockPanicTest {
 
         override suspend fun afterFirstUnlock() = Unit
 
-        override suspend fun afterUnlock() = Unit
+        override suspend fun afterUnlock() {
+            sweepGate?.await()
+        }
 
         override suspend fun storedLockDelay(): String? = null
     }
@@ -87,13 +98,15 @@ class AppLockPanicTest {
         lock.lockInOrder()
         runCurrent()
         lock.hideNow()
-        assertFalse("a locked app is never veiled behind the next unlock", storage.veiled)
+        assertFalse("a hide while locked changes nothing (closing storage cleared the veil)", storage.veiled)
         lock.lockInOrder()
         runCurrent()
         assertEquals(LockState.Locked, lock.state.value)
         assertFalse(storage.open)
+        assertTrue("a lock of closed storage leaves its veil, fail closed", storage.veiled)
         lock.open()
         assertEquals("unlocking works again afterwards", LockState.Unlocked, lock.state.value)
+        assertTrue("and the unlock lifts the veil", storage.contentShown)
     }
 
     @Test
@@ -125,6 +138,32 @@ class AppLockPanicTest {
         assertEquals(LockState.Locked, lock.state.value)
         assertFalse("storage closed again", storage.open)
         assertFalse("Unlocked was never published", LockState.Unlocked in seen)
+    }
+
+    @Test
+    fun `a panic while the unlock sweeps run publishes Locked with content already hidden`() = runTest {
+        // Security review L5: storage is open (StorageSession publishes contentShown there) before the sweeps end.
+        val lock = controller()
+        val sweeps = CompletableDeferred<Unit>()
+        storage.sweepGate = sweeps
+        assertTrue(lock.beginAuthentication())
+        launch { lock.onAuthenticationResult(AuthenticationResult.Success) }
+        runCurrent()
+        assertEquals(LockState.Opening, lock.state.value)
+        assertTrue("storage is open while the sweeps run", storage.open)
+        assertFalse("but nothing is shown before showIfStillOpening", storage.contentShown)
+        val shownWhenLocked = mutableListOf<Boolean>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            lock.state.collect { if (it == LockState.Locked) shownWhenLocked += storage.contentShown }
+        }
+        lock.hideNow()
+        assertEquals("content was hidden when Locked was published", listOf(false), shownWhenLocked)
+        lock.lockInOrder()
+        sweeps.complete(Unit)
+        runCurrent()
+        assertEquals(LockState.Locked, lock.state.value)
+        assertFalse("storage closed again", storage.open)
+        assertFalse(storage.contentShown)
     }
 
     @Test

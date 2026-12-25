@@ -128,6 +128,16 @@ object SystemLines {
 
     /** Both: "Restore cancelled". */
     const val RESTORE_CANCELLED = "restore.cancelled"
+
+    /**
+     * ADR-101 (FR-MEDIA-11): a phone noticed a screenshot of Nook. Unlike the restore lines it travels: an own row is
+     * queued for the partner as chat type 15 and the partner stores it as an incoming row with the same id. The
+     * direction says whose phone noticed it. Never covered by history checks or restore (kind System).
+     */
+    const val CAPTURE_SCREENSHOT = "capture.screenshot"
+
+    /** ADR-101: as [CAPTURE_SCREENSHOT], for a screen recording that showed Nook. */
+    const val CAPTURE_RECORDING = "capture.recording"
 }
 
 /** The current pairing epoch, as SQL (ADR-071 item 2): 0 until the first unpairing. */

@@ -105,6 +105,8 @@ object ScreenCapture {
         val blocked = isBlockedNow()
         blockedFlow.value = blocked
         windows.forEach { SecureWindow.setCaptureBlocked(it, blocked) }
+        // ADR-101: a recording that started over protected content is noticed once nothing is protected.
+        CaptureWatch.onPolicy(blocked)
     }
 
     private inline fun <T> onMain(block: () -> T): T {

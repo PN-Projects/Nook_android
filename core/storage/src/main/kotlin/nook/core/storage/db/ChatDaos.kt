@@ -104,6 +104,20 @@ interface ChatDao {
     )
     fun undeliveredCount(): Int
 
+    /**
+     * Whether an own capture notice with [code] (SystemLines.CAPTURE_*) still waits for the partner to store it
+     * (ADR-101): a new one of the same kind is then not queued, so at most one per kind waits. O(q + log n) on the
+     * state index, q the undelivered own messages.
+     */
+    @Query(
+        """
+        SELECT EXISTS(SELECT 1 FROM message INDEXED BY index_message_state_direction_id
+        WHERE state IN ('Queued', 'Sending', 'Sent') AND direction = 'Outgoing' AND kind = 'System' AND body = :code
+            AND deleted = 0)
+        """,
+    )
+    fun noticeWaiting(code: String): Boolean
+
     /** "Waiting for partner" count (UX_SPEC.md section 3.6): O(q + log n). */
     @Query(
         """

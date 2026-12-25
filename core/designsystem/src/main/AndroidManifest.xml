@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Capture detection (ADR-101, FR-MEDIA-11). Both are normal-protection permissions, granted at install, that only let
+  Nook hear that a screenshot was taken (Android 14+) or that a screen recording shows Nook (Android 15+) while one
+  of its windows is on screen. They give no access to the image, the recording or any other app. Allow-listed with
+  this reason in config/manifest/permission-allowlist.txt.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.DETECT_SCREEN_CAPTURE" />
+    <uses-permission android:name="android.permission.DETECT_SCREEN_RECORDING" />
+</manifest>

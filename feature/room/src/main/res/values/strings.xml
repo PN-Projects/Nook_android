@@ -13,4 +13,6 @@
     <string name="room_back">Back to the conversation</string>
     <string name="room_sealed">Sealed letters</string>
     <string name="room_sealed_hint">Write now, and it opens for them later</string>
+    <string name="room_lists">Lists</string>
+    <string name="room_lists_hint">Packing, groceries and plans you both can change</string>
 </resources>

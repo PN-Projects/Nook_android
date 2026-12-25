@@ -140,8 +140,11 @@ class CallCoordinator(
     private val mailbox: Mailbox? = null,
     /** Whether this phone's Companion Link is on now: announced in each session as ProtocolFeatures.ALERTS. */
     private val alertsOn: () -> Boolean = { false },
+    /** Whether this phone keeps short messages while closed (ADR-086): announced as SMALL_CHAT, only with ALERTS. */
+    private val textsOn: () -> Boolean = { false },
     /** ADR-084: keeps a session that is up while something is on its way after Nook leaves the screen. */
     private val delivery: DeliveryHold? = null,
+
 ) : QualityControls, ChatTransport, TransferTransport, WatchTransport {
     /** The signaling stack of one listening period; everything here is zeroed or closed by [close]. */
     private class Listening(
@@ -229,7 +232,13 @@ class CallCoordinator(
         localFeatures = ProtocolFeatures.SHARED_SYNC or ProtocolFeatures.ATTACHMENTS or ProtocolFeatures.STICKERS or
             ProtocolFeatures.HISTORY or ProtocolFeatures.RESTORE or ProtocolFeatures.RESTORE_MEDIA or
             ProtocolFeatures.WATCH or ProtocolFeatures.WATCH_STREAM,
-        statusFeatures = { if (alertsOn()) ProtocolFeatures.ALERTS else 0L },
+        statusFeatures = {
+            when {
+                !alertsOn() -> 0L
+                textsOn() -> ProtocolFeatures.ALERTS or ProtocolFeatures.SMALL_CHAT
+                else -> ProtocolFeatures.ALERTS
+            }
+        },
         mailboxSeeds = ::adoptMailboxSeed,
         placedCalls = ::invite,
         cancelledInvitations = ::cancelInvitation,

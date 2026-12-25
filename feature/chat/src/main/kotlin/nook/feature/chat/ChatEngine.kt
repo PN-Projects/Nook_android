@@ -34,6 +34,7 @@ import nook.core.protocol.chat.DecodedChatFrame
 import nook.core.protocol.chat.MessageId
 import nook.core.protocol.chat.RatchetBundle
 import nook.core.protocol.chat.ReceiptKind
+import nook.core.protocol.mailbox.SmallText
 import nook.core.protocol.shared.ProtocolFeatures
 import nook.core.protocol.text.StrictUtf8
 import nook.core.ratchet.ChatRatchet
@@ -45,6 +46,7 @@ import nook.core.rtc.PartnerFeatures
 import nook.core.shared.LinkSend
 import nook.core.shared.SharedLink
 import nook.core.shared.SharedSyncPort
+import nook.core.signaling.mailbox.EarlyText
 import nook.core.storage.db.AttachmentEntity
 import nook.core.storage.db.AttachmentSource
 import nook.core.storage.db.Author
@@ -128,12 +130,20 @@ class ChatEngine(
      * then (ADR-070), so a disappearing sticker really disappears.
      */
     private val releaseStickers: suspend (List<ByteArray>) -> Unit = {},
-    /** A new message was stored while there is no link: the partner's closed Nook can be told (ADR-083). */
-    private val onQueuedApart: () -> Unit = {},
+    /**
+     * A new message was stored while there is no link: the partner's closed Nook can be told (ADR-083). With the
+     * message itself when it is plain text the sender did not protect, so it may reach a closed Nook (ADR-086).
+     */
+    private val onQueuedApart: (SmallText?) -> Unit = {},
     /** Called when the link becomes ready: the spell apart is over (ADR-083). */
     private val onTogether: () -> Unit = {},
-    /** The partner's features arrived: whether its Companion Link is on (ProtocolFeatures.ALERTS, ADR-083). */
-    private val onPartnerAlerts: (Boolean) -> Unit = {},
+    /**
+     * The partner's features arrived: whether its Companion Link is on (ProtocolFeatures.ALERTS, ADR-083) and whether
+     * it keeps short messages (SMALL_CHAT, ADR-086).
+     */
+    private val onPartnerAlerts: (alerts: Boolean, texts: Boolean) -> Unit = { _, _ -> },
+    /** This person edited or deleted their own message [id]: an early copy not yet sent is withdrawn (ADR-086). */
+    private val onOwnChanged: (String) -> Unit = {},
 ) {
     private sealed interface Input {
         class Link(val link: ChatLink?) : Input
@@ -215,6 +225,7 @@ class ChatEngine(
     private val inputs = Channel<Input>(INPUT_CAPACITY)
     private val typingState = MutableStateFlow(false)
     private val alertState = MutableStateFlow(false)
+    private val moreState = MutableStateFlow(false)
     private var state: LinkState? = null
 
     /** Frames of a session whose link is not known yet (it ended, or is being replaced): bounded. */
@@ -250,6 +261,12 @@ class ChatEngine(
 
     /** A ratchet identity that differs from the pinned one arrived: shown as a safety notice, never ignored. */
     val securityAlert: StateFlow<Boolean> = alertState.asStateFlow()
+
+    /**
+     * A message that reached this closed Nook early said more waits for the next session (ADR-086, flag bit 1); false
+     * again once the partner's phone is ready on a link.
+     */
+    val moreWaiting: StateFlow<Boolean> = moreState.asStateFlow()
 
     /** Starts following the transport. Call once. */
     fun start() {
@@ -298,6 +315,17 @@ class ChatEngine(
 
     /** Everything received so far has been seen (the chat is open at the newest message). */
     suspend fun markRead(): Outcome<String> = command(ChatCommand.MarkRead)
+
+    /**
+     * Short messages that reached this closed Nook early (ADR-086): stored as the partner's own messages, exactly as
+     * the chat ratchet stores them, in one transaction; one already stored is skipped. The count stored, or a typed
+     * error (locked, no verified partner, the identity-changed alert). Safe to repeat.
+     */
+    suspend fun receiveEarly(texts: List<EarlyText>): Outcome<Int> =
+        when (val stored = command(ChatCommand.Early(texts))) {
+            is Outcome.Failure -> stored
+            is Outcome.Success -> Outcome.Success(stored.value.toIntOrNull() ?: 0)
+        }
 
     /**
      * Offers a file already in the vault to the partner (M6). Refused unless the partner is verified and their
@@ -729,7 +757,7 @@ class ChatEngine(
                     is Outcome.Failure -> Opened.Malformed(decoded.error.code)
                     is Outcome.Success -> {
                         val message = (decoded.value as? DecodedChat.Message)?.message
-                        val applied = message?.let { apply(tx, it, now, current.since) } ?: Received()
+                        val applied = message?.let { applyNoted(tx, it, now, current.since) } ?: Received()
                         Opened.Applied(applied.copy(firstContact = opened.value.firstContact))
                     }
                 }
@@ -802,13 +830,24 @@ class ChatEngine(
     }
 
     /** Applies one authenticated message inside the transaction; returns what to do after it commits. */
-    private fun apply(tx: ChatTx, message: ChatMessage, now: Long, since: Long): Received = when (message) {
-        is ChatMessage.Text -> {
-            val id = message.id.text
-            val row = incoming(message, now, since)
-            val stored = tx.insert(row)
-            Received(delivered = id, stored = stored, deadline = row.disappearDeadline.takeIf { stored })
+    /** [apply], noting a read gap for anything stored below the read marker (ADR-086). */
+    private fun applyNoted(tx: ChatTx, message: ChatMessage, now: Long, since: Long): Received =
+        apply(tx, message, now, since).also { applied ->
+            if (applied.stored) applied.delivered?.let { id -> noteReadGap(tx, id) }
         }
+
+    private fun applyText(tx: ChatTx, message: ChatMessage.Text, now: Long, since: Long): Received {
+        val row = incoming(message, now, since)
+        val stored = tx.insert(row)
+        // ADR-086: an early copy of this message (a SmallChat) yields to the ratchet's, which the sender sealed.
+        val corrected = !stored && tx.confirmText(row)
+        if (corrected) logger?.debug(TAG, EARLY_CORRECTED)
+        val armed = stored || corrected
+        return Received(delivered = message.id.text, stored = stored, deadline = row.disappearDeadline.takeIf { armed })
+    }
+
+    private fun apply(tx: ChatTx, message: ChatMessage, now: Long, since: Long): Received = when (message) {
+        is ChatMessage.Text -> applyText(tx, message, now, since)
         is ChatMessage.Edit -> Received().also {
             if (ofThisPairing(tx, message.target, since)) {
                 tx.edit(message.target.text, Direction.Incoming, message.body, message.editedAtMillis)
@@ -816,6 +855,8 @@ class ChatEngine(
         }
         is ChatMessage.Delete -> {
             val target = message.target.text
+            // ADR-086: an early copy of it still waiting on this phone is never stored after this.
+            withdraw(tx, target)
             val gone = ofThisPairing(tx, message.target, since) &&
                 tx.delete(target, Direction.Incoming, message.atMillis)
             Received(removed = if (gone) tx.find(target)?.attachmentId?.let { target to it } else null)
@@ -1087,9 +1128,11 @@ class ChatEngine(
                 failure(ErrorCode.PROTOCOL_INVALID_FIELD)
             } else {
                 local(command.id) { tx, at -> tx.edit(command.id, Direction.Outgoing, body, at) }
+                    .also { if (it is Outcome.Success) guardedCallback { onOwnChanged(command.id) } }
             }
         }
         is ChatCommand.Delete -> deleteMessage(command.id)
+            .also { if (it is Outcome.Success) guardedCallback { onOwnChanged(command.id) } }
         is ChatCommand.React -> if (command.emoji.isNotEmpty() && !fits(command.emoji, ChatCodec.MAX_EMOJI_BYTES)) {
             failure(ErrorCode.PROTOCOL_INVALID_FIELD)
         } else {
@@ -1107,6 +1150,65 @@ class ChatEngine(
         is ChatCommand.ConsumeViewOnce -> consume(command.id)
         is ChatCommand.ShredViewOnce -> shredConsumed(command.id)
         is ChatCommand.SetDisappearTimer -> setTimer(command.seconds)
+        is ChatCommand.Early -> storeEarly(command.texts)
+    }
+
+    /**
+     * ADR-086: each kept message as the ratchet's Text would be stored (same row, same pairing scope); O(n) inserts in
+     * one transaction. Never while the partner's identity changed.
+     */
+    private suspend fun storeEarly(texts: List<EarlyText>): Outcome<String> {
+        if (alertState.value) return failure(ErrorCode.CRYPTO_IDENTITY_CHANGED)
+        val since = pairing()?.pairedAtMillis ?: return failure(ErrorCode.PEER_NO_PARTNER)
+        val now = clock.nowEpochMillis()
+        val stored = store.transaction { tx ->
+            val withdrawn = withdrawnIds(tx).toHashSet()
+            texts.mapNotNull { early -> early.asChat() }
+                // Never one the partner deleted since, nor one from before this pairing (reviews H1, L2).
+                .filter { message -> message.id.text !in withdrawn && message.id.timeMillis >= since }
+                // Insert only: an early copy never changes a row, so a ratchet copy stored first stays the message
+                // (security review round 2, M-1).
+                .filter { message ->
+                    tx.insert(incoming(message, now, since)).also { new -> if (new) noteReadGap(tx, message.id.text) }
+                }
+                .map { message -> message.id }
+        }
+        val inserted = when (stored) {
+            is Outcome.Failure -> return stored
+            is Outcome.Success -> stored.value.toHashSet()
+        }
+        if (inserted.isNotEmpty()) onIncoming(inserted.size)
+        // The sender said something earlier waits for the next session (bit 1): the chat says so until then, only
+        // from a message actually stored and only while the phones are apart (protocol review round 3, L-B).
+        val more = texts.any { it.text.earlierWaiting && MessageId.fromBytes(it.text.id) in inserted }
+        if (more && state?.ready != true) moreState.value = true
+        return Outcome.Success(inserted.size.toString())
+    }
+
+    /** The ids of [ChatSettingKeys.WITHDRAWN_IDS]: O(k) for k ≤ [MAX_WITHDRAWN]. */
+    private fun withdrawnIds(tx: ChatTx): List<String> =
+        tx.setting(ChatSettingKeys.WITHDRAWN_IDS)?.split(WITHDRAWN_SEPARATOR)?.filter { it.isNotEmpty() }.orEmpty()
+
+    /** Remembers [id] as deleted by the partner, keeping the newest [MAX_WITHDRAWN] (ADR-086, security review H1). */
+    private fun withdraw(tx: ChatTx, id: String) {
+        val ids = withdrawnIds(tx)
+        if (id in ids) return
+        val kept = (ids + id).takeLast(MAX_WITHDRAWN)
+        tx.putSetting(ChatSettingKeys.WITHDRAWN_IDS, kept.joinToString(WITHDRAWN_SEPARATOR.toString()))
+    }
+
+    /** A kept message as the chat ratchet delivers it; null for an id that does not parse. */
+    private fun EarlyText.asChat(): ChatMessage.Text? {
+        val id = MessageId.fromBytes(text.id) ?: return null
+        return ChatMessage.Text(
+            id = id,
+            // The id's time, as the ratchet copy's row is created at, rather than when the frame went (review L1).
+            sentAtMillis = id.timeMillis,
+            captureProtected = false,
+            replyTo = text.replyTo?.let(MessageId::fromBytes),
+            disappearAfterSeconds = 0,
+            body = text.body,
+        )
     }
 
     /**
@@ -1141,8 +1243,21 @@ class ChatEngine(
             is Outcome.Success -> stored.value
         }
         row.disappearDeadline?.let(::armSweep)
-        storedNew()
+        storedNew(row.earlyCopy())
         return Outcome.Success(row.id)
+    }
+
+    /**
+     * ADR-086: only plain text, by an allow-list: a text row with no attachment, no capture protection, no timer and
+     * not view-once may reach a closed Nook.
+     */
+    private fun MessageEntity.earlyCopy(): SmallText? {
+        val plain = kind == MessageKind.Text && attachmentId == null && !viewOnce && !captureProtected &&
+            disappearAfterSeconds == null
+        if (!plain) return null
+        val text = body ?: return null
+        val id = MessageId.parse(this.id) ?: return null
+        return SmallText(id.bytes, replyTo?.let(MessageId::parse)?.bytes, text)
     }
 
     /** The chat's disappearing timer now, in seconds (0: off). */
@@ -1407,7 +1522,8 @@ class ChatEngine(
         partnerFeatures = features
         features?.let {
             val on = ProtocolFeatures.has(it.features, ProtocolFeatures.ALERTS)
-            guardedCallback { onPartnerAlerts(on) }
+            val texts = on && ProtocolFeatures.has(it.features, ProtocolFeatures.SMALL_CHAT)
+            guardedCallback { onPartnerAlerts(on, texts) }
         }
         val current = state ?: return
         val announced = attachmentsAnnounced(current) ?: return
@@ -1483,6 +1599,17 @@ class ChatEngine(
         return Outcome.Success("")
     }
 
+    /**
+     * A message stored after a newer one was read (an early copy read first, ADR-086) sits below the read marker
+     * unseen: the marker is not sent while it covers it, so Read is never claimed for what the person did not see
+     * (protocol review round 2, H1). The next read closes the gap. O(1).
+     */
+    private fun noteReadGap(tx: ChatTx, id: String) {
+        if (id >= tx.setting(ChatSettingKeys.READ_MARKER).orEmpty()) return
+        val gap = tx.setting(ChatSettingKeys.READ_GAP).orEmpty()
+        if (gap.isEmpty() || id < gap) tx.putSetting(ChatSettingKeys.READ_GAP, id)
+    }
+
     /** Remembers what was seen (for the unread count); the receipt goes only while read receipts are shared. */
     private suspend fun applyRead(): Outcome<String> {
         val since = pairing()?.pairedAtMillis ?: return Outcome.Success("")
@@ -1490,6 +1617,8 @@ class ChatEngine(
             val id = tx.newestIncoming(since) ?: return@transaction null
             val marker = tx.setting(ChatSettingKeys.READ_MARKER).orEmpty()
             if (id > marker) tx.putSetting(ChatSettingKeys.READ_MARKER, id)
+            // Everything stored is seen now: a gap below the marker is closed.
+            tx.putSetting(ChatSettingKeys.READ_GAP, "")
             // Read while receipts are not shared stays unshared, even after sharing is turned on (security review L5).
             if (!shareTypingAndRead() && id > tx.setting(ChatSettingKeys.READ_MARKER_SENT).orEmpty()) {
                 tx.putSetting(ChatSettingKeys.READ_MARKER_SENT, id)
@@ -1518,18 +1647,19 @@ class ChatEngine(
      * A new message of this person's is stored: it goes over the link now, or, with no link, the partner's closed Nook
      * is told that something waits (ADR-083; content-free, coalesced by the alert policy).
      */
-    private fun storedNew() {
+    private fun storedNew(text: SmallText? = null) {
         when {
             state?.ready == true -> requestFlush()
             // A link that is not ready yet (a handshake under way, a partner that never gets ready) still alerts: the
             // message may wait for a later meeting. Never while the partner's identity changed (security alert).
-            !alertState.value -> guardedCallback(onQueuedApart)
+            !alertState.value -> guardedCallback { onQueuedApart(text) }
         }
     }
 
     /** The partner is ready on this link: messages flow directly, so a spell apart is over (ADR-083). */
     private fun markReady(current: LinkState) {
         current.ready = true
+        moreState.value = false
         guardedCallback(onTogether)
     }
 
@@ -1757,7 +1887,9 @@ class ChatEngine(
         val markers = store.transaction { tx ->
             val marker = tx.setting(ChatSettingKeys.READ_MARKER)
             val sent = tx.setting(ChatSettingKeys.READ_MARKER_SENT).orEmpty()
+            val gap = tx.setting(ChatSettingKeys.READ_GAP).orEmpty()
             marker?.takeIf { it > sent && (tx.find(it)?.createdAt ?: Long.MIN_VALUE) >= current.since }
+                ?.takeIf { gap.isEmpty() || it < gap }
         }
         val id = ((markers as? Outcome.Success) ?: return Tx.Closed).value?.let(MessageId::parse) ?: return Tx.Sent
         val result = transmit(current, ChatMessage.Receipt(ReceiptKind.Read, listOf(id)))
@@ -1864,6 +1996,11 @@ class ChatEngine(
         private val TAG = LogTag.of("Chat")
         private val FAULT = LogEvent.of("chat.fault")
         private val DROPPED = LogEvent.of("chat.dropped")
+        private val EARLY_CORRECTED = LogEvent.of("chat.early_corrected")
+
+        /** The partner's deleted ids remembered against a late early copy (ADR-086). */
+        private const val MAX_WITHDRAWN = 128
+        private const val WITHDRAWN_SEPARATOR = ','
         private val ABORTED = LogEvent.of("chat.aborted")
         private val START_FAILED = LogEvent.of("chat.start_failed")
     }
@@ -1890,6 +2027,11 @@ sealed interface ChatCommand {
     data object StopTyping : ChatCommand
 
     data object MarkRead : ChatCommand
+
+    /** Short messages kept by the Companion Link (ADR-086), stored as the partner's. */
+    class Early(val texts: List<EarlyText>) : ChatCommand {
+        override fun toString(): String = "Early(${texts.size})"
+    }
 
     class SendAttachment(val draft: AttachmentDraft) : ChatCommand {
         override fun toString(): String = "SendAttachment(redacted)"

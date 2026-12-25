@@ -85,6 +85,20 @@ enum class DomainLabel(val value: String) {
     TopicMailbox("nook/v1/topic/mailbox"),
     WrapMailbox("nook/v1/wrap/mailbox"),
 
+    /**
+     * Short messages kept for the chat while Nook is closed (ADR-086): the box (public key and sealed entries, no
+     * user authentication) and its private key (an unlocked device), each with its own wrapping key and record.
+     */
+    WrapEarlyInbox("nook/v1/wrap/early-inbox"),
+    WrapEarlyKeys("nook/v1/wrap/early-keys"),
+
+    /** One kept short message, sealed to the box's X25519 key (ADR-086). */
+    EarlyInboxEntry("nook/v1/early-inbox/entry"),
+
+    /** The keyed tag that names a kept message without its id, and the pairing a box belongs to (ADR-086). */
+    EarlyInboxTag("nook/v1/early-inbox/tag"),
+    EarlyInboxPairing("nook/v1/early-inbox/pairing"),
+
     // Attachment transfer chunks (ADR-068, PROTOCOL.md section 7).
     TransferChunk("nook/v1/transfer/chunk"),
 

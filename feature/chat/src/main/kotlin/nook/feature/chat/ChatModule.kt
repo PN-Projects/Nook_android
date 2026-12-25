@@ -10,9 +10,12 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
+import nook.core.common.error.ErrorCode
 import nook.core.common.log.LogEvent
 import nook.core.common.log.LogTag
 import nook.core.common.log.NookLogger
@@ -27,9 +30,11 @@ import nook.core.crypto.identity.IdentityFingerprint
 import nook.core.history.HistorySyncPort
 import nook.core.history.RestoreMediaGrant
 import nook.core.history.RestoreSyncPort
+import nook.core.protocol.chat.MessageId
 import nook.core.rtc.ChatTransport
 import nook.core.rtc.TransferTransport
 import nook.core.shared.SharedSyncPort
+import nook.core.signaling.mailbox.EarlyInbox
 import nook.core.signaling.mailbox.Mailbox
 import nook.core.signaling.mailbox.PartnerAlerts
 import nook.core.signaling.mailbox.WaitingNotice
@@ -134,6 +139,7 @@ object ChatModule {
         session: StorageSession,
         notifier: ChatNotifier,
         mailbox: Mailbox,
+        early: EarlyInbox,
         random: SecureRandomSource,
         clock: NookClock,
         dispatchers: DispatcherProvider,
@@ -150,7 +156,18 @@ object ChatModule {
         scope.launch { session.isUnlocked.filter { it }.collect { notifier.load() } }
         // A new unlock may hold offers that waited while locked.
         scope.launch { session.isUnlocked.filter { it }.collect { transfers.wake() } }
-        val alerts = PartnerAlerts(mailbox::send, clock, scope)
+        val alerts = PartnerAlerts(
+            mailbox::send,
+            clock,
+            scope,
+            textsAllowed = { earlyTextsShared(sharing) },
+            alertsAllowed = { sharing.shared(SharedItem.WriteAlerts).value },
+        )
+        // Turning either switch off (or locking, which reads both as off) takes back every text not yet sent.
+        scope.launch {
+            combine(sharing.shared(SharedItem.WriteAlerts), sharing.shared(SharedItem.EarlyTexts)) { a, b -> a && b }
+                .collect { allowed -> if (!allowed) alerts.withdrawAll() }
+        }
         // Whether the partner listens for alerts is kept in the encrypted database: read after each unlock, written
         // whenever a session tells (ADR-083, security review M3).
         // A lock forgets it in memory, so a partner removed and replaced meanwhile is read afresh (review L1).
@@ -159,21 +176,30 @@ object ChatModule {
             session.isUnlocked.collectLatest { unlocked ->
                 if (!unlocked) return@collectLatest alerts.forget()
                 val stored = store.transaction { tx -> tx.setting(ChatSettingKeys.PARTNER_ALERTS) }
-                if (stored is Outcome.Success) alerts.remembered(stored.value == ON)
+                if (stored is Outcome.Success) {
+                    val texts = stored.value == TEXTS
+                    alerts.remembered(stored.value == ON || texts, texts)
+                }
             }
         }
         // One writer, newest value only: two quick sessions never store their answers out of order (review L2).
         // Conflated rather than a StateFlow, so an equal answer after a re-pairing cleared the setting is still
         // written.
-        val told = Channel<Boolean>(Channel.CONFLATED)
+        val told = Channel<String>(Channel.CONFLATED)
         scope.launch {
-            for (on in told) {
-                store.transaction { tx -> tx.putSetting(ChatSettingKeys.PARTNER_ALERTS, if (on) ON else OFF) }
+            for (value in told) {
+                store.transaction { tx -> tx.putSetting(ChatSettingKeys.PARTNER_ALERTS, value) }
             }
         }
-        val partnerAlerts: (Boolean) -> Unit = { on ->
-            alerts.listening(on)
-            told.trySend(on)
+        val partnerAlerts: (Boolean, Boolean) -> Unit = { on, texts ->
+            alerts.listening(on, texts)
+            told.trySend(
+                when {
+                    !on -> OFF
+                    texts -> TEXTS
+                    else -> ON
+                },
+            )
         }
         return ChatEngine(
             transport = transport,
@@ -193,10 +219,73 @@ object ChatModule {
             beforeShred = transfers::release,
             releaseStickers = { hashes -> stickers.collect(hashes) },
             // Only while this person shares it (rule 11, security review round 3 M-B).
-            onQueuedApart = { if (sharing.shared(SharedItem.WriteAlerts).value) alerts.queued() },
+            // The text itself only while this person also shares texts (ADR-086, security review H2).
+            onQueuedApart = { text ->
+                if (sharing.shared(SharedItem.WriteAlerts).value) {
+                    alerts.queued(text?.takeIf { earlyTextsShared(sharing) })
+                }
+            },
             onTogether = alerts::together,
             onPartnerAlerts = partnerAlerts,
-        ).also { it.start() }
+            // An edited or deleted message is no longer sent early (protocol review M3).
+            onOwnChanged = { id -> MessageId.parse(id)?.let { alerts.withdraw(it.bytes) } },
+        ).also { engine ->
+            engine.start()
+            moveEarlyIn(engine, early, records, session, scope)
+        }
+    }
+
+    private fun earlyTextsShared(sharing: SharingSettings): Boolean =
+        sharing.shared(SharedItem.WriteAlerts).value && sharing.shared(SharedItem.EarlyTexts).value
+
+    /**
+     * ADR-086: short messages the Companion Link kept move into the chat after each unlock and whenever one more is
+     * kept while unlocked; each moved message is then forgotten, and the record shredded once empty. A failure leaves
+     * them for the next try (a few, with back-off); the chat ratchet delivers them anyway. Unlocked, it also makes the
+     * keys for the next spell apart, bound to this pairing (protocol review M6, security review M3).
+     */
+    private fun moveEarlyIn(
+        engine: ChatEngine,
+        early: EarlyInbox,
+        records: PartnerRecords,
+        session: StorageSession,
+        scope: CoroutineScope,
+    ) {
+        scope.launch {
+            combine(session.isUnlocked, early.changed, early.enabled) { unlocked, _, on -> unlocked && on }
+                .filter { it }
+                .collectLatest {
+                    val pairing = verifiedPairing(records) ?: return@collectLatest
+                    val binding = EarlyInbox.bindingOf(pairing.digest, pairing.pairedAtMillis)
+                    for (attempt in 0 until EARLY_TRIES) {
+                        if (moveEarlyOnce(engine, early, binding)) break
+                        if (attempt < EARLY_TRIES - 1) delay(EARLY_BACKOFF_MILLIS shl attempt)
+                    }
+                }
+        }
+    }
+
+    /** One try: true when done (moved, nothing kept, or shredded), false to try again later. */
+    private suspend fun moveEarlyOnce(engine: ChatEngine, early: EarlyInbox, binding: ByteArray): Boolean {
+        if (early.prepare(binding) is Outcome.Failure) return false
+        val kept = when (val taken = early.take(binding)) {
+            is Outcome.Failure -> return false
+            is Outcome.Success -> taken.value
+        }
+        if (kept.isEmpty()) return true
+        return when (val moved = engine.receiveEarly(kept)) {
+            // A record that cannot be trimmed is shredded and made again: the chat already holds what it kept, and the
+            // next spell apart is kept too (protocol review round 3, L-F).
+            is Outcome.Success -> early.remove(kept) is Outcome.Success ||
+                (early.wipe() is Outcome.Success && early.prepare(binding) is Outcome.Success)
+            // A partner whose identity changed: nothing it sent early is trusted.
+            is Outcome.Failure -> if (moved.error.code == ErrorCode.CRYPTO_IDENTITY_CHANGED) {
+                early.wipe()
+                true
+            } else {
+                false
+            }
+        }
     }
 
     /** ENGINEERING_STANDARDS 2.10: a fault is logged by code only and never takes the app down. */
@@ -217,10 +306,17 @@ object ChatModule {
 
     private val TAG = LogTag.of("Chat")
 
+    /** Moving kept texts in: tries, and the first wait (doubling) between them. */
+    private const val EARLY_TRIES = 4
+    private const val EARLY_BACKOFF_MILLIS = 2_000L
+
     /** Mixes the probe's counters into one progress value (ADR-084). */
     private const val PROGRESS_PRIME = 1_000_003L
     private val NOTHING_OWED = Delivery(owed = false, progress = 0)
     private val FAULT = LogEvent.of("chat.fault")
     private const val ON = "1"
     private const val OFF = "0"
+
+    /** The partner's link is on and keeps short messages (ADR-086). */
+    private const val TEXTS = "2"
 }

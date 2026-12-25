@@ -2,6 +2,25 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Short Messages Reach a Closed Nook (2026-12-25)
+
+### Added
+- **Read short messages even after your partner's Nook has closed** (ADR-086). Two switches, both off by default:
+  - the receiver turns on Settings, Connection, "Receive short messages while Nook is closed" (shown while "Ring when Nook is closed" is on);
+  - the sender turns on Settings, Sharing, "Send short messages to a closed Nook" (shown while "Tell your partner when you write" is on).
+
+  Short text messages then arrive while Nook is closed, show the usual "New message" notification, and are in the conversation as soon as you open Nook.
+- Until you next open Nook, those messages wait on your phone sealed: Nook's background part can add to them but cannot read them back, and they can be opened only while the phone is unlocked. Photos, videos, files, voice notes, stickers, long, disappearing and protected messages never come this way and arrive when both phones next connect, as before.
+- Editing or deleting a message stops its early copy if it has not left yet; a message deleted for both never reappears from an early copy.
+- If something your partner wrote could not come early (a photo, for example), the conversation says that more arrives when both phones are online.
+- Receiving needs Android 9 or later: older versions cannot lock the kept messages' key while the phone is locked, so the switch is not offered there.
+
+### Changed
+- Your partner's phone still delivers every message normally the next time you connect, and it shows "Delivered" only then. That delivery is the message: if an early copy ever differs, it is corrected.
+
+### Security note
+- With both switches on, up to 64 short messages may wait outside the encrypted chat database until you next open Nook: they skip Nook's app lock, not the phone's lock. Not yet measured on real phones. Needs human review.
+
 ## Reliability — Photos and Videos Arrive Even When You Switch Apps (2026-12-25)
 
 ### Fixed
@@ -10,6 +29,7 @@ All notable changes, one section per milestone (docs/ROADMAP.md). Generated code
 
 ### Security note
 - For up to two minutes after Nook's screen locks, while a delivery is still moving, its storage keys stay in memory behind the lock screen; the chat window, shared lists and sticker images are dropped from memory at once, and the notification shows for as long as it lasts. Lock now, the panic lock and a wipe still close everything at once. Not yet measured on real phones: Android may end the delivery sooner, and a Nook that Android freezes can keep the keys longer, as with any timed lock delay. Needs human review.
+
 
 ## Calls Ring and Messages Alert While Nook Is Closed (2026-12-25)
 

@@ -101,6 +101,7 @@ Status (2026-12-23, ADR-067):
 Still open:
 - battery cost over 12 hours on a real phone (emulators cannot measure it), and vendor-specific guidance checked on real devices;
 - start at boot and after an update is done (ADR-083) but unverified on real phones;
+- SmallChat short messages to a closed Nook are done (ADR-086) but unverified on real phones;
 - Decline on the notification does not tell the caller, whose call ends at the invitation's deadline;
 - no Cancel when the Hello's publish outcome is unknown (protocol review N1), and the clock-skew limits in ADR-067;
 - two physical phones.

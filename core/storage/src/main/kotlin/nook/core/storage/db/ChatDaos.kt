@@ -184,6 +184,34 @@ interface ChatDao {
     )
     fun deleteForBoth(id: String, direction: Direction, at: Long): Int
 
+    /**
+     * ADR-086: the chat ratchet's copy of a partner's text wins over an early copy of the same id (a SmallChat that
+     * reached a closed Nook first): its body, reply, send time, capture protection and timer. Never over an edit, a
+     * deletion or a view-once, which came later from the sender, and only over a row an early copy could have made
+     * (no capture protection, no timer), so nothing can lift a protection the ratchet set (security review round 2,
+     * M-1). O(log n); 0 when nothing differed.
+     */
+    @Query(
+        """
+        UPDATE message SET body = :body, reply_to = :replyTo, sent_at = :sentAt, capture_protected = :protect,
+            disappear_after_seconds = :seconds, disappear_deadline = :deadline
+        WHERE id = :id AND direction = 'Incoming' AND kind = 'Text' AND attachment_id IS NULL AND deleted = 0
+            AND edited = 0 AND view_once = 0 AND capture_protected = 0 AND disappear_after_seconds IS NULL
+            AND (body IS NOT :body OR reply_to IS NOT :replyTo OR sent_at IS NOT :sentAt
+                OR capture_protected != :protect OR disappear_after_seconds IS NOT :seconds)
+        """,
+    )
+    @Suppress("LongParameterList") // One column each.
+    fun confirmIncomingText(
+        id: String,
+        body: String?,
+        replyTo: String?,
+        sentAt: Long?,
+        protect: Boolean,
+        seconds: Int?,
+        deadline: Long?,
+    ): Int
+
     /** This phone's own edits and deletions after [at], oldest first (sent to the partner): O(k) over own rows. */
     @Query(
         """

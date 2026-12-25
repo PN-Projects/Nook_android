@@ -13,7 +13,7 @@ import nook.core.storage.StorageSession
 import nook.core.storage.db.SettingEntity
 
 /** What one person may share about themselves with the partner (COUPLE_FEATURES.md section 4, CLAUDE.md rule 11). */
-enum class SharedItem(internal val key: String) {
+enum class SharedItem(internal val key: String, internal val defaultOn: Boolean = true) {
     /** "Typing…" and read receipts. Off: neither is ever sent. */
     TypingAndRead("share.typingAndRead"),
 
@@ -28,12 +28,19 @@ enum class SharedItem(internal val key: String) {
      * Nook, which a broker also sees the timing of. Off: nothing is sent until the phones meet (rule 11).
      */
     WriteAlerts("share.writeAlerts"),
+
+    /**
+     * Short plain texts themselves, sealed under the mailbox ratchet, to a partner whose closed Nook keeps them
+     * (ADR-086); only together with [WriteAlerts]. Off unless turned on: the text then waits for the chat link.
+     */
+    EarlyTexts("share.earlyTexts", defaultOn = false),
 }
 
 /**
- * The sharing toggles, kept in the encrypted database. Each item is on unless turned off, and every toggle is
- * explained where it is shown. Until storage unlocks every item reads as off, so nothing is shared before the
- * person's choice is known (the more private default). Reads are O(1) state; a change is one row.
+ * The sharing toggles, kept in the encrypted database. Each item has its default ([SharedItem.defaultOn]) until the
+ * person chooses, and every toggle is explained where it is shown. Until storage unlocks every item reads as off, so
+ * nothing is shared before the person's choice is known (the more private default). Reads are O(1) state; a change
+ * is one row.
  */
 class SharingSettings(
     private val session: StorageSession,
@@ -54,7 +61,8 @@ class SharingSettings(
             val stored = session.withStorage { storage ->
                 withContext(dispatchers.io) { storage.database.chatDao().setting(item.key) }
             }
-            states.getValue(item).value = stored is Outcome.Success && stored.value != OFF
+            states.getValue(item).value = stored is Outcome.Success &&
+                (stored.value == ON || (stored.value == null && item.defaultOn))
         }
     }
 

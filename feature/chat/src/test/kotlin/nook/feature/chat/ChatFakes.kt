@@ -185,6 +185,24 @@ class MemoryChatStore : ChatStore {
             return true
         }
 
+        override fun confirmText(row: MessageEntity): Boolean {
+            val m = messages[row.id] ?: return false
+            val replaceable = m.direction == Direction.Incoming && m.kind == MessageKind.Text &&
+                m.attachmentId == null && !m.deleted && !m.edited && !m.viewOnce
+            val same = m.body == row.body && m.replyTo == row.replyTo && m.sentAt == row.sentAt &&
+                m.captureProtected == row.captureProtected && m.disappearAfterSeconds == row.disappearAfterSeconds
+            if (!replaceable || same) return false
+            messages[row.id] = m.copy(
+                body = row.body,
+                replyTo = row.replyTo,
+                sentAt = row.sentAt,
+                captureProtected = row.captureProtected,
+                disappearAfterSeconds = row.disappearAfterSeconds,
+                disappearDeadline = row.disappearDeadline,
+            )
+            return true
+        }
+
         override fun delete(id: String, direction: Direction, at: Long): Boolean {
             val m = messages[id] ?: return false
             if (m.direction != direction || m.deleted) return false

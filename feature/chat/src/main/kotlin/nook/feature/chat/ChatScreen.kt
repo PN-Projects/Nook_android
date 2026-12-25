@@ -164,6 +164,7 @@ fun ChatScreen(
         chrome.banners()
         if (alert) Notice(stringResource(R.string.chat_security_alert))
         if (busy) Notice(stringResource(R.string.media_preparing))
+        MoreWaitingNotice(viewModel)
         problem?.let { ProblemNotice(it, media) }
         Messages(
             items = items,
@@ -222,6 +223,13 @@ fun ChatScreen(
     }
     stickers?.let { StickerOverlays(it, flow, media, sendSticker) }
     deleteOffer?.let { DeleteOriginalOffer(it, media) }
+}
+
+/** ADR-086: something the partner wrote apart arrives at the next session. */
+@Composable
+private fun MoreWaitingNotice(viewModel: ChatViewModel) {
+    val more by viewModel.moreWaiting.collectAsStateWithLifecycle()
+    if (more) Notice(stringResource(R.string.chat_more_waiting))
 }
 
 @Composable

@@ -174,6 +174,9 @@ class ChatViewModel @Inject constructor(
 
     val partnerTyping: StateFlow<Boolean> = engine.partnerTyping
 
+    /** Something the partner wrote apart did not come early and arrives at the next session (ADR-086). */
+    val moreWaiting: StateFlow<Boolean> = engine.moreWaiting
+
     /** A safety notice from the ratchet (a changed identity) or from the session (input only an attacker sends). */
     val securityAlert: StateFlow<Boolean> = combine(engine.securityAlert, transport.room) { ratchet, room ->
         ratchet || room.securityAlert
@@ -182,6 +185,7 @@ class ChatViewModel @Inject constructor(
     val typingAndReadShared: StateFlow<Boolean> = sharing.shared(SharedItem.TypingAndRead)
     val presenceShared: StateFlow<Boolean> = sharing.shared(SharedItem.Presence)
     val writeAlertsShared: StateFlow<Boolean> = sharing.shared(SharedItem.WriteAlerts)
+    val earlyTextsShared: StateFlow<Boolean> = sharing.shared(SharedItem.EarlyTexts)
 
     /** Applied at once: the next typing, receipt or quiet session follows the new choice. */
     fun setShared(item: SharedItem, on: Boolean) {

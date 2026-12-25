@@ -45,6 +45,18 @@ object ChatSettingKeys {
     /** Received items whose Done is still sent again each session, with the sessions so far (protocol review H2). */
     const val TRANSFER_DONE_OWED = "transfer.doneOwed"
 
+    /**
+     * ADR-086: ids of the partner's messages the partner deleted, newest last, at most 128 (comma-separated). An early
+     * copy of one of them (a SmallChat still waiting on this phone) is never stored afterwards.
+     */
+    const val WITHDRAWN_IDS = "chat.withdrawnIds"
+
+    /**
+     * ADR-086: the oldest message stored after a newer one was read (empty: none). The read marker is not sent while
+     * it covers this id, and the next read clears it.
+     */
+    const val READ_GAP = "chat.readGap"
+
     /** Reset when the partner changes; [CHANGES_SENT_AT] is then set to the revocation time instead. */
     val PAIRING_SCOPED = listOf(
         READ_MARKER,
@@ -57,5 +69,8 @@ object ChatSettingKeys {
         TRANSFER_DONE_OWED,
         // What one partner's phone said about its alerts never carries over to the next (ADR-083, review L1).
         PARTNER_ALERTS,
+        // Message ids of one pairing (ADR-086).
+        WITHDRAWN_IDS,
+        READ_GAP,
     )
 }

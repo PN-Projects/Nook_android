@@ -4,6 +4,7 @@ import nook.core.common.error.ErrorCode
 import nook.core.common.result.Outcome
 import nook.core.common.result.failure
 import nook.core.protocol.wire.WireException
+import nook.core.protocol.wire.WireReader
 import nook.core.protocol.wire.WireWriter
 import nook.core.protocol.wire.parseWire
 
@@ -99,6 +100,38 @@ sealed interface MailboxMessage {
     }
 
     /**
+     * One part of a short text message sent to a closed Nook (ADR-086, PROTOCOL.md section 17.1): [id] names the chat
+     * message (the same id the chat ratchet later delivers it under), [part] counts from 0 up to [parts] - 1, and
+     * [chunk] is that part of the payload ([SmallChatCodec]). Every part but the last is exactly
+     * [MailboxCodec.MAX_CHUNK] bytes. Content: never in toString.
+     */
+    class SmallChat(override val sentAt: Long, id: ByteArray, val part: Int, val parts: Int, chunk: ByteArray) :
+        MailboxMessage {
+        val id: ByteArray = id.copyOf()
+        val chunk: ByteArray = chunk.copyOf()
+
+        init {
+            require(id.size == MailboxCodec.MESSAGE_ID_SIZE) { "Invariant: message id size" }
+            require(parts in 1..MailboxCodec.MAX_PARTS && part in 0 until parts) { "Invariant: part range" }
+            val last = part == parts - 1
+            require(
+                if (last) chunk.size in 1..MailboxCodec.MAX_CHUNK else chunk.size == MailboxCodec.MAX_CHUNK,
+            ) { "Invariant: chunk size" }
+        }
+
+        override fun equals(other: Any?): Boolean = other is SmallChat && other.sentAt == sentAt &&
+            other.id.contentEquals(id) && other.part == part && other.parts == parts &&
+            other.chunk.contentEquals(chunk)
+
+        override fun hashCode(): Int = (id.contentHashCode() * 31 + part) * 31 + parts
+
+        override fun toString(): String = "SmallChat(part=$part/$parts)"
+
+        /** Zeroes this part's chunk once it is used (it carries message text). */
+        fun wipe() = chunk.fill(0)
+    }
+
+    /**
      * A kind reserved for a later milestone (pulses, check-ins, location, safety alerts) or added by a newer
      * version: authenticated but not acted on. Its body is not kept.
      */
@@ -120,8 +153,8 @@ sealed interface MailboxMessage {
  * AEAD nonce, the ciphertext of the padded message and the tag), signature (64 bytes, Ed25519).
  *
  * Message (exactly [PLAINTEXT_SIZE] bytes, one size bucket): kind (u8, nonzero), sent at (i64), body length (u16),
- * body, then zeros. Hello's and Cancel's body is the 16-byte nonce, Nudge's and Waiting's are empty; another kind's
- * is at most [MAX_BODY] bytes.
+ * body, then zeros. Hello's and Cancel's body is the 16-byte nonce, Nudge's and Waiting's are empty, SmallChat's is
+ * the message id, part, parts and a chunk (ADR-086); another kind's is at most [MAX_BODY] bytes.
  */
 object MailboxCodec {
     const val VERSION = 1
@@ -146,11 +179,22 @@ object MailboxCodec {
     const val NUDGE = 2
     const val CANCEL = 11
     const val WAITING = 12
+    const val SMALL_CHAT = 13
+
+    /** SmallChat: the chat message id, part and parts before the chunk. */
+    const val MESSAGE_ID_SIZE = 16
+    private const val SMALL_CHAT_HEADER = MESSAGE_ID_SIZE + 1 + 1
+
+    /** The largest chunk of one SmallChat part: every part but the last carries exactly this many bytes. */
+    const val MAX_CHUNK = MAX_BODY - SMALL_CHAT_HEADER
+
+    /** The most parts one SmallChat message is split into (ADR-086). */
+    const val MAX_PARTS = 3
 
     /** Kinds with a defined body. */
-    val DEFINED = setOf(HELLO, NUDGE, CANCEL, WAITING)
+    val DEFINED = setOf(HELLO, NUDGE, CANCEL, WAITING, SMALL_CHAT)
 
-    /** Pulse, CheckIn, TalkRequest, Location, SosAlert, SafeWalkAlert, SmallChat, SealedReveal: later milestones. */
+    /** Pulse, CheckIn, TalkRequest, Location, SosAlert, SafeWalkAlert, SealedReveal: later milestones. */
     val RESERVED = 3..10
 
     fun encodeFrame(frame: MailboxFrame): ByteArray = frame.header.encode() + frame.sealed + frame.signature
@@ -174,6 +218,8 @@ object MailboxCodec {
             is MailboxMessage.Nudge -> NUDGE to ByteArray(0)
             is MailboxMessage.Cancel -> CANCEL to message.nonce
             is MailboxMessage.Waiting -> WAITING to ByteArray(0)
+            is MailboxMessage.SmallChat -> SMALL_CHAT to WireWriter(SMALL_CHAT_HEADER + message.chunk.size)
+                .bytes(message.id).u8(message.part).u8(message.parts).bytes(message.chunk).toByteArray()
             is MailboxMessage.Reserved -> message.kind to ByteArray(0)
         }
         val writer = WireWriter(PLAINTEXT_SIZE).u8(kind).i64(message.sentAt).u16(body.size).bytes(body)
@@ -206,6 +252,7 @@ object MailboxCodec {
                     if (length != 0) throw fieldError()
                     MailboxMessage.Waiting(sentAt)
                 }
+                SMALL_CHAT -> smallChat(reader, sentAt, length)
                 0 -> throw fieldError()
                 else -> {
                     reader.skip(length)
@@ -215,6 +262,20 @@ object MailboxCodec {
             reader.skipZeros(PLAINTEXT_SIZE - MESSAGE_HEADER - length)
             message
         }
+    }
+
+    /** SmallChat's body: each bound checked before the chunk is read; the invariants of the type, as typed refusals. */
+    private fun smallChat(reader: WireReader, sentAt: Long, length: Int): MailboxMessage.SmallChat {
+        if (length !in SMALL_CHAT_HEADER + 1..MAX_BODY) throw fieldError()
+        val id = reader.fixed(MESSAGE_ID_SIZE)
+        val part = reader.u8()
+        val parts = reader.u8()
+        val size = length - SMALL_CHAT_HEADER
+        val last = part == parts - 1
+        val badCount = parts !in 1..MAX_PARTS || part >= parts
+        if (badCount || (!last && size != MAX_CHUNK)) throw fieldError()
+        val chunk = reader.fixed(size)
+        return MailboxMessage.SmallChat(sentAt, id, part, parts, chunk).also { chunk.fill(0) }
     }
 
     private fun fieldError() = WireException(ErrorCode.PROTOCOL_INVALID_FIELD)

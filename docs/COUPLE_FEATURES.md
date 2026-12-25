@@ -137,7 +137,7 @@ A Date Mode is a bundle of settings applied to a call: screen awake, camera orie
 
 ## 4. Sharing Controls (Settings)
 
-A single "Sharing with [partner]" screen lists, each with a toggle, a one-line explanation, and a preview of what the partner sees: Local time and time zone, Sleep window, Mood, Battery, Home city and distance, Activity (in a call, watching), Typing and read receipts, Online presence, Telling the partner when you write while apart (ADR-083). A master "Pause all sharing" is always reachable, and every change is applied immediately and announced to the partner as a neutral system line ("Alex paused sharing") only if the user chooses to notify.
+A single "Sharing with [partner]" screen lists, each with a toggle, a one-line explanation, and a preview of what the partner sees: Local time and time zone, Sleep window, Mood, Battery, Home city and distance, Activity (in a call, watching), Typing and read receipts, Online presence, Telling the partner when you write while apart (ADR-083), and, only with it and off by default, sending short plain texts themselves to the partner's closed Nook (ADR-086). A master "Pause all sharing" is always reachable, and every change is applied immediately and announced to the partner as a neutral system line ("Alex paused sharing") only if the user chooses to notify.
 
 ## 5. Edge Cases to Handle
 

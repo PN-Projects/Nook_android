@@ -34,6 +34,8 @@ import nook.core.protocol.mailbox.MailboxMessage
 import nook.core.rtc.PeerState
 import nook.core.signaling.BrokerFanout
 import nook.core.signaling.BrokerState
+import nook.core.signaling.mailbox.EarlyInbox
+import nook.core.signaling.mailbox.EarlyResult
 import nook.core.signaling.mailbox.Mailbox
 import nook.core.signaling.mailbox.WaitingNotice
 import nook.feature.call.CallCoordinator
@@ -63,6 +65,9 @@ class CompanionService : Service() {
 
     @Inject
     lateinit var waitingNotice: WaitingNotice
+
+    @Inject
+    lateinit var early: EarlyInbox
 
     @Inject
     lateinit var ringer: CallRinger
@@ -186,6 +191,14 @@ class CompanionService : Service() {
                         // neutral notification (its rules: hidden by choice, never a name or content).
                         is MailboxMessage.Waiting ->
                             if (!foreground() && coordinator.mayAlertFromMailbox()) waitingNotice.show()
+                        // A short message itself (ADR-086): sealed for the chat under the same trust rule, then the
+                        // same neutral notification, also when it could not be kept (protocol review M1); once per
+                        // message, never per part or replay. With Nook open the chat moves it in at once.
+                        is MailboxMessage.SmallChat -> if (coordinator.mayAlertFromMailbox()) {
+                            val result = early.accept(message)
+                            val whole = result == EarlyResult.Kept || result == EarlyResult.NotKept
+                            if (whole && !foreground()) waitingNotice.show()
+                        }
                         else -> Unit
                     }
                 }

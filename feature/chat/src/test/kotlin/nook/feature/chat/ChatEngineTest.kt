@@ -19,7 +19,9 @@ import nook.core.protocol.chat.ChatFrames
 import nook.core.protocol.chat.DecodedChatFrame
 import nook.core.protocol.chat.EnvelopeKind
 import nook.core.protocol.chat.MessageId
+import nook.core.protocol.mailbox.SmallText
 import nook.core.ratchet.RecordKind
+import nook.core.signaling.mailbox.EarlyText
 import nook.core.storage.db.Author
 import nook.core.storage.db.MessageState
 import nook.core.testing.SchedulerClock
@@ -37,6 +39,7 @@ import kotlin.time.Duration.Companion.seconds
  * same store; a reconnect is a new Nook session.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
+@Suppress("LargeClass") // One two-phone fixture (Phone, World) serves every chat scenario.
 class ChatEngineTest {
 
     private inner class Phone(val test: TestScope, val end: FakeChatPipe.End, private val seed: Long) {
@@ -48,6 +51,8 @@ class ChatEngineTest {
         var clockStep = 0L
         var incoming = 0
         var apart = 0
+        val early = mutableListOf<SmallText?>()
+        val changed = mutableListOf<String>()
         var together = 0
         private var incarnation = 0
         private var job = Job()
@@ -70,8 +75,12 @@ class ChatEngineTest {
                 scope = CoroutineScope(test.backgroundScope.coroutineContext + job),
                 shareTypingAndRead = { sharing },
                 onIncoming = { incoming += it },
-                onQueuedApart = { apart++ },
+                onQueuedApart = { text ->
+                    apart++
+                    early += text
+                },
                 onTogether = { together++ },
+                onOwnChanged = { changed += it },
             )
             engine.start()
         }
@@ -118,6 +127,152 @@ class ChatEngineTest {
         assertEquals(2, world.a.apart)
         // The partner receives nothing it was not sent: the alerts are counted, not delivered as messages.
         assertEquals(listOf("before", "together"), world.b.store.incoming().map { it.body })
+    }
+
+    /** ADR-086: plain text apart carries itself for a closed Nook; text the sender protected never does. */
+    @Test
+    fun plainTextApartCarriesItselfAndProtectedTextNever() = runTest {
+        val world = world()
+        val id = world.a.send("plain")
+        settle()
+        val early = world.a.early.last()!!
+        assertEquals("plain", early.body)
+        assertEquals(id, MessageId.fromBytes(early.id)!!.text)
+        assertNull(early.replyTo)
+        world.a.engine.send("guarded", captureProtected = true)
+        settle()
+        assertNull(world.a.early.last())
+        world.a.engine.send("answer", replyTo = id)
+        settle()
+        assertEquals(id, MessageId.fromBytes(world.a.early.last()!!.replyTo!!)!!.text)
+    }
+
+    /** ADR-086: a message that arrived early is stored once as the partner's; the ratchet copy adds nothing. */
+    @Test
+    fun anEarlyTextIsStoredOnceAndTheRatchetCopyStillDelivers() = runTest {
+        val world = world()
+        val id = world.a.send("early hello")
+        settle()
+        val early = EarlyText(world.a.early.last()!!, wallNow())
+        assertEquals(1, (world.b.engine.receiveEarly(listOf(early)) as Outcome.Success).value)
+        assertEquals(0, (world.b.engine.receiveEarly(listOf(early)) as Outcome.Success).value)
+        assertEquals(1, world.b.incoming)
+        assertEquals(listOf("early hello"), world.b.store.incoming().map { it.body })
+        world.pipe.connect()
+        repeat(5) { settle() }
+        assertEquals(listOf(id), world.b.store.incoming().map { it.id })
+        assertEquals(1, world.b.incoming)
+        // Delivered still means stored on the partner's phone and acknowledged over the ratchet.
+        assertTrue(world.a.store.outgoing().all { it.state == MessageState.Delivered || it.state == MessageState.Read })
+    }
+
+    /** ADR-086 (security review M1): the ratchet copy is the message; an early copy that differs is corrected. */
+    @Test
+    fun theRatchetCopyCorrectsAnEarlyCopy() = runTest {
+        val world = world()
+        val id = world.a.send("the real text")
+        settle()
+        val real = world.a.early.last()!!
+        val forged = EarlyText(SmallText(real.id, null, "something else"), wallNow())
+        assertEquals(1, (world.b.engine.receiveEarly(listOf(forged)) as Outcome.Success).value)
+        world.pipe.connect()
+        repeat(5) { settle() }
+        assertEquals("the real text", world.b.store.messages[id]!!.body)
+        assertEquals(1, world.b.store.incoming().size)
+    }
+
+    /**
+     * ADR-086 (round 2, H1 and M-2): Read is never claimed for what the partner did not see. An early copy read before
+     * the phones met may stay Delivered at the sender until a later message is read; no extra Read goes.
+     */
+    @Test
+    fun anEarlyCopyNeverMakesTheSenderClaimRead() = runTest {
+        val world = world()
+        val photoLike = world.a.send("first, not sent early here")
+        val id = world.a.send("read me early")
+        settle()
+        world.b.engine.receiveEarly(listOf(EarlyText(world.a.early.last()!!, wallNow())))
+        world.b.engine.markRead()
+        settle()
+        world.pipe.connect()
+        repeat(5) { settle() }
+        assertEquals(MessageState.Delivered, world.a.store.messages[photoLike]!!.state)
+        assertEquals(MessageState.Delivered, world.a.store.messages[id]!!.state)
+    }
+
+    /** ADR-086 (security review round 2, M-1): an early copy after the ratchet copy changes nothing. */
+    @Test
+    fun aLateEarlyCopyNeverOverwritesTheRatchetCopy() = runTest {
+        val world = world()
+        world.pipe.connect()
+        settle()
+        world.pipe.disconnect()
+        settle()
+        val id = world.a.send("the real text")
+        settle()
+        val real = world.a.early.last()!!
+        world.pipe.connect()
+        repeat(5) { settle() }
+        assertEquals("the real text", world.b.store.messages[id]!!.body)
+        val forged = EarlyText(SmallText(real.id, null, "forged"), wallNow())
+        assertEquals(0, (world.b.engine.receiveEarly(listOf(forged)) as Outcome.Success).value)
+        assertEquals("the real text", world.b.store.messages[id]!!.body)
+    }
+
+    /** ADR-086 (round 2, M4): a text that says more waits shows it until the phones meet. */
+    @Test
+    fun moreWaitingShowsUntilThePhonesMeet() = runTest {
+        val world = world()
+        world.a.send("hi")
+        settle()
+        val early = EarlyText(world.a.early.last()!!.withEarlierWaiting(), wallNow())
+        world.b.engine.receiveEarly(listOf(early))
+        assertTrue(world.b.engine.moreWaiting.value)
+        world.pipe.connect()
+        repeat(5) { settle() }
+        assertFalse(world.b.engine.moreWaiting.value)
+    }
+
+    /** ADR-086 (security review H1): a message deleted for both never comes back through a late early copy. */
+    @Test
+    fun aDeletedMessageIsNotResurrectedByALateEarlyCopy() = runTest {
+        val world = world()
+        val id = world.a.send("take it back")
+        settle()
+        val early = EarlyText(world.a.early.last()!!, wallNow())
+        assertTrue(world.a.engine.delete(id) is Outcome.Success)
+        assertEquals(listOf(id), world.a.changed)
+        world.pipe.connect()
+        repeat(5) { settle() }
+        assertEquals(0, (world.b.engine.receiveEarly(listOf(early)) as Outcome.Success).value)
+        val row = world.b.store.messages[id]
+        assertTrue(row == null || (row.deleted && row.body == null))
+    }
+
+    /** ADR-086 (protocol review M3): own edits report the id, so a text not yet sent early is withdrawn. */
+    @Test
+    fun ownEditsReportTheMessage() = runTest {
+        val world = world()
+        val id = world.a.send("draft")
+        settle()
+        assertTrue(world.a.engine.edit(id, "final") is Outcome.Success)
+        assertEquals(listOf(id), world.a.changed)
+        // Someone else's message is not this phone's to withdraw.
+        assertTrue(world.a.engine.edit("not-an-id", "x") is Outcome.Failure)
+        assertEquals(listOf(id), world.a.changed)
+    }
+
+    /** ADR-086: nothing arrives early without a verified partner. */
+    @Test
+    fun earlyTextsNeedAPartner() = runTest {
+        val world = world()
+        world.a.send("hi")
+        settle()
+        world.b.pairing = null
+        val early = EarlyText(world.a.early.last()!!, wallNow())
+        val refused = world.b.engine.receiveEarly(listOf(early)) as Outcome.Failure
+        assertEquals(ErrorCode.PEER_NO_PARTNER, refused.error.code)
+        assertTrue(world.b.store.incoming().isEmpty())
     }
 
     /** ADR-083: only a new message asks for an alert; changes, reactions and typing apart never do. */

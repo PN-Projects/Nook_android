@@ -453,8 +453,8 @@ class PeerSessionManager(
      */
     private val announcedFeatures: Long = localFeatures,
     /**
-     * Feature bits that describe a choice of the person's at session start rather than code (ProtocolFeatures.ALERTS),
-     * read once per Caps. Only announced: this phone never accepts more because of them.
+     * Feature bits that describe a choice of the person's at session start rather than code (ProtocolFeatures.ALERTS
+     * and SMALL_CHAT), read once per Caps. Only announced: this phone never accepts more because of them.
      */
     private val statusFeatures: () -> Long = { 0L },
     /**
@@ -2420,8 +2420,14 @@ class PeerSessionManager(
         // A status that cannot be read is not announced: confirmation never stops on it (security review round 3, L-B).
         val status = runCatching { statusFeatures() }.getOrDefault(0L)
         val features = CodecFeatures.encode(engine.videoCodecSupport()) or announcedFeatures or
-            (status and ProtocolFeatures.ALERTS)
+            statusBits(status)
         sendControl(current, ControlMessage.Caps(Capabilities(appVersionCode, ProtocolVersion.MINOR, features)))
+    }
+
+    /** Only the choice bits: SMALL_CHAT never without ALERTS, which it builds on (ADR-086). */
+    private fun statusBits(status: Long): Long {
+        val alerts = status and ProtocolFeatures.ALERTS
+        return if (alerts == 0L) 0L else alerts or (status and ProtocolFeatures.SMALL_CHAT)
     }
 
     /** Chat may flow from now on: frames that arrived before the partner's Ready are opened first, in order. */

@@ -8,9 +8,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import nook.core.common.platform.DeliveryHold
 import nook.core.common.platform.DispatcherProvider
 import nook.core.common.platform.NookClock
 import nook.core.common.platform.PICKER_TRIP_MILLIS
@@ -27,6 +29,12 @@ interface LockableStorage {
     suspend fun unlock(): Outcome<Unit>
 
     suspend fun lock()
+
+    /** ADR-084: content flows go empty while storage stays open behind the lock screen (or show again). */
+    fun veil(on: Boolean)
+
+    /** ADR-084: behind the lock screen of a hold, plaintext temporary files are shredded at once. */
+    suspend fun shredWhileVeiled() = Unit
 
     /** Runs once per process after the first unlock (startup sweeper, FR-MEDIA-18). Failures do not block unlock. */
     suspend fun afterFirstUnlock()
@@ -52,6 +60,10 @@ interface LockableStorage {
  *   Nook, for at most [PICKER_TRIP_MILLIS] from its opening: the lock waits that long (or the chosen delay, if
  *   longer). The trip ends at the next return, whichever way the person came back, or when the screen turns off
  *   ([screenOff]), since timers do not count while the phone sleeps.
+ * - A lock that comes from leaving Nook (the chosen delay, a picker trip's end) hides content at once but closes
+ *   storage only when the [DeliveryHold] ends (ADR-084): at most [DeliveryHold.GRACE_MILLIS] later, and only while
+ *   something is on its way. An explicit lock, panic, wipe or a removed screen lock ends the hold and closes storage
+ *   at once; returning to Nook ends it too, so a person who comes back meets the lock as before.
  *
  * Process events are started undispatched on the caller's thread and serialized by a fair (FIFO) mutex, so they take
  * effect in the order they happened. Thread-safe.
@@ -61,6 +73,8 @@ class AppLockController(
     private val deviceSecurity: DeviceSecurity,
     private val clock: NookClock,
     dispatchers: DispatcherProvider,
+    /** ADR-084: keeps storage open behind the lock screen while something is on its way; null: never. */
+    private val delivery: DeliveryHold? = null,
 ) : PickerTrips {
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.default)
     private val transitions = Mutex()
@@ -107,12 +121,17 @@ class AppLockController(
     }
 
     private var pendingLock: Job? = null
+
+    /** Closes storage when the delivery hold ends, after a lock that hid content first (ADR-084). */
+    private var deferredClose: Job? = null
     private var sweptThisProcess = false
 
     val state: StateFlow<LockState> = mutableState.asStateFlow()
 
     /** ProcessLifecycleOwner ON_STOP (main thread). */
     fun processStopped() {
+        // Synchronous, before anything else hears that Nook left: the session must not end before the hold starts.
+        if (mutableState.value == LockState.Unlocked) delivery?.left()
         scope.launch(start = CoroutineStart.UNDISPATCHED) { transitions.withLock { onBackgroundLocked() } }
     }
 
@@ -120,6 +139,10 @@ class AppLockController(
     fun processStarted() {
         // Synchronous part: hide content now if the delay has passed; keys are zeroed in order just below.
         if (mutableState.value == LockState.Unlocked && delayElapsed()) mutableState.value = LockState.Locked
+        // Back in Nook: the hold ends here, synchronously, so a queued foreground step can never end a hold that a
+        // quick leave started after it (protocol review round 3, L2). A lock that already hid content then closes
+        // storage below, as without a hold.
+        delivery?.returned()
         scope.launch(start = CoroutineStart.UNDISPATCHED) { transitions.withLock { onForegroundLocked() } }
     }
 
@@ -177,7 +200,7 @@ class AppLockController(
         cancelPendingLock()
         val wait = effectiveDelay()
         if (wait == 0L) {
-            lockLocked()
+            lockLocked(holdStorage = true)
             return
         }
         scheduleLock(wait)
@@ -195,7 +218,7 @@ class AppLockController(
         if (mutableState.value != LockState.Unlocked) return
         cancelPendingLock()
         val wait = (lockDelay.millis - (clock.bootElapsedMillis() - since)).coerceAtLeast(0)
-        if (wait == 0L) lockLocked() else scheduleLock(wait)
+        if (wait == 0L) lockLocked(holdStorage = true) else scheduleLock(wait)
     }
 
     /** Caller holds [transitions]. */
@@ -205,7 +228,7 @@ class AppLockController(
             transitions.withLock {
                 // Detach first: once locking starts, nothing may cancel this job half-way.
                 pendingLock = null
-                lockLocked()
+                lockLocked(holdStorage = true)
             }
         }
     }
@@ -229,6 +252,10 @@ class AppLockController(
 
     private suspend fun open() {
         pickerUntil = null
+        // Storage may still be open behind the lock screen (ADR-084): unlocking keeps it, and the hold is over.
+        deferredClose?.cancel()
+        deferredClose = null
+        delivery?.returned()
         mutableState.value = LockState.Opening
         when (val opened = storage.unlock()) {
             is Outcome.Failure -> mutableState.value = LockState.Failed(FailureReason.of(opened.error.code))
@@ -240,17 +267,47 @@ class AppLockController(
                 storage.afterUnlock()
                 lockDelay = LockDelay.parse(storage.storedLockDelay())
                 authenticatedAt = clock.bootElapsedMillis()
+                // Content shows again only after the unlock sweep (view-once, temporary files): security review L1.
+                storage.veil(false)
                 mutableState.value = LockState.Unlocked
             }
         }
     }
 
-    /** Caller holds [transitions]. State changes first so content leaves the screen before keys are zeroed. */
-    private suspend fun lockLocked() {
+    /**
+     * Caller holds [transitions]. State changes first so content leaves the screen before keys are zeroed. With
+     * [holdStorage] (a lock that comes from leaving Nook) and a delivery hold running, storage closes when the hold
+     * ends instead (ADR-084); every other lock ends any hold and closes storage now.
+     */
+    private suspend fun lockLocked(holdStorage: Boolean = false) {
         authenticatedAt = null
         pickerUntil = null // A stale announcement never outlives a lock (security review L1).
         if (mutableState.value != LockState.DeviceNotSecure) mutableState.value = LockState.Locked
+        val hold = delivery
+        if (holdStorage && hold != null && hold.holding.value) {
+            // Content leaves memory now; only keys and the session wait for the delivery (ADR-084).
+            storage.veil(true)
+            storage.shredWhileVeiled()
+            closeAfterHold(hold)
+            return
+        }
+        deferredClose?.cancel()
+        deferredClose = null
+        delivery?.end()
         storage.lock()
+    }
+
+    /** Caller holds [transitions]. */
+    private fun closeAfterHold(hold: DeliveryHold) {
+        if (deferredClose?.isActive == true) return
+        deferredClose = scope.launch {
+            hold.holding.first { !it }
+            transitions.withLock {
+                deferredClose = null
+                // Reopened meanwhile (the person unlocked within the hold): storage stays open, as it should.
+                if (mutableState.value != LockState.Unlocked) storage.lock()
+            }
+        }
     }
 
     private fun cancelPendingLock() {

@@ -561,6 +561,78 @@ class AttachmentTransferTest {
     }
 
     @Test
+    fun aStalledItemRestsAndFinishesInTheSameSession() = runTest {
+        val world = connected()
+        world.b.autoAccept()
+        // The path stops carrying chunks for longer than every ask (ADR-084): before, the item waited for the next
+        // session; now it rests with back-off and is asked for again in this one.
+        var dropping = true
+        world.pipe.offerer.tapTransfer = { payload -> payload.takeUnless { dropping && it[0] == CHUNK } }
+        val file = bytes(HUNDRED_CHUNKS)
+        val (id, _) = world.a.send(file)
+        settle()
+        advanceTimeBy(STALLED_PAST_ASKS)
+        runCurrent()
+        assertEquals("nothing arrived yet", TransferState.Transferring, world.b.received(id).transferState)
+        dropping = false
+        advanceTimeBy(STALL_WAIT)
+        runCurrent()
+        assertArrayEquals("finished without a new session", file, world.b.fileOf(id))
+    }
+
+    @Test
+    fun aLongStallStillRecoversInTheLastRestWithinTheSendersBudget() = runTest {
+        val world = connected()
+        world.b.autoAccept()
+        var dropping = true
+        var requests = 0
+        world.pipe.offerer.tapTransfer = { payload -> payload.takeUnless { dropping && it[0] == CHUNK } }
+        world.pipe.responder.tapTransfer = { payload ->
+            if (decode(payload) is TransferMessage.Request) requests++
+            payload
+        }
+        val file = bytes(HUNDRED_CHUNKS)
+        val (id, _) = world.a.send(file)
+        settle()
+        // Past three rest rounds (protocol review H3): each round asks once, so the last one is still served.
+        advanceTimeBy(LONG_STALL)
+        runCurrent()
+        assertTrue("the stall's rounds stay within the sender's budget ($requests)", requests < SENDER_BUDGET)
+        dropping = false
+        advanceTimeBy(LAST_REST_AND_FINISH)
+        runCurrent()
+        assertArrayEquals("finished in the last rest round", file, world.b.fileOf(id))
+    }
+
+    /** Protocol review round 3, M3: a ladder of Requests never costs more than a few copies of the file. */
+    @Test
+    fun aLadderOfRequestsCostsAtMostAFewCopiesOfTheFile() = runTest {
+        val world = connected()
+        world.b.autoAccept()
+        var chunks = 0
+        world.pipe.offerer.tapTransfer = { payload ->
+            if (payload[0] == CHUNK) chunks++
+            payload.takeUnless { it[0] == CHUNK }
+        }
+        val (id, _) = world.a.send(bytes(HUNDRED_CHUNKS))
+        settle()
+        val target = checkNotNull(MessageId.parse(id))
+        val total = (HUNDRED_CHUNKS / TransferCodec.CHUNK_SIZE + 1).toLong()
+        for (first in 1 until total) {
+            // Requests for made-up ids in between never push the real item's count out (round 4, M1).
+            val junk = MessageId.of(1, ByteArray(10) { (first % JUNK_IDS).toByte() })
+            for (target2 in listOf(junk, target)) {
+                world.pipe.offerer.injectTransfer(
+                    (TransferCodec.encode(TransferMessage.Request(target2, first)) as Outcome.Success).value
+                )
+            }
+            runCurrent()
+        }
+        settle()
+        assertTrue("sealed $chunks chunks", chunks <= LADDER_BOUND_COPIES * total + SENDER_BUDGET * WINDOW)
+    }
+
+    @Test
     fun pausingStopsARunningTransferAndResumingFinishesIt() = runTest {
         val world = connected()
         world.b.autoAccept()
@@ -640,5 +712,18 @@ class AttachmentTransferTest {
         const val TIMER_SECONDS = 60
         const val TransferChunksKeySize = 32
         val STALL_WAIT = 90.seconds
+
+        /** Three asks 30 seconds apart after the first Request, and the first rest begun. */
+        val STALLED_PAST_ASKS = 135.seconds
+
+        /** Asks, then rests of 1, 2 and 4 ticks with a round each: the fourth rest (8 ticks) is under way. */
+        val LONG_STALL = 300.seconds
+        val LAST_REST_AND_FINISH = 150.seconds
+
+        /** The sender's Requests served per item without progress (TransferEngine.MAX_REPEATS). */
+        const val SENDER_BUDGET = 8
+        const val LADDER_BOUND_COPIES = 4
+        const val JUNK_IDS = 97
+        const val WINDOW = 64
     }
 }

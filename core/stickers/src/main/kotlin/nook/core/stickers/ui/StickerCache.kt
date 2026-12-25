@@ -50,7 +50,8 @@ class StickerCache @Inject constructor(
         // Empty the moment storage locks, not at the next draw (security review M6A H3): nothing decrypted stays in
         // the heap of a locked app longer than it takes to collect this flow.
         CoroutineScope(SupervisorJob() + dispatchers.default).launch {
-            session.isUnlocked.collect { unlocked -> if (!unlocked) clear(wipe = true) }
+            // contentShown, not isUnlocked (ADR-084): cleared the moment the screen locks, even over a delivery hold.
+            session.contentShown.collect { shown -> if (!shown) clear(wipe = true) }
         }
     }
 
@@ -60,7 +61,7 @@ class StickerCache @Inject constructor(
 
     /** Drawable for [hash] at about [sidePx] pixels: animated where the platform can play it (Android 9 and later). */
     suspend fun drawable(hash: StickerHash, sidePx: Int, animated: Boolean): Outcome<Drawable> {
-        if (!session.isUnlocked.value) {
+        if (!session.contentShown.value) {
             clear()
             return failure(ErrorCode.STORAGE_LOCKED)
         }

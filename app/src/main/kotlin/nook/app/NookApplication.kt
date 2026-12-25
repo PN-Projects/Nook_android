@@ -11,6 +11,9 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +22,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import nook.app.network.AndroidNetworkMonitor
+import nook.core.common.platform.DeliveryHold
 import nook.core.designsystem.secure.ScreenCapture
 import nook.core.designsystem.secure.SecureWindow
 import nook.core.history.RestoreEngine
@@ -32,7 +36,6 @@ import nook.feature.call.companion.CompanionSettings
 import nook.feature.call.presence
 import nook.feature.chat.TransferEngine
 import nook.feature.lock.AppLockController
-import nook.feature.lock.AppLockLifecycle
 import javax.inject.Inject
 
 /** Application root. Holds no state of its own; the dependency graph is assembled by Hilt. */
@@ -59,6 +62,9 @@ class NookApplication : Application() {
     @Inject
     lateinit var archiveStaging: ArchiveStaging
 
+    @Inject
+    lateinit var deliveryHold: DeliveryHold
+
     override fun attachBaseContext(base: Context) {
         // F9: logging and Netty's leak detector off before content providers or any Netty class can load, so no
         // address reaches logcat.
@@ -77,8 +83,27 @@ class NookApplication : Application() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             getSystemService(AudioManager::class.java)?.allowedCapturePolicy = AudioAttributes.ALLOW_CAPTURE_BY_SYSTEM
         }
-        // FR-SEC-1: lock on background after the configured delay (feature:lock).
-        AppLockLifecycle.install(lockController)
+        // FR-SEC-1 and ADR-061, in one observer so the order is fixed (ADR-084; Android calls separate observers of
+        // ON_STOP in reverse order of registration):
+        // - leaving: the lock first (it starts a delivery hold only while unlocked), then the room connection, which
+        //   then sees the hold already running and keeps a linked session for it;
+        // - returning: the room connection first, so it is present before the lock ends any hold, then the lock.
+        ProcessLifecycleOwner.get().lifecycle.addObserver(
+            object : DefaultLifecycleObserver {
+                override fun onStart(owner: LifecycleOwner) {
+                    callCoordinator.setForeground(true)
+                    lockController.processStarted()
+                }
+
+                override fun onStop(owner: LifecycleOwner) {
+                    lockController.processStopped()
+                    callCoordinator.setForeground(false)
+                }
+            },
+        )
+        // ADR-084: leaving Nook with something on its way keeps storage and the session for a bounded grace, in a
+        // foreground service with a neutral notification.
+        DeliveryLifecycle.install(this, deliveryHold)
         // ADR-077 (security review M-1): a picker trip and its quiet-session hold end when the screen turns off; the
         // timers behind them stop counting while the phone sleeps. Screen-off reaches only a receiver registered at
         // runtime; not exported, as it needs nothing but this system broadcast.
@@ -89,6 +114,8 @@ class NookApplication : Application() {
                     if (intent.action != Intent.ACTION_SCREEN_OFF) return
                     lockController.screenOff()
                     callCoordinator.screenOff()
+                    // ADR-084: a hold whose keep-alive service has not confirmed ends; a sleeping phone runs no timer.
+                    deliveryHold.screenOff()
                 }
             },
             IntentFilter(Intent.ACTION_SCREEN_OFF),

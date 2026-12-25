@@ -124,8 +124,9 @@ class StickerLibrary @Inject constructor(
 
     init {
         // Fail closed: an unlock of locked packs never outlives the storage unlock it was granted under, whichever
-        // screen happened to be open when the app locked (STICKERS.md section 6).
-        scope.launch { session.isUnlocked.collect { if (!it) unlockedState.value = false } }
+        // screen happened to be open when the app locked (STICKERS.md section 6), even when a delivery hold keeps
+        // storage open behind the lock screen (ADR-084, security review L3).
+        scope.launch { session.contentShown.collect { if (!it) unlockedState.value = false } }
     }
 
     /** True only after the person authenticated for locked packs, until the app goes to the background. */

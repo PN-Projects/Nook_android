@@ -22,6 +22,7 @@ import nook.core.common.log.LogEvent
 import nook.core.common.log.LogTag
 import nook.core.common.log.NookLogger
 import nook.core.common.log.debug
+import nook.core.common.platform.DeliveryHold
 import nook.core.common.platform.DispatcherProvider
 import nook.core.common.platform.NookClock
 import nook.core.common.platform.SecureRandomSource
@@ -144,6 +145,7 @@ object CallModule {
         mailbox: Mailbox,
         ringer: CallRinger,
         companion: CompanionSettings,
+        delivery: DeliveryHold,
     ): CallCoordinator {
         val notices = NoticeMirror(context)
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
@@ -177,6 +179,7 @@ object CallModule {
                 companion.enabled.value && CompanionState.status.value.running &&
                     NotificationManagerCompat.from(context).areNotificationsEnabled() && !notices.hidden()
             },
+            delivery = delivery,
         ).also { coordinator ->
             coordinator.start()
             // ADR-083: a ringing call rings the phone (ringtone and vibration by the ringer mode) until it is answered,

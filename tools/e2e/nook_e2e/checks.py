@@ -33,6 +33,8 @@ EXPECTED_PERMISSIONS = {
     # Ringing and alerts while Nook is closed (ADR-083): ring vibration, and the Companion Link after a reboot.
     "android.permission.VIBRATE",
     "android.permission.RECEIVE_BOOT_COMPLETED",
+    # Delivery hold (ADR-084): its foreground service type, for at most two minutes after Nook leaves the screen.
+    "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
 }
 IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 HEX_TOKEN = re.compile(r"(?<![\w:.])[0-9a-f:]{2,39}(?![\w:.])", re.IGNORECASE)

@@ -2,6 +2,10 @@
 <resources>
     <!-- app_name and app_discreet_label come from the build identity (gradle.properties). -->
 
+    <!-- Delivery hold (ADR-084): neutral, never what or to whom. -->
+    <string name="delivery_channel_name">Finishing deliveries</string>
+    <string name="delivery_notification_title">Finishing a delivery</string>
+
     <!-- In-app updates (ADR-057) -->
     <string name="update_title">A new version of Nook</string>
     <string name="update_versions">Version %1$s is ready. You have %2$s.</string>

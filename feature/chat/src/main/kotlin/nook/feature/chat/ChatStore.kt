@@ -49,6 +49,9 @@ interface ChatTx {
     /** Outgoing messages the partner has not stored, after [afterId] in identifier order. O(limit + log n). */
     fun undelivered(afterId: String, limit: Int): List<MessageEntity>
 
+    /** How many own messages the partner has not stored; reads no bodies (ADR-084). O(log n + k). */
+    fun undeliveredCount(): Int
+
     fun requeueSending()
 
     fun markSent(id: String, at: Long)
@@ -199,6 +202,8 @@ private class RoomChatTx(database: NookDatabase) : ChatTx {
     override fun ofThisPairing(id: String, since: Long): Boolean = chat.ofThisPairing(id, since)
 
     override fun undelivered(afterId: String, limit: Int) = chat.undelivered(afterId, limit)
+
+    override fun undeliveredCount() = chat.undeliveredCount()
 
     override fun requeueSending() {
         chat.requeueSending()

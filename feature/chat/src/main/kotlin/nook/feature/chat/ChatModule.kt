@@ -17,6 +17,8 @@ import nook.core.common.log.LogEvent
 import nook.core.common.log.LogTag
 import nook.core.common.log.NookLogger
 import nook.core.common.log.debug
+import nook.core.common.platform.Delivery
+import nook.core.common.platform.DeliveryProbe
 import nook.core.common.platform.DispatcherProvider
 import nook.core.common.platform.NookClock
 import nook.core.common.platform.SecureRandomSource
@@ -38,6 +40,7 @@ import nook.core.storage.db.VerificationState
 import nook.core.storage.partner.PartnerRecords
 import nook.core.storage.sharing.SharedItem
 import nook.core.storage.sharing.SharingSettings
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Singleton
 
 @Module
@@ -80,6 +83,34 @@ object ChatModule {
         now = clock::nowEpochMillis,
         restoreGrant = restoreGrant,
     ).also { it.start() }
+
+    /**
+     * ADR-084: what is on its way while the phones are linked: own messages the partner has not stored, own files it
+     * has not finished fetching, and accepted files still arriving. One indexed COUNT, O(log n + k) for k
+     * undelivered, plus the transfer engine's in-memory state. Progress is what moves: the chunks of the files in
+     * flight and the outbox's size, so a hold whose delivery stands still ends (DeliveryHold.STALL_MILLIS). A locked
+     * store or no link answers nothing owed. A restore stream served or fetched counts as moving like any file.
+     */
+    @Provides
+    fun deliveryProbe(transport: ChatTransport, store: ChatStore, transfers: TransferEngine): DeliveryProbe {
+        val finishTicks = AtomicLong()
+        return DeliveryProbe {
+            if (transport.link.value == null) return@DeliveryProbe NOTHING_OWED
+            // A count only: no message body is read behind the lock screen (security review L2).
+            val messages = (store.transaction { tx -> tx.undeliveredCount() } as? Outcome.Success)?.value
+                ?: return@DeliveryProbe NOTHING_OWED
+            // Only what moves now is owed (review H1): an own file the partner is fetching in this session, a file
+            // arriving, or one being completed into the vault. An offer the partner has not asked for, or an item
+            // paused, skipped or resting, is not, so leaving Nook with only those changes nothing.
+            val finishing = transfers.finishing
+            val moving = transfers.outgoing.value != null || transfers.incoming.value != null || finishing
+            // Progress: every chunk sealed, received or acknowledged, every message stored by the partner, and each
+            // probe while a file is being completed (local work no partner can stretch).
+            val ticks = if (finishing) finishTicks.incrementAndGet() else finishTicks.get()
+            val progress = (transfers.activity * PROGRESS_PRIME + messages) * PROGRESS_PRIME + ticks
+            Delivery(owed = messages > 0 || moving, progress = progress)
+        }
+    }
 
     @Provides
     @Singleton
@@ -185,6 +216,10 @@ object ChatModule {
     }
 
     private val TAG = LogTag.of("Chat")
+
+    /** Mixes the probe's counters into one progress value (ADR-084). */
+    private const val PROGRESS_PRIME = 1_000_003L
+    private val NOTHING_OWED = Delivery(owed = false, progress = 0)
     private val FAULT = LogEvent.of("chat.fault")
     private const val ON = "1"
     private const val OFF = "0"

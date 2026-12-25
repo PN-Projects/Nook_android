@@ -95,7 +95,9 @@ class ArchiveViewModel @Inject constructor(
     init {
         refreshEarlier()
         viewModelScope.launch {
-            storage.isUnlocked.collect { unlocked -> if (!unlocked) reset() }
+            // The lock screen ends the passphrase and any export or import, also while a delivery hold keeps storage
+            // open behind it (ADR-084 item 3, security review round 3 L2).
+            storage.contentShown.collect { shown -> if (!shown) reset() }
         }
     }
 

@@ -1,6 +1,7 @@
 package nook.app.di
 
 import android.content.Context
+import android.os.PowerManager
 import android.os.SystemClock
 import dagger.Binds
 import dagger.Module
@@ -20,6 +21,8 @@ import nook.core.common.log.LogTag
 import nook.core.common.log.NookLogger
 import nook.core.common.log.debug
 import nook.core.common.platform.DefaultDispatcherProvider
+import nook.core.common.platform.DeliveryHold
+import nook.core.common.platform.DeliveryProbe
 import nook.core.common.platform.DispatcherProvider
 import nook.core.common.platform.JvmSecureRandomSource
 import nook.core.common.platform.NetworkStatus
@@ -85,6 +88,27 @@ abstract class CoreBindings {
 @Module
 @InstallIn(SingletonComponent::class)
 object CoreProviders {
+    /**
+     * The delivery hold (ADR-084), shared by the app lock and the room connection. The probe comes from the chat
+     * feature, which needs the room connection itself, so it is reached lazily: nothing runs it before a hold starts.
+     */
+    @Provides
+    @Singleton
+    fun deliveryHold(
+        @ApplicationContext context: Context,
+        probe: dagger.Lazy<DeliveryProbe>,
+        session: StorageSession,
+        clock: NookClock,
+        dispatchers: DispatcherProvider,
+    ): DeliveryHold = DeliveryHold(
+        probe = DeliveryProbe { probe.get().check() },
+        clock = clock,
+        scope = CoroutineScope(SupervisorJob() + dispatchers.default),
+        unlocked = { session.isUnlocked.value },
+        // Unknown counts as off: no hold (fail closed).
+        interactive = { context.getSystemService(PowerManager::class.java)?.isInteractive == true },
+    )
+
     /**
      * The runtime egress gate (FR-SEC-8): exactly the configured rendezvous brokers, the public STUN servers (M4,
      * ADR-061; they learn only this phone's public address) and, in official builds, the GitHub release hosts

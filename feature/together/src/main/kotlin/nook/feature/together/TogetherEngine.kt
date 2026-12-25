@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import nook.core.common.log.LogEvent
@@ -26,6 +27,7 @@ import nook.core.common.platform.SecureRandomSource
 import nook.core.common.ratelimit.TokenBucket
 import nook.core.common.result.Outcome
 import nook.core.protocol.chat.MessageId
+import nook.core.protocol.together.CheckInKind
 import nook.core.protocol.together.PulsePattern
 import nook.core.protocol.together.TalkAnswer
 import nook.core.protocol.together.TogetherCodec
@@ -57,6 +59,10 @@ sealed interface LiveEffect {
     data object Asked : LiveEffect
 
     data class Answered(val answer: TalkAnswer) : LiveEffect
+
+    data class CheckedIn(val kind: CheckInKind) : LiveEffect
+
+    data object CallMe : LiveEffect
 }
 
 /** What Our space shows. [cards] are newest first. */
@@ -69,6 +75,13 @@ data class TogetherUi(
     val asking: Boolean = false,
     /** The partner's "Free to talk" window, only when they shared it. */
     val free: FreeWindow? = null,
+    /** This person's own "call me when you're free", while it lasts (ADR-093). */
+    val calling: CallRequest? = null,
+    /**
+     * Check-ins or call requests wait because the partner's Nook, though connected now, does not know them yet
+     * (it predates ADR-093); they leave once it does.
+     */
+    val partnerNeedsUpdate: Boolean = false,
 )
 
 /** The platform side of Together: the haptic, and the neutral notice when Nook is not in front. */
@@ -81,9 +94,17 @@ interface TogetherEffects {
 }
 
 /**
- * "Thinking of you" pulses (COUPLE_FEATURES.md B4, FR-LD-7) and "Can you talk?" (A4, FR-LD-3), carried inside the
- * chat ratchet as chat type 14 (ADR-087). One actor owns all state ([TogetherBook]); every input arrives through one
- * bounded channel.
+ * "Thinking of you" pulses (COUPLE_FEATURES.md B4, FR-LD-7), "Can you talk?" (A4, FR-LD-3), check-ins (B3, FR-LD-6)
+ * and "call me when you're free" (H3, FR-LD-12), carried inside the chat ratchet as chat type 14 (ADR-087, ADR-093).
+ * One actor owns all state ([TogetherBook]); every input arrives through one bounded channel.
+ *
+ * - **Features (ADR-093).** On every link this phone first announces what it speaks ([TogetherMessage.Features], which
+ *   an older build reads as an Ack of nothing). Check-ins, CallMe and CallMeDone leave only once the partner announced
+ *   [TogetherCodec.FEATURE_CHECK_INS] on the current link: an older partner would end the session on an unknown type,
+ *   so until then they wait in the outbox like any signal while apart.
+ * - **Calls.** When [callConnected] turns true, both phones clear "call me when you're free" on their own side.
+ * - **Sharing.** A check-in and a call request are explicit one-tap sends, never ambient state: nothing about the
+ *   person leaves the phone unless they tap, so they need no sharing toggle (CLAUDE.md rule 11, ADR-093).
  *
  * - **Delivery.** Own signals wait in the book until the partner's Ack says they are stored there, and go again on
  *   every new session and on a resync. A received signal is stored first, then acknowledged ("Delivered means
@@ -123,6 +144,8 @@ class TogetherEngine(
     private val foreground: () -> Boolean,
     private val effects: TogetherEffects,
     private val logger: NookLogger? = null,
+    /** Whether a call is connected now (any call between the two phones); a rise clears call requests. */
+    private val callConnected: Flow<Boolean> = emptyFlow(),
 ) : TogetherSyncPort {
     private sealed interface Event {
         class Up(val link: SharedLink) : Event
@@ -142,6 +165,8 @@ class TogetherEngine(
         class Act(val action: Action, val reply: CompletableDeferred<SendResult>) : Event
 
         class Dismiss(val id: MessageId) : Event
+
+        data object CallConnected : Event
     }
 
     /** A person's action. */
@@ -151,6 +176,12 @@ class TogetherEngine(
         data object Ask : Action
 
         class Answer(val question: MessageId, val answer: TalkAnswer) : Action
+
+        class CheckIn(val kind: CheckInKind, val note: String) : Action
+
+        data object CallMe : Action
+
+        data object ClearCallMe : Action
     }
 
     private val events = Channel<Event>(INBOX + EVENT_SLACK)
@@ -176,6 +207,16 @@ class TogetherEngine(
     private val inbound = TokenBucket(INBOUND_PER_SECOND, INBOUND_BURST, clock.monotonicNanos())
     private val live = TokenBucket(1.0 / LIVE_REFILL_SECONDS, LIVE_BURST, clock.monotonicNanos())
     private val notices = TokenBucket(1.0 / NOTICE_REFILL_SECONDS, 1, clock.monotonicNanos())
+    private val checkIns = TokenBucket(1.0 / CHECK_IN_REFILL_SECONDS, CHECK_IN_BURST, clock.monotonicNanos())
+    private val callMes = TokenBucket(1.0 / CALL_ME_REFILL_SECONDS, CALL_ME_BURST, clock.monotonicNanos())
+
+    /** This link: Features announced to the partner, and what the partner announced (null: nothing yet). */
+    private var announced = false
+    private var partnerFeatures: Long? = null
+
+    /** The first Together message on this link was not Features: the partner's build predates ADR-093. */
+    private var partnerOld = false
+    private var heardOnLink = false
     private var started = false
 
     val ui: StateFlow<TogetherUi> = uiState.asStateFlow()
@@ -191,6 +232,11 @@ class TogetherEngine(
             unlocked.distinctUntilChanged().collect { open -> events.send(Event.Storage(open)) }
         }
         scope.launch { pairing.distinctUntilChanged().collect { events.send(Event.Pairing) } }
+        scope.launch {
+            callConnected.distinctUntilChanged().collect { connected ->
+                if (connected) events.send(Event.CallConnected)
+            }
+        }
     }
 
     // ---- The person's actions -----------------------------------------------------------------------------------
@@ -200,6 +246,16 @@ class TogetherEngine(
     suspend fun askToTalk(): SendResult = act(Action.Ask)
 
     suspend fun answer(question: MessageId, answer: TalkAnswer): SendResult = act(Action.Answer(question, answer))
+
+    /** Sends a check-in with an optional short [note] (fitted with [TogetherCodec.fitNote]; "" for none). */
+    suspend fun checkIn(kind: CheckInKind, note: String = ""): SendResult =
+        act(Action.CheckIn(kind, TogetherCodec.fitNote(note)))
+
+    /** Sets "call me when you're free" for [TogetherLimits.CALL_ME_SPAN_MILLIS]; again restamps it. */
+    suspend fun callMeWhenFree(): SendResult = act(Action.CallMe)
+
+    /** Takes back this person's "call me when you're free"; never rate limited (it only ends a request). */
+    suspend fun clearCallMe(): SendResult = act(Action.ClearCallMe)
 
     /** Removes a card. Never blocks; a full inbox drops it (the card stays and can be dismissed again). */
     fun dismiss(card: MessageId) {
@@ -265,6 +321,7 @@ class TogetherEngine(
     }
 
     private suspend fun handle(event: Event) {
+        expire()
         when (event) {
             is Event.Storage -> onStorage(event.unlocked)
             Event.Pairing -> if (book != null) {
@@ -277,6 +334,7 @@ class TogetherEngine(
             is Event.Up -> {
                 link = event.link
                 handed.clear()
+                forgetPartnerFeatures()
                 // Read again on every session: a pairing replaced meanwhile reads as empty, so nothing meant for a
                 // former partner ever goes to the new one.
                 if (book != null) book = reload()
@@ -285,6 +343,7 @@ class TogetherEngine(
             is Event.Down -> if (link?.epoch == event.epoch) dropLink()
             is Event.Resync -> if (link?.epoch == event.epoch) {
                 handed.clear()
+                announced = false
                 flush()
             }
             is Event.Retry -> if (link?.epoch == event.epoch) flush()
@@ -300,8 +359,28 @@ class TogetherEngine(
                 localPending.decrementAndGet()
                 book?.let { current -> if (current.dismiss(event.id)) persist(current) }
             }
+            Event.CallConnected -> onCallConnected()
         }
         publish()
+    }
+
+    /** Drops call requests that ran out by this phone's clock (ADR-093). O(k). */
+    private suspend fun expire() {
+        val current = book ?: return
+        if (current.expire(clock.nowEpochMillis())) persist(current)
+    }
+
+    /** A call connected: both phones clear call requests on their own side (ADR-093). */
+    private suspend fun onCallConnected() {
+        val current = book ?: return
+        if (current.callConnected(clock.nowEpochMillis(), newId()) && persist(current)) flush()
+    }
+
+    private fun forgetPartnerFeatures() {
+        announced = false
+        partnerFeatures = null
+        partnerOld = false
+        heardOnLink = false
     }
 
     private suspend fun onStorage(open: Boolean) {
@@ -332,12 +411,12 @@ class TogetherEngine(
         val queued: SendResult = when (action) {
             is Action.Pulse -> when {
                 current.mergePulse(action.pattern, now) -> SendResult.Queued
-                !pulses.tryAcquire(clock.monotonicNanos()) -> return SendResult.Slow
+                !pulses.tryAcquire(clock.monotonicNanos()) -> SendResult.Slow
                 else -> current.addPulse(action.pattern, now, newId()).asResult()
             }
             Action.Ask -> when {
                 current.refreshAsk(now) -> SendResult.Queued
-                !asks.tryAcquire(clock.monotonicNanos()) -> return SendResult.Slow
+                !asks.tryAcquire(clock.monotonicNanos()) -> SendResult.Slow
                 else -> current.addAsk(now, newId()).asResult()
             }
             is Action.Answer -> when (
@@ -350,11 +429,33 @@ class TogetherEngine(
                     SendResult.Unavailable
                 }
             }
+            is Action.CheckIn, Action.CallMe, Action.ClearCallMe -> onCheckInAct(action, current, now)
         }
         if (queued != SendResult.Queued) return queued
         if (!persist(current)) return SendResult.Unavailable
         flush()
         return SendResult.Queued
+    }
+
+    /** Check-ins and call requests (ADR-093); what is queued is kept and flushed by [onAct]. */
+    private fun onCheckInAct(action: Action, current: TogetherBook, now: Long): SendResult = when (action) {
+        is Action.CheckIn -> if (checkIns.tryAcquire(clock.monotonicNanos())) {
+            current.addCheckIn(action.kind, action.note, now, newId()).asResult()
+        } else {
+            SendResult.Slow
+        }
+        Action.CallMe -> when {
+            current.refreshCallMe(now) -> SendResult.Queued
+            !callMes.tryAcquire(clock.monotonicNanos()) -> SendResult.Slow
+            else -> current.setCallMe(now, newId()).asResult()
+        }
+        // Full: the CallMeDone did not fit, so the request stays and the person is told; never a false "taken back".
+        Action.ClearCallMe -> if (current.calling == null) {
+            SendResult.Unavailable
+        } else {
+            current.takeBackCallMe(now, newId()).asResult()
+        }
+        else -> error("Invariant: only check-in actions")
     }
 
     private fun Outcome<Unit>.asResult(): SendResult = when (this) {
@@ -373,6 +474,7 @@ class TogetherEngine(
             }
             is Outcome.Success -> decoded.value
         }
+        if (onFeatures(message)) return
         val current = book ?: return // Locked: nothing is kept, so nothing is acknowledged; it comes again.
         if (message is TogetherMessage.Ack) {
             val applied = current.receive(message, clock.nowEpochMillis()) as Applied.Acknowledged
@@ -387,20 +489,40 @@ class TogetherEngine(
                 acknowledge(message)
                 arrived(applied.card)
             }
+            Applied.Withdrawn -> if (persist(current)) acknowledge(message)
             is Applied.Acknowledged -> Unit
         }
     }
 
-    private suspend fun acknowledge(message: TogetherMessage) {
-        val id = when (message) {
-            is TogetherMessage.Pulse -> message.id
-            is TogetherMessage.TalkAsk -> message.id
-            is TogetherMessage.TalkReply -> message.id
-            is TogetherMessage.Ack -> return
+    /**
+     * Notes what the partner speaks on this link (ADR-093). The first message decides whether the partner's build is
+     * older: a newer one always sends Features first. True when [message] was a Features message (nothing else to do
+     * with it; it is never acknowledged and needs no storage). Bounded: it only replaces one value and flushes.
+     */
+    private suspend fun onFeatures(message: TogetherMessage): Boolean {
+        val first = !heardOnLink
+        heardOnLink = true
+        if (message !is TogetherMessage.Features) {
+            if (first) partnerOld = true
+            return false
         }
+        partnerFeatures = message.bits
+        partnerOld = false
+        flush()
+        return true
+    }
+
+    /** The partner announced, on this link, that it speaks [message]'s type. */
+    private fun partnerSpeaks(message: TogetherMessage): Boolean =
+        !message.needsCheckIns || (partnerFeatures ?: 0L) and TogetherCodec.FEATURE_CHECK_INS != 0L
+
+    private suspend fun acknowledge(message: TogetherMessage) {
+        val id = message.signalId ?: return
         val ack = (TogetherCodec.encode(TogetherMessage.Ack(listOf(id))) as Outcome.Success).value
-        // Best effort: a lost Ack only makes the partner send the signal again, which is acknowledged then.
-        link?.send(ack)
+        // Best effort: a lost Ack only makes the partner send the signal again, which is acknowledged then. Features
+        // always go first on a link, so the partner can tell a build that predates them (ADR-093).
+        val open = link ?: return
+        if (announce(open)) open.send(ack)
     }
 
     /** Live effects while Nook is in front, else at most one neutral notice a minute. */
@@ -414,6 +536,8 @@ class TogetherEngine(
             is TogetherCard.Pulse -> LiveEffect.Pulse(card.pattern)
             is TogetherCard.Ask -> LiveEffect.Asked
             is TogetherCard.Reply -> LiveEffect.Answered(card.answer)
+            is TogetherCard.CheckIn -> LiveEffect.CheckedIn(card.kind)
+            is TogetherCard.CallMe -> LiveEffect.CallMe
         }
         if (!live.tryAcquire(now)) return // A flood: the card counts it, the phone stays calm.
         if (effect is LiveEffect.Pulse) effects.haptic(effect.pattern)
@@ -427,21 +551,43 @@ class TogetherEngine(
      * Closed: waits for the next link.
      */
     private suspend fun flush() {
-        val current = book ?: return
         val open = link ?: return
-        if (current.outbox.none { it.id !in handed }) return
+        if (!announce(open)) return
+        val current = book ?: return
+        if (current.outbox.none { it.id !in handed && partnerSpeaks(it.message) }) return
         val withdrawn = !presenceShared() && current.withdrawFree()
-        val fresh = current.outbox.filter { it.id !in handed && !it.left }.map { it.id }
+        val fresh = current.outbox.filter { it.id !in handed && !it.left && partnerSpeaks(it.message) }.map { it.id }
         if (fresh.isNotEmpty()) current.left(fresh)
         if ((withdrawn || fresh.isNotEmpty()) && !persist(current)) return
         // Read after the changes above, so what goes is exactly what is kept.
-        val due = current.outbox.filter { it.id !in handed }
+        val due = current.outbox.filter { it.id !in handed && partnerSpeaks(it.message) }
         for (out in due) {
             val bytes = (TogetherCodec.encode(out.message) as Outcome.Success).value
             when (open.send(bytes)) {
                 LinkSend.Sent -> handed.add(out.id)
                 LinkSend.Busy -> return retryLater(open.epoch)
                 LinkSend.Closed -> return dropLink()
+            }
+        }
+    }
+
+    /** Sends Features once per link (and after a resync) before anything else; false when it could not go yet. */
+    private suspend fun announce(open: SharedLink): Boolean {
+        if (announced) return true
+        val features = TogetherMessage.Features(TogetherCodec.OWN_FEATURES)
+        val bytes = (TogetherCodec.encode(features) as Outcome.Success).value
+        return when (open.send(bytes)) {
+            LinkSend.Sent -> {
+                announced = true
+                true
+            }
+            LinkSend.Busy -> {
+                retryLater(open.epoch)
+                false
+            }
+            LinkSend.Closed -> {
+                dropLink()
+                false
             }
         }
     }
@@ -457,6 +603,7 @@ class TogetherEngine(
     private fun dropLink() {
         link = null
         handed.clear()
+        forgetPartnerFeatures()
         retry?.cancel()
         retry = null
     }
@@ -472,6 +619,8 @@ class TogetherEngine(
                 waiting = current.waiting,
                 asking = current.asking,
                 free = current.free,
+                calling = current.calling,
+                partnerNeedsUpdate = link != null && partnerOld && current.outbox.any { it.message.needsCheckIns },
             )
         }
     }
@@ -503,6 +652,14 @@ class TogetherEngine(
         const val LIVE_BURST = 3
         const val LIVE_REFILL_SECONDS = 5.0
         const val NOTICE_REFILL_SECONDS = 60.0
+
+        /** Check-ins (ADR-093): 4 at once, then one a minute. */
+        const val CHECK_IN_BURST = 4
+        const val CHECK_IN_REFILL_SECONDS = 60.0
+
+        /** Setting "call me when you're free" (taking it back is never limited): 2 at once, then one a minute. */
+        const val CALL_ME_BURST = 2
+        const val CALL_ME_REFILL_SECONDS = 60.0
         private const val LIVE_BUFFER = 4
         private const val RETRY_MILLIS = 2_000L
         private const val ACT_TIMEOUT_MILLIS = 10_000L

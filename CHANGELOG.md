@@ -2,6 +2,16 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Check-ins (2026-12-25)
+
+### Added
+- **Check-ins** (ADR-093, COUPLE_FEATURES.md B3): in Our space, "Check in" lets you tell your partner Arrived safely, Home, Going to bed, Awake or Leaving now, with an optional one-line note. Your partner sees a small card with the note and the time. It is sent only when you tap, with no location attached.
+- **Call me when free** (ADR-093, COUPLE_FEATURES.md H3): ask your partner to call when they are free. They see a card with a Call button. The request ends on both phones when a call connects, when you take it back, or after 12 hours.
+- Both travel inside the same end-to-end encrypted chat session as pulses and "Can you talk?". They wait on your phone until you are both online, and they are never shown in a notification beyond the neutral "New message". A partner whose Nook is too old to receive them is never sent them: they wait, and Our space says so, until their Nook is updated.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The panel, the call from the card and the notice have not been seen on a device. The security review of this change is still owed.
+
 ## Two Skies (2026-12-25)
 
 ### Added

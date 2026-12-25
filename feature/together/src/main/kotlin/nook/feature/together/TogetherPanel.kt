@@ -1,7 +1,6 @@
 package nook.feature.together
 
 import android.provider.Settings
-import android.text.format.DateUtils
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -50,11 +49,13 @@ import nook.core.protocol.together.TalkAnswer
 /**
  * "Thinking of you" and "Can you talk?" in Our space (UX_SPEC.md section 3.3, ADR-087): the heart (tap to send a
  * pulse, hold to choose one), "Can you talk?", a quiet status line, the partner's "Free to talk" when they share it,
- * and the cards of what arrived, newest first. A pulse that arrives while this is on screen makes the heart beat
- * once (not with reduce motion) and is announced politely to screen readers.
+ * check-ins and "call me when you're free" (ADR-093), and the cards of what arrived, newest first. A pulse that
+ * arrives while this is on screen makes the heart beat once (not with reduce motion) and is announced politely to
+ * screen readers. [onCall] starts a call through the app's call entry (features never import feature:call); without
+ * it a partner's call request shows no Call button.
  */
 @Composable
-fun TogetherPanel(viewModel: TogetherViewModel, modifier: Modifier = Modifier) {
+fun TogetherPanel(viewModel: TogetherViewModel, modifier: Modifier = Modifier, onCall: (() -> Unit)? = null) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val notice by viewModel.notice.collectAsStateWithLifecycle()
     var arrival by remember { mutableStateOf<LiveEffect?>(null) }
@@ -86,11 +87,22 @@ fun TogetherPanel(viewModel: TogetherViewModel, modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(Nook.spacing.sm),
     ) {
         Sender(beats, onPulse = viewModel::pulse, onAsk = viewModel::ask)
+        CheckInSender(
+            ui.calling,
+            now,
+            onCheckIn = viewModel::checkIn,
+            onCallMe = viewModel::callMeWhenFree,
+            onClearCallMe = viewModel::clearCallMe,
+        )
         Status(ui, notice, arrival, now)
         ui.cards.forEach { card ->
+            val dismiss = { viewModel.dismiss(card.id) }
             when (card) {
                 is TogetherCard.Ask -> AskCard(card, now) { answer -> viewModel.answer(card.id, answer) }
-                else -> InfoCard(card, now) { viewModel.dismiss(card.id) }
+                is TogetherCard.CheckIn -> CheckInCard(card, now, dismiss)
+                // Shown until its end by this phone's clock; the engine drops it at the next event after that.
+                is TogetherCard.CallMe -> if (now < card.untilMillis) CallMeCard(card, now, onCall, dismiss)
+                is TogetherCard.Pulse, is TogetherCard.Reply -> InfoCard(card, now, dismiss)
             }
         }
     }
@@ -179,6 +191,7 @@ private fun Status(ui: TogetherUi, notice: SendResult?, arrival: LiveEffect?, no
         notice == SendResult.Slow -> stringResource(R.string.together_slow)
         notice == SendResult.Full -> stringResource(R.string.together_full)
         notice == SendResult.Unavailable -> stringResource(R.string.together_unavailable)
+        ui.partnerNeedsUpdate -> stringResource(R.string.together_partner_update)
         ui.waiting > 0 -> stringResource(R.string.together_waiting)
         ui.asking -> stringResource(R.string.together_asked)
         else -> return
@@ -197,12 +210,12 @@ private fun InfoCard(card: TogetherCard, now: Long, onDismiss: () -> Unit) {
     val title = when (card) {
         is TogetherCard.Pulse -> pluralStringResource(R.plurals.together_card_pulse_many, card.count, card.count)
         is TogetherCard.Reply -> stringResource(card.answer.reply())
-        is TogetherCard.Ask -> stringResource(R.string.together_card_ask)
+        else -> stringResource(R.string.together_card_ask)
     }
     val detail = when (card) {
         is TogetherCard.Pulse ->
-            stringResource(R.string.together_card_detail, stringResource(card.pattern.label()), ago(card, now))
-        else -> ago(card, now)
+            stringResource(R.string.together_card_detail, stringResource(card.pattern.label()), ago(card.atMillis, now))
+        else -> ago(card.atMillis, now)
     }
     Row(
         Modifier
@@ -235,7 +248,7 @@ private fun AskCard(card: TogetherCard.Ask, now: Long, onAnswer: (TalkAnswer) ->
         verticalArrangement = Arrangement.spacedBy(Nook.spacing.xs),
     ) {
         Text(stringResource(R.string.together_card_ask), style = Nook.type.body, color = Nook.colors.textPrimary)
-        Text(ago(card, now), style = Nook.type.caption, color = Nook.colors.textSecondary)
+        Text(ago(card.atMillis, now), style = Nook.type.caption, color = Nook.colors.textSecondary)
         TalkAnswer.entries.chunked(2).forEach { pair ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
                 pair.forEach { answer ->
@@ -249,10 +262,6 @@ private fun AskCard(card: TogetherCard.Ask, now: Long, onAnswer: (TalkAnswer) ->
         }
     }
 }
-
-/** "5 minutes ago", in the phone's language. */
-private fun ago(card: TogetherCard, now: Long): String =
-    DateUtils.getRelativeTimeSpanString(card.atMillis, now, DateUtils.MINUTE_IN_MILLIS).toString()
 
 /** The design system's reduce-motion flag, or the system's own "remove animations". */
 @Composable
@@ -290,6 +299,8 @@ private fun LiveEffect.announcement(): Int = when (this) {
     is LiveEffect.Pulse -> R.string.together_live_pulse
     LiveEffect.Asked -> R.string.together_live_asked
     is LiveEffect.Answered -> R.string.together_live_answered
+    is LiveEffect.CheckedIn -> R.string.together_live_checked_in
+    LiveEffect.CallMe -> R.string.together_live_call_me
 }
 
 private val HEART_SIZE = 64.dp

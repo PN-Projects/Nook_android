@@ -44,7 +44,7 @@ Priority marks: P0 required for v1, P1 for v1.1, P2 later.
 
 **B2. Battery caring (P1).** Optionally share a coarse battery level and charging state with a "low battery" caring nudge ("Alex's phone is at 8 percent"). Off by default.
 
-**B3. Check-ins (P0).** One-tap check-in messages: Arrived safely, Home, Heading to bed, Awake. They appear as compact cards in chat and as a presence line. No location is attached.
+**B3. Check-ins (P0).** One-tap check-in messages: Arrived safely, Home, Heading to bed, Awake. They appear as compact cards in chat and as a presence line. No location is attached. *Status (ADR-093): built in Our space (Arrived safely, Home, Going to bed, Awake, Leaving now, with an optional one-line note) over the chat ratchet, as cards in the Together panel; not yet in the chat timeline, as a presence line, or in the history mirror.*
 
 **B4. Thinking of you pulse (P0).** A single tap on a heart button sends a gentle pulse: a soft haptic pattern and an animated heart on the partner's screen if the app is open, otherwise queued and shown as a card when they next open or connect. Optional special haptic patterns: heartbeat, kiss, knock, hug. Status (ADR-087): built in Our space, over the chat ratchet, with a fixed bounded haptic table, send and receive rate limits and flood coalescing; while Nook is closed it waits in the sender's outbox until the next session.
 
@@ -133,7 +133,7 @@ A Date Mode is a bundle of settings applied to a call: screen awake, camera orie
 
 **H2. Stickers and reactions over video (P1).** Floating reactions and stickers over the call tiles as overlay events.
 
-**H3. Call me when free (P0).** A request that the partner sees as a quiet card and optionally as a neutral notification when connected; it clears when a call starts.
+**H3. Call me when free (P0).** A request that the partner sees as a quiet card and optionally as a neutral notification when connected; it clears when a call starts. *Status (ADR-093): built in Our space; the card's Call starts a voice call; it clears on both phones when a call connects, when taken back, or after 12 hours.*
 
 **H4. Call history and notes (P1).** Local list of calls with duration and optional personal notes ("talked about the visit").
 

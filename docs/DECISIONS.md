@@ -2467,3 +2467,62 @@ Status: Accepted (2026-12-25). Context: ADR-085 planned media bubbles as one of 
 - **Over a picture, every tick is in the on-media ink.** The accent colour has no contrast guarantee there, so read and delivered look alike on a picture tile. The spoken phrase still tells them apart.
 - Not built: albums (item 8), a pause and resume for a download, a retry for a terminal failure, a bytes-of-total label.
 - **Not verified on real phones or emulators.** Checked in JVM tests only: size and length labels, the progress fraction and live pick, the throttle, the tile sizing (examples and a seeded property), the phase mapping (examples and a property), the layout rule, and the view-once size rule. The tiles, the ring, the sheet and their touch targets have not been seen on a device, and there is no Compose UI test yet.
+
+## ADR-101 — Capture Shield: screenshot and recording notices over the chat ratchet, and hold to view (M10, FR-MEDIA-11, FR-MEDIA-12)
+
+Status: Accepted (2026-12-25). Builds two M10 deliverables of ROADMAP.md, "screenshot and recording detection" and "hold-to-view", for INTIMATE_MEDIA_PROTECTION.md FR-MEDIA-11 and FR-MEDIA-12 (that document has priority). Uses Caps feature bit 28 (reserved for Private calls and left unused by ADR-096) and chat type 15. Refines ADR-059 item 3 ("FR-MEDIA-11 screenshot and recording detection notices"), which named the notices without building them.
+
+**Context.** ADR-059 made screenshots each person's choice, on by default. On a screen the person allowed to be captured, nothing told anyone when it was. FR-MEDIA-11 asks for a clear notice to the person who captured and a best-effort signal to the partner ("A screenshot was taken"), labelled best effort. FR-MEDIA-12 asks that protected media be visible only while a finger is held, releasing hiding it and counting as closing. Android reports screenshots to an app from Android 14 (Activity.ScreenCaptureCallback, normal permission DETECT_SCREEN_CAPTURE) and whether a screen recording shows the app from Android 15 (WindowManager.addScreenRecordingCallback, normal permission DETECT_SCREEN_RECORDING). Below Android 14 nothing is reported, and no software notices another camera.
+
+**Decision.**
+1. **The decision table (`CaptureDecision`, core:designsystem, pure and tested row by row).**
+   - A screen is secure when ADR-059 says so: the person turned screenshots off, or protected content is open (view-once, sender-protected media, Intimacy Mode, Private call, secrets).
+   - A secure window is left out of screenshots and recordings by Android, so a capture then shows nothing of Nook. It is not reported and nothing is sent.
+   - On a screen that is not secure, a screenshot Android reports (Android 14+) and a recording that shows Nook (Android 15+) each become a notice. Below Android 14, nothing; Settings says so: "Android does not tell apps about screenshots on this version".
+   - A recording is a state, not an event (`RecordingTracker`): one notice per recording, at the first moment it shows Nook while nothing is secure. A recording that starts over a protected photo is noticed when the photo closes (ScreenCapture tells CaptureWatch whenever the secure decision changes). Leaving and returning to Nook during one recording does not notice it again.
+2. **Detection (`CaptureWatch`, core:designsystem).** MainActivity attaches it from onStart to onStop; it registers Android's callbacks only on the versions that have them. Android says only that a capture happened, never what it shows: nothing about the content is read or kept. Kept captures go out on a bounded SharedFlow (8, oldest dropped) on the main thread. The two permissions are declared in core:designsystem's manifest and allow-listed with their reason. Detection never blocks anything; the secure flag does that, as before.
+3. **The notice to this person.** A calm banner over every unlocked screen and a running call (`CaptureNoticeBanner`, placed once by the app): "Screenshot noticed" or "Screen recording noticed", with a best-effort sentence, read politely by TalkBack, gone after 6 seconds or on OK. It appears after the capture, so it is never in the image. Limitation: a non-protected media viewer is a dialog, a window of its own, so the banner shows behind it there; the chat line below remains.
+4. **The signal to the partner: chat type 15 inside the chat ratchet, behind Caps bit 28 (CAPTURE_NOTICE).**
+   - **Wire (PROTOCOL.md 6.2):** CaptureNotice: id (16), sent time (i64), kind (u8: 1 screenshot, 2 screen recording). 26 bytes, always the first padding bucket. The kind is a closed set, refused from any minor when unknown; a new kind needs a new bit. Golden bytes, round-trip property, every truncation, every single-byte change and the shared fuzzer cover it.
+   - **Rule 19:** it never travels outside the ratchet, so it inherits its authentication and post-quantum protection. Not the control channel (unencrypted under the ratchet, no store-and-forward), not the mailbox.
+   - **Gating:** sent only on a session whose partner announced bit 28; an older build would end the session on an unknown chat type. Until the partner's bits arrive, and to a partner without the bit, the notice waits in the outbox like an attachment offer (it is passed over, and walked again when the bits arrive). Accepted on receipt from any session, since a partner sends it only after reading this phone's bit.
+   - **A chat line, delivered like a message (rule 17).** The capturing phone stores an own System row (SystemLines.CAPTURE_SCREENSHOT or CAPTURE_RECORDING, no timer, not protected) in the outbox; the partner stores an incoming System row under the same id in one transaction with the decryption and answers Delivered; a duplicate is acknowledged again and never shown twice. Re-sent on every session until Delivered, like any message. Pairing scope, removal and re-pairing behave as for messages (an own row of an earlier pairing is never sent).
+   - **Lines.** Own: "You took a screenshot of Nook. Your partner is told when your phones connect." (or a recording). Partner: "Your partner's phone noticed a screenshot of Nook" (or a screen recording): what a phone noticed, not a claim about what was captured.
+   - **Not mirrored, not restored, not archived.** System rows are outside history checks (HISTORY_COVERED), partner-assisted restore and the encrypted archive, as the restore lines already are. A notice on the partner's phone is therefore not repaired if lost after it was stored; it is a best-effort signal, not history.
+   - **The partner's notification** is the chat's neutral "New message" (FR-CHAT-9), hidden during a Private call (ADR-096), at most as often as ChatNotifier already allows. A notice never wakes a closed Nook through the Companion Link (ADR-083): it is not something the person wrote.
+5. **Bounds (ENGINEERING_STANDARDS.md section 4).**
+   - Sending rate (`CaptureNotices`, feature:chat): a token bucket of 3 at once, then one a minute. Over the limit a capture is shown to this person only (the banner) and nothing is queued.
+   - Waiting: at most one own notice of each kind is undelivered at a time (`ChatDao.noticeWaiting`, O(q + log n) on the state index). A capture while one waits adds no row and no frame. So at most two notices ever wait, whatever the person does while apart.
+   - Receiving: a notice of a kind whose last line on this phone is less than a minute old is acknowledged without a new line, so a flood (or a hostile partner) is one line a minute per kind. Kept in memory, two entries; a restart starts it again.
+   - CaptureWatch's flow holds at most 8 events.
+6. **No sharing switch of its own (rule 11), and why.** A notice says only that this phone captured Nook while a screen was not protected. It is the consent signal FR-MEDIA-11 asks for, about what the partner shares, in the document that has priority over every other. An off switch would let a person capture the partner's messages silently, which is exactly what it exists to make visible. The person stays in control through the switch that already exists and decides whether there is anything to report: with "Allow screenshots and screen recording" off, every Nook screen is secure, no capture of it can be taken by the phone's own tools, and nothing is reported or sent (a JVM test checks that a secure screen hands nothing to the chat). Settings explains it beside that switch, per Android version. No state is shared on a timer or from a sensor; a notice exists only because a capture happened.
+7. **Hold to view (FR-MEDIA-12).**
+   - **Which items:** in the chat viewer, a photo or video that is view-once or that its sender protected (`holdsToView`); in the vault viewer, a photo or video its sender protected. Voice notes and files show nothing to hold back and open as before.
+   - **State machine (`HoldToView`, core:designsystem, pure):** Covered, Held, Timed and Closed. A finger down shows the item, every finger up closes it, Closed is final, so the viewer closes once.
+   - **The viewer.** The item opens covered ("Press and hold to view. Letting go closes it."). While covered it is not composed at all, so nothing of it is decoded. Fingers are watched in the initial pass without being consumed, so pinch zoom and the player's buttons work while held.
+   - **Closing.** Letting go closes through the same path as Close. A view-once item is therefore still consumed as the viewer opens and crypto-shredded as it goes (FR-MEDIA-7, ADR-069 point 10 unchanged).
+   - **The secure flag stays on throughout** (ADR-059): the viewer holds ProtectFromCapture as before.
+   - **Accessibility.** A held press is not something everyone can do. With TalkBack or another touch-exploration service on, the cover offers "Show for 10 seconds", and the same custom action is always on the cover's semantics. A timed reveal closes when its time is up, at most 30 seconds whatever the caller asks. Nothing animates, so reduce motion has nothing to change. Every control is at least 48 dp and labelled.
+8. **Copy (rule 20).** Never "screenshots are impossible" or "blocked": the banner, the lines and Settings say "best effort" and that Android does not report every capture, and never another camera.
+
+**Consequences.**
+- Caps bit 28 and chat type 15 are taken; ProtocolFeaturesTest's frozen table and PROTOCOL.md sections 5 and 6.2 list them. Older builds never announce bit 28 and are never sent type 15.
+- New permissions: DETECT_SCREEN_CAPTURE and DETECT_SCREEN_RECORDING, both normal protection, no data access. No new dependency.
+- No security control is weakened. The secure flag is unchanged; hold to view only adds a step before protected media shows.
+- **Residual risks.**
+  - A person who photographs the screen with another camera, uses a modified build, or captures on Android 13 or older is not noticed. The copy says so.
+  - A notice lost on the partner's phone after it was stored is not repaired, because history checks do not cover System rows.
+  - The sending limit lives in memory, so a restarted process starts it again; the one-per-kind bound still holds.
+  - Android 14's callback reports screenshots taken by the system's own screenshot action, not necessarily every way of capturing; Android 15's callback reports recordings that show the app's windows.
+- **Not built:** notices for Intimacy Mode screens beyond what the secure flag already does (they are always secure, so nothing is reported); a distinct line for captures in a call; hold to view for voice notes; the banner above a non-protected viewer dialog.
+- **Cost.** O(1) per capture event and per hold transition; O(log n + q) to queue a notice, O(log n) to store one.
+- **Not verified on real phones or emulators** (RISKS R3). Checked in JVM tests only:
+  - the decision table;
+  - the recording tracker;
+  - the hold-to-view state machine, by example and over random event sequences;
+  - the codec's goldens, truncations, mutations and bounds;
+  - the frozen feature bit;
+  - the real ratchet between two chat engines: delivery, waiting for the bit, no session end with a partner that lacks it, one per kind waiting, coalescing at the receiver, no notice without a verified partner or while locked;
+  - the rate limit, including an hour of screenshots.
+
+  The Android callbacks, the banner, the hold gesture and the TalkBack alternative have not been seen on a device. INTIMATE_MEDIA_PROTECTION.md acceptance test 11 (manual) is still owed, and so is the security review of this change.

@@ -28,7 +28,7 @@
     <!-- Screenshot and recording notices (FR-MEDIA-11, ADR-101). Best effort, and said so. -->
     <string name="capture_notice_screenshot">Screenshot noticed</string>
     <string name="capture_notice_recording">Screen recording noticed</string>
-    <string name="capture_notice_told">Your partner sees a note about it in your chat once your phones connect. Best effort: Android only tells Nook about some captures, and never about another camera.</string>
+    <string name="capture_notice_told">Nook tries to leave a note about it in your chat for your partner when your phones connect. Best effort: Android only tells Nook about some captures, and never about another camera.</string>
     <string name="capture_notice_local">Only this phone knows. Best effort: Android only tells Nook about some captures.</string>
     <string name="capture_notice_ok">OK</string>
 </resources>

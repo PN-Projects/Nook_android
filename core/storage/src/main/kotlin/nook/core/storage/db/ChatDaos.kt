@@ -93,13 +93,15 @@ interface ChatDao {
      * How many own messages the partner has not stored (ADR-084, the delivery hold's probe): a count on the state
      * index, so no message body is read while the lock screen shows. O(log n + k) for k undelivered. Unlike
      * [waitingCount] (a Flow for the screen) it is read once per probe, and rows kept from an earlier pairing never
-     * count, so they cannot start a hold on every departure (protocol review round 3, L4).
+     * count, so they cannot start a hold on every departure (protocol review round 3, L4). Capture notices (System
+     * rows, ADR-101) never count: they are best effort, not something the person wrote, and one waiting for a partner
+     * whose build cannot take it must not start a hold on every departure.
      */
     @Query(
         """
         SELECT COUNT(*) FROM message INDEXED BY index_message_state_direction_id
         WHERE state IN ('Queued', 'Sending', 'Sent') AND direction = 'Outgoing' AND deleted = 0
-            AND pairing_epoch != $ARCHIVE_EPOCH
+            AND kind != 'System' AND pairing_epoch != $ARCHIVE_EPOCH
         """,
     )
     fun undeliveredCount(): Int
@@ -118,11 +120,12 @@ interface ChatDao {
     )
     fun noticeWaiting(code: String): Boolean
 
-    /** "Waiting for partner" count (UX_SPEC.md section 3.6): O(q + log n). */
+    /** "Waiting for partner" count (UX_SPEC.md section 3.6), capture notices (ADR-101) left out: O(q + log n). */
     @Query(
         """
         SELECT COUNT(*) FROM message INDEXED BY index_message_state_direction_id
         WHERE state IN ('Queued', 'Sending', 'Sent') AND direction = 'Outgoing' AND deleted = 0
+            AND kind != 'System'
         """,
     )
     fun waitingCount(): Flow<Int>
@@ -176,11 +179,15 @@ interface ChatDao {
     @Query("SELECT EXISTS(SELECT 1 FROM message WHERE id = :id AND $OF_THIS_PAIRING)")
     fun ofThisPairing(id: String, since: Long): Boolean
 
-    /** The sender's own edit; only a newer edit than the last one applies, and never to a deleted message. */
+    /**
+     * The sender's own edit; only a newer edit than the last one applies, and never to a deleted message. System lines
+     * are immutable (ADR-101): a partner's capture notice is an incoming System row under an id the partner chose, and
+     * an edit must never turn it into another line, such as a restore or safety-code line.
+     */
     @Query(
         """
         UPDATE message SET body = :body, edited = 1, edited_at = :at
-        WHERE id = :id AND direction = :direction AND deleted = 0 AND view_once = 0
+        WHERE id = :id AND direction = :direction AND deleted = 0 AND view_once = 0 AND kind != 'System'
             AND (edited_at IS NULL OR edited_at < :at)
         """,
     )
@@ -188,12 +195,13 @@ interface ChatDao {
 
     /**
      * Delete for both (FR-CHAT-2): the body is erased, a tombstone row stays so the conversation keeps its shape.
-     * [at] is kept as the change time, so the request is sent to the partner like an edit.
+     * [at] is kept as the change time, so the request is sent to the partner like an edit. Never a System line
+     * (ADR-101): a partner cannot withdraw the notice that their phone captured Nook.
      */
     @Query(
         """
         UPDATE message SET body = NULL, deleted = 1, reply_to = NULL, edited_at = :at
-        WHERE id = :id AND direction = :direction AND deleted = 0
+        WHERE id = :id AND direction = :direction AND deleted = 0 AND kind != 'System'
         """,
     )
     fun deleteForBoth(id: String, direction: Direction, at: Long): Int

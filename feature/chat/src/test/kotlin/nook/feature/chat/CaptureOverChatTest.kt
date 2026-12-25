@@ -90,6 +90,9 @@ class CaptureOverChatTest {
         assertTrue("no line reached the partner", b.lines(Direction.Incoming).isEmpty())
         assertEquals(MessageState.Queued, a.lines(Direction.Outgoing).single().state)
         assertTrue("an older partner's session never ends over it", pipe.responder.aborted.isEmpty())
+        // Best effort, not something the person wrote: it never starts a delivery hold nor shows as waiting.
+        assertEquals(0, (a.store.transaction { it.undeliveredCount() } as Outcome.Success).value)
+        assertEquals(0, a.store.waiting())
 
         pipe.disconnect()
         settle()
@@ -139,6 +142,38 @@ class CaptureOverChatTest {
         a.chat.noteCapture(CaptureKind.Screenshot)
         settle()
         assertEquals(2, b.lines(Direction.Incoming).size)
+    }
+
+    @Test
+    fun `a partner can never edit, delete or react to a capture line`() = runTest {
+        val pipe = FakeChatPipe().apply { features = WITH_BIT }
+        val a = Phone(this, pipe.offerer, 1)
+        val b = Phone(this, pipe.responder, 2)
+        pipe.connect()
+        settle()
+        val id = (a.chat.noteCapture(CaptureKind.Screenshot) as Outcome.Success).value
+        val control = (a.chat.send("hi") as Outcome.Success).value
+        settle()
+        assertTrue("own lines are immutable", a.chat.edit(id, SystemLines.RESTORE_DONE) is Outcome.Failure)
+        assertTrue(a.chat.react(id, "x") is Outcome.Failure)
+
+        // A modified build: its row is no longer a System line, so it sends an Edit and a Reaction to the id.
+        a.store.messages[id] = a.store.messages.getValue(id).copy(kind = MessageKind.Text)
+        assertTrue(a.chat.edit(id, SystemLines.RESTORE_IDENTITY_CHANGED) is Outcome.Success)
+        assertTrue(a.chat.react(id, "x") is Outcome.Success)
+        assertTrue(a.chat.edit(control, "hey") is Outcome.Success)
+        settle()
+        assertEquals("edits do travel", "hey", b.store.messages.getValue(control).body)
+        val line = b.lines(Direction.Incoming).single()
+        assertEquals(SystemLines.CAPTURE_SCREENSHOT, line.body)
+        assertTrue(!line.edited)
+        assertTrue(b.store.reactions.keys.none { it.first == id })
+
+        assertTrue(a.chat.delete(id) is Outcome.Success)
+        settle()
+        val kept = b.lines(Direction.Incoming).single()
+        assertEquals(SystemLines.CAPTURE_SCREENSHOT, kept.body)
+        assertTrue(!kept.deleted)
     }
 
     @Test

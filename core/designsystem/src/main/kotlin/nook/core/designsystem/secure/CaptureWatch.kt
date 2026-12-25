@@ -62,7 +62,10 @@ object CaptureDecision {
 /**
  * Screen recordings arrive as a state, not an event: one notice per recording, at the first moment it shows Nook while
  * nothing on screen is secure (a recording that starts over a protected photo is noticed when the photo closes). The
- * activity's coming and going does not reset it; only Android saying the recording no longer shows Nook does. O(1).
+ * state is only known while Nook listens: when it stops listening ([detach]) the state is forgotten, so a policy
+ * change while Nook is not on screen notices nothing, and a recording reported at the next attach is judged afresh.
+ * A recording that lasts across leaving and returning may therefore be noticed again; the chat's own bounds (rate
+ * limit, one waiting notice per kind, the partner's coalescing) keep that bounded. O(1).
  */
 class RecordingTracker {
     private var visible = false
@@ -80,6 +83,12 @@ class RecordingTracker {
 
     /** The secure policy changed; true when a recording that shows Nook now captures it for the first time. */
     fun onPolicy(secure: Boolean): Boolean = visible && due(secure)
+
+    /** Nook stopped listening: what Android last said no longer holds (ADR-101, security review). */
+    fun detach() {
+        visible = false
+        noticed = false
+    }
 
     private fun due(secure: Boolean): Boolean {
         if (noticed || secure) return false
@@ -108,6 +117,9 @@ object CaptureWatch {
     )
     private val recording = RecordingTracker()
 
+    /** Open [attach] handles; the recording state and policy changes count only while one is open. */
+    private var attached = 0
+
     val events: SharedFlow<ScreenCaptureKind> = eventsFlow.asSharedFlow()
 
     /** What this phone's Android reports. */
@@ -115,13 +127,36 @@ object CaptureWatch {
 
     /**
      * Listens while [activity] is started (call from onStart, close from onStop). Below Android 14 it registers
-     * nothing. O(1).
+     * nothing. Closing forgets the recording state, so nothing is noticed while Nook is not listening (security
+     * review). Closing twice is harmless. O(1).
      */
     fun attach(activity: Activity): AutoCloseable {
         val closers = ArrayList<() -> Unit>(2)
         if (Build.VERSION.SDK_INT >= CaptureSupport.SCREENSHOT_API) closers += Api34.screenshots(activity)
         if (Build.VERSION.SDK_INT >= CaptureSupport.RECORDING_API) closers += Api35.recordings(activity)
-        return AutoCloseable { closers.forEach { it() } }
+        // Counted once the callbacks are in place: a registration that throws leaves nothing marked as listening.
+        val listening = listen()
+        return AutoCloseable {
+            closers.forEach { it() }
+            closers.clear()
+            listening.close()
+        }
+    }
+
+    /**
+     * Marks Nook as listening until the handle is closed; the last close forgets the recording state. Separate from
+     * [attach] so JVM tests can drive it without an activity. Main thread, like the rest. O(1).
+     */
+    internal fun listen(): AutoCloseable {
+        attached++
+        var open = true
+        return AutoCloseable {
+            if (open) {
+                open = false
+                attached = maxOf(0, attached - 1)
+                if (attached == 0) recording.detach()
+            }
+        }
     }
 
     /** Android reported a screenshot while a Nook window was on screen. */
@@ -133,9 +168,12 @@ object CaptureWatch {
         if (recording.onRecording(visible, secure)) emit(ScreenCaptureKind.Recording)
     }
 
-    /** Called by [ScreenCapture] whenever the secure decision changes. */
+    /**
+     * Called by [ScreenCapture] whenever the secure decision changes, including while the activity is stopped or being
+     * destroyed: only while Nook listens can a recording be showing it, so otherwise nothing is noticed.
+     */
     internal fun onPolicy(secure: Boolean) {
-        if (recording.onPolicy(secure)) emit(ScreenCaptureKind.Recording)
+        if (attached > 0 && recording.onPolicy(secure)) emit(ScreenCaptureKind.Recording)
     }
 
     private fun emit(kind: ScreenCaptureKind) {

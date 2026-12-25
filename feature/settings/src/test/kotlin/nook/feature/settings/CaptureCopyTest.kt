@@ -41,7 +41,18 @@ class CaptureCopyTest {
     fun `no capture copy claims more than it can keep`() {
         strings.filterKeys { it.startsWith("settings_privacy_capture") }.values.forEach { text ->
             val lower = text.lowercase()
-            listOf("impossible", "unhackable", "can't be captured", "cannot be captured", "guarantee").forEach {
+            // Nor that the partner surely hears of it: a notice can be rate limited, wait for an older build, or
+            // be folded into one already waiting (security review).
+            listOf(
+                "impossible",
+                "unhackable",
+                "can't be captured",
+                "cannot be captured",
+                "guarantee",
+                "is told",
+                "sees a note",
+                "leaves a note",
+            ).forEach {
                 assertFalse("\"$it\" in: $text", lower.contains(it))
             }
         }

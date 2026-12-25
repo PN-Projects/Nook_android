@@ -1137,10 +1137,14 @@ class ChatEngine(
         since: Long
     ): Boolean = tx.ofThisPairing(target.text, since)
 
-    /** One reaction per person per message, the latest wins; a reaction to a message not stored here is dropped. */
+    /**
+     * One reaction per person per message, the latest wins; a reaction to a message not stored here, or to a System
+     * line (immutable, ADR-101), is dropped.
+     */
     private fun applyReaction(tx: ChatTx, message: ChatMessage.Reaction, since: Long) {
         val target = message.target.text
         if (!ofThisPairing(tx, message.target, since)) return
+        if (tx.find(target)?.kind == MessageKind.System) return
         val existing = tx.reaction(target, Author.Partner)
         if (existing == null || existing.time < message.atMillis) {
             tx.putReaction(ReactionEntity(target, Author.Partner, message.emoji, message.atMillis))
@@ -1201,7 +1205,7 @@ class ChatEngine(
             failure(ErrorCode.PROTOCOL_INVALID_FIELD)
         } else {
             local(command.id) { tx, at ->
-                (tx.find(command.id) != null).also { ok ->
+                (tx.find(command.id)?.let { it.kind != MessageKind.System } == true).also { ok ->
                     if (ok) tx.putReaction(ReactionEntity(command.id, Author.Me, command.emoji, at))
                 }
             }

@@ -91,8 +91,8 @@ class MemoryChatStore : ChatStore {
 
     fun incoming(): List<MessageEntity> = messages.values.filter { it.direction == Direction.Incoming }
 
-    /** As ChatDao.waitingCount: a message deleted before delivery is not waiting. */
-    fun waiting(): Int = outgoing().count { it.state in UNDELIVERED && !it.deleted }
+    /** As ChatDao.waitingCount: a message deleted before delivery is not waiting, nor is a capture notice. */
+    fun waiting(): Int = outgoing().count { it.state in UNDELIVERED && !it.deleted && it.kind != MessageKind.System }
 
     private class Snapshot(
         val messages: TreeMap<String, MessageEntity>,
@@ -126,7 +126,7 @@ class MemoryChatStore : ChatStore {
         override fun undelivered(afterId: String, limit: Int): List<MessageEntity> = messages.tailMap(afterId, false)
             .values.filter { it.direction == Direction.Outgoing && it.state in UNDELIVERED && !it.deleted }.take(limit)
 
-        override fun undeliveredCount(): Int = undelivered("", Int.MAX_VALUE).size
+        override fun undeliveredCount(): Int = undelivered("", Int.MAX_VALUE).count { it.kind != MessageKind.System }
 
         override fun noticeWaiting(code: String): Boolean =
             undelivered("", Int.MAX_VALUE).any { it.kind == MessageKind.System && it.body == code }
@@ -182,7 +182,7 @@ class MemoryChatStore : ChatStore {
 
         override fun edit(id: String, direction: Direction, body: String, at: Long): Boolean {
             val m = messages[id] ?: return false
-            val editable = m.direction == direction && !m.deleted && !m.viewOnce
+            val editable = m.direction == direction && !m.deleted && !m.viewOnce && m.kind != MessageKind.System
             if (!editable || (m.editedAt ?: Long.MIN_VALUE) >= at) return false
             messages[id] = m.copy(body = body, edited = true, editedAt = at)
             return true
@@ -208,7 +208,7 @@ class MemoryChatStore : ChatStore {
 
         override fun delete(id: String, direction: Direction, at: Long): Boolean {
             val m = messages[id] ?: return false
-            if (m.direction != direction || m.deleted) return false
+            if (m.direction != direction || m.deleted || m.kind == MessageKind.System) return false
             messages[id] = m.copy(body = null, deleted = true, replyTo = null, editedAt = at)
             return true
         }

@@ -14,6 +14,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /**
  * ADR-101: the rate limit between Android's capture callbacks and the chat, the line codes, which viewer items hold to
@@ -77,6 +78,38 @@ class CaptureNoticesTest {
         assertNull(captureKindOf(SystemLines.RESTORE_DONE))
         assertNull(captureKindOf(null))
         assertNull(captureKindOf("capture.other"))
+    }
+
+    @Test
+    fun `own capture lines never promise that the partner is told`() {
+        val xml = File("src/main/res/values/strings.xml").readText(Charsets.UTF_8)
+        val lines = Regex("""<string name="(chat_line_capture_[a-z_]+)">(.*?)</string>""").findAll(xml)
+            .associate { it.groupValues[1] to it.groupValues[2] }
+        assertEquals(4, lines.size)
+        lines.values.forEach { text ->
+            listOf("is told", "sees a note", "leaves a note").forEach {
+                assertFalse("\"$it\" in: $text", text.lowercase().contains(it))
+            }
+        }
+    }
+
+    @Test
+    fun `a restore line shows only as this phone's own, capture lines from either phone`() {
+        listOf(SystemLines.RESTORE_IDENTITY_CHANGED, SystemLines.RESTORE_DONE, SystemLines.RESTORE_CANCELLED).forEach {
+            assertNull("an incoming $it shows nothing", systemLineText(it, mine = false))
+            assertTrue(systemLineText(it, mine = true) != null)
+        }
+        assertEquals(
+            R.string.chat_line_restore_identity_changed,
+            systemLineText(SystemLines.RESTORE_IDENTITY_CHANGED, mine = true),
+        )
+        assertEquals(
+            R.string.chat_line_capture_screenshot_partner,
+            systemLineText(SystemLines.CAPTURE_SCREENSHOT, mine = false),
+        )
+        assertEquals(R.string.chat_line_capture_recording_mine, systemLineText(SystemLines.CAPTURE_RECORDING, true))
+        assertNull(systemLineText("capture.other", mine = false))
+        assertNull(systemLineText(null, mine = true))
     }
 
     @Test

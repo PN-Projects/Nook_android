@@ -184,8 +184,11 @@ private fun Revealed(day: DailyDay) {
                 val text = if (theirs is Theirs.Revealed) theirs.text else stringResource(R.string.daily_unverified)
                 Answer(R.string.daily_partner, text, Nook.colors.partner, Modifier.weight(1f))
             }
-            if (day.view.theirs == Theirs.Unverified) {
-                Status(NookIcons.Alert, R.string.daily_unverified_hint)
+            // Two different reasons, said honestly: their answer changed, or this phone lost its own check.
+            when (day.view.theirs) {
+                Theirs.Unverified -> Status(NookIcons.Alert, R.string.daily_unverified_hint)
+                Theirs.Uncheckable -> Status(NookIcons.Alert, R.string.daily_uncheckable_hint)
+                else -> Unit
             }
             day.partnerQuestion?.let {
                 Text(

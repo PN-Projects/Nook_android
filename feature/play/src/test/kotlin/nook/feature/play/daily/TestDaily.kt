@@ -68,6 +68,9 @@ class PlayPhone(val rank: Int, test: TestScope, seed: Long, startMillis: Long, z
     val local = MemoryDailyStore()
     val clock = DayClock(startMillis)
     var zoneId: ZoneId = zone
+
+    /** Whether content may be shown (false: behind the lock, ADR-084). */
+    val shown = MutableStateFlow(true)
     val daily = DailyQuestions(
         engine = engine,
         local = local,
@@ -75,7 +78,7 @@ class PlayPhone(val rank: Int, test: TestScope, seed: Long, startMillis: Long, z
         decks = { ShippedDeck.deck },
         date = PhoneDate(clock) { zoneId },
         random = SeededRandomSource(seed + NONCE_SEED_OFFSET),
-        contentShown = MutableStateFlow(true),
+        contentShown = shown,
         scope = test.backgroundScope,
     )
 

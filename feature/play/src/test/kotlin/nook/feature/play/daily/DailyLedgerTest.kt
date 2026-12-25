@@ -35,9 +35,15 @@ class DailyLedgerTest {
     private fun plan(items: List<DailyItem>, records: List<DailyRecord>) =
         DailyLedger.plan(items, records, TODAY) { QUESTION }
 
+    private fun plan(items: List<DailyItem>, records: List<DailyRecord>, registers: Map<MessageId, Register>) =
+        DailyLedger.plan(items, records, TODAY, registers) { QUESTION }
+
+    private fun ownCommit(record: DailyRecord) =
+        DailyItem(record.item, false, DailyValue.Commit(record.day, QUESTION, DailyLedger.commitmentOf(record)))
+
     @Test
     fun `nothing is revealed while the partner has not committed`() {
-        val mine = record()
+        val mine = record().land()
         val own = DailyItem(mineId, false, DailyValue.Commit(TODAY, QUESTION, DailyLedger.commitmentOf(mine)))
         val plan = plan(listOf(own), listOf(mine))
         assertTrue(plan.writes.isEmpty())
@@ -120,15 +126,44 @@ class DailyLedgerTest {
     }
 
     @Test
-    fun `an old register the partner's expiry removed is not written again`() {
-        // The partner's date may be up to two ahead, so it expires a day first; re-adding would undo its removal.
+    fun `an old register that went missing is not written again`() {
         val nearlyOld = record(day = TODAY - DailyCalendar.KEEP_DAYS + 1)
         assertTrue(plan(emptyList(), listOf(nearlyOld)).writes.isEmpty())
         assertTrue(plan(emptyList(), listOf(record(day = TODAY - 1))).writes.single().add)
     }
 
     @Test
-    fun `answers older than sixty days are removed with their records`() {
+    fun `a register that landed and then went missing is never written again`() {
+        // Removed on purpose (the partner, or this phone's own expiry): writing it again would start a tug of war.
+        val landed = record().land()
+        assertTrue(plan(emptyList(), listOf(landed)).writes.isEmpty())
+        val tombstone = mapOf(mineId to Register.Removed)
+        assertTrue(plan(emptyList(), listOf(record()), tombstone).writes.isEmpty())
+        // A tombstone also marks the record landed, so the decision survives the tombstone's collection.
+        val marked = plan(emptyList(), listOf(record()), tombstone)
+        assertTrue(marked.recordsChanged && marked.records.single().landed)
+        assertTrue(plan(emptyList(), marked.records).writes.isEmpty())
+    }
+
+    @Test
+    fun `a register seen in the collection is marked landed`() {
+        val mine = record()
+        val plan = plan(listOf(ownCommit(mine)), listOf(mine))
+        assertTrue(plan.recordsChanged && plan.records.single().landed)
+        assertTrue(plan.writes.isEmpty())
+    }
+
+    @Test
+    fun `an own register outside the capped list is found by lookup and not written again`() {
+        // The latest-items read may not reach it (a partner filling the collection): the lookup decides, not the list.
+        val mine = record()
+        val plan = plan(emptyList(), listOf(mine), mapOf(mineId to Register.Present(ownCommit(mine))))
+        assertTrue(plan.writes.isEmpty() && plan.removals.isEmpty())
+        assertEquals(Stage.Waiting, plan.days.first { it.day == TODAY }.stage)
+    }
+
+    @Test
+    fun `answers older than sixty days are removed with their records, but only this phone's own`() {
         val old = TODAY - DailyCalendar.KEEP_DAYS - 1
         val stale = record(day = old)
         val items = listOf(
@@ -136,24 +171,60 @@ class DailyLedgerTest {
             DailyItem(theirsId, true, commitOf(partnerOpening("Old", day = old))),
         )
         val plan = plan(items, listOf(stale))
-        assertEquals(setOf(mineId, theirsId), plan.removals.toSet())
+        // The partner's old register is hidden, never removed: a phone with a wrong clock cannot delete live answers.
+        assertEquals(listOf(mineId), plan.removals)
         assertTrue(plan.records.isEmpty() && plan.recordsChanged)
         assertTrue(plan.days.none { it.day == old })
     }
 
     @Test
-    fun `without its own opening a phone cannot check a reveal and fails closed`() {
+    fun `a partner register dated far from today is neither pinned nor shown nor removed`() {
+        val mine = record()
+        val ahead = TODAY + DailyCalendar.AHEAD_DAYS + 1
+        val behind = TODAY - DailyCalendar.KEEP_DAYS - 30
+        val items = listOf(
+            ownCommit(mine),
+            DailyItem(theirsId, true, commitOf(partnerOpening("Ahead", day = ahead))),
+            DailyItem(id(3), true, commitOf(partnerOpening("Behind", item = id(3), day = behind))),
+        )
+        val plan = plan(items, listOf(mine))
+        assertFalse(plan.records.single().pinned)
+        assertTrue(plan.writes.isEmpty() && plan.removals.isEmpty())
+        assertTrue(plan.days.none { it.day == ahead || it.day == behind })
+        assertEquals(Theirs.None, plan.days.first { it.day == TODAY }.theirs)
+    }
+
+    @Test
+    fun `of several partner registers for a day only the smallest identifier counts`() {
+        val mine = record()
+        val first = partnerOpening("First", item = id(3))
+        val items = listOf(
+            ownCommit(mine),
+            DailyItem(id(7), true, commitOf(partnerOpening("Later", item = id(7)))),
+            DailyItem(id(3), true, commitOf(first)),
+        )
+        val pinned = plan(items, listOf(mine)).records.single()
+        assertEquals(id(3), pinned.partnerItem)
+        assertArrayEquals(first.commitment, pinned.partnerCommitment)
+    }
+
+    @Test
+    fun `without its own opening a phone cannot check a reveal and fails closed, without blaming the partner`() {
         val ownReveal = DailyValue.Reveal(TODAY, QUESTION, ByteArray(32), ByteArray(32), "Mine")
         val items = listOf(DailyItem(mineId, false, ownReveal), DailyItem(theirsId, true, partnerOpening("Waffles")))
         val view = plan(items, emptyList()).days.first { it.day == TODAY }
         assertEquals(Mine.Lost("Mine"), view.mine)
-        assertEquals(Theirs.Unverified, view.theirs)
+        // Not Unverified: that would say their answer changed, which this phone cannot know.
+        assertEquals(Theirs.Uncheckable, view.theirs)
     }
 
     @Test
     fun `records round trip through the settings row and broken rows give none`() {
         val theirs = partnerOpening("Waffles")
-        val records = listOf(record("Two\nlines ☕").pin(theirsId, theirs.commitment).open(), record(day = TODAY - 1))
+        val records = listOf(
+            record("Two\nlines ☕").pin(theirsId, theirs.commitment).open(),
+            record(day = TODAY - 1).land(),
+        )
         val decoded = DailyRecordCodec.decode(DailyRecordCodec.encode(records))
         assertEquals(records.size, decoded.size)
         records.sortedByDescending { it.day }.zip(decoded).forEach { (a, b) ->
@@ -161,6 +232,7 @@ class DailyLedgerTest {
             assertEquals(a.answer, b.answer)
             assertEquals(a.item, b.item)
             assertEquals(a.opened, b.opened)
+            assertEquals(a.landed, b.landed)
             assertEquals(a.partnerItem, b.partnerItem)
             assertArrayEquals(a.nonce, b.nonce)
         }

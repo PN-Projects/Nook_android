@@ -6,7 +6,10 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import kotlin.random.Random
 
-/** Seeded orders and the pairing seed (ADR-095): frozen known answers (Python reference), permutation and symmetry. */
+/**
+ * Seeded orders and the pairing seed (ADR-095): frozen known answers (independent Python reference,
+ * tools/vectors/games_m9c.py), permutation and symmetry.
+ */
 class SeededOrderTest {
     @Test
     fun `known permutations are frozen`() {

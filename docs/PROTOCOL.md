@@ -751,7 +751,8 @@ A value that breaks any of these rules, or has another version, is skipped by th
 
 - A commit is always 40 bytes: it carries nothing about the answer but the hash.
 - A phone writes its reveal only after its own commit and after it has pinned the partner's first-seen commitment for that day. A receiver shows a reveal only if its commitment equals the one it pinned and it opens it; otherwise "Could not verify", never the text.
-- Registers dated more than 60 days before the remover's today are removed by either phone.
+- Each phone removes only its own registers, once they are dated more than 60 days before its today. A receiver ignores partner registers outside its window (more than two days ahead, or more than 60 days old): it never pins, shows or removes them.
+- A phone writes its own register again only if it never landed (was never written successfully or seen) and was never removed. A register that landed and then went missing was removed on purpose and stays removed.
 - **Extension rule (frozen item types).** As for 0x5E01, the item-type set is frozen at {1}; changes use the version byte.
 
 ## 13. Sticker Messages and Pack Sharing

@@ -137,6 +137,18 @@ interface SharedDao {
     )
     fun visibleItems(collection: String, limit: Int): Flow<List<SharedItemEntity>>
 
+    /**
+     * The present items of a collection in reverse list order: for a collection without position keys, the newest
+     * identifier first (identifiers start with their creation time). The order index read backwards, O(limit + log n).
+     */
+    @Query(
+        """
+        SELECT * FROM shared_item INDEXED BY index_shared_item_order
+        WHERE collection = :collection AND deleted = 0 ORDER BY position DESC, item DESC LIMIT :limit
+        """,
+    )
+    fun latestItems(collection: String, limit: Int): Flow<List<SharedItemEntity>>
+
     @Query("SELECT value FROM setting WHERE `key` = :key")
     fun setting(key: String): String?
 

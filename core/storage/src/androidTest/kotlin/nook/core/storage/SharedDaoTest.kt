@@ -54,6 +54,8 @@ class SharedDaoTest {
         dao.putItem(item("i8", "b"), collection = OTHER)
         val order = dao.visibleItems(LIST, 100).first().map { it.item }
         assertEquals(listOf("i5", "i3", "i2", "i6", "i1", "i4"), order)
+        assertEquals(order.reversed(), dao.latestItems(LIST, 100).first().map { it.item })
+        assertEquals(listOf("i4", "i1"), dao.latestItems(LIST, 2).first().map { it.item })
         assertEquals(2, dao.visibleItems(LIST, 2).first().size)
         assertEquals("Zz", dao.positionAfter(LIST, "Z"))
         assertNull(dao.positionAfter(LIST, "a"))

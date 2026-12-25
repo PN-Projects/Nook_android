@@ -9,7 +9,8 @@ import kotlin.random.Random
 
 /**
  * The commit-reveal primitive (FR-FUN-2, ADR-095): frozen known answers computed independently (Python hashlib over
- * the documented layout), binding of every input, and totality of [CommitReveal.verify] on any partner input.
+ * the documented layout, tools/vectors/games_m9c.py), binding of every input, and totality of [CommitReveal.verify]
+ * on any partner input.
  */
 class CommitRevealTest {
     private val context = byteArrayOf(1, 2, 3, 4, 5)

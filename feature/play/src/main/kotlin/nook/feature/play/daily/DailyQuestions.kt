@@ -28,7 +28,9 @@ import nook.core.common.result.Outcome
 import nook.core.common.result.failure
 import nook.core.games.Card
 import nook.core.games.CommitReveal
+import nook.core.protocol.chat.MessageId
 import nook.core.shared.CollectionItem
+import nook.core.shared.ItemLookup
 import nook.core.shared.SharedEngine
 import java.time.ZoneId
 
@@ -70,12 +72,19 @@ data class DailyBoard(val today: Int, val days: List<DailyDay>) {
  * (rule 19). This class writes the commitment when the person answers, pins the partner's commitment, reveals once
  * both have committed ([DailyLedger]), prunes old days and publishes [board].
  *
- * It runs only while content may be shown (the app is unlocked): it evaluates whenever the collection changes and once
- * a minute (so a new day appears), and never transmits anything the person did not answer. All local writes are
- * serialized and bounded by [TIMEOUT_MILLIS].
+ * It runs only while content may be shown (the app is unlocked, ADR-084): it evaluates whenever the collection
+ * changes and once a minute (so a new day appears), and never transmits anything the person did not answer. Every
+ * evaluation and answer checks [contentShown] first and again before publishing, so a lock that lands mid-way leaves
+ * nothing in [board] and plans nothing from the empty read behind the lock. All local writes are serialized and
+ * bounded by [TIMEOUT_MILLIS].
  *
- * Cost per evaluation: one bounded read of at most [MAX_READ] items, one settings read, O(n log n) planning (see
- * [DailyLedger]), and writes only when something changed.
+ * Whether this phone's own registers (and the pinned partner ones) exist is looked up by identifier
+ * ([SharedEngine.lookup]), never inferred from the capped read, so a collection full of the partner's registers cannot
+ * make this phone write its own again and again (ADR-095 item 5).
+ *
+ * Cost per evaluation: one bounded read of the newest [MAX_READ] items, one lookup of at most
+ * 2 × [DailyRecordCodec.MAX_RECORDS] identifiers, one settings read, O(n log n) planning (see [DailyLedger]), and
+ * writes only when something changed.
  */
 class DailyQuestions(
     private val engine: SharedEngine,
@@ -100,7 +109,7 @@ class DailyQuestions(
         scope.launch {
             contentShown.flatMapLatest { shown ->
                 if (shown) {
-                    combine(engine.items(DailyCollection.id, MAX_READ), minutes()) { _, _ -> true }
+                    combine(engine.latestItems(DailyCollection.id, MAX_READ), minutes()) { _, _ -> true }
                 } else {
                     flowOf(false)
                 }
@@ -120,7 +129,8 @@ class DailyQuestions(
      * Commits [text] as the answer for [day] (today or yesterday on this phone). Only the commitment is written; the
      * answer and its nonce stay in this phone's encrypted records until the partner has committed too.
      * PROTOCOL_INVALID_FIELD for an invalid answer or a day that is not open, STORAGE_CONSTRAINT_VIOLATION when the day
-     * is already answered, STORAGE_NOT_FOUND without a deck, PEER_NO_PARTNER without a pairing, STORAGE_IO on timeout.
+     * is already answered, STORAGE_NOT_FOUND without a deck, PEER_NO_PARTNER without a pairing, STORAGE_LOCKED
+     * behind the lock, STORAGE_IO on timeout.
      */
     suspend fun answer(day: Int, text: String): Outcome<Unit> = bounded {
         lock.withLock {
@@ -150,6 +160,7 @@ class DailyQuestions(
     }
 
     private suspend fun commit(day: Int, text: String): Outcome<Unit> {
+        if (!contentShown.value) return failure(ErrorCode.STORAGE_LOCKED)
         val answer = (DailyAnswer.check(text) as? AnswerCheck.Valid)?.text
         val today = date.today()
         if (answer == null || today == null || !DailyCalendar.answerable(day, today)) {
@@ -164,7 +175,7 @@ class DailyQuestions(
     }
 
     private suspend fun commit(day: Int, answer: String, question: Int, records: List<DailyRecord>): Outcome<Unit> {
-        val items = readItems()
+        val items = readItems() ?: return failure(ErrorCode.STORAGE_LOCKED)
         if (records.any { it.day == day } || items.any { !it.byPartner && it.value.day == day }) {
             return failure(ErrorCode.STORAGE_CONSTRAINT_VIOLATION)
         }
@@ -175,17 +186,25 @@ class DailyQuestions(
         val value = DailyCodec.encode(DailyValue.Commit(day, record.question, DailyLedger.commitmentOf(record)))
         // The opening is kept before the commitment leaves, so a commitment is never stranded without it. From here the
         // answer stands: if the write fails (or times out and may still commit), the next evaluation writes the
-        // commitment again under the same identifier (DailyLedger: a missing own register), so it lands exactly once.
+        // commitment again under the same identifier (DailyLedger: an own register never seen), so it lands once.
         local.save(records + record).let { if (it is Outcome.Failure) return it }
         val written = engine.change(DailyCollection.id) {
             add(id, DailyCollection.ITEM_ANSWER)
             setValue(id, value)
         }
-        if (written is Outcome.Failure) logger?.warn(TAG, WRITE_FAILED, written.error)
+        when (written) {
+            is Outcome.Failure -> logger?.warn(TAG, WRITE_FAILED, written.error)
+            // Landed: if it ever goes missing it was removed on purpose and is not written again. A failed save here
+            // is caught up by the next evaluation, which sees the register and marks it.
+            is Outcome.Success -> local.save(records + record.land()).let { saved ->
+                if (saved is Outcome.Failure) logger?.warn(TAG, SAVE_FAILED, saved.error)
+            }
+        }
         return Outcome.Unit
     }
 
     private suspend fun evaluate(): Outcome<Unit> {
+        if (!contentShown.value) return locked()
         val today = date.today()
         val deck = decks.deck()
         val seed = seeds.seed()
@@ -193,27 +212,80 @@ class DailyQuestions(
             boardState.value = null
             return Outcome.Unit
         }
+        val seen = when (val observed = observe()) {
+            is Outcome.Failure -> return observed
+            is Outcome.Success -> observed.value
+        }
+        val plan = DailyLedger.plan(seen.items, seen.records, today, seen.registers) { deck.questionFor(seed, it).id }
+        // Pins are kept before any reveal goes out (DailyLedger rule 2).
+        if (plan.recordsChanged) local.save(plan.records).let { if (it is Outcome.Failure) return it }
+        val outcome = write(plan)
+        // The lock may have landed meanwhile: nothing shared stays in memory behind it (ADR-084).
+        if (!contentShown.value) return locked()
+        boardState.value = DailyBoard(today, plan.days.take(MAX_DAYS).map { resolve(it, deck) })
+        return outcome
+    }
+
+    private suspend fun write(plan: DailyPlan): Outcome<Unit> {
+        if (plan.writes.isEmpty() && plan.removals.isEmpty()) return Outcome.Unit
+        val outcome = engine.change(DailyCollection.id) {
+            plan.writes.forEach { write ->
+                if (write.add) add(write.item, DailyCollection.ITEM_ANSWER)
+                setValue(write.item, DailyCodec.encode(write.value))
+            }
+            plan.removals.forEach { remove(it) }
+        }
+        when (outcome) {
+            is Outcome.Failure -> logger?.warn(TAG, WRITE_FAILED, outcome.error)
+            is Outcome.Success -> if (plan.writes.isNotEmpty()) {
+                // Written registers have landed: once gone they were removed on purpose and are never written again.
+                val written = plan.writes.mapTo(HashSet()) { it.item }
+                val saved = local.save(plan.records.map { if (it.item in written) it.land() else it })
+                if (saved is Outcome.Failure) logger?.warn(TAG, SAVE_FAILED, saved.error)
+            }
+        }
+        return outcome
+    }
+
+    /** What one evaluation starts from. */
+    private class Observed(
+        val records: List<DailyRecord>,
+        val items: List<DailyItem>,
+        val registers: Map<MessageId, Register>,
+    )
+
+    /** Loads the records, reads the newest items, looks up the records' registers; STORAGE_LOCKED behind the lock. */
+    private suspend fun observe(): Outcome<Observed> {
         val records = when (val loaded = local.load()) {
             is Outcome.Failure -> return loaded
             is Outcome.Success -> loaded.value
         }
-        val plan = DailyLedger.plan(readItems(), records, today) { deck.questionFor(seed, it).id }
-        // Pins are kept before any reveal goes out (DailyLedger rule 2).
-        if (plan.recordsChanged) local.save(plan.records).let { if (it is Outcome.Failure) return it }
-        val outcome = if (plan.writes.isEmpty() && plan.removals.isEmpty()) {
-            Outcome.Unit
-        } else {
-            engine.change(DailyCollection.id) {
-                plan.writes.forEach { write ->
-                    if (write.add) add(write.item, DailyCollection.ITEM_ANSWER)
-                    setValue(write.item, DailyCodec.encode(write.value))
-                }
-                plan.removals.forEach { remove(it) }
-            }
+        val items = readItems() ?: return locked()
+        return when (val found = lookup(records)) {
+            is Outcome.Failure -> found
+            is Outcome.Success -> Outcome.Success(Observed(records, items, found.value))
         }
-        if (outcome is Outcome.Failure) logger?.warn(TAG, WRITE_FAILED, outcome.error)
-        boardState.value = DailyBoard(today, plan.days.take(MAX_DAYS).map { resolve(it, deck) })
-        return outcome
+    }
+
+    private fun locked(): Outcome<Nothing> {
+        boardState.value = null
+        return failure(ErrorCode.STORAGE_LOCKED)
+    }
+
+    /** This phone's own and pinned registers by identifier (bounded by the records: at most two per record). */
+    private suspend fun lookup(records: List<DailyRecord>): Outcome<Map<MessageId, Register>> {
+        val ids = records.flatMap { listOfNotNull(it.item, it.partnerItem) }.distinct()
+        if (ids.isEmpty()) return Outcome.Success(emptyMap())
+        return when (val found = engine.lookup(DailyCollection.id, ids)) {
+            is Outcome.Failure -> found
+            is Outcome.Success -> Outcome.Success(
+                found.value.mapValues { (_, lookup) ->
+                    val item = (lookup as? ItemLookup.Present)?.item?.let(::decode)
+                    // Present but not a readable answer counts as removed: never written over.
+                    if (item == null) Register.Removed else Register.Present(item)
+                },
+            )
+        }
     }
 
     private fun resolve(view: DayView, deck: DailyDeck): DailyDay {
@@ -221,8 +293,14 @@ class DailyQuestions(
         return DailyDay(view, deck[view.question], theirs?.let { deck[it] })
     }
 
-    private suspend fun readItems(): List<DailyItem> =
-        engine.items(DailyCollection.id, MAX_READ).first().mapNotNull(::decode)
+    /**
+     * The newest [MAX_READ] registers (newest identifier first), or null behind the lock, where the read is empty
+     * whatever is stored and must never be planned from.
+     */
+    private suspend fun readItems(): List<DailyItem>? {
+        val items = engine.latestItems(DailyCollection.id, MAX_READ).first().mapNotNull(::decode)
+        return items.takeIf { contentShown.value }
+    }
 
     private fun decode(item: CollectionItem): DailyItem? {
         if (item.type != DailyCollection.ITEM_ANSWER) return null
@@ -255,5 +333,6 @@ class DailyQuestions(
 
         private val TAG = LogTag.of("Daily")
         private val WRITE_FAILED = LogEvent.of("daily.writeFailed")
+        private val SAVE_FAILED = LogEvent.of("daily.saveFailed")
     }
 }

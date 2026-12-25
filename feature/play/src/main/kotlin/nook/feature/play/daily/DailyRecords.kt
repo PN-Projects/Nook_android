@@ -17,7 +17,10 @@ import java.util.Base64
  * - [nonce] and [answer]: the opening of its commitment, the secret half of commit-reveal;
  * - [partnerItem] and [partnerCommitment]: the partner's commitment as first seen, pinned before this phone reveals,
  *   so a partner who later changes their answer is caught ("Could not verify");
- * - [opened]: the person tapped to reveal the answers on this phone.
+ * - [opened]: the person tapped to reveal the answers on this phone;
+ * - [landed]: the register was written to the collection (or seen there) at least once. A landed register that later
+ *   goes missing was removed on purpose and is never written again (ADR-095 item 5), so the two phones can never
+ *   undo each other's writes in a loop.
  */
 class DailyRecord(
     val day: Int,
@@ -28,6 +31,7 @@ class DailyRecord(
     val partnerItem: MessageId? = null,
     partnerCommitment: ByteArray? = null,
     val opened: Boolean = false,
+    val landed: Boolean = false,
 ) {
     val nonce: ByteArray = nonce.copyOf()
     val partnerCommitment: ByteArray? = partnerCommitment?.copyOf()
@@ -35,9 +39,13 @@ class DailyRecord(
     val pinned: Boolean get() = partnerItem != null && partnerCommitment != null
 
     fun pin(item: MessageId, commitment: ByteArray): DailyRecord =
-        DailyRecord(day, question, this.item, nonce, answer, item, commitment, opened)
+        DailyRecord(day, question, this.item, nonce, answer, item, commitment, opened, landed)
 
-    fun open(): DailyRecord = DailyRecord(day, question, item, nonce, answer, partnerItem, partnerCommitment, true)
+    fun open(): DailyRecord =
+        DailyRecord(day, question, item, nonce, answer, partnerItem, partnerCommitment, true, landed)
+
+    fun land(): DailyRecord =
+        DailyRecord(day, question, item, nonce, answer, partnerItem, partnerCommitment, opened, true)
 
     override fun toString(): String = "DailyRecord(redacted)"
 }
@@ -66,7 +74,8 @@ class RoomDailyLocalStore(private val session: StorageSession) : DailyLocalStore
 
 /**
  * The records row: base64 of version 1, a count (u8, at most [MAX_RECORDS]), then per record day (i32), question
- * (u16), item (16), nonce (32), answer length (u16) and strict UTF-8 answer, flags (u8: bit 0 pinned, bit 1 opened),
+ * (u16), item (16), nonce (32), answer length (u16) and strict UTF-8 answer, flags (u8: bit 0 pinned, bit 1 opened,
+ * bit 2 landed),
  * and when pinned the partner's item (16) and commitment (32). [decode] is total: a missing or broken row gives no
  * records (the days then show as answered elsewhere, never wrongly). O(n) in the row length.
  */
@@ -75,6 +84,8 @@ object DailyRecordCodec {
     private const val VERSION = 1
     private const val FLAG_PINNED = 1
     private const val FLAG_OPENED = 2
+    private const val FLAG_LANDED = 4
+    private const val FLAGS = FLAG_PINNED or FLAG_OPENED or FLAG_LANDED
     private const val U8 = 0xFF
     private const val U16 = 0xFFFF
     private const val FIXED = Int.SIZE_BYTES + Short.SIZE_BYTES + MessageId.SIZE + CommitReveal.NONCE_SIZE +
@@ -95,7 +106,8 @@ object DailyRecordCodec {
             buffer.put(record.nonce)
             buffer.putShort(answers[i].size.toShort())
             buffer.put(answers[i])
-            val flags = (if (record.pinned) FLAG_PINNED else 0) or (if (record.opened) FLAG_OPENED else 0)
+            val flags = (if (record.pinned) FLAG_PINNED else 0) or (if (record.opened) FLAG_OPENED else 0) or
+                (if (record.landed) FLAG_LANDED else 0)
             buffer.put(flags.toByte())
             if (record.pinned) {
                 buffer.put(requireNotNull(record.partnerItem).bytes)
@@ -144,8 +156,10 @@ object DailyRecordCodec {
             null
         }
         if (item == null || answer == null) return null
-        val valid = DailyCalendar.inRange(day) && question >= 1 && flags and (FLAG_PINNED or FLAG_OPENED).inv() == 0
+        val valid = DailyCalendar.inRange(day) && question >= 1 && flags and FLAGS.inv() == 0
         val opened = flags and FLAG_OPENED != 0
-        return if (valid) DailyRecord(day, question, item, nonce, answer, pin?.first, pin?.second, opened) else null
+        val landed = flags and FLAG_LANDED != 0
+        if (!valid) return null
+        return DailyRecord(day, question, item, nonce, answer, pin?.first, pin?.second, opened, landed)
     }
 }

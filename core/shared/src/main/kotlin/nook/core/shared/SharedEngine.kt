@@ -107,6 +107,17 @@ class CollectionItem(
     override fun toString(): String = "CollectionItem($type, redacted)"
 }
 
+/** One item as [SharedEngine.lookup] found it by identifier. */
+sealed interface ItemLookup {
+    /** The item is present. */
+    class Present(val item: CollectionItem) : ItemLookup {
+        override fun toString(): String = "Present(redacted)"
+    }
+
+    /** The item was removed (by either phone) and its tombstone is still kept. */
+    data object Removed : ItemLookup
+}
+
 /** The operations one local change may write; read [item] to see the effect of the ones before. */
 interface SharedWriter {
     /** The item if present, else null. */
@@ -335,6 +346,34 @@ class SharedEngine(
         store.visibleItems(collection.text, limit.coerceIn(1, SharedLimits.MAX_ITEMS)).map { rows ->
             rows.mapNotNull { it.toItem() }
         }
+
+    /**
+     * Present items of [collection] in reverse list order, at most [limit]: for a collection without position keys,
+     * the most recently created first (identifiers start with their creation time).
+     */
+    fun latestItems(collection: CollectionId, limit: Int = SharedLimits.MAX_ITEMS): Flow<List<CollectionItem>> =
+        store.latestItems(collection.text, limit.coerceIn(1, SharedLimits.MAX_ITEMS)).map { rows ->
+            rows.mapNotNull { it.toItem() }
+        }
+
+    /**
+     * Items of [collection] by identifier, removed ones included while their tombstone is kept, so a feature can tell
+     * "never here" (absent from the result, or a tombstone already collected) from "removed" without scanning a
+     * capped list. One primary-key read per identifier: O(k log n) for k ≤ [SharedLimits.MAX_LOOKUP]. Writes nothing.
+     * PLATFORM_RESOURCE_EXHAUSTED above the bound, STORAGE_LOCKED while locked.
+     */
+    suspend fun lookup(collection: CollectionId, ids: Collection<MessageId>): Outcome<Map<MessageId, ItemLookup>> {
+        if (ids.size > SharedLimits.MAX_LOOKUP) return failure(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED)
+        val text = collection.text
+        return store.transaction { tx ->
+            buildMap {
+                ids.forEach { id ->
+                    val row = tx.item(text, id.text) ?: return@forEach
+                    put(id, if (row.deleted) ItemLookup.Removed else ItemLookup.Present(row.toItem(id)))
+                }
+            }
+        }
+    }
 
     private inner class LocalWriter(
         private val tx: SharedTx,
@@ -1045,8 +1084,10 @@ class SharedEngine(
     }
 }
 
-internal fun SharedItemEntity.toItem(): CollectionItem? =
-    MessageId.parse(item)?.let { CollectionItem(it, type, value, position, valueAuthor == SharedAuthor.PARTNER) }
+internal fun SharedItemEntity.toItem(): CollectionItem? = MessageId.parse(item)?.let(::toItem)
+
+internal fun SharedItemEntity.toItem(id: MessageId): CollectionItem =
+    CollectionItem(id, type, value, position, valueAuthor == SharedAuthor.PARTNER)
 
 internal fun SharedOpEntity.toWire(): WireOp {
     val kind = OpKind.entries.first { it.id == kind }

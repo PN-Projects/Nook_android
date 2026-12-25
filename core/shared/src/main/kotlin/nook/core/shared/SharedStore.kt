@@ -77,6 +77,9 @@ interface SharedStore {
 
     /** Present items of [collection] in list order, at most [limit]; empty while storage is locked. */
     fun visibleItems(collection: String, limit: Int): Flow<List<SharedItemEntity>>
+
+    /** Present items of [collection] in reverse list order, at most [limit]; empty while storage is locked. */
+    fun latestItems(collection: String, limit: Int): Flow<List<SharedItemEntity>>
 }
 
 /** The encrypted database (SQLCipher through Room): one Room transaction per call, on the IO dispatcher. */
@@ -90,6 +93,12 @@ class RoomSharedStore(private val session: StorageSession, private val dispatche
     }
 
     override fun visibleItems(collection: String, limit: Int): Flow<List<SharedItemEntity>> =
+        shown { it.visibleItems(collection, limit) }
+
+    override fun latestItems(collection: String, limit: Int): Flow<List<SharedItemEntity>> =
+        shown { it.latestItems(collection, limit) }
+
+    private fun shown(query: (SharedDao) -> Flow<List<SharedItemEntity>>): Flow<List<SharedItemEntity>> =
         // Content follows contentShown (ADR-084): empty behind the lock screen even while a delivery hold runs.
         session.contentShown.flatMapLatest { unlocked ->
             if (!unlocked) {
@@ -98,7 +107,7 @@ class RoomSharedStore(private val session: StorageSession, private val dispatche
                 flow {
                     when (val dao = session.withStorage { it.database.sharedDao() }) {
                         is Outcome.Failure -> emit(emptyList())
-                        is Outcome.Success -> emitAll(dao.value.visibleItems(collection, limit))
+                        is Outcome.Success -> emitAll(query(dao.value))
                     }
                 }.catch { emit(emptyList()) } // The database closed under the query (a lock): empty until unlock.
             }

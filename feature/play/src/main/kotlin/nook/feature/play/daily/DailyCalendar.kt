@@ -17,7 +17,8 @@ import java.time.ZoneId
  *   differ by at most one most of the time, and by two for two hours a day between the extremes (UTC+14 and UTC-12
  *   are 26 hours apart). This one-day grace gives every date a window of at least 22 hours in which both can answer
  *   it, and a late-night answer after midnight still counts.
- * - Answers are kept for [KEEP_DAYS] days before today, then removed from both phones.
+ * - Answers are kept for [KEEP_DAYS] days before today. Then each phone removes its own; a partner's older ones are
+ *   only hidden, so a phone with a wrong clock never deletes the other's live answers (ADR-095 item 5).
  */
 object DailyCalendar {
     /** 2020-01-01: no answer is dated earlier. */
@@ -48,7 +49,7 @@ object DailyCalendar {
     /** True while [day] is still kept (history) or may legitimately come from a partner a date ahead. */
     fun kept(day: Int, today: Int): Boolean = day >= today - KEEP_DAYS && day <= today + AHEAD_DAYS
 
-    /** True when [day] is old enough to be removed from both phones. */
+    /** True when [day] is old enough for its author's phone to remove it (and for any phone to hide it). */
     fun expired(day: Int, today: Int): Boolean = day < today - KEEP_DAYS
 }
 

@@ -18,6 +18,7 @@
     <string name="daily_partner">Your partner</string>
     <string name="daily_unverified">Could not verify</string>
     <string name="daily_unverified_hint">Their answer did not match what they first sent, so it is not shown.</string>
+    <string name="daily_uncheckable_hint">Your answer\'s check is not on this phone, so theirs cannot be shown.</string>
     <string name="daily_lost">Your answer is not on this phone.</string>
     <string name="daily_their_question">They answered: %1$s</string>
     <string name="daily_history">Earlier</string>

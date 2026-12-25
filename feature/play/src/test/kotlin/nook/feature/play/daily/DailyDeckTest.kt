@@ -10,8 +10,8 @@ import org.junit.Test
 
 /**
  * The shipped deck and the daily pick (ADR-095 item 2): the deck validates and has edition 1, the pick is frozen
- * (known answers from an independent Python reference), the same on two phones, every question once per cycle, and
- * never the same question two days running.
+ * (known answers from an independent Python reference, tools/vectors/games_m9c.py), the same on two phones, every
+ * question once per cycle, and never the same question two days running.
  */
 class DailyDeckTest {
     private val seed = PlayPhone.PAIR_SEED

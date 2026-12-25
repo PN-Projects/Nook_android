@@ -56,6 +56,9 @@ class MemorySharedStore : SharedStore {
     override fun visibleItems(collection: String, limit: Int): Flow<List<SharedItemEntity>> =
         changes.map { visible(collection).take(limit) }
 
+    override fun latestItems(collection: String, limit: Int): Flow<List<SharedItemEntity>> =
+        changes.map { visible(collection).asReversed().take(limit) }
+
     /** Present items in the order the Room query gives (position with nulls first, then identifier). */
     fun visible(collection: String): List<SharedItemEntity> = items.values
         .filter { it.collection == collection && !it.deleted }

@@ -1,5 +1,6 @@
 package nook.core.shared
 
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
@@ -90,6 +91,34 @@ class SharedSyncTest {
         settle()
         assertEquals(true, a.engine.items(set).first().single().valueByPartner)
         assertEquals(false, b.engine.items(set).first().single().valueByPartner)
+    }
+
+    @Test
+    fun `lookup tells present, removed and never seen apart, and latest items come newest first`() = runTest {
+        val (a, _) = phones(SEED)
+        val writer = SharedSet(a.engine, set, TestTypes.ENTRY, StringCodec)
+        val kept = a.engine.newItemId()
+        val gone = a.engine.newItemId()
+        val never = a.engine.newItemId()
+        writer.put(kept, "kept")
+        writer.put(gone, "gone")
+        assertTrue(a.engine.change(set) { remove(gone) }.isSuccess)
+        // No link: the tombstone stays until the partner has it.
+        val found = (a.engine.lookup(set, listOf(kept, gone, never)) as Outcome.Success).value
+        assertEquals("kept", (found[kept] as ItemLookup.Present).item.value?.toString(Charsets.UTF_8))
+        assertEquals(ItemLookup.Removed, found[gone])
+        assertEquals(null, found[never])
+        val tooMany = List(SharedLimits.MAX_LOOKUP + 1) { a.engine.newItemId() }
+        val refused = a.engine.lookup(set, tooMany) as Outcome.Failure
+        assertEquals(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED, refused.error.code)
+        // Newest identifier first for a collection without positions (identifiers start with their creation time).
+        delay(1_000)
+        val newer = a.engine.newItemId()
+        writer.put(newer, "newer")
+        assertEquals(listOf(newer, kept), a.engine.latestItems(set).first().map { it.id })
+        assertEquals(listOf(newer), a.engine.latestItems(set, 1).first().map { it.id })
+        a.store.locked = true
+        assertEquals(ErrorCode.STORAGE_LOCKED, (a.engine.lookup(set, listOf(kept)) as Outcome.Failure).error.code)
     }
 
     @Test

@@ -1,0 +1,88 @@
+package nook.feature.sealed
+
+import android.Manifest
+import android.app.ActivityManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import nook.core.storage.notice.NoticeMirror
+
+/**
+ * "Something for you" (COUPLE_FEATURES.md C1): the same words for every letter, never its text, the sender's name or
+ * a count; private on a secure lock screen; none while Nook is on screen; none when the person chose to hide Nook's
+ * notifications (the choice mirrored outside the database, ADR-083), or before that choice was ever read (fail
+ * closed). One notification, replaced, never stacked.
+ */
+class AndroidRevealNotifier(context: Context) : RevealNotifier {
+    private val context = context.applicationContext
+
+    override fun announce() {
+        val choice = NoticeMirror(context)
+        val wanted = choice.known() && !choice.hidden()
+        if (!wanted || inForeground() || !allowed()) return
+        ensureChannel()
+        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
+        val open = PendingIntent.getActivity(
+            context,
+            REQUEST_OPEN,
+            launch,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(nook.core.assets.R.drawable.ic_launcher_monochrome)
+            .setContentTitle(context.getString(R.string.sealed_notification))
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .build()
+        // The permission was checked just above; a revocation racing that check throws here and posts nothing.
+        try {
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+        } catch (_: SecurityException) {
+            // Nothing was posted, which is all a revoked permission asks for.
+        }
+    }
+
+    override fun clear() {
+        NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
+    }
+
+    private fun inForeground(): Boolean {
+        val state = ActivityManager.RunningAppProcessInfo()
+        ActivityManager.getMyMemoryState(state)
+        return state.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+    }
+
+    private fun allowed(): Boolean {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun ensureChannel() {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            context.getString(R.string.sealed_channel_name),
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            lockscreenVisibility = NotificationCompat.VISIBILITY_PRIVATE
+            setShowBadge(false)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    private companion object {
+        const val CHANNEL_ID = "nook.sealed"
+        const val NOTIFICATION_ID = 4_401
+        const val REQUEST_OPEN = 4_403
+    }
+}

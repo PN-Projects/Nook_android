@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Sealed letters (COUPLE_FEATURES.md C1, ADR-089, UX_SPEC.md 3.10). Calm copy; never claims a security
+         boundary (CLAUDE.md rule 20). -->
+    <string name="sealed_title">Sealed letters</string>
+    <string name="sealed_back">Back</string>
+    <string name="sealed_write">Write a sealed letter</string>
+    <string name="sealed_for_you">For you</string>
+    <string name="sealed_from_you">From you</string>
+    <string name="sealed_empty_headline">Nothing sealed yet</string>
+    <string name="sealed_empty_caption">Write something now that opens later, at a time you choose.</string>
+    <string name="sealed_empty_action">Write a letter</string>
+    <string name="sealed_motif">The two of you</string>
+
+    <string name="sealed_envelope_sealed">A sealed letter</string>
+    <string name="sealed_envelope_ready">Ready to open</string>
+    <string name="sealed_open">Open</string>
+    <string name="sealed_opens_at">Opens %1$s</string>
+    <string name="sealed_opens_at_their_time">Opens %1$s, their time</string>
+    <string name="sealed_opens_in">Opens in %1$s</string>
+    <string name="sealed_opens_soon">Opens in under a minute</string>
+    <string name="sealed_opening">Opening…</string>
+    <string name="sealed_sealed_until">Sealed until %1$s</string>
+    <string name="sealed_delete">Delete from both phones</string>
+    <string name="sealed_take_back">Take back</string>
+    <string name="sealed_delete_title">Delete this letter?</string>
+    <string name="sealed_delete_body">It goes from both phones.</string>
+    <string name="sealed_take_back_title">Take this letter back?</string>
+    <string name="sealed_take_back_body">It goes from both phones, and they never see it.</string>
+    <string name="sealed_confirm_delete">Delete</string>
+    <string name="sealed_cancel">Cancel</string>
+    <plurals name="sealed_days">
+        <item quantity="one">%d day</item>
+        <item quantity="other">%d days</item>
+    </plurals>
+    <plurals name="sealed_hours">
+        <item quantity="one">%d hour</item>
+        <item quantity="other">%d hours</item>
+    </plurals>
+    <plurals name="sealed_minutes">
+        <item quantity="one">%d minute</item>
+        <item quantity="other">%d minutes</item>
+    </plurals>
+    <string name="sealed_two_units">%1$s, %2$s</string>
+
+    <string name="sealed_clock_rewound">Your phone\'s clock went back. Sealed letters wait until the time looks right again.</string>
+    <string name="sealed_clock_ahead">Your phone\'s clock moved ahead. Sealed letters open at their real time.</string>
+
+    <string name="sealed_compose_title">Seal a letter</string>
+    <string name="sealed_compose_cancel">Close without sealing</string>
+    <string name="sealed_compose_field">Write your letter</string>
+    <string name="sealed_compose_opens">Opens</string>
+    <string name="sealed_compose_date">Day</string>
+    <string name="sealed_compose_time">Time</string>
+    <string name="sealed_compose_their_time">In their time zone</string>
+    <string name="sealed_compose_their_time_on">Opens at this time wherever they are.</string>
+    <string name="sealed_compose_their_time_off">Opens at this exact moment, by your clock, for both of you.</string>
+    <string name="sealed_compose_note">It goes to their phone the next time you are both online and stays sealed there until then. A gentle lock, not a safe: their phone holds the letter.</string>
+    <string name="sealed_compose_send">Seal it</string>
+    <string name="sealed_ok">OK</string>
+
+    <string name="sealed_problem_too_long">That letter is too long to seal. Try a shorter one.</string>
+    <string name="sealed_problem_time_passed">That time has already passed. Choose a later one, within five years.</string>
+    <string name="sealed_problem_too_many">You have many letters waiting already. Take one back or wait for some to open.</string>
+    <string name="sealed_problem_locked">Unlock Nook to see sealed letters.</string>
+    <string name="sealed_problem_failed">That did not work. Try again in a moment.</string>
+
+    <string name="sealed_notification">Something for you</string>
+    <string name="sealed_channel_name">Sealed letters</string>
+</resources>

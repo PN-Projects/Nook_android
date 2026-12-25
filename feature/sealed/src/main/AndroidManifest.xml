@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Sealed letters (ADR-089). No new permission: both below are already allow-listed in
+  config/manifest/permission-allowlist.txt (chat's notification, ADR-083's restart after a reboot) and declared here so
+  this module stands alone. SCHEDULE_EXACT_ALARM is deliberately not requested: the reveal alarm is exact only below
+  Android 12 (no permission needed there), otherwise inexact.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Runtime on Android 13+, asked by chat; refusing it only means no "Something for you" notification. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Normal protection: arm the reveal alarm again after a reboot or an update (alarms do not survive either). -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <application>
+        <!--
+          Security: not exported and without an intent filter; only Nook's own immutable pending intent from
+          AlarmManager reaches it. It reads only the instants in the alarm mirror, never the database.
+        -->
+        <receiver
+            android:name="nook.feature.sealed.RevealAlarmReceiver"
+            android:exported="false" />
+        <!--
+          Security: not exported. The system still delivers its own protected broadcasts to it, and no other app can
+          reach it; it only arms the alarm again.
+        -->
+        <receiver
+            android:name="nook.feature.sealed.SealedBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

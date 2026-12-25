@@ -19,7 +19,13 @@ object SharedSettingKeys {
      */
     const val SEALED_RECORDS = "sealed.records"
 
-    val PAIRING_SCOPED = listOf(RANK, SEALED_RECORDS)
+    /**
+     * This phone's daily question records (ADR-095): the opening (nonce and answer) of each of its commitments and the
+     * partner's pinned commitment. Personal content of the pairing, so it ends with it.
+     */
+    const val DAILY_RECORDS = "daily.records"
+
+    val PAIRING_SCOPED = listOf(RANK, SEALED_RECORDS, DAILY_RECORDS)
 }
 
 /**

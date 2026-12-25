@@ -23,12 +23,14 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import nook.app.R
+import nook.core.designsystem.pip.DialogWindows
 import nook.core.designsystem.pip.PipAction
 import nook.core.designsystem.pip.PipAspect
 import nook.core.designsystem.pip.PipDecision
 import nook.core.designsystem.pip.PipInputs
 import nook.core.designsystem.pip.PipMode
 import nook.core.designsystem.pip.PipPolicy
+import nook.core.designsystem.secure.DiscreetMode
 import nook.core.designsystem.secure.ScreenCapture
 import nook.core.rtc.PeerState
 import nook.core.rtc.webrtc.CallVideo
@@ -57,9 +59,12 @@ import nook.feature.watch.playingForPictureInPicture
  * - An activity created inside a window that is already open (a configuration change the manifest does not handle)
  *   takes the window over as it is: the lock keeps the departure time of its opening, and the policy is checked at
  *   once.
- * - An open window that may no longer stay ([PipPolicy.keepsWindow]: the lock fired, protected content, Cover, a
- *   Private or Sleep call, or nothing left to show) is closed by finishing the activity and its task. [closing] is set
- *   first and kept until the activity is gone, so every frame drawn meanwhile is blank.
+ * - An open window that may no longer stay ([PipPolicy.keepsWindow]: the lock fired, discreet mode, protected
+ *   content, Cover, a Private or Sleep call, an open dialog or popup window, or nothing left to show) is closed by
+ *   finishing the activity and its task. [closing] is set first and kept until the activity is gone, so every frame
+ *   drawn meanwhile is blank.
+ * - Dialog and popup windows are windows of their own, out of reach of the blank: the design system's wrappers
+ *   compose none in the window, and one open refuses the window or closes it (ADR-097 amendment M1).
  * - Remote actions are immutable broadcasts to a receiver registered here, not exported, for the activity's
  *   lifetime; an action is carried out only while the window is open, and every action is explicit (Mute, Unmute,
  *   Hang up, Play, Pause), so a press made against a state that changed meanwhile never does the opposite of its label.
@@ -121,7 +126,7 @@ internal class PipHost(
                     Lifecycle.Event.ON_START -> adoptWindow()
                     Lifecycle.Event.ON_RESUME -> resumed()
                     Lifecycle.Event.ON_STOP -> stopped()
-                    Lifecycle.Event.ON_DESTROY -> activity.unregisterReceiver(receiver)
+                    Lifecycle.Event.ON_DESTROY -> destroyed()
                     else -> Unit
                 }
             },
@@ -135,6 +140,8 @@ internal class PipHost(
                 lock.state,
                 watch.ui,
                 ScreenCapture.protecting,
+                DiscreetMode.on,
+                DialogWindows.open,
                 video.remoteFrameSize,
             ).collect { refresh() }
         }
@@ -147,10 +154,12 @@ internal class PipHost(
             supported = supported,
             unlocked = lock.state.value == LockState.Unlocked,
             locksOnLeave = lock.locksOnLeave,
+            discreet = DiscreetMode.on.value,
             protectedContent = ScreenCapture.protecting.value,
             privateCall = mode == CallMode.Private,
             covered = view.covered,
             sleepCall = mode == CallMode.Sleep,
+            dialogOpen = DialogWindows.open.value,
             callActive = view.presence() == CallPresence.InCall,
             partnerVideo = view.state == PeerState.Connected && view.partner?.cameraOn == true,
             filmRunning = watch.ui.value.filmForPictureInPicture,
@@ -320,6 +329,21 @@ internal class PipHost(
         leftWindow = false
         // A closed window: nothing is drawn while stopped, and the next start is a process start the lock checks.
         if (!inWindow && !closing) inPictureInPicture = false
+    }
+
+    /**
+     * The activity is going away (security review L1). Destroyed inside an open window without the mode-change
+     * callback (the system finishing it, a crash of the task), the lock would otherwise still think Nook is in the
+     * window, and every later process start would skip the return check (prompt hold, delivery hold, pending lock,
+     * device security). A configuration change is not an end: the next activity adopts the window and tells the lock
+     * again. A closing window already told the lock in [close].
+     */
+    private fun destroyed() {
+        activity.unregisterReceiver(receiver)
+        if (inWindow && !closing && !activity.isChangingConfigurations) {
+            inWindow = false
+            lock.pictureInPicture(entered = false)
+        }
     }
 
     /** Closes the window: content never outlives the lock or a protected state in a small window (ADR-097 item 4). */

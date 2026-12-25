@@ -646,6 +646,53 @@ class AppLockControllerTest {
     }
 
     @Test
+    fun `removing the screen lock while in the window locks and refuses`() = runTest {
+        // Security review L1: a start in the window is not a return, but device security is still checked.
+        storage.delay = LockDelay.ThirtySeconds.storageValue
+        val lock = controller()
+        lock.unlockNow()
+        lock.pictureInPicture(entered = true)
+        runCurrent()
+        lock.processStopped()
+        runCurrent()
+        secure = false
+        lock.processStarted() // Still in the window: the screen came back on well within the delay.
+        runCurrent()
+        assertEquals(LockState.DeviceNotSecure, lock.state.value)
+        assertFalse(storage.open)
+        // No timer is left behind to lock again later.
+        clock.advanceMillis(60_000)
+        advanceTimeBy(60_000)
+        assertEquals(LockState.DeviceNotSecure, lock.state.value)
+    }
+
+    @Test
+    fun `a window ended by the destroyed activity leaves the next start a full return`() = runTest {
+        // Security review L1: the activity is destroyed in the window with no mode-change callback; the host ends the
+        // window for the lock, so the next start clears the panic's prompt hold, ends a delivery hold and re-checks.
+        storage.delay = LockDelay.ThirtySeconds.storageValue
+        val hold = hold()
+        val lock = controller(hold)
+        lock.unlockNow()
+        lock.pictureInPicture(entered = true)
+        runCurrent()
+        lock.hideNow() // A panic from the window.
+        lock.lockInOrder()
+        runCurrent()
+        assertTrue(lock.promptHeld.value)
+        lock.pictureInPicture(entered = false) // PipHost ON_DESTROY, not a configuration change.
+        lock.processStopped()
+        runCurrent()
+        secure = false
+        lock.processStarted()
+        runCurrent()
+        assertFalse("a return: the lock screen may offer the prompt again", lock.promptHeld.value)
+        assertEquals("a return re-checks device security", LockState.DeviceNotSecure, lock.state.value)
+        assertFalse(hold.holding.value)
+        assertFalse(storage.open)
+    }
+
+    @Test
     fun `picture in picture with the Immediately delay locks at once`() = runTest {
         // Defence in depth: the policy refuses this, and the lock fails closed if it happened anyway.
         val lock = controller()

@@ -18,10 +18,12 @@ class PipPolicyTest {
         supported = true,
         unlocked = true,
         locksOnLeave = false,
+        discreet = false,
         protectedContent = false,
         privateCall = false,
         covered = false,
         sleepCall = false,
+        dialogOpen = false,
         callActive = true,
         partnerVideo = true,
         filmRunning = true,
@@ -33,10 +35,12 @@ class PipPolicyTest {
             open.copy(supported = false) to PipRefusal.Unsupported,
             open.copy(unlocked = false) to PipRefusal.Locked,
             open.copy(locksOnLeave = true) to PipRefusal.LockOnLeave,
+            open.copy(discreet = true) to PipRefusal.Discreet,
             open.copy(protectedContent = true) to PipRefusal.ProtectedContent,
             open.copy(privateCall = true) to PipRefusal.PrivateCall,
             open.copy(covered = true) to PipRefusal.Covered,
             open.copy(sleepCall = true) to PipRefusal.SleepCall,
+            open.copy(dialogOpen = true) to PipRefusal.DialogOpen,
             open.copy(partnerVideo = false, filmRunning = false) to PipRefusal.NothingToShow,
         )
         assertEquals("one row per refusal", PipRefusal.entries.size, table.size)
@@ -67,12 +71,35 @@ class PipPolicyTest {
             open.copy(supported = false),
             open.copy(unlocked = false),
             open.copy(locksOnLeave = true),
+            open.copy(discreet = true),
             open.copy(protectedContent = true),
             open.copy(privateCall = true),
             open.copy(covered = true),
             open.copy(sleepCall = true),
+            open.copy(dialogOpen = true),
         )
         guards.forEach { assertFalse(it.toString(), PipPolicy.keepsWindow(it)) }
+    }
+
+    @Test
+    fun discreetModeRefusesOnEveryAndroidVersionWithItsOwnReason() {
+        // ADR-097 amendment L4: below Android 13 discreet mode also holds a protection handle; the reason is still
+        // discreet mode, and on Android 13 and later (no handle) it refuses all the same.
+        val below13 = open.copy(discreet = true, protectedContent = true)
+        assertEquals(PipDecision.Refused(PipRefusal.Discreet), PipPolicy.decide(below13))
+        val from13 = open.copy(discreet = true, protectedContent = false)
+        assertEquals(PipDecision.Refused(PipRefusal.Discreet), PipPolicy.decide(from13))
+        assertFalse(PipPolicy.keepsWindow(from13))
+    }
+
+    @Test
+    fun anOpenDialogWindowRefusesAndClosesTheWindow() {
+        // ADR-097 amendment M1: a dialog is a window the picture-in-picture blanking never reaches.
+        val dialog = open.copy(dialogOpen = true)
+        assertEquals(PipDecision.Refused(PipRefusal.DialogOpen), PipPolicy.decide(dialog))
+        assertFalse("a film alone does not keep it", PipPolicy.keepsWindow(dialog.copy(callActive = false)))
+        assertFalse("a call alone does not keep it", PipPolicy.keepsWindow(dialog.copy(filmRunning = false)))
+        assertTrue("closed again: the window may stay", PipPolicy.keepsWindow(dialog.copy(dialogOpen = false)))
     }
 
     @Test
@@ -85,7 +112,7 @@ class PipPolicyTest {
     @Test
     fun anyRefusalWinsOverAnythingToShow() = runTest {
         // Property: allowed only when every guard passes and something is on screen.
-        checkAll(PropTestConfig(seed = 97), Arb.int(0, (1 shl 10) - 1)) { bits ->
+        checkAll(PropTestConfig(seed = 97), Arb.int(0, (1 shl 12) - 1)) { bits ->
             fun bit(i: Int) = bits and (1 shl i) != 0
             val inputs = PipInputs(
                 supported = bit(0),
@@ -98,9 +125,12 @@ class PipPolicyTest {
                 partnerVideo = bit(7),
                 filmRunning = bit(8),
                 callActive = bit(9),
+                discreet = bit(10),
+                dialogOpen = bit(11),
             )
             val guardsPass = inputs.supported && inputs.unlocked && !inputs.locksOnLeave &&
-                !inputs.protectedContent && !inputs.privateCall && !inputs.covered && !inputs.sleepCall
+                !inputs.discreet && !inputs.protectedContent && !inputs.privateCall && !inputs.covered &&
+                !inputs.sleepCall && !inputs.dialogOpen
             val expected = guardsPass && (inputs.partnerVideo || inputs.filmRunning)
             assertEquals(inputs.toString(), expected, PipPolicy.canEnterPip(inputs))
             // A window that may open may also stay, once a call or film runs; a guard that fails closes it.

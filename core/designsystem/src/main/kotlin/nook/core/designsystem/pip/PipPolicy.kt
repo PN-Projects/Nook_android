@@ -22,6 +22,12 @@ enum class PipRefusal {
     /** Leaving Nook would lock it at once (lock delay Immediately): the lock would engage. */
     LockOnLeave,
 
+    /**
+     * Discreet mode is on (FR-SEC-5, ADR-098; ADR-097 amendment L4): on every Android version, not only where the mode
+     * holds a protection handle (Android 12 and below), since a floating window over another app is not discreet.
+     */
+    Discreet,
+
     /** View-once, sender-protected media, Intimacy Mode, Private call or a secret screen is open (ADR-059). */
     ProtectedContent,
 
@@ -34,6 +40,12 @@ enum class PipRefusal {
     /** A Sleep call (ADR-096): voice only, its own dark screen. */
     SleepCall,
 
+    /**
+     * A dialog or popup window is open ([DialogWindows.open], ADR-097 amendment M1): it is a window of its own, which
+     * the picture-in-picture blanking cannot reach.
+     */
+    DialogOpen,
+
     /** Neither a film nor the partner's video to show. */
     NothingToShow,
 }
@@ -44,11 +56,15 @@ data class PipInputs(
     val unlocked: Boolean,
     /** The app lock would engage the moment Nook leaves the screen. */
     val locksOnLeave: Boolean,
+    /** Discreet mode is on ([nook.core.designsystem.secure.DiscreetMode.on]). */
+    val discreet: Boolean,
     /** Any [nook.core.designsystem.secure.ScreenCapture.protect] handle is open. */
     val protectedContent: Boolean,
     val privateCall: Boolean,
     val covered: Boolean,
     val sleepCall: Boolean,
+    /** A dialog or popup window is open ([DialogWindows.open]). */
+    val dialogOpen: Boolean,
     /** A call is running, in any state. */
     val callActive: Boolean,
     /** A call is connected and the partner's camera is on. */
@@ -116,7 +132,8 @@ object PipPolicy {
     /**
      * Whether a window already open may stay (ADR-097 item 4): every guard of [decide] still holds and a call or a
      * film still runs. The partner turning the camera off keeps the window (it shows the partner's placeholder); the
-     * lock, protected content, a Private or Sleep call, Cover, or the end of both call and film close it.
+     * lock, discreet mode, protected content, a Private or Sleep call, Cover, an open dialog or popup window, or the
+     * end of both call and film close it.
      */
     fun keepsWindow(inputs: PipInputs): Boolean =
         refusal(inputs) == null && (inputs.filmRunning || inputs.callActive)
@@ -129,10 +146,12 @@ object PipPolicy {
             !supported -> PipRefusal.Unsupported
             !unlocked -> PipRefusal.Locked
             locksOnLeave -> PipRefusal.LockOnLeave
+            discreet -> PipRefusal.Discreet
             protectedContent -> PipRefusal.ProtectedContent
             privateCall -> PipRefusal.PrivateCall
             covered -> PipRefusal.Covered
             sleepCall -> PipRefusal.SleepCall
+            dialogOpen -> PipRefusal.DialogOpen
             else -> null
         }
     }

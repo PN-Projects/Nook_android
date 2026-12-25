@@ -193,7 +193,17 @@ class AppLockController(
         if (entered) scope.launch(start = CoroutineStart.UNDISPATCHED) { transitions.withLock { onBackgroundLocked() } }
     }
 
+    /**
+     * A process start while still in the window (the screen came back on). Not a return, but the screen lock may have
+     * been removed meanwhile (security review L1): that locks and refuses, exactly as [onForegroundLocked] does.
+     */
     private suspend fun onStartedInPictureLocked() {
+        if (!deviceSecurity.isDeviceSecure()) {
+            cancelPendingLock()
+            lockLocked()
+            mutableState.value = LockState.DeviceNotSecure
+            return
+        }
         if (backgroundedAt == null || !delayElapsed()) return
         cancelPendingLock()
         lockLocked(holdStorage = true)

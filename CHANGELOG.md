@@ -2,6 +2,18 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Media Bubbles (2026-12-25)
+
+### Added
+- **Photo and video bubbles** (ADR-100): rounded pictures sized to their shape before they arrive, still blurred until you tap them. The time and ticks sit in the corner of a picture with no caption. A download arrow with the size ("2.4 MB") shows on something your partner sent; a progress ring with a cancel in its centre shows while it moves; a play button and the length mark a video; a failed item says why under the picture. A view-once item always shows as a plain square.
+- **File rows:** an icon you can tap to download or cancel, the file name on one line, and its size.
+- **Try again** on an item that stopped because your phone was full.
+- **Attach sheet:** Camera, Gallery, Voice note, Sticker, File and Sealed letter as large round choices above the message field. Back closes it.
+- Progress updates at most ten times a second per bubble, so long transfers stay smooth.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. Albums (photos sent together shown as a grid) are not built: messages are not grouped in the data. Stopping a download declines it, because transfers cannot be paused per item.
+
 ## Private and Sleep Calls (2026-12-25)
 
 ### Added

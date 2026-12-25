@@ -2,6 +2,20 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Two Skies (2026-12-25)
+
+### Added
+- **Two Skies** (ADR-092, FR-LD-1) in Our space: your sky and your partner's side by side, each with its local time, the weekday and the time difference ("5 h 30 min ahead"). The sky's colours follow each place's local hour, with the sun by day and a crescent and stars by night. Nothing is fetched from the internet. If your partner does not share their time zone, their half says so calmly.
+- **Good time to talk** (FR-LD-2): set your usual sleep hours, and if your partner shares theirs, Nook shows the next time in the coming day when you are both usually awake ("Good time to talk: 7:00 – 9:30 pm your time"). Daylight-saving changes and nights that cross midnight are handled.
+- **Sharing controls** (FR-LD-13) in Settings, "Sharing with your partner":
+  - "Local time and time zone" and "Sleep hours", both off by default. Sleep hours are only ever sent together with your local time.
+  - Turning either off takes it off your partner's phone the next time your phones are connected.
+  - "Pause all sharing" stops everything at once, online presence and typing included, and keeps your choices for when you turn it off.
+- Countdowns now follow "Local time and time zone": with it off, or sharing paused, a countdown never carries your time zone.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones.
+
 ## Sealed Deliveries (2026-12-25)
 
 ### Added

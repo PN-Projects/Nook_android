@@ -679,6 +679,7 @@ Each feature registers its types from its own Hilt module (ADR-088). Identifiers
 | Type | Feature | Items | Value |
 |------|---------|-------|-------|
 | `0x0201` | feature:planner countdowns and special dates (ADR-088), one singleton collection | 1: countdown | below |
+| `0x0401` | feature:together Two Skies shares (ADR-092), one singleton collection, one register per author | 1: share | below |
 | `0x5E01` | feature:sealed letters (ADR-089), one singleton collection | 1: letter | below |
 
 **Countdown value** (version 1, big-endian, nothing may follow, at most 317 bytes):
@@ -705,6 +706,21 @@ A value that breaks any of these rules, or has another version, is skipped by th
 - Each phone keeps when a letter opens and whether it was opened, locally, never shared. Either phone may remove a letter (the sender's take-back, or the receiver's delete after opening), which removes it on both.
 - **Extension rule (frozen item types).** The item-type set of 0x5E01 is frozen at {1}: a build refuses an Add operation with any other item type for this collection (PROTOCOL_INVALID_FIELD), which stops the collection's sync for the session. New letter kinds (photo, voice, sticker) must therefore use the value's kind byte under item type 1, which older builds skip without stalling. Adding an item type needs a new collection type.
 
+**Sky share value (type 0x0401, item type 1).** One person's shared time zone and, only with it, their usual sleep window (COUPLE_FEATURES.md A1 and A2). Each phone writes only its own item (`PersonalRegister` in core:shared: at most one item per phone, the engine's authenticated author tells whose an item is), so there is no "who" on the wire. Big-endian, nothing may follow, at most 71 bytes:
+
+| Field | Size | Meaning |
+|-------|------|---------|
+| version | u8 | 1; any other value is refused (PROTOCOL_UNSUPPORTED_VERSION) |
+| flags | u8 | bit 0 zone (always set), bit 1 sleep window; any other bit, or bit 0 clear, is PROTOCOL_INVALID_FIELD |
+| zone length | u8 | 1 to 64 |
+| zone | n | IANA-style identifier: ASCII `A-Za-z0-9/_+-:`, a letter first |
+| sleep minute | u16 | with bit 1 only: minute of the person's own day they usually fall asleep, 0 to 1439 |
+| wake minute | u16 | with bit 1 only: minute they usually wake, 0 to 1439, not equal to the sleep minute (smaller: the window crosses midnight) |
+
+- A field is in the bytes only while its own sharing toggle is on ("Local time and time zone", "Sleep hours") and sharing is not paused; with local time off nothing is written at all, and a value written before is removed (the item's Remove clears the value on both phones). A sleep window is never sent without the zone (ADR-092 item 3).
+- A value that breaks any rule, has another version, or names a zone the receiver's time zone database does not know reads as "not shared", never shown wrong.
+- **Extension rule (frozen item types).** As for 0x5E01, the item-type set of 0x0401 is frozen at {1}; new fields (mood, battery band, home city) go in a new value version or a new collection type, never a new item type.
+
 ## 13. Sticker Messages and Pack Sharing
 
 - **Chat message kind Sticker:** content hash, format (static or animated), dimensions, frames, duration, up to three tags (chat type 11, section 6.2). The optional pack reference is not sent (ADR-070): which packs exist stays on each phone (STICKERS.md section 5 rule 3).
@@ -715,7 +731,7 @@ A value that breaks any of these rules, or has another version, is skipped by th
 
 ## 14. Presence Extensions (control channel)
 
-Presence adds optional, individually gated fields: time zone identifier, local sleep window, mood, battery band, home city identifier, activity. A field is sent only if its sharing toggle is on. Additional control messages: **Pulse** (thinking of you, with haptic pattern identifier; as built it is a chat-ratchet signal, section 14.1), **CheckIn** (kind and optional short note), **TalkRequest** and **TalkAnswer** (as built TalkAsk and TalkReply, section 14.1), **HoldHands** (touch state with timestamps), **TouchStroke** on the overlay channel (batched points, bounded rate), **SnapshotRequest, SnapshotAccept, SnapshotDecline, SnapshotCountdown**, **DeckAnswerCommit and DeckAnswerReveal** (commit hash first, plaintext after both commits). All are gated by capability exchange so older versions ignore them. Sealed items need no control message: they travel as the shared collection of section 12.5 (ADR-089).
+Presence adds optional, individually gated fields: time zone identifier, local sleep window, mood, battery band, home city identifier, activity. A field is sent only if its sharing toggle is on. As built (ADR-092), the time zone and sleep window are not control messages: they travel as the shared collection 0x0401 of section 12.5, so they reach a partner who is offline at the next session and a withdrawal is delivered like any other edit. Additional control messages: **Pulse** (thinking of you, with haptic pattern identifier; as built it is a chat-ratchet signal, section 14.1), **CheckIn** (kind and optional short note), **TalkRequest** and **TalkAnswer** (as built TalkAsk and TalkReply, section 14.1), **HoldHands** (touch state with timestamps), **TouchStroke** on the overlay channel (batched points, bounded rate), **SnapshotRequest, SnapshotAccept, SnapshotDecline, SnapshotCountdown**, **DeckAnswerCommit and DeckAnswerReveal** (commit hash first, plaintext after both commits). All are gated by capability exchange so older versions ignore them. Sealed items need no control message: they travel as the shared collection of section 12.5 (ADR-089).
 
 
 ### 14.1 Together Signals: Implementation and Wire Format (M9A, ADR-087)

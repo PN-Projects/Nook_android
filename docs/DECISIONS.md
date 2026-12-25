@@ -2199,3 +2199,48 @@ Consequences:
 - **Bars are derived from intimate media.** They never leave memory, never reach logs or notifications, and are dropped behind the lock. They reveal only loudness over time.
 - **Residual.** At the recorder's 15-minute cap the platform recorder stops capturing, but the strip's clock keeps counting until the person sends or cancels. What happens to the file at that point is the same as in M6, and it has not been checked on a device.
 - **Not verified on real phones or emulators.** Checked in JVM tests only: the envelope algorithm (silence, sine, clipping, exact bar counts, chunk boundaries as a property), the single-player state machine (including releasing a note that left the conversation), the speed cycle, the gesture state machine, which notes play inline (never view-once), when a loaded note must be freed, what the composer discloses while recording, and the waveform cache's clear-wins rule. The MediaCodec decode, the gestures and the composer on a screen are untested; there is no Compose UI test yet.
+
+## ADR-092 — Two Skies, the overlap finder and granular sharing with "Pause all" (M9A, FR-LD-1, FR-LD-2, FR-LD-13)
+
+Status: Accepted (2026-12-25). It builds COUPLE_FEATURES.md A1 (Two Skies hero) and A2 (overlap finder) in feature:together, and the first part of section 4 (sharing controls): "Pause all sharing", "Local time and time zone" and "Sleep hours". It changes A1's default (item 2) and the transport PROTOCOL.md section 14 planned for these fields (item 1). It needs no Caps bit and no chat type: the numbers reserved for this slice, Caps bit 29 and chat type 16, are not used. It uses shared collection type 0x0401.
+
+**Context.** Two Skies needs the partner's time zone; the overlap finder needs both people's usual sleep hours. Both describe a person's state, so rule 11 applies: each is off until the person turns it on, and it must verifiably not be transmitted while off. COUPLE_FEATURES.md section 4 also asks for one switch that stops all sharing. Features may not import each other, and rule 12 forbids per-feature sync.
+
+**Decision.**
+1. **Transport: a shared collection with one register per author.** Collection type `0x0401`, a singleton per pairing, item type 1 (a share), value `SkyCodec` (core:protocol, PROTOCOL.md section 12.5).
+   - A new core:shared class, `PersonalRegister<T>`, gives "state only its owner writes". Each phone keeps at most one item of its own. The engine's authenticated author (`CollectionItem.valueByPartner`, ADR-089) tells whose an item is, so the value carries no sender field.
+   - Publishing null removes the phone's item. The remove clears the value in the partner's materialized item, and compaction drops the partner's copy of the old write at once, so the partner's phone forgets the value, not only hides it (tested on the store).
+   - Why not presence control messages (PROTOCOL.md section 14 as planned): a control message reaches only a partner who is connected now, and a withdrawal would need its own delivery and retry. The shared engine already gives the outbox while apart, acknowledged delivery (rule 17), the chat ratchet (rule 19), bounds and resync. A partner build that does not list 0x0401 is never sent it (the summary lists types), so no capability bit is needed.
+   - Bounds: at most 8 items are read (`PersonalRegister.MAX_ITEMS`). A crowded collection (a misbehaving partner build) takes no new item of this phone's (PLATFORM_RESOURCE_EXHAUSTED); withdrawing always works. The item-type set is frozen at {1}, like 0x5E01.
+2. **Defaults: off.** `SharedItem.LocalTime` and `SharedItem.SleepWindow` (core:storage `SharingSettings`) are off by default. COUPLE_FEATURES.md A1 said "default on at pairing, with an explicit explanation"; rule 11 and the more private choice win, and A1's status line says so. The card tells the person when their partner cannot see their sky.
+3. **A sleep window never travels without the zone.** The window is wall-clock minutes of the person's own day, meaningless without the zone it is read in. Sending it converted to UTC instead would hint at the zone the person chose not to share. So the codec refuses a window without a zone, and the publisher sends sleep hours only while both toggles are on. Each toggle is still chosen separately: zone alone shows the sky; zone and sleep enable the overlap finder; sleep alone sends nothing.
+4. **Pause all sharing.** One more stored choice in `SharingSettings` (`share.pausedAll`, off by default). While it is on, `shared(item)` reads off for every item (typing and read receipts, presence, write alerts, early texts, local time, sleep hours), so every existing sender stops at once without code changes. The individual choices (`choice(item)`) are kept and come back when it is turned off. The publisher sees local time off and withdraws the shared sky. Settings shows Pause first; under it the rows read off and are disabled. The optional "Alex paused sharing" line is not built.
+5. **Fail closed, and never withdraw by accident.**
+   - Until the choices are read after unlock, every item reads off and `ready` is false. A read failure on any row keeps `ready` false (before, a failed row read as off but others could read on).
+   - The publisher decides only when `ready` is true and the shared state is on screen (`StorageSession.contentShown`, behind which the collection reads as empty and a publish would add a second item). It reads one atomic `SharingSnapshot`, never several flows, so it cannot see one toggle updated and another not yet.
+   - Locking, a delivery hold behind the lock screen or a slow unlock never withdraws and re-adds a share (tested).
+6. **Publisher.** `SkyPublisher` (feature:together, created at launch by an injected field in the application) keeps this phone's share equal to the choices.
+   - It writes only when the wanted share differs from the present one: a toggle, new sleep hours, or a zone change. Zone changes come from the system's ACTION_TIMEZONE_CHANGED broadcast, through a non-exported receiver registered only while collected, read once more after a second because the broadcast can come before the process's default zone updates. There is no polling.
+   - Failed writes are retried after 30, 60 and 120 seconds, then wait for the next change. Each write has a 10-second timeout.
+   - The sleep hours themselves are kept only on this phone (`skies.sleepHours` setting row, encrypted database). They are the person's own, not the pairing's, so unpairing keeps them.
+7. **Overlap finder** (`OverlapFinder`, pure). It finds the windows in the next 24 hours, in UTC, when both are usually awake.
+   - Each night is placed on the real local calendar of its own zone: start on a date at the sleep minute, end at the wake minute on the same date or the next (crossing midnight). It covers every date from the day before now to the date at the horizon.
+   - java.time resolves gaps (moved forward by the gap) and overlaps (earlier offset). So a spring-forward night is an hour shorter and a fall-back night an hour longer in UTC.
+   - Nights are clipped, merged and complemented into awake spans; the two lists are intersected by a linear merge. Windows under 15 minutes are not offered.
+   - O(1): at most four nights and five awake spans per person.
+   - Without the partner's zone and sleep hours nothing is guessed: the card says what is missing.
+   - Tests cover New York, London and Sydney transitions with hand-computed UTC instants, midnight-wrapping and same-day windows, zero and full overlap, and a property over random zones, instants and windows.
+8. **Two Skies card** (UX_SPEC.md 3.3). It is a RoomScreen slot (`skies`), wired by the app with a verified partner only, like the countdown card.
+   - Skies are a deterministic gradient by local minute from a new design-system palette (`SkyPalette`: night, dawn, day and dusk stops blended in Oklab). The light ink meets AA body-text contrast against both ends at every minute (tested). No sunrise data and no network.
+   - Clocks tick on the minute boundary (`minuteTicks`: one wake-up a minute, never zero delay).
+   - The time difference comes from both zones' offsets at the current instant ("5 h 30 min ahead").
+   - Under reduce motion (the theme's flag, or the animator scale at 0) colours change without a fade.
+   - An unknown partner zone reads as "Time zone not shared".
+9. **Countdowns honour the global control** (ADR-088 item 4's hook). The countdown editor passes `zoneSharingAllowed` from "Local time and time zone" (paused reads off). With it off the editor's "Show my time zone" switch reads off, is disabled and says where to change it.
+
+**Consequences.**
+- A share and its withdrawal travel only while both phones have a chat session, like all shared state. While apart, the partner keeps seeing the last shared zone until the next session. The Settings copy says "the next time your phones are connected".
+- Countdowns saved earlier with a zone keep it until they are edited. Turning local time off does not rewrite them.
+- The partner learns, from the absence of a share, only that the person does not share (or paused). The pause itself is not announced.
+- Not built: the "time zone changed" announcement, "Probably asleep" (A3), quiet hours, mood, battery, city and activity rows, the per-row preview, clouds and continuous sky animation.
+- Checked in JVM tests only; not on emulators or real phones. The receiver, the dialog and the card have not been seen on a device; there is no Compose UI test yet.

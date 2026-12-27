@@ -33,15 +33,21 @@ import nook.core.designsystem.component.NookListRow
 import nook.core.designsystem.component.NookTopBar
 import nook.core.designsystem.icon.NookIcons
 import nook.core.designsystem.theme.Nook
+import nook.core.games.KnowMe
+import nook.core.games.PickState
 import nook.core.games.RatherState
 import nook.core.games.TicTacToe
+import nook.core.games.TruthsState
+import nook.core.games.TwoTruths
+import nook.core.games.Wavelength
 import nook.core.games.WouldYouRather
 import nook.core.protocol.chat.MessageId
 import nook.feature.play.R
 
 /**
- * The Play page (FUN_ACTIVITIES.md section 3, ADR-099, UX_SPEC.md section 3.14), reached from Our space: "Start a game"
- * (tic-tac-toe, "Would you rather"), the games in progress and recently finished with their status, and each game's
+ * The Play page (FUN_ACTIVITIES.md section 3, ADR-099, ADR-120, UX_SPEC.md section 3.14), reached from Our space:
+ * "Start a game" (tic-tac-toe, "Would you rather", "How well do you know me", "Two truths and a lie", "On the same
+ * wavelength"), the games in progress and recently finished with their status, and each game's
  * board. A game's state is always the one replayed from its log on this phone.
  */
 @Composable
@@ -116,6 +122,7 @@ private fun Overview(
                         onClick = if (canStart) ({ viewModel.begin(WouldYouRather.kind, onOpen) }) else null,
                         trailing = { NookChevron() },
                     )
+                    MoreGames(canStart) { kind -> viewModel.begin(kind, onOpen) }
                 }
                 val games = board?.games.orEmpty()
                 NookGroup(
@@ -147,6 +154,25 @@ private fun Overview(
                 }
             }
         }
+    }
+}
+
+/** The ADR-120 games in "Start a game", in the same list row form as the others. */
+@Composable
+private fun MoreGames(canStart: Boolean, onStart: (Int) -> Unit) {
+    val rows = listOf(
+        Triple(KnowMe.kind, R.string.play_knowme_hint, NookIcons.Star),
+        Triple(TwoTruths.kind, R.string.play_truths_hint, NookIcons.Edit),
+        Triple(Wavelength.kind, R.string.play_wavelength_hint, NookIcons.Smile),
+    )
+    rows.forEach { (kind, hint, icon) ->
+        NookListRow(
+            title = stringResource(titleOf(kind)),
+            supporting = stringResource(hint),
+            icon = icon,
+            onClick = if (canStart) ({ onStart(kind) }) else null,
+            trailing = { NookChevron() },
+        )
     }
 }
 
@@ -193,6 +219,19 @@ private fun GameScreen(
                     WouldYouRather.kind -> RatherBoard(view, board, enabled = playable) { option ->
                         viewModel.pick(view.id, option)
                     }
+                    KnowMe.kind -> KnowMeBoard(view, board, enabled = playable) { self, guess ->
+                        viewModel.answer(view.id, self, guess)
+                    }
+                    Wavelength.kind -> WavelengthBoard(view, board, enabled = playable) { option ->
+                        viewModel.pick(view.id, option)
+                    }
+                    TwoTruths.kind -> TruthsBoard(
+                        view = view,
+                        board = board,
+                        enabled = playable,
+                        onTell = { statements, lie -> viewModel.tell(view.id, statements, lie) },
+                        onGuess = { pick -> viewModel.guess(view.id, pick) },
+                    )
                 }
                 Afterwards(view, busy, viewModel, onBack, onOpen)
             }
@@ -274,7 +313,13 @@ private fun problemText(code: ErrorCode): String = stringResource(
     },
 )
 
-private fun titleOf(kind: Int): Int = if (kind == TicTacToe.kind) R.string.play_tictactoe else R.string.play_rather
+private fun titleOf(kind: Int): Int = when (kind) {
+    TicTacToe.kind -> R.string.play_tictactoe
+    KnowMe.kind -> R.string.play_knowme
+    TwoTruths.kind -> R.string.play_truths
+    Wavelength.kind -> R.string.play_wavelength
+    else -> R.string.play_rather
+}
 
 @Composable
 private fun statusText(view: GameView, status: GameStatus): String = when (status) {
@@ -292,6 +337,23 @@ private fun statusText(view: GameView, status: GameStatus): String = when (statu
         val state = view.replayed.state as? RatherState
         stringResource(R.string.play_rather_done, state?.matches ?: 0, state?.rounds ?: 0)
     }
+    GameStatus.YourTell -> stringResource(R.string.play_status_your_tell)
+    GameStatus.WaitingTell -> stringResource(R.string.play_status_waiting_tell)
+    GameStatus.YourGuess -> stringResource(R.string.play_status_your_guess)
+    GameStatus.WaitingGuess -> stringResource(R.string.play_status_waiting_guess)
+    GameStatus.Finished -> finishedText(view)
+}
+
+/** The summary of a finished ADR-120 game: scores are shown once, calmly, and never kept beyond the game. */
+@Composable
+private fun finishedText(view: GameView): String = when (val state = view.replayed.state) {
+    is PickState -> if (view.kind == KnowMe.kind) {
+        stringResource(R.string.play_knowme_done, KnowMe.score(state, view.me), KnowMe.score(state, view.partner))
+    } else {
+        stringResource(R.string.play_wavelength_done, Wavelength.matches(state), state.rounds)
+    }
+    is TruthsState -> stringResource(R.string.play_truths_done, state.found(view.me), state.found(view.partner))
+    else -> stringResource(R.string.play_status_finished)
 }
 
 private val PAGE_MAX_WIDTH = 480.dp

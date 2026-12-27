@@ -26,6 +26,7 @@ import nook.feature.play.daily.DailyQuestions
 import nook.feature.play.daily.PhoneDate
 import nook.feature.play.daily.RoomDailyLocalStore
 import nook.feature.play.daily.StoredPairingSeed
+import nook.feature.play.games.AssetOptionDeckSource
 import nook.feature.play.games.AssetRatherDeckSource
 import nook.feature.play.games.GameCollection
 import nook.feature.play.games.Games
@@ -105,6 +106,7 @@ object PlayModule {
             contentShown = session.contentShown,
             scope = scope,
             logger = logger,
+            optionDecks = AssetOptionDeckSource(context, dispatchers.io),
         ).also { it.start() }
     }
 

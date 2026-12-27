@@ -101,8 +101,11 @@ class GameCodecTest {
             GameOpeningCodec.encode(listOf(GameOpening(game, 1, nonce, 1, revealed = true))),
         )
         assertTrue(GameOpeningCodec.decode(java.util.Base64.getEncoder().encodeToString(row)).single().revealed)
-        val flags = row.copyOf().also { it[it.size - 1] = 2 }
-        assertTrue(GameOpeningCodec.decode(java.util.Base64.getEncoder().encodeToString(flags)).isEmpty())
+        // Bit 1 alone is a guess record (ADR-120 amendment A); both bits, or any other bit, are refused.
+        listOf(3, 4).forEach { bad ->
+            val flags = row.copyOf().also { it[it.size - 1] = bad.toByte() }
+            assertTrue(GameOpeningCodec.decode(java.util.Base64.getEncoder().encodeToString(flags)).isEmpty())
+        }
         val version = row.copyOf().also { it[0] = 1 }
         assertTrue(GameOpeningCodec.decode(java.util.Base64.getEncoder().encodeToString(version)).isEmpty())
     }

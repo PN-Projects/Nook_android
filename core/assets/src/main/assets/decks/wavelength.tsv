@@ -1,0 +1,43 @@
+# Nook "On the same wavelength" deck, edition 1 (ADR-120). Original work written for Nook; see assets/LICENSES.tsv.
+# Schema (core:games DeckFormat): id<TAB>category<TAB>text, where text is a prompt and exactly four words or emoji joined by " | ".
+# Identifiers are stable forever: never renumber or reuse one. A game's header carries the identifiers it uses.
+1	cosy	Rainy afternoon | Tea | Blanket | Puddles | Nap
+2	cosy	Sunday | Pancakes | Lie-in | Park | Laundry
+3	cosy	Winter evening | Fireplace | Soup | Socks | Snow
+4	cosy	Home | Couch | Kitchen | You | Keys
+5	cosy	Candlelight | Dinner | Bath | Power cut | Birthday
+6	cosy	Pyjamas | Movie night | Breakfast | Sleepover | Cosy
+7	nature	Ocean | Waves | Salt | Blue | Holiday
+8	nature	Mountain | Climb | Snow | Quiet | View
+9	nature	Garden | Flowers | Bees | Tomatoes | Bench
+10	nature	Night sky | Stars | Moon | Wish | Telescope
+11	nature	Spring | Blossom | Rain | Birds | Fresh start
+12	nature	Forest | Trees | Mushrooms | Hike | Silence
+13	food	Breakfast | Coffee | Eggs | Toast | Rush
+14	food	Chocolate | Gift | Cake | Comfort | Hot drink
+15	food	Picnic | Basket | Sandwiches | Ants | Sunshine
+16	food	Spicy | Chilli | Curry | Tears | Adventure
+17	food	Bakery | Bread | Croissant | Smell | Morning
+18	food	Lemon | Sour | Lemonade | Yellow | Cake
+19	travel	Airport | Waiting | Goodbye | Hello | Coffee
+20	travel	Train | Window | Journey | Snacks | Delay
+21	travel	Suitcase | Packing | Holiday | Heavy | Wheels
+22	travel	Postcard | Stamp | Beach | Miss you | Fridge
+23	travel	Map | Lost | Adventure | Pins | Road trip
+24	travel	Hotel | Breakfast buffet | Big bed | Room service | Key card
+25	us	Phone call | Voice | Late night | Smile | Battery
+26	us	Hug | Warm | Long | Home | Missed
+27	us	Kiss | Goodnight | First | Forehead | Sweet
+28	us	Distance | Miles | Countdown | Patience | Worth it
+29	us	Weekend | Together | Lazy | Plans | Too short
+30	us	Song | Ours | Dance | Car | Chorus
+31	emoji	☕ | Morning | Cafe | Book | Talk
+32	emoji	🌙 | Sleep | Dream | Night walk | Goodnight
+33	emoji	🎈 | Party | Birthday | Float | Child
+34	emoji	🌧️ | Umbrella | Cosy | Sad | Rainbow
+35	emoji	🍕 | Friday | Friends | Movie | Cheese
+36	emoji	🎶 | Dance | Concert | Headphones | Singing
+37	emoji	🌻 | Summer | Sunshine | Field | Smile
+38	emoji	📚 | Library | Exams | Stories | Rainy day
+39	emoji	🧸 | Childhood | Cuddle | Gift | Bed
+40	emoji	✈️ | Holiday | Reunion | Window seat | Jet lag

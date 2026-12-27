@@ -130,10 +130,13 @@ class GameReplayTest {
     }
 
     @Test
-    fun `the registry knows both games and refuses duplicates`() {
-        assertEquals(listOf(1, 2), GameRegistry.standard.kinds)
+    fun `the registry knows every game and refuses duplicates`() {
+        assertEquals(listOf(1, 2, 3, 4, 5), GameRegistry.standard.kinds)
         assertEquals(TicTacToe, GameRegistry.standard[1])
-        assertNull(GameRegistry.standard[3])
+        assertEquals(KnowMe, GameRegistry.standard[3])
+        assertEquals(TwoTruths, GameRegistry.standard[4])
+        assertEquals(Wavelength, GameRegistry.standard[5])
+        assertNull(GameRegistry.standard[6])
         val duplicate = runCatching { GameRegistry(listOf(TicTacToe, TicTacToe)) }
         assertTrue(duplicate.isFailure)
     }

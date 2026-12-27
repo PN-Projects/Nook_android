@@ -202,12 +202,12 @@ internal fun RatherBoard(view: GameView, board: GameBoard, enabled: Boolean, onP
 }
 
 @Composable
-private fun Caption(text: String) {
+internal fun Caption(text: String) {
     Text(text, style = Nook.type.caption, color = Nook.colors.textSecondary)
 }
 
 @Composable
-private fun Option(text: String, enabled: Boolean, onClick: () -> Unit) {
+internal fun Option(text: String, enabled: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
             .fillMaxWidth()
@@ -264,7 +264,7 @@ private fun RoundResult(view: GameView, board: GameBoard, state: RatherState, ro
 }
 
 @Composable
-private fun Pick(who: String, text: String, color: Color) {
+internal fun Pick(who: String, text: String, color: Color) {
     Row(horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
         Text(who, style = Nook.type.label, color = color)
         Text(text, style = Nook.type.body, color = Nook.colors.textPrimary, modifier = Modifier.weight(1f))

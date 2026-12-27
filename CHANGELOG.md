@@ -2,6 +2,20 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## More Games and Decks (2026-12-25)
+
+### Added
+- **How well do you know me** (ADR-120). Each round shows a question with four answers. You both pick what is true for you and guess your partner's answer, in secret; once you have both answered, both are shown and right guesses are counted. Neither of you sees the other's answers before sending your own.
+- **Two truths and a lie.** Take turns writing three short things about yourself, one of them untrue. Which one is untrue is sealed before your partner guesses and opened after, so it cannot be changed once they have guessed: the guesser's phone keeps its own record of the guess, so a round that is quietly undone and sealed again stops the game instead.
+- **On the same wavelength.** A word or an emoji and four ideas: see whether you both pick the same one.
+- **Two new decks**, written for Nook and bundled with the app: 42 "know me" questions and 40 word and emoji prompts. Warm and non-graphic; nothing is downloaded.
+- If a partner's phone ever sends an answer that does not match what it sealed, the game stops on both phones with "Something in this game did not add up", and only End game remains.
+- Scores are shown during and at the end of a game; nothing is stored, kept or compared over time.
+- Statements cannot contain invisible characters such as zero-width spaces or direction marks, and must show at least one visible character.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The new game boards have no Compose UI test.
+
 ## Manual Signaling Fallback (2026-12-25)
 
 ### Added

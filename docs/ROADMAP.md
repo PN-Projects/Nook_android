@@ -268,6 +268,8 @@ Status (2026-12-25, ADR-115): the shared doodle board is built. Boards are share
 
 Status (2026-12-25, ADR-108): starred and pinned messages are built. Pins are shared collection type 0x0203 (only the message identifier and pin time travel, at most 20 pins); stars stay on this phone (encrypted table, schema 10, at most 1,000). A convergence property test over random interleavings with duplicated and reordered delivery passes. Checked in JVM tests only; the instrumented migration test was not run.
 
+Status (2026-12-25, ADR-120): more decks and quick games are built: "How well do you know me", "Two truths and a lie" and "On the same wavelength" over the game engine (kinds 3 to 5 of collection 0x0302), with two new bundled decks. JVM tests inspect every payload sent before the partner commits or guesses and find neither the nonce nor a reveal. Checked in JVM tests only.
+
 Status (2026-12-25, ADR-110): the date planner (dual time zones, weekly recurrence, accept or suggest another time, "Find a time", local reminders on each phone that survive a reboot, the matching action when due) and the journal "Our story" (milestones with notes and vault photos by reference, paged, local suggestions) are built over shared collections 0x0204 and 0x0205. Convergence under random interleavings, the overlap finder, daylight-saving and zone changes, reminder re-arming and pagination are covered by JVM tests; that reminders fire on both phones is not yet verified on devices.
 
 ## M9D — Date Modes, Listen and View Together, Call Extras
@@ -290,6 +292,10 @@ Status, part 1 (2026-12-25, ADR-106): live location on the live path is built, c
 
 Deliverables: core:games with registry, reducers, move log, commit-reveal; deck schema and loaders; P0 games and decks; P1 games, virtual dates library, challenges and suggestions.
 Acceptance: determinism and divergence-repair tests pass; offline play converges; commit-reveal cheating detected.
+
+Status (2026-12-25, ADR-099): core:games (registry, pure reducers, replayed move log, state hashes, commit-reveal) with tic-tac-toe and "Would you rather".
+
+Status (2026-12-25, ADR-120): FR-FUN-4 is complete with "How well do you know me" and "Two truths and a lie", plus "On the same wavelength" and two new decks. Property tests show any delivery order with duplicates gives the same state; two phones playing apart converge; a reveal that does not open its commitment is refused on both phones and stops the game; move logs are bounded. Not built: the other FR-FUN-5 games, P1 games, virtual dates, challenges and suggestions. Checked in JVM tests only.
 
 ## M9G — Intimacy Mode
 

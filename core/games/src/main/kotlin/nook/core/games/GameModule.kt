@@ -141,7 +141,12 @@ class GameRegistry(modules: List<GameModule>) {
     companion object {
         const val MAX_KIND = 0xFF
 
-        /** The games of this build: tic-tac-toe and "Would you rather" (ADR-099). */
-        val standard: GameRegistry by lazy { GameRegistry(listOf(TicTacToe, WouldYouRather)) }
+        /**
+         * The games of this build: tic-tac-toe and "Would you rather" (ADR-099), "How well do you know me", "Two truths
+         * and a lie" and "On the same wavelength" (ADR-120).
+         */
+        val standard: GameRegistry by lazy {
+            GameRegistry(listOf(TicTacToe, WouldYouRather, KnowMe, TwoTruths, Wavelength))
+        }
     }
 }

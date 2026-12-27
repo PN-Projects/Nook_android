@@ -12,7 +12,7 @@ import nook.core.common.result.Outcome
 import nook.core.protocol.chat.MessageId
 import javax.inject.Inject
 
-/** The Play page (ADR-099). State comes from [Games.board]; every action reports a code for calm copy. */
+/** The Play page (ADR-099, ADR-120). State comes from [Games.board]; every action reports a code for calm copy. */
 @HiltViewModel
 class PlayViewModel @Inject constructor(private val games: Games) : ViewModel() {
     val board: StateFlow<GameBoard?> = games.board
@@ -33,6 +33,12 @@ class PlayViewModel @Inject constructor(private val games: Games) : ViewModel() 
     fun place(game: MessageId, cell: Int) = act({ games.place(game, cell) }) {}
 
     fun pick(game: MessageId, option: Int) = act({ games.pick(game, option) }) {}
+
+    fun answer(game: MessageId, self: Int, guess: Int) = act({ games.answer(game, self, guess) }) {}
+
+    fun tell(game: MessageId, statements: List<String>, lie: Int) = act({ games.tell(game, statements, lie) }) {}
+
+    fun guess(game: MessageId, pick: Int) = act({ games.guess(game, pick) }) {}
 
     fun leave(game: MessageId, onDone: () -> Unit) = act({ games.leave(game) }) { onDone() }
 

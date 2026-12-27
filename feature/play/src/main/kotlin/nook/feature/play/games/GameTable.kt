@@ -4,10 +4,12 @@ import nook.core.games.GameModule
 import nook.core.games.GameRegistry
 import nook.core.games.GameReplay
 import nook.core.games.GameSetup
+import nook.core.games.GameState
 import nook.core.games.LoggedMove
-import nook.core.games.RatherState
 import nook.core.games.Replayed
-import nook.core.games.WouldYouRather
+import nook.core.games.SealedGame
+import nook.core.games.TruthsState
+import nook.core.games.TwoTruths
 import nook.core.protocol.chat.MessageId
 
 /** One decoded item of [GameCollection]: [byPartner] is the shared engine's authenticated author of its value. */
@@ -168,16 +170,45 @@ object GameTables {
      * - this phone revealed the opening's round, replay is still in that round, and this phone's reveal, with exactly
      *   the opening's value, is no longer among its own moves (removed, or overwritten by the partner's phone).
      * An unrevealed opening of the current round is never tampering: its commitment may simply not have been written.
+     * A guess record ([GameOpening.isGuess]) is checked by [guessTampered].
      * O(k) for k own payloads.
      */
-    fun tampered(replayed: Replayed, opening: GameOpening?, mine: List<ByteArray>): Boolean {
-        val state = replayed.state as? RatherState ?: return false
-        if (opening == null || opening.round >= state.rounds) return false
+    fun tampered(module: GameModule, replayed: Replayed, opening: GameOpening?, mine: List<ByteArray>): Boolean {
+        val sealed = module as? SealedGame ?: return false
+        val state = replayed.state
+        if (opening == null || opening.round >= sealed.rounds(state)) return false
+        if (opening.isGuess) return guessTampered(state, opening, mine)
+        val round = sealed.round(state)
         return when {
-            state.round < opening.round -> true
-            state.round == opening.round && opening.revealed -> {
-                val reveal = WouldYouRather.revealPayload(opening.round, opening.nonce, opening.pick)
+            round < opening.round -> true
+            round == opening.round && opening.revealed -> {
+                // An opening this game cannot reveal was never revealed by this build: the record is damaged.
+                if (!sealed.validSecret(opening.secret)) return true
+                val reveal = sealed.revealPayload(opening.round, opening.nonce, opening.secret)
                 mine.none { it.contentEquals(reveal) }
+            }
+            else -> false
+        }
+    }
+
+    /**
+     * True when the log contradicts this phone's record of its "Two truths and a lie" guess ([GameOpening.guessed]),
+     * which only a removal or overwrite can cause (ADR-120 amendment A):
+     * - replay is back before the guessed round, or
+     * - replay is in that round and either this phone's guess, with exactly the recorded pick, is no longer among its
+     *   own moves, or the teller's commitment is not the one guessed against (removed, or replaced by another lie).
+     * A record this game cannot hold (another kind, or a pick out of range) was never written by this build: damaged.
+     * O(k) for k own payloads.
+     */
+    private fun guessTampered(state: GameState, record: GameOpening, mine: List<ByteArray>): Boolean {
+        val truths = state as? TruthsState ?: return true
+        if (!TwoTruths.validSecret(record.secret)) return true
+        return when {
+            truths.round < record.round -> true
+            truths.round == record.round -> {
+                val guess = TwoTruths.guessPayload(record.round, record.pick)
+                val against = truths.commitment
+                against == null || !against.contentEquals(record.commitment) || mine.none { it.contentEquals(guess) }
             }
             else -> false
         }
@@ -214,7 +245,7 @@ object GameTables {
             links = GameLinks(rematchOf, rematchWinner[header.id], superseded),
             moveIds = moves.map { it.id },
             myPayloads = mine,
-            tampered = tampered(replayed, opening, mine),
+            tampered = tampered(module, replayed, opening, mine),
         )
     }
 }

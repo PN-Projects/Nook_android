@@ -1,0 +1,167 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      Live location, part 1 (M9E, ADR-106, LOCATION_SHARING.md). Calm, plain copy. No string here ever carries a
+      coordinate: positions appear only as a radar, a distance and a direction on the Location screen.
+    -->
+    <string name="location_title">Location</string>
+    <string name="location_back">Back</string>
+    <string name="location_icon">Location</string>
+    <string name="location_live_only">Updates arrive only while both phones are connected. Nothing is kept on a server; a relay, if your connection uses one, passes on only encrypted bytes.</string>
+
+    <!-- The persistent notification: who sees it and when it ends; never a place, never a name. -->
+    <string name="location_channel_name">Location sharing</string>
+    <string name="location_notice_title">Sharing your location with your partner</string>
+    <string name="location_notice_title_discreet">Location sharing is on</string>
+    <string name="location_notice_until">Until %1$s</string>
+    <string name="location_stop">Stop</string>
+
+    <!-- This phone's own share. -->
+    <string name="location_you">You</string>
+    <string name="location_share">Share my location</string>
+    <string name="location_share_once">Share once</string>
+    <string name="location_ask">Ask for their location</string>
+    <string name="location_own_until">Your partner can see your location until %1$s</string>
+    <string name="location_own_precision">Precision: %1$s</string>
+    <string name="location_change_precision">Change</string>
+    <string name="location_extend_15">+15 min</string>
+    <string name="location_extend_hour">+1 hour</string>
+    <string name="location_stop_sharing">Stop sharing</string>
+    <string name="location_low_battery">Battery is low, so updates are slower. Your partner can see this.</string>
+    <string name="location_off_own">Location is off on this phone. Nothing is sent until it is on again.</string>
+    <string name="location_not_reaching">Not reaching your partner right now. Updates resume when you are connected.</string>
+    <string name="location_max_reached">A share lasts at most 24 hours.</string>
+
+    <!-- Requests. -->
+    <string name="location_asking">Waiting for your partner to answer</string>
+    <string name="location_declined">Your partner declined this time</string>
+    <string name="location_incoming">Your partner asked to see your location</string>
+    <string name="location_incoming_hint">You choose how long and how precisely. You can stop at any time.</string>
+    <string name="location_accept">Choose and share</string>
+    <string name="location_decline">Decline</string>
+
+    <!-- The share sheet. -->
+    <string name="location_sheet_title">Share your location</string>
+    <string name="location_sheet_once_title">Share your location once</string>
+    <string name="location_sheet_ask_title">Ask for their location</string>
+    <string name="location_sheet_how_long">For how long</string>
+    <string name="location_sheet_precision">How precise</string>
+    <string name="location_sheet_custom">Custom</string>
+    <string name="location_sheet_hours">Hours</string>
+    <string name="location_sheet_minutes">Minutes</string>
+    <string name="location_sheet_less">Less</string>
+    <string name="location_sheet_more">More</string>
+    <string name="location_sheet_start">Start sharing</string>
+    <string name="location_sheet_send_once">Send once</string>
+    <string name="location_sheet_send_ask">Ask</string>
+    <string name="location_sheet_cancel">Cancel</string>
+    <string name="location_sheet_hint">A notice stays on your phone the whole time, and you can stop at any time. If your battery runs low, updates slow down and your partner sees that.</string>
+    <string name="location_preset_15">15 minutes</string>
+    <string name="location_preset_hour">1 hour</string>
+    <string name="location_preset_4">4 hours</string>
+    <string name="location_preset_8">8 hours</string>
+    <string name="location_preset_24">24 hours</string>
+    <string name="location_preset_midnight">Until midnight</string>
+    <string name="location_custom_value">%1$d h %2$d min</string>
+    <string name="location_precision_exact">Exact</string>
+    <string name="location_precision_approximate">Approximate</string>
+    <string name="location_precision_city">City only</string>
+    <string name="location_precision_exact_hint">As precise as this phone can tell</string>
+    <string name="location_precision_approximate_hint">Within about 600 m, and the same while you stay in one area. Your partner can see when you move into another area, a little after you do. If you stay right at the edge of an area, it can switch back and forth.</string>
+    <string name="location_precision_city_hint">Only the area, to within about 16 km. Your partner can see when you move into another area, a little after you do.</string>
+    <string name="location_precision_coarse_only">This phone allows only an approximate location for Nook.</string>
+
+    <!-- The partner's share. -->
+    <string name="location_partner">Your partner</string>
+    <string name="location_partner_none">Your partner is not sharing their location.</string>
+    <string name="location_partner_sharing">Sharing with you until %1$s</string>
+    <string name="location_partner_once">Shared once</string>
+    <string name="location_partner_precision">%1$s, accurate to about %2$s</string>
+    <string name="location_partner_silent">Location turned off on your partner\'s phone, or it is out of reach</string>
+    <string name="location_partner_low_battery">Their battery is low, so updates are slower</string>
+    <string name="location_stop_seeing">Stop seeing</string>
+    <string name="location_open_maps">Open in another maps app</string>
+    <string name="location_ended_stopped">Your partner stopped sharing. Their location is no longer on this phone.</string>
+    <string name="location_ended_expired">The share ended on time. Their location is no longer on this phone.</string>
+    <string name="location_ended_unavailable">The share ended. Their location is no longer on this phone.</string>
+    <string name="location_ended_by_me">You stopped seeing it. Their location is no longer on this phone.</string>
+    <string name="location_ended_ok">OK</string>
+    <string name="location_freshness_now">Updated just now</string>
+    <plurals name="location_freshness_seconds">
+        <item quantity="one">Updated %d second ago</item>
+        <item quantity="other">Updated %d seconds ago</item>
+    </plurals>
+    <plurals name="location_freshness_minutes">
+        <item quantity="one">Updated %d minute ago</item>
+        <item quantity="other">Updated %d minutes ago</item>
+    </plurals>
+    <plurals name="location_freshness_hours">
+        <item quantity="one">Updated %d hour ago</item>
+        <item quantity="other">Updated %d hours ago</item>
+    </plurals>
+    <string name="location_meters">%1$d m</string>
+    <string name="location_kilometers">%1$s km</string>
+    <string name="location_distance">%1$s away, %2$s</string>
+    <string name="location_radar">Radar: your partner relative to you</string>
+    <string name="location_radar_no_own">Turn on \u201cUse my position for distance\u201d below to see how far away and in which direction.</string>
+    <string name="location_radar_no_access">Distance needs this phone\'s location, which Nook cannot read now.</string>
+    <string name="location_radar_waiting">Finding this phone\'s position\u2026</string>
+    <string name="location_compass_n">north</string>
+    <string name="location_compass_ne">north-east</string>
+    <string name="location_compass_e">east</string>
+    <string name="location_compass_se">south-east</string>
+    <string name="location_compass_s">south</string>
+    <string name="location_compass_sw">south-west</string>
+    <string name="location_compass_w">west</string>
+    <string name="location_compass_nw">north-west</string>
+
+    <!-- Open in another maps app: explicit tap, then this warning. -->
+    <string name="location_maps_title">Open in another app?</string>
+    <string name="location_maps_body">The other app will see your partner\'s location and may keep it or send it elsewhere. Nook cannot control what it does.</string>
+    <string name="location_maps_open">Open</string>
+    <string name="location_maps_none">No maps app on this phone can open it.</string>
+
+    <!-- Settings on the Location screen. -->
+    <string name="location_settings">Location settings</string>
+    <string name="location_setting_pause">Pause location features</string>
+    <string name="location_setting_pause_hint">Stops your share and declines requests. You can still see your partner\'s.</string>
+    <string name="location_setting_never">Never accept location requests</string>
+    <string name="location_setting_never_hint">Requests are declined without asking you</string>
+    <string name="location_setting_own">Use my position for distance</string>
+    <string name="location_setting_own_hint">Read on this phone only while this screen is open. Never sent.</string>
+
+    <!-- Permission steps. -->
+    <string name="location_permission_title">Before you share</string>
+    <string name="location_permission_body">Nook reads your location only while you share it, shows a notification the whole time, and sends it end-to-end encrypted to your partner\'s phone. A relay, if your connection uses one, sees only encrypted bytes. Android will ask next; choose \u201cWhile using the app\u201d. Nook never asks for location all the time.</string>
+    <string name="location_permission_continue">Continue</string>
+    <string name="location_notifications_title">One more step</string>
+    <string name="location_notifications_body">A share always shows a notification you can stop it from, so Nook needs to post notifications. Android will ask next.</string>
+
+    <!-- Problems. -->
+    <string name="location_problem_not_paired">Location works with a verified partner only.</string>
+    <string name="location_problem_paused">Location features are paused. Turn the pause off to share.</string>
+    <string name="location_problem_permission">Nook has no permission to read your location. You can allow it in the system settings.</string>
+    <string name="location_problem_off">Location is turned off on this phone.</string>
+    <string name="location_problem_not_connected">Your partner\'s phone is not connected right now, or its Nook does not have location yet.</string>
+    <string name="location_problem_already">You are already sharing.</string>
+    <string name="location_problem_locked">Nook is locked. Unlock it and try again.</string>
+    <string name="location_problem_no_fix">This phone could not find its position. Try again outside or near a window.</string>
+    <string name="location_problem_busy">That did not go through. Try again in a moment.</string>
+    <string name="location_problem_notifications">Notifications are off for Nook, and a share always shows one. Turn them on in the system settings.</string>
+    <string name="location_problem_no_indicator">Your share stopped because Nook could not show its notification. A share always shows one: turn notifications for Nook, and for location sharing, on in the system settings.</string>
+    <string name="location_problem_service">Android did not allow the sharing notice to start, so nothing is being read. Open this screen again to retry.</string>
+    <string name="location_problem_dismiss">Dismiss</string>
+
+    <!-- A share interrupted by Nook's process ending: never resumed by itself (ADR-106 amendment 2). -->
+    <string name="location_interrupted">Your location sharing was interrupted. Resume sharing?</string>
+    <string name="location_interrupted_hint">Nothing is shared until you resume. If you do nothing, it ends at %1$s.</string>
+    <string name="location_interrupted_resume">Resume</string>
+
+    <!-- Banners and the Our space card. -->
+    <string name="location_banner_own">Sharing your location until %1$s</string>
+    <string name="location_banner_partner">Your partner is sharing their location with you</string>
+    <string name="location_banner_incoming">Your partner asked to see your location</string>
+    <string name="location_banner_open">View</string>
+    <string name="location_card_idle">Share where you are, for as long as you choose</string>
+    <string name="location_card_both">You are both sharing</string>
+</resources>

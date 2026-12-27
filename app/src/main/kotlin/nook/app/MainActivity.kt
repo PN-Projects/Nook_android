@@ -1,16 +1,21 @@
 package nook.app
 
 import android.os.Bundle
+import androidx.activity.compose.ReportDrawn
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
+import nook.app.perf.FrameWatch
 import nook.app.pip.PipBlank
 import nook.app.pip.PipHost
 import nook.app.root.AppRoot
+import nook.core.common.log.NookLogger
 import nook.core.designsystem.pip.LocalPictureInPicture
 import nook.core.designsystem.secure.CaptureWatch
 import nook.core.designsystem.secure.SecureWindow
@@ -68,6 +73,12 @@ class MainActivity : FragmentActivity() {
     @Inject
     lateinit var watchCoordinator: WatchCoordinator
 
+    /** ADR-111: debug builds log frame counts (JankStats) through it; release binds the no-op logger. */
+    @Inject
+    lateinit var logger: NookLogger
+
+    private var frames: AutoCloseable? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         SecureWindow.apply(this)
         enableEdgeToEdge()
@@ -89,6 +100,10 @@ class MainActivity : FragmentActivity() {
         pip.start()
         setContent {
             NookTheme {
+                // ADR-111: start-up is fully drawn when the lock screen shows; an unlocked start reports it when the
+                // conversation's first window is on screen (ChatScreen), so the measured start includes that read.
+                val lock by lockController.state.collectAsStateWithLifecycle()
+                if (lock != LockState.Unlocked) ReportDrawn()
                 CompositionLocalProvider(LocalPictureInPicture provides pip.inPictureInPicture) {
                     LockGate(lockController, authenticator) {
                         // Inside the gate: the accelerometer is read only while the app is unlocked and on screen.
@@ -105,9 +120,12 @@ class MainActivity : FragmentActivity() {
     override fun onStart() {
         super.onStart()
         captureWatch = CaptureWatch.attach(this)
+        frames = FrameWatch.attach(this, logger)
     }
 
     override fun onStop() {
+        frames?.close()
+        frames = null
         captureWatch?.close()
         captureWatch = null
         super.onStop()

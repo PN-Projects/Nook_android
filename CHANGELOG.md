@@ -2,6 +2,83 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Release Readiness (2026-12-25)
+
+### Added
+- **Smaller downloads per phone** (ADR-112). Each release now has an APK for 64-bit ARM, 32-bit ARM and x86_64 next to the universal APK, all signed with the same key. The release job checks every APK's signer against the pinned certificate and that each holds only its own native libraries. Installed copies update to the APK for their phone; the universal APK stays for anyone unsure.
+- **Software bill of materials.** Every build makes a CycloneDX 1.5 SBOM of the release build's libraries, with each library's checksum as pinned for dependency verification and the graph between them. Each release attaches it as `Nook-<version>-sbom.cdx.json`, checked against the dependency allowlist, and `SHA256SUMS.txt` now lists it with every APK.
+- **Settings › About this copy** shows the signing certificate of the copy you are running, in the same form `apksigner` prints, and says whether it is the official release key. It says plainly that a copy that isn't Nook's could show anything there.
+- **Plain app icon** (FR-SEC-5). Settings › Quick lock and discretion can show Nook on the home screen as "Corner" with a plain original icon. It opens the same app, with the same lock and screen protection. The planned "Notes" label is dropped, because it would make Nook pass for another app.
+- **Install guide for your partner** (docs/INSTALL.md): which file to download, how to check `SHA256SUMS.txt`, how to check the signing fingerprint with `apksigner` or in the app, then install, pair and update.
+- **Release report template** (docs/release-reports/TEMPLATE.md) for the PRD acceptance run on two real phones, with what emulator, JVM and CI runs already cover.
+- The build now refuses a release build type without R8, without resource shrinking, or debuggable.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. A local unsigned split build gave the four APKs with the right native libraries (arm64 31 MB against 74 MB universal); the signed split APKs, their checks and the attached SBOM run only in the release job on `main`. How home screens react when the plain icon is switched (icon refresh, a dropped shortcut) and the About section on real phones have not been seen. The two-phone acceptance run is still to be done.
+
+## Speed and Smoothness (2026-12-25)
+
+### Added
+- **A baseline profile ships with the app** (ADR-111). After it is installed (on first start), Android compiles Nook's hot paths ahead of time during its next background optimization, so later launches, scrolling and the call screen start from compiled code; the very first launches after installing still run partly interpreted. Not yet measured on a device. A starter profile covers Nook's code now; a new `:baselineprofile` module regenerates a measured one on a phone (`./gradlew :app:generateBaselineProfile`) and measures cold start and frame timing with and without it. The measurement builds install as a separate app (their own id, updater off, debug key only), and the generator places a call only when asked. No library is added to the release APK.
+- **The conversation redraws only what changed.** Messages are compared by value and an unchanged message keeps its place in memory between reads, so a new message, a tick or a reaction redraws that bubble alone instead of every bubble on screen. An open photo no longer reloads when another message changes.
+- **Blurred previews are decoded once**, also while a photo or video is still arriving, and kept in a small memory-only cache while the conversation is open (never on disk, dropped when Nook locks). A message that is deleted or disappears takes its preview out of that cache at once.
+- **Coming back to the conversation shows it straight away**: no blank flash, the scroll position is kept, and messages you had scrolled away from are not marked read by the return.
+- **The call timer turns over exactly on the second**, and only the timer pill redraws. The call screen's state now counts as stable for Compose, so its parts skip redrawing when nothing they show changed.
+- **The player's controls redraw only the time row** while a film plays, instead of the whole player four times a second, and the controls' fade redraws nothing.
+- **Faster start.** Four background engines (sealed letters, the shared sky, daily questions, games) are created just after start-up on a background thread instead of before the first frame. The lock, the secure window and the screenshot and discreet choices are still set up first. Start-up reports "fully drawn" when the lock screen or the first messages are on screen.
+- **Developer tools, debug builds only:** StrictMode reports main-thread disk and network access, JankStats logs frame counts (never content), and `-Pnook.composeReports` writes the Compose compiler's stability report. ENGINEERING_STANDARDS.md has a new UI and start-up performance section.
+
+### Not verified
+- Checked in JVM tests and build-time reports only; not on emulators or real phones. The baseline profile has not been generated or measured on a device yet, and no start-up or frame-time number is claimed.
+
+## Date Planner and Our Story (2026-12-25)
+
+### Added
+- **Plans in Our space** (ADR-110): two tabs, Dates and Our story, with a verified partner. Both ride the shared collections engine inside the chat ratchet (types 0x0204 and 0x0205); no new Caps bit or chat type.
+- **Dates.** Seven kinds (movie night, cook together, dinner, sleep call, workout, study, just talk), the time shown in both time zones side by side (the partner's only while they share their local time), weekly recurrence and a reminder.
+- **Accept or suggest another time.** A suggestion is one register write. Accepting starts a new round, so an acceptance made at the same time as a new suggestion wins on both phones.
+- **Find a time.** The next hour in the coming week when both of you are usually awake, from the sleep hours you both share. Without them the button is off and says what is missing. Computed on the phone; nothing is sent.
+- **Reminders on each phone.** Local alarms (inexact from Android 12, no exact-alarm permission). They follow every edit made on either phone and are armed again after a reboot from a wrapped list of times only. The notification says "A date is coming up" and nothing else.
+- **Starting a due date** offers the matching action: a sleep or private call for a sleep call, Watch together for movie night, a call for the others.
+- **Our story.** A shared timeline of moments with a day, a note and a vault photo by reference only (the photo is never copied, and view-once, protected or timed media cannot be chosen). Newest first, 30 at a time.
+- **Suggested moments.** "Our first message", "Our first call" and "100 hours on calls", from the times on this phone since you paired. They are offered, never added, and only when known exactly (the call log keeps 200 calls).
+- Bounds: 500 dates and 1,000 moments present, both phones' together as this phone sees them; titles of 60 characters, notes of 280.
+
+### Security
+- A weekly date carries the saver's time zone only while they share "Local time and time zone"; a one-off date never does. A JVM test checks every payload on the wire.
+- New storage queries read times and blurred thumbnails only, and skip view-once, sender-protected, disappearing and deleted messages. The reminder mirror uses its own Keystore key and label.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The alarm, the boot receiver, the notification and the screens have not been seen on a device, and there is no Compose UI test.
+
+## Live Location, Part 1 (2026-12-25)
+
+### Added
+- **Share your location live** (ADR-106, M9E). For 15 minutes, 1 hour, 4 hours, 8 hours, 24 hours, until midnight, or a custom length, never more than 24 hours. Extend it, change how precise it is, or stop it with one tap at any time.
+- **Choose how precise.** Exact; Approximate, a point within about 600 m that stays the same while you stay in one area (your partner can see when you move into another area, a little after you do); or City only, within about 16 km.
+- **Share once and ask.** Send a single snapshot, or ask for your partner's location. They choose how long and how precisely, or decline. "Never accept location requests" and "Pause location features" are on the Location screen; "Pause all sharing" pauses location too.
+- **Always visible.** While you share, a notification says who sees your location and when it ends, with Stop. Discreet mode shortens it to "Location sharing is on" but never hides it. Both phones show a banner while any share runs, and Our space shows a location card.
+- **Seeing your partner.** A radar shows how far away and in which direction (when you turn on "Use my position for distance", which never leaves your phone), how precise and how fresh the position is, and says when their location went quiet. There are no maps and no map downloads; "Open in another maps app" is there if you want it, after a warning.
+- **Ends on time on both phones.** Each phone ends the share at its end time by itself, and your partner's phone then deletes the position and the short trail it kept in memory. A share survives Nook being closed by the system until its end. Chat shows when sharing started and ended, never where.
+- Location is read through Android's own location service only, slower when you are still or your battery is below 15 percent (and both phones show that), and only while the notification shows. Nook never asks for location all the time. Updates travel only while both phones are connected (Caps bit 31, the location channel); nothing is kept on a server, and a relay, if your connection uses one, passes on only encrypted bytes.
+
+### Fixed (security re-review, before release)
+- **Nothing restarts by itself.** If Android closes Nook while you share, sharing does not come back on its own: Nook shows "Your location sharing was interrupted. Resume sharing?" with Resume and Stop, and nothing is shared until you tap Resume. If you force-stop Nook, sharing simply ends.
+- **A stop holds even if saving fails.** If Nook cannot save that you stopped, it erases what it had saved instead, so an older record can never bring a share back.
+- **Precision that is the same every time.** Approximate now puts a place in the same area whatever route led there, with area edges in places only your two phones' pairing decides, and shows a change of area a little after you cross it. It is within about 600 m; City only within about 16 km. Approximate and City send at one steady pace whether you are still or moving.
+- **Stops get through.** A stop is sent again each time your phones connect until the share would have ended, and your partner stopping it also ends a share that was interrupted.
+- Share once stops looking for your position as soon as you leave the Location screen.
+
+### Fixed (security review, before release)
+- **A stop is final.** A share you stopped while Nook was locked could come back after Android closed Nook. Stopping now records it, even while Nook is locked, before anything else, and a share is only resumed if that record says it is still running.
+- **No sharing without the notification.** Sharing now checks every second, and before every update, that its notification is really on screen. It does not start, and it stops and tells you why, if notifications or the location channel are turned off for Nook. If you swipe the notification away (Android 14 and later), it comes back at once, and nothing is sent until it does.
+- **Ends on time even in deep sleep.** Both phones check the end time against a clock that keeps running while the phone sleeps, so nothing is sent after the end and an ended share cannot be extended back to life.
+- **Stops get through.** A stop that could not be sent is retried, keeps across Nook being closed, and goes out at the next connection; "Stop seeing" works the same way and the share is not shown again.
+- A share that resumes after Android closed Nook while it was locked no longer goes quiet on your partner's phone, a moved clock does not lengthen a share that resumes, and the share sheet says that your partner sees when your battery is low.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones.
+
 ## More Room for Feature Bits (2026-12-25)
 
 ### Changed

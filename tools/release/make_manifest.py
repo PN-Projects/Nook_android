@@ -183,6 +183,21 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(lines[2], f"apk=universal Nook-0.1.3-universal.apk 9 {hashlib.sha256(b'apk-bytes').hexdigest()}")
         self.assertEqual(lines[3], "note=Show when the phone is offline")
 
+    def test_build_with_abi_splits(self):
+        # ADR-112: the release ships one APK per ABI next to the universal one; every one is listed, the SBOM and
+        # checksums are not, and the app picks the phone's ABI first (UpdateManifest.pickApk).
+        names = ["arm64-v8a", "armeabi-v7a", "universal", "x86_64"]
+        with tempfile.TemporaryDirectory() as d:
+            for abi in names:
+                with open(os.path.join(d, f"Nook-0.1.3-{abi}.apk"), "wb") as f:
+                    f.write(abi.encode())
+            open(os.path.join(d, "Nook-0.1.3-sbom.cdx.json"), "w").close()
+            open(os.path.join(d, "SHA256SUMS.txt"), "w").close()
+            text = build("0.1.3", d, "", "Nook")
+        apks = [line.split(" ")[0].removeprefix("apk=") for line in text.splitlines() if line.startswith("apk=")]
+        self.assertEqual(apks, names)
+        check(text, "Nook")
+
     def test_build_refuses(self):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaises(ManifestError):

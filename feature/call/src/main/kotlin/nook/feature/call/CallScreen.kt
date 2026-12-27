@@ -44,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -464,16 +465,19 @@ internal fun statusText(view: CallView): String = when (view.state) {
 
 @Composable
 private fun StatusPill(view: CallView) {
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val since = view.connectedAtMillis
-    LaunchedEffect(since) {
+    // ADR-111: the clock wakes on each whole second of the call (CallClock), so the shown time turns over on time and
+    // the pill recomposes once a second, not on an unaligned timer; the text is formatted once per shown second.
+    val seconds by produceState(since?.let { CallClock.elapsedSeconds(System.currentTimeMillis() - it) }, since) {
         while (since != null) {
-            now = System.currentTimeMillis()
-            delay(TICK_MILLIS)
+            val elapsed = System.currentTimeMillis() - since
+            value = CallClock.elapsedSeconds(elapsed)
+            delay(CallClock.untilNextSecond(elapsed))
         }
     }
+    val clock = remember(seconds) { seconds?.let { duration(it * MILLIS_PER_SECOND) } }
     val parts = buildList {
-        if (since != null) add(duration(now - since))
+        clock?.let(::add)
         when (view.path) {
             PathKind.Direct -> add(stringResource(R.string.call_path_direct))
             PathKind.Relayed -> add(stringResource(R.string.call_path_relayed))
@@ -664,7 +668,6 @@ private const val HALF = 0.5f
 private const val HIDE_AFTER_MILLIS = 4_000L
 private const val FADE_MILLIS = 220
 private const val CONTROL_ALPHA = 0.18f
-private const val TICK_MILLIS = 1_000L
 private const val MILLIS_PER_SECOND = 1_000L
 private const val SECONDS_PER_MINUTE = 60L
 private const val SECONDS_PER_HOUR = 3_600L

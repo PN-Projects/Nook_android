@@ -38,6 +38,11 @@ EXPECTED_PERMISSIONS = {
     # Capture Shield (ADR-101): Android 14's screenshot and Android 15's recording callbacks; normal, install-time.
     "android.permission.DETECT_SCREEN_CAPTURE",
     "android.permission.DETECT_SCREEN_RECORDING",
+    # Live location, part 1 (ADR-106): asked step by step at the first share, while in use only (never background
+    # location); the typed permission of the visible location service.
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.FOREGROUND_SERVICE_LOCATION",
 }
 IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 HEX_TOKEN = re.compile(r"(?<![\w:.])[0-9a-f:]{2,39}(?![\w:.])", re.IGNORECASE)

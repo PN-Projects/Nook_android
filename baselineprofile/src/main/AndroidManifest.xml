@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ADR-111: the generator's test APK. It declares nothing; it drives the app under test through UiAutomator. -->
+<manifest />

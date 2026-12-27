@@ -64,3 +64,11 @@ android.permission.DETECT_SCREEN_RECORDING
 # Delivery hold (ADR-084): a foreground service of type dataSync for at most two minutes after Nook leaves the screen
 # with something still on its way. Normal protection; it grants no data access.
 android.permission.FOREGROUND_SERVICE_DATA_SYNC
+
+# M9E live location, part 1 (ADR-106, LOCATION_SHARING.md section 4). Runtime permissions asked step by step, only
+# when the person first shares; never background location (no ACCESS_BACKGROUND_LOCATION). Coarse alone limits every
+# share to Approximate or City. FOREGROUND_SERVICE_LOCATION (normal) is the typed permission of the visible location
+# service, whose persistent notification names who sees the location and when it ends, with a one-tap Stop.
+android.permission.ACCESS_FINE_LOCATION
+android.permission.ACCESS_COARSE_LOCATION
+android.permission.FOREGROUND_SERVICE_LOCATION

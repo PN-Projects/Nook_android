@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import nook.core.common.platform.NotificationQuiet
 import nook.core.designsystem.secure.DiscreetNotice
+import nook.core.designsystem.secure.NoticeOpen
 import nook.core.designsystem.secure.NoticeText
 import nook.core.history.RestoreStatus
 import nook.core.storage.notice.NoticeMirror
@@ -87,7 +88,7 @@ object RestoreDelayNotice {
         val wanted = choice.known() && !choice.hidden() && !NotificationQuiet.quiet.value
         if (!wanted || !allowed(context)) return
         ensureChannel(context)
-        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
+        val launch = NoticeOpen.intent(context) ?: return
         val open = PendingIntent.getActivity(
             context,
             REQUEST_OPEN,

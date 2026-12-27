@@ -13,6 +13,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import nook.core.common.platform.NotificationQuiet
 import nook.core.designsystem.secure.DiscreetNotice
+import nook.core.designsystem.secure.NoticeOpen
 import nook.core.designsystem.secure.NoticeText
 import nook.core.storage.notice.NoticeMirror
 
@@ -32,7 +33,7 @@ class AndroidRevealNotifier(context: Context) : RevealNotifier {
         val wanted = choice.known() && !choice.hidden() && !NotificationQuiet.quiet.value
         if (!wanted || inForeground() || !allowed()) return
         ensureChannel()
-        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
+        val launch = NoticeOpen.intent(context) ?: return
         val open = PendingIntent.getActivity(
             context,
             REQUEST_OPEN,

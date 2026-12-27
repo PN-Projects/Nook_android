@@ -4,7 +4,8 @@
   - no cloud backup or device transfer (allowBackup, fullBackupContent and dataExtractionRules exclude everything)
   - other apps may not capture Nook's audio playback (allowAudioPlaybackCapture; calls and private media, F4)
   - no cleartext traffic; user-installed CAs are not trusted (network_security_config)
-  - only the launcher activity is exported; no URL schemes or app links; empty task affinity (no task hijacking)
+  - only the main activity and its two launcher aliases are exported; no URL schemes or app links; empty task
+    affinity (no task hijacking)
   - no library initializer that can reach the network (emoji2 would ask the system font provider, which on phones
     with Google services is Play Services, to download an emoji font)
   - permissions are added only by the milestone that needs them, each allow-listed in config/manifest
@@ -59,20 +60,55 @@
           recreating the activity inside the window is avoided (PipHost also takes such a window over if one happens).
           Its actions are immutable broadcasts to a receiver registered at runtime, not exported: nothing new here
           is exported and no permission is added.
+          ADR-112: not exported. Other apps and the launcher reach it only through the two launcher aliases below;
+          Nook's own notifications name it directly (NoticeOpen), as it is never disabled.
         -->
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|locale|layoutDirection|fontScale"
-            android:exported="true"
+            android:exported="false"
             android:launchMode="singleTask"
             android:supportsPictureInPicture="true"
             android:theme="@style/Theme.Nook"
-            android:windowSoftInputMode="adjustResize">
+            android:windowSoftInputMode="adjustResize" />
+
+        <!--
+          ADR-112 (FR-SEC-5): the launcher entry is one of two aliases of MainActivity, so the person can switch Nook's
+          home screen label and icon to a neutral one in Settings > Privacy and back (LauncherIcon, feature:lock, via
+          PackageManager.setComponentEnabledSetting with DONT_KILL_APP; the new entry is enabled before the old one is
+          disabled, so there is never none). Exactly one is enabled; the manifest default is the ordinary one.
+          Both are exported only because the launcher must start them; they carry no data, no URL scheme and no other
+          intent filter, and they open the same activity with the same secure-window rules (ADR-059). Each is
+          allow-listed in config/manifest/exported-allowlist.txt; MainActivity itself is not exported.
+        -->
+        <activity-alias
+            android:name=".Launcher"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher"
+            android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+
+        <!-- A neutral label (nook.discreetLabel) and a Nook-owned plain icon that imitate no other app (ADR-098 item 8). -->
+        <activity-alias
+            android:name=".DiscreetLauncher"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_discreet"
+            android:label="@string/discreet_launcher_label"
+            android:roundIcon="@mipmap/ic_launcher_discreet"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
 
         <!--
           Security (ADR-084): not exported, so only Nook's own intents reach it. Holds no key and no session; it keeps

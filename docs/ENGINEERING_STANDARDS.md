@@ -59,6 +59,25 @@ Additional rules:
 - UI lists use stable keys, immutable models, and avoid recomposition storms; high-frequency state is conflated.
 - Measure before optimizing beyond these rules; record benchmark results in /docs/perf when a bound is claimed.
 
+### 3.1 UI and start-up performance (ADR-111)
+
+Nook must feel instant: no lag on launch, while scrolling the conversation, on the call screen or in the player. The rules follow Android's published guidance: "App startup time" and "Baseline Profiles overview" (developer.android.com/topic/performance), "Jetpack Compose performance" and "Stability in Compose" (developer.android.com/develop/ui/compose/performance), and "JankStats" (developer.android.com/topic/performance/jankstats).
+
+| Concern | Required approach |
+|---------|-------------------|
+| Interpreted code on first launch | Ship a baseline profile (app/src/main/baseline-prof.txt, plus the generated one in app/src/main/generated/baselineProfiles); profileinstaller installs it on sideloaded APKs. Regenerate it on a device with `./gradlew :app:generateBaselineProfile` after a change to a hot path. |
+| Start-up work | Application.onCreate keeps only what must exist before the first window (crash policy, secure window and screenshot choice, discreet mode, the lock and its lifecycle observer, receivers). Engines that only react to stored state are created after it, off the main thread. Never defer anything security-critical. |
+| Start-up marker | The activity reports fully drawn (FullyDrawnReporter: `ReportDrawn`, `ReportDrawnWhen`) when the lock screen shows or the conversation's first window is on screen, so time to full display measures real content. |
+| UI models | Immutable values compared by value: `@Immutable` data classes, byte arrays compared by content in `equals`; library value types the compiler cannot infer are listed in config/compose/stability.conf. A model whose `equals` is identity defeats skipping. |
+| Re-read lists | Keep the instance of every unchanged row between reads (structural sharing, O(n)); a StateFlow then drops an equal window, and Compose skips unchanged rows by reference. |
+| Lazy lists | Every `items` call has a stable `key` and a `contentType`. |
+| Derived values | `remember(keys)` for values computed from parameters; `derivedStateOf` for values computed from state that changes more often than the result (scroll position to a Boolean, an alpha to "visible"). |
+| High-frequency state | Read it in the narrowest scope: a lambda read in a small composable, `Modifier.offset { }`, `graphicsLayer { }` or a draw block, never at the top of a screen. Poll only while something is shown, and format text once per shown unit (a second), not per tick. Clocks wake on the unit boundary. |
+| Composition | No I/O, no regex, no `String.format` per frame and no large allocations while composing; decode images off the composition path or once, at display size. |
+| Images | Decoded at the size they are shown. Rendering caches are memory-only, bounded (entries and bytes), scoped to a screen or cleared on lock (INTIMATE_MEDIA_PROTECTION.md row 7); never a disk cache. |
+| Main thread | No disk or network access. Debug builds run StrictMode (penalty log) to catch violations. |
+| Measurement | Debug builds log JankStats frame summaries (counts only, never content). Device numbers come from :baselineprofile's StartupBenchmark (cold start and journey frame timing, with and without the profile) and go to docs/perf with the device named; no number is claimed without a run. `-Pnook.composeReports` writes the Compose compiler's stability report per module (build/reports/compose) for debug compiles. |
+
 ## 4. Scalability Rules
 
 - All unbounded growth is forbidden: every list, queue, cache, log, and table has a cap or retention policy.

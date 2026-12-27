@@ -49,7 +49,9 @@ class MemorySharedStore : SharedStore {
         val savedItems = TreeMap(items)
         val savedSettings = HashMap(settings)
         try {
-            Outcome.Success(block(Tx())).also { changes.value++ }
+            // As Room's invalidation: the item queries re-emit only after a transaction that wrote items.
+            val tx = Tx()
+            Outcome.Success(block(tx)).also { if (tx.itemsWritten) changes.value++ }
         } catch (@Suppress("TooGenericExceptionCaught") error: RuntimeException) {
             // As a database transaction: whatever the block throws (a Refused write included) rolls everything back.
             collections = savedCollections
@@ -94,6 +96,8 @@ class MemorySharedStore : SharedStore {
 
     @Suppress("TooManyFunctions")
     private inner class Tx : SharedTx {
+        var itemsWritten = false
+
         override fun collection(collection: String) = collections[collection]
 
         override fun putCollection(collection: SharedCollectionEntity) {
@@ -133,10 +137,12 @@ class MemorySharedStore : SharedStore {
 
         override fun putItem(item: SharedItemEntity) {
             items[item.collection to item.item] = item
+            itemsWritten = true
         }
 
         override fun deleteItem(collection: String, item: String) {
             items.remove(collection to item)
+            itemsWritten = true
         }
 
         override fun gcPending(collection: String, after: String, limit: Int) =
@@ -158,6 +164,8 @@ class MemorySharedStore : SharedStore {
             settings.remove(key)
         }
 
+        override fun presentItems(collection: String, limit: Int) = visible(collection).take(limit)
+
         override fun itemsAfter(collection: String, after: String, limit: Int) =
             items.subMap(collection to after, false, collection to "\uFFFF", true).values.take(limit)
 
@@ -168,6 +176,7 @@ class MemorySharedStore : SharedStore {
         override fun deleteCollection(collection: String) {
             ops.keys.removeIf { it.first == collection }
             items.keys.removeIf { it.first == collection }
+            itemsWritten = true
             collections.remove(collection)
         }
     }

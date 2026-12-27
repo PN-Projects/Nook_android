@@ -883,6 +883,96 @@ class PeerSessionManagerTest {
         assertNull(world.a.manager.link.value)
     }
 
+    @Test
+    fun locationPayloadsFlowBetweenPhonesThatBothAnnouncedLocation() = runTest {
+        // ADR-106: the location channel carries traffic, sealed under its own keys and sliding window.
+        val world = world(aFeatures = ProtocolFeatures.LOCATION, bFeatures = ProtocolFeatures.LOCATION)
+        val toB = mutableListOf<LocationInbound>()
+        backgroundScope.launch { world.b.manager.locationInbound.collect { toB += it } }
+        openRoom(world)
+        val epoch = world.a.epoch()
+        val payload = ByteArray(LocationTransport.LOCATION_PAYLOAD_SIZE) { it.toByte() }
+        assertEquals(ChatSend.Sent, world.a.manager.sendLocation(epoch, payload))
+        runCurrent()
+        assertArrayEquals(payload, toB.single().payload)
+        assertEquals("payloads are redacted", "LocationInbound(${world.b.epoch()}, size=64)", toB.single().toString())
+        assertEquals("one size only", ChatSend.Closed, world.a.manager.sendLocation(epoch, ByteArray(63)))
+        assertEquals(ChatSend.Closed, world.a.manager.sendLocation(epoch + 1, payload))
+        world.both.forEach { assertNotNull("the session stays up", it.manager.link.value) }
+    }
+
+    @Test
+    fun locationIsNeverSentToAnOlderPartnerWithoutTheBit() = runTest {
+        // ADR-106: a partner that did not announce bit 31 never receives a location message, either way.
+        val world = world(aFeatures = ProtocolFeatures.LOCATION)
+        var frames = 0
+        world.network.onFrame = { _, channel, frame ->
+            if (channel == SessionChannel.Location) frames++
+            frame
+        }
+        openRoom(world)
+        val payload = ByteArray(LocationTransport.LOCATION_PAYLOAD_SIZE)
+        assertEquals(ChatSend.Closed, world.a.manager.sendLocation(world.a.epoch(), payload))
+        assertEquals(ChatSend.Closed, world.b.manager.sendLocation(world.b.epoch(), payload))
+        runCurrent()
+        assertEquals("nothing crossed the location channel", 0, frames)
+        world.both.forEach { assertNotNull("the session stays up", it.manager.link.value) }
+    }
+
+    @Test
+    fun locationFromAPartnerThatNeverAnnouncedItIsASecurityFailure() = runTest {
+        val world = world(
+            aFeatures = ProtocolFeatures.LOCATION,
+            bFeatures = ProtocolFeatures.LOCATION,
+            bAnnounced = 0,
+        )
+        openRoom(world)
+        val payload = ByteArray(LocationTransport.LOCATION_PAYLOAD_SIZE)
+        assertEquals(ChatSend.Sent, world.b.manager.sendLocation(world.b.epoch(), payload))
+        settle()
+        assertTrue(world.a.manager.room.value.securityAlert)
+        assertNull(world.a.manager.link.value)
+    }
+
+    @Test
+    fun aReplayedLocationFrameEndsTheSessionAsASecurityFailure() = runTest {
+        // PROTOCOL.md section 4 (ADR-106 item 6): a replay on the location channel is an attack, as on the overlay.
+        val world = world(aFeatures = ProtocolFeatures.LOCATION, bFeatures = ProtocolFeatures.LOCATION)
+        val toB = mutableListOf<LocationInbound>()
+        backgroundScope.launch { world.b.manager.locationInbound.collect { toB += it } }
+        var captured: ByteArray? = null
+        world.network.onFrame = { _, channel, frame ->
+            if (channel == SessionChannel.Location) captured = frame.copyOf()
+            frame
+        }
+        openRoom(world)
+        val payload = ByteArray(LocationTransport.LOCATION_PAYLOAD_SIZE)
+        assertEquals(ChatSend.Sent, world.a.manager.sendLocation(world.a.epoch(), payload))
+        runCurrent()
+        assertEquals(1, toB.size)
+        world.network.inject(world.b.engine, SessionChannel.Location, checkNotNull(captured))
+        settle()
+        assertEquals(1, toB.size)
+        assertTrue(world.b.manager.room.value.securityAlert)
+        assertNull(world.b.manager.link.value)
+    }
+
+    @Test
+    fun theSessionCapsLocationFramesAndAClosedChannelStopsOnlyLocation() = runTest {
+        val world = world(aFeatures = ProtocolFeatures.LOCATION, bFeatures = ProtocolFeatures.LOCATION)
+        openRoom(world)
+        val epoch = world.a.epoch()
+        val payload = ByteArray(LocationTransport.LOCATION_PAYLOAD_SIZE)
+        val sent = (0 until 50).count { world.a.manager.sendLocation(epoch, payload) == ChatSend.Sent }
+        assertEquals(LocationTransport.LOCATION_BURST, sent)
+        world.a.connection.closeChannel(SessionChannel.Location)
+        runCurrent()
+        assertEquals("the location layer is told", epoch, world.a.manager.locationClosed.value)
+        assertEquals(ChatSend.Closed, world.a.manager.sendLocation(epoch, payload))
+        assertEquals(ChatSend.Sent, world.a.manager.sendChat(epoch, byteArrayOf(1)))
+        assertNotNull(world.a.manager.link.value)
+    }
+
     /** Lets [sender]'s Ready pass and holds its later sealed control frames (Caps first) until the test injects. */
     private fun holdCapsFrom(world: World, sender: Phone): ArrayList<ByteArray> {
         val held = ArrayList<ByteArray>()

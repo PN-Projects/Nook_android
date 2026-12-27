@@ -56,6 +56,7 @@ class AndroidLibraryConventionPlugin : Plugin<Project> {
 class AndroidComposeConventionPlugin : Plugin<Project> {
     override fun apply(target: Project): Unit = with(target) {
         pluginManager.apply("org.jetbrains.kotlin.plugin.compose")
+        configureComposeStability()
         pluginManager.withPlugin("com.android.library") {
             extensions.configure<LibraryExtension> { buildFeatures.compose = true }
         }
@@ -128,13 +129,65 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
             add("androidTestImplementation", libs.lib("androidx-test-ext-junit"))
         }
         registerHardeningChecks()
+        registerReleaseSbom()
+        requireReleaseHardening()
         registerModuleVerify(
             "testDebugUnitTest",
             "lintDebug",
             "checkReleaseManifestHardening",
             "checkDebugManifestHardening",
             "checkForbiddenDependencies",
+            "releaseSbom",
         )
+    }
+
+    /**
+     * Release hardening (ADR-112, threat model section 10 item 1): the release build type must shrink and obfuscate
+     * code (R8), shrink resources and not be debuggable. Checked once the build script's DSL is final, so a later edit
+     * that turns one off fails configuration instead of shipping quietly. Debuggable is also checked on the merged
+     * manifest by checkReleaseManifestHardening.
+     */
+    private fun Project.requireReleaseHardening() {
+        extensions.getByType(ApplicationAndroidComponentsExtension::class.java).finalizeDsl { android ->
+            val release = android.buildTypes.getByName("release")
+            val gaps = buildList {
+                if (!release.isMinifyEnabled) add("isMinifyEnabled (R8) must be true")
+                if (!release.isShrinkResources) add("isShrinkResources must be true")
+                if (release.isDebuggable) add("isDebuggable must be false")
+            }
+            check(gaps.isEmpty()) { "Release build type is not hardened (ADR-112): ${gaps.joinToString("; ")}" }
+        }
+    }
+
+    /**
+     * `releaseSbom` (ADR-112): CycloneDX JSON of the release runtime classpath at build/outputs/sbom/sbom.cdx.json.
+     * Part of the module gate, so every pull request builds it; the release pipeline attaches it to the release.
+     */
+    private fun Project.registerReleaseSbom() {
+        val android = extensions.getByType(ApplicationExtension::class.java)
+        tasks.register("releaseSbom", CycloneDxSbomTask::class.java) {
+            group = "verification"
+            description = "Writes the CycloneDX SBOM of the release runtime classpath."
+            val runtime = configurations.named("releaseRuntimeClasspath")
+            // D8 compiles the desugaring library into the APK although it is not on the runtime classpath.
+            val desugaring = configurations.matching { it.name == "coreLibraryDesugaring" }
+            graph.set(
+                runtime.flatMap { configuration ->
+                    configuration.incoming.resolutionResult.rootComponent.map { root -> sbomGraph(root) }
+                }.map { lines ->
+                    val declared = desugaring.flatMap { bucket ->
+                        bucket.dependencies.filter { it.group != null && it.version != null }
+                            .map { "${it.group}:${it.name}:${it.version}" }
+                    }
+                    (lines + declared.flatMap { listOf("C $it", "D ${CycloneDxSbomTask.ROOT_REF} $it") })
+                        .distinct().sorted()
+                },
+            )
+            verificationMetadata.set(rootProject.layout.projectDirectory.file("gradle/verification-metadata.xml"))
+            applicationName.set(providers.gradleProperty("nook.displayName"))
+            applicationVersion.set(provider { android.defaultConfig.versionName ?: "unknown" })
+            output.set(layout.buildDirectory.file("outputs/sbom/sbom.cdx.json"))
+        }
     }
 
     private fun Project.registerHardeningChecks() {

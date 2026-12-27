@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Live location, part 1 (M9E, ADR-106, LOCATION_SHARING.md). Every permission is allow-listed with its reason in
+  config/manifest/permission-allowlist.txt. Location is asked step by step, only when the person first shares, and
+  never in the background: ACCESS_BACKGROUND_LOCATION is not requested (a share samples only while its foreground
+  service and persistent notification show).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Security: runtime (dangerous) permissions, granted by the person. Coarse alone limits shares to Approximate. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- Normal protection: the visible location service of a running share, with its persistent notification. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+
+    <!-- Location is optional: phones without it install Nook and simply cannot share. -->
+    <uses-feature
+        android:name="android.hardware.location"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.location.gps"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.location.network"
+        android:required="false" />
+
+    <application>
+        <!--
+          Security: not exported, so only Nook's own intents and its notification's immutable, explicit pending
+          intents reach it. Started only from a visible Nook screen; never restarted by the system (START_NOT_STICKY).
+          Holds no key: it shows the indicator and keeps the share's process alive.
+        -->
+        <service
+            android:name="nook.feature.location.LocationService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
+    </application>
+</manifest>

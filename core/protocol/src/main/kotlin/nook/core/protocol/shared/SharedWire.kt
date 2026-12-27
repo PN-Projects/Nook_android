@@ -91,6 +91,13 @@ object ProtocolFeatures {
      */
     const val BUDDY = 1L shl 30
 
+    /**
+     * Live location on the location channel (PROTOCOL.md section 15.1, ADR-106): LocationUpdate, LocationRequest,
+     * LocationAnswer and LocationStop. Both phones must announce it: a location frame from a partner that did not is a
+     * security failure of the session, as for the overlay. The last bit of the u32 Caps field.
+     */
+    const val LOCATION = 1L shl 31
+
     /** True when every bit of [feature] is set in [features]; works for all 64 bits, the sign bit (63) included. */
     fun has(features: Long, feature: Long): Boolean = features and feature == feature
 }

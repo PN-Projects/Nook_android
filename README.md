@@ -52,7 +52,9 @@ and more. Each one will arrive in a normal update.
 3. Open it. Android asks once whether your browser or file manager may install apps: allow it.
 4. Your partner does the same on their phone. You both need **Android 8.0 or newer**.
 
-Nook isn't on the Play Store. Download it only from this page. Want to make sure your copy is genuine? See
+Nook isn't on the Play Store. Download it only from this page. Want to make sure your copy is genuine? The
+[install guide](docs/INSTALL.md) walks you through it: which file to pick (the release also has smaller APKs for
+each kind of phone), the checksums, the signing fingerprint, and **Settings → About this copy** in the app. See also
 [how to check a download](SECURITY.md#check-that-a-download-is-genuine).
 
 ## 🔄 Updates

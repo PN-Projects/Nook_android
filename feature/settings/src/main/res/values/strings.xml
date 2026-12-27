@@ -54,6 +54,16 @@
     <string name="settings_privacy_capture_notice_screenshots">When screenshots are allowed and you take one in Nook, Nook tries to leave a note in your chat for your partner too. Android on this phone does not tell apps about screen recordings. Best effort.</string>
     <string name="settings_privacy_capture_notice_all">When screenshots are allowed and you take one or record the screen in Nook, Nook tries to leave a note in your chat for your partner too. Best effort: Android does not report every capture.</string>
     <string name="settings_privacy_capture_help">Applies to this phone only. Screens that show a pairing code are always protected, and so are view-once photos and videos and anything your partner protects when sending it. Nothing stops someone photographing the screen with another camera.</string>
+    <!-- About this copy: the running app's signing certificate (ADR-112) -->
+    <string name="settings_about_section">About this copy</string>
+    <string name="settings_about_signer">Signing certificate (SHA-256)</string>
+    <string name="settings_about_reading">Reading…</string>
+    <string name="settings_about_official">Signed with the official Nook release key.</string>
+    <string name="settings_about_other">Not signed with the official Nook release key. That is expected for a copy you built yourself. Otherwise, install Nook again from the official release page.</string>
+    <string name="settings_about_no_pin">This copy has no official fingerprint to compare with.</string>
+    <string name="settings_about_unknown">Nook couldn\'t read its own signature on this phone.</string>
+    <string name="settings_about_footer">Compare this with the fingerprint in Nook\'s install guide and security policy on its release page. A copy that isn\'t Nook\'s could show anything here, so check the file with apksigner before you install it.</string>
+
     <!-- In-app updates (ADR-057) -->
     <string name="settings_updates_section">App updates</string>
     <string name="settings_updates_version">You have Nook %1$s.</string>

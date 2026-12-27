@@ -10,8 +10,11 @@
 # * Accepted trade-off (ADR-058): the key is present while Gradle and its plugins run. Mitigations: dependency
 #   checksums are verified (gradle/verification-metadata.xml), no shared Gradle cache is used (cache poisoning), and
 #   every action is pinned to a commit SHA.
-# * The APK is published only if its signer matches config/release/signing-cert-sha256.txt, so a key swapped in the
-#   environment's secrets cannot silently become the signer. Devices check the signer again before installing.
+# * Every APK (the universal one and the ABI splits, ADR-112) is published only if its signer matches
+#   config/release/signing-cert-sha256.txt, so a key swapped in the environment's secrets cannot silently become the
+#   signer. Devices check the signer again before installing.
+# * The release also carries a CycloneDX SBOM of the release runtime classpath (ADR-112), checked against the
+#   dependency allowlist, and SHA256SUMS.txt covers every attached file.
 name: Release pipeline
 
 on:
@@ -66,7 +69,8 @@ jobs:
           umask 077
           printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/nook-release.p12"
       # The full milestone gate runs again on the released commit (a ruleset bypass cannot skip it). Its release build
-      # is the official one (-PnookOfficialBuild=true turns the in-app updater on) and is signed by Gradle.
+      # is the official one (-PnookOfficialBuild=true turns the in-app updater on) and is signed by Gradle, with one
+      # APK per ABI next to the universal APK (-PnookAbiSplits=true, ADR-112). The gate also writes the SBOM.
       - name: Verify, build and sign
         env:
           NOOK_RELEASE_KEYSTORE: ${{ runner.temp }}/nook-release.p12
@@ -75,28 +79,48 @@ jobs:
           NOOK_RELEASE_KEY_ALIAS: nook # not secret; as a secret it would be masked in every log line containing "nook"
         run: >-
           bash tools/ci/gradlew-retry.sh --stacktrace --continue --no-daemon --no-configuration-cache
-          verify "-PnookVersionName=$VERSION" -PnookOfficialBuild=true
+          verify "-PnookVersionName=$VERSION" -PnookOfficialBuild=true -PnookAbiSplits=true
       - name: Remove signing key
         if: always()
         run: rm -f "$RUNNER_TEMP/nook-release.p12"
-      - name: Check the signer against the pin
+      - name: Check every APK's signer against the pin
         shell: bash # -eo pipefail: a failing apksigner fails the step even through tee
         run: |
-          apk=app/build/outputs/apk/release/app-release.apk
           pin=$(grep -v '^#' config/release/signing-cert-sha256.txt | tr -d ' \r\n')
           [[ "$pin" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::config/release/signing-cert-sha256.txt is not set"; exit 1; }
           # Users check first installs against SECURITY.md, so a release never ships while it shows another value.
           grep -qxF "Release signing certificate SHA-256: \`$pin\`" SECURITY.md \
             || { echo "::error::SECURITY.md must show the pinned certificate ($pin)"; exit 1; }
-          # build-tools pinned to the version the local signing build uses; output formats differ between versions.
-          "$ANDROID_HOME/build-tools/36.1.0/apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/sig.txt"
-          grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" "$RUNNER_TEMP/sig.txt"
-          grep -q "Verified using v3 scheme (APK Signature Scheme v3): true" "$RUNNER_TEMP/sig.txt"
-          grep -qx "Number of signers: 1" "$RUNNER_TEMP/sig.txt" || { echo "::error::Expected exactly one signer"; exit 1; }
-          grep -qxF "Signer #1 certificate SHA-256 digest: $pin" "$RUNNER_TEMP/sig.txt" \
-            || { echo "::error::The APK is not signed by the pinned certificate ($pin)"; exit 1; }
-          mkdir -p dist && cp "$apk" "dist/Nook-$VERSION-universal.apk"
+          # Exactly the universal APK and one per shipped ABI (ADR-112); anything missing or extra stops the release.
+          shipped="arm64-v8a armeabi-v7a x86_64"
+          out=app/build/outputs/apk/release
+          found=$(cd "$out" && ls app-*-release.apk | sed -E 's/^app-(.+)-release\.apk$/\1/' | LC_ALL=C sort | xargs)
+          [ "$found" = "arm64-v8a armeabi-v7a universal x86_64" ] \
+            || { echo "::error::Expected the universal APK and one per ABI ($shipped), found: $found"; exit 1; }
+          mkdir -p dist
+          for abi in $found; do
+            apk="$out/app-$abi-release.apk"
+            # build-tools pinned to the version the local signing build uses; output formats differ between versions.
+            "$ANDROID_HOME/build-tools/36.1.0/apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/sig.txt"
+            grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" "$RUNNER_TEMP/sig.txt"
+            grep -q "Verified using v3 scheme (APK Signature Scheme v3): true" "$RUNNER_TEMP/sig.txt"
+            grep -qx "Number of signers: 1" "$RUNNER_TEMP/sig.txt" \
+              || { echo "::error::$abi: expected exactly one signer"; exit 1; }
+            grep -qxF "Signer #1 certificate SHA-256 digest: $pin" "$RUNNER_TEMP/sig.txt" \
+              || { echo "::error::$abi: the APK is not signed by the pinned certificate ($pin)"; exit 1; }
+            # Native libraries: the universal APK holds exactly the shipped ABIs, a split exactly its own.
+            libs=$(unzip -Z1 "$apk" | sed -n 's#^lib/\([^/]*\)/.*#\1#p' | LC_ALL=C sort -u | xargs)
+            want=$abi; [ "$abi" = universal ] && want=$shipped
+            [ "$libs" = "$want" ] || { echo "::error::$abi: native libraries for '$libs', expected '$want'"; exit 1; }
+            cp "$apk" "dist/Nook-$VERSION-$abi.apk"
+          done
           echo "CERT=$pin" >> "$GITHUB_ENV"
+      - name: SBOM
+        run: |
+          python3 tools/release/sbom_check.py selftest > /dev/null
+          python3 tools/release/sbom_check.py check app/build/outputs/sbom/sbom.cdx.json \
+            --allowlist config/dependencies/allowlist.txt --version "$VERSION"
+          cp app/build/outputs/sbom/sbom.cdx.json "dist/Nook-$VERSION-sbom.cdx.json"
       - name: Update manifest and checksums
         env:
           GH_TOKEN: ${{ github.token }}
@@ -108,7 +132,7 @@ jobs:
             --jq .body > "$RUNNER_TEMP/generated.md"
           python3 tools/release/make_manifest.py build --version "$VERSION" --dist dist --notes "$RUNNER_TEMP/generated.md"
           python3 tools/release/make_manifest.py check dist/nook-update.txt
-          (cd dist && sha256sum *.apk nook-update.txt > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          (cd dist && sha256sum *.apk *.cdx.json nook-update.txt > SHA256SUMS.txt && cat SHA256SUMS.txt)
       - name: Create tag and GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -125,17 +149,22 @@ jobs:
             echo
             echo "| File | For |"
             echo "|---|---|"
-            echo "| \`Nook-$VERSION-universal.apk\` | Android 8.0+ phones (arm64, arm, x86_64) |"
+            echo "| \`Nook-$VERSION-universal.apk\` | Android 8.0+ phones (arm64, arm, x86_64): pick this if unsure |"
+            echo "| \`Nook-$VERSION-arm64-v8a.apk\` | Smaller download for 64-bit ARM phones (almost every recent phone) |"
+            echo "| \`Nook-$VERSION-armeabi-v7a.apk\` | Smaller download for older 32-bit ARM phones |"
+            echo "| \`Nook-$VERSION-x86_64.apk\` | x86_64 emulators and devices |"
+            echo "| \`Nook-$VERSION-sbom.cdx.json\` | Software bill of materials (CycloneDX 1.5) of the release build |"
             echo "| \`nook-update.txt\` | Update manifest read by the in-app updater |"
             echo "| \`SHA256SUMS.txt\` | Checksums of the files above |"
             echo
             echo "**Signing certificate SHA-256:** \`$CERT\`"
             echo
-            echo "Check it with \`apksigner verify --print-certs Nook-$VERSION-universal.apk\` and compare it with the"
-            echo "fingerprint in SECURITY.md. Installed copies are offered this update in the app; you always confirm."
+            echo "Every APK above is signed with this one certificate. Check it with"
+            echo "\`apksigner verify --print-certs <file>.apk\` and compare it with the fingerprint in SECURITY.md;"
+            echo "docs/INSTALL.md walks through it. Installed copies are offered this update in the app; you always confirm."
             echo
             cat "$RUNNER_TEMP/generated.md"
           } > notes.md
           # Assets are uploaded before the release is published, so the "latest" manifest and APK appear together.
-          gh release create "v$VERSION" dist/*.apk dist/nook-update.txt dist/SHA256SUMS.txt \
+          gh release create "v$VERSION" dist/*.apk dist/*.cdx.json dist/nook-update.txt dist/SHA256SUMS.txt \
             --target "$SHA" --title "Nook v$VERSION" --notes-file notes.md --latest

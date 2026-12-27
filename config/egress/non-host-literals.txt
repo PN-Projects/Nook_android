@@ -25,3 +25,4 @@ source.properties	# file name of the installed NDK's version marker in app/build
 p.id	# SQL table alias (sticker pack p) in core/storage StickerDao, never contacted
 p.name	# SQL table alias (sticker pack p) in core/storage StickerDao, never contacted
 panic.run	# log event name in feature/lock PanicLock (.run is a TLD), never contacted
+android.hardware.location.network	# Android hardware feature name in feature/location's manifest (ADR-106; .network is also a TLD), never contacted

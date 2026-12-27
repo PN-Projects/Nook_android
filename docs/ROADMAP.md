@@ -264,6 +264,8 @@ Status (2026-12-25, ADR-095): the daily question with commit-reveal is built. A 
 
 Status (2026-12-25, ADR-108): starred and pinned messages are built. Pins are shared collection type 0x0203 (only the message identifier and pin time travel, at most 20 pins); stars stay on this phone (encrypted table, schema 10, at most 1,000). A convergence property test over random interleavings with duplicated and reordered delivery passes. Checked in JVM tests only; the instrumented migration test was not run.
 
+Status (2026-12-25, ADR-110): the date planner (dual time zones, weekly recurrence, accept or suggest another time, "Find a time", local reminders on each phone that survive a reboot, the matching action when due) and the journal "Our story" (milestones with notes and vault photos by reference, paged, local suggestions) are built over shared collections 0x0204 and 0x0205. Convergence under random interleavings, the overlap finder, daylight-saving and zone changes, reminder re-arming and pagination are covered by JVM tests; that reminders fire on both phones is not yet verified on devices.
+
 ## M9D — Date Modes, Listen and View Together, Call Extras
 
 Deliverables: Date Modes (Movie night, Sleep call and Private call as P0; Cook, Dinner, Study, Workout, Walk with me as P1); hold hands; touch canvas; listen together; photo viewing together; consented snapshot; stickers over video; call notes; home screen widgets with privacy-safe content.
@@ -275,6 +277,8 @@ Status (2026-12-25, ADR-096): Private and Sleep calls are built. In a Private ca
 
 Deliverables: core:location with platform location APIs and adaptive sampling; location channel and mailbox path; share, request, once and extend and stop flows; persistent notification; daily re-confirmation; bundled coarse world map and radar fallback; optional imported regions; find each other; places and arrival alerts; safe walk; SOS; Companion Link integration.
 Acceptance: all acceptance tests in LOCATION_SHARING.md section 13; no coordinates in logs or diagnostics; sharing ends exactly on time on both phones.
+
+Status, part 1 (2026-12-25, ADR-106): live location on the live path is built, checked in JVM tests only. Built: core:location (platform location manager, adaptive sampling with low-battery reporting, jitter smoothing, the keyed Approximate and City grid), the location channel's four messages behind Caps bit 31, share (presets and custom up to 24 hours), extend, instant stop, precision mid-share, share once, request with accept or decline, the persistent notification of a location foreground service with one-tap Stop, banners on both phones, the Our space card and the Location screen's radar, persistence of the own share across process death, expiry on both phones, chat lines, and the pause and never-accept switches. Acceptance tests 1, 2, 3, 5, 7 and 8 pass in JVM tests. Not built: the mailbox path (acceptance test 4), shares over 24 hours and daily re-confirmation, extras, the bundled coarse map and imported regions, find each other, places, safe walk (acceptance test 6), SOS and Companion Link integration. Not verified on emulators or real phones.
 
 ## M9F — Fun Activities and Game Engine
 
@@ -291,11 +295,14 @@ Acceptance: all acceptance tests in INTIMACY_MODE.md section 6.
 Deliverables: optional per-frame media encryption layer with measured CPU cost; padding to size buckets; evaluation of hybrid post-quantum key agreement (ADR-027); external security review preparation; encrypted backup and restore; manual signaling fallback; subtitle files; resume positions; edit and delete-for-both; picture-in-picture; discreet mode; panic lock; screenshot and recording detection; hold-to-view; environment integrity warnings; guarded export; optional remote wipe request; optional wake-up nudge; battery and OEM guidance screens; soak tests; performance documentation.
 Acceptance: full security checklist ticked; soak test clean; battery report recorded.
 Status (2026-12-25, ADR-098): the panic lock (press and hold the Lock tab, shake when enabled, the "Lock Nook" Quick Settings tile) and discreet mode (neutral "New activity" notifications hidden on the lock screen, recents preview hidden) are built. The discreet launcher alias is not built. Checked in JVM tests only.
+Status (2026-12-25, ADR-112): the discreet launcher alias is built as "Plain app icon" in Settings, Quick lock and discretion: a neutral label ("Corner", nook.discreetLabel) and an original plain icon that imitate no other app, switched between two activity aliases without ever leaving no launcher entry. The About section in Settings shows the running copy's signing certificate. Checked in JVM tests only; launcher behaviour on real phones is not verified.
 
 ## M11 — Release
 
 Deliverables: signed release build with ABI splits and R8; SBOM; dependency allow-list verification; release report with PRD acceptance run on two real phones; installation guide for the partner including signature fingerprint check.
 Acceptance: every item in PRD section 13 passes and the report is saved in /docs/release-reports.
+
+Status (2026-12-25, ADR-112): built without phones: ABI split APKs (arm64-v8a, armeabi-v7a, x86_64) next to the universal APK, each signed and checked against the pinned certificate by the release job; R8, resource shrinking and not-debuggable enforced on the release build type; a CycloneDX SBOM of the release runtime classpath built on every pull request and attached to each release; the dependency allow-list checked by the build and against the SBOM; docs/INSTALL.md for the partner (SHA256SUMS, apksigner and the in-app fingerprint); docs/release-reports/TEMPLATE.md for the acceptance run. Not done: the PRD section 13 run on two real phones, so M11's acceptance is still open.
 
 ## Cross-Milestone Rules
 

@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import nook.core.designsystem.secure.DiscreetMode
 import nook.core.designsystem.secure.DiscreetNotice
+import nook.core.designsystem.secure.NoticeOpen
 import nook.core.designsystem.secure.NoticeText
 import nook.core.designsystem.secure.OwnedNotice
 import nook.feature.call.mode.CallModes
@@ -193,7 +194,7 @@ class CallService : Service() {
             Intent(this, CallService::class.java).setAction(ACTION_HANG_UP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val open = packageManager.getLaunchIntentForPackage(packageName)?.let { launch ->
+        val open = NoticeOpen.intent(this)?.let { launch ->
             PendingIntent.getActivity(this, REQUEST_OPEN, launch, PendingIntent.FLAG_IMMUTABLE)
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)

@@ -77,6 +77,16 @@ class VaultLibrary @Inject constructor(private val session: StorageSession) {
     }
 
     /**
+     * The photo [attachmentId] names, for a reference from Our story (ADR-110 item 7): null when this phone's vault
+     * does not hold it, or holds it only as view-once, sender-protected or disappearing media, which never appears
+     * outside the chat. Reads one row; nothing is copied out of the vault. O(log n).
+     */
+    suspend fun shareablePhoto(attachmentId: String): Outcome<VaultEntry?> = session.withStorage { storage ->
+        storage.database.attachmentDao().shareableVaultItem(attachmentId, VaultKind.Photos.kind)
+            ?.let { entryOf(it, VaultKind.Photos) }
+    }
+
+    /**
      * Crypto-shreds [entry] on this phone (FR-MEDIA-8): its row with the wrapped key and thumbnail, the WAL page
      * images, then the file. The chat message stays and shows that the item is no longer on this phone.
      */

@@ -6,7 +6,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.runtime.Composable
@@ -69,6 +71,7 @@ import nook.feature.call.CallViewModel
 import nook.feature.call.ConnectionSection
 import nook.feature.call.RoomCallPanel
 import nook.feature.call.companion.CompanionOffer
+import nook.feature.call.mode.CallModeOption
 import nook.feature.call.presence
 import nook.feature.call.rememberCallPermissions
 import nook.feature.chat.ChatChrome
@@ -76,6 +79,10 @@ import nook.feature.chat.ChatMenuEntry
 import nook.feature.chat.ChatScreen
 import nook.feature.chat.ChatStickers
 import nook.feature.chat.ChatViewModel
+import nook.feature.location.LocationBanner
+import nook.feature.location.LocationIcons
+import nook.feature.location.LocationScreen
+import nook.feature.location.LocationStatusCard
 import nook.feature.lock.AppLockController
 import nook.feature.lock.PanicLock
 import nook.feature.lock.PanicSettings
@@ -87,7 +94,9 @@ import nook.feature.pairing.PairingPhase
 import nook.feature.pairing.ui.PairingRoute
 import nook.feature.planner.countdown.CountdownScreen
 import nook.feature.planner.countdown.NextCountdownCard
+import nook.feature.planner.dates.DateAction
 import nook.feature.planner.lists.ListsScreen
+import nook.feature.planner.plans.PlansScreen
 import nook.feature.play.daily.DailyQuestionCard
 import nook.feature.play.games.PlayScreen
 import nook.feature.qualitylab.QualityLabPanel
@@ -95,6 +104,7 @@ import nook.feature.restore.ArchiveScreen
 import nook.feature.restore.RestoreBanner
 import nook.feature.room.RoomScreen
 import nook.feature.sealed.SealedScreen
+import nook.feature.settings.AboutSection
 import nook.feature.settings.PartnerSummary
 import nook.feature.settings.PrivacySettings
 import nook.feature.settings.RestoreDelaySetting
@@ -311,6 +321,10 @@ private enum class Page(val verified: Boolean = false) {
     Sealed(true),
     Lists(true),
     Play(true),
+
+    /** ADR-106: live location rides the session's location channel with a verified partner only. */
+    Location(true),
+    Plans(true),
 }
 
 /**
@@ -388,6 +402,14 @@ private fun PairedScreens(
         Page.Sealed -> SealedScreen(hiltViewModel(), onBack = pages::close)
         Page.Lists -> ListsScreen(hiltViewModel(), onBack = pages::close)
         Page.Play -> PlayScreen(hiltViewModel(), onBack = pages::close)
+        Page.Location -> LocationScreen(hiltViewModel(), onBack = pages::close)
+        // ADR-110: a due date starts the matching call mode or Watch together, and the planner closes behind it.
+        Page.Plans -> PlansScreen(
+            hiltViewModel(),
+            hiltViewModel(),
+            onBack = pages::close,
+            onAction = rememberDateStarter(call, watch, onStarted = pages::close),
+        )
         Page.Vault ->
             VaultScreen(hiltViewModel(), viewModel.lockFreshness, onBack = pages::close, makeSticker = vaultSticker)
         Page.Settings -> {
@@ -406,6 +428,7 @@ private fun PairedScreens(
                 archive = { pages.open(Page.Archive) },
                 quickLock = { PanicSettingsSection(viewModel.panicSettings) },
                 watch = { WatchSettingsSection(hiltViewModel()) },
+                about = { AboutSection(hiltViewModel()) },
                 restoreDelay = RestoreDelaySetting(
                     delay.hours,
                     viewModel::chooseRestoreDelay,
@@ -429,6 +452,7 @@ private fun PairedScreens(
                     onSpace = { space = true },
                     onVault = { pages.open(Page.Vault) },
                     onSealed = { pages.open(Page.Sealed) },
+                    onLocation = { pages.open(Page.Location) },
                 ) {
                     pages.open(Page.Settings)
                 },
@@ -459,14 +483,27 @@ private fun OurSpace(
         onWatch = if (verified) startWatch else null,
         onSealed = if (verified) ({ pages.open(Page.Sealed) }) else null,
         onLists = if (verified) ({ pages.open(Page.Lists) }) else null,
+        // ADR-110: dates and Our story ride the shared engine (chat ratchet), so only with a verified partner.
+        onPlans = if (verified) ({ pages.open(Page.Plans) }) else null,
         // ADR-099: games ride the shared engine (chat ratchet), so only with a verified partner.
         onPlay = if (verified) ({ pages.open(Page.Play) }) else null,
         // ADR-096: the call modes' Movie night opens Watch together.
         callPanel = { RoomCallPanel(call, enabled = verified, onMovieNight = startWatch.takeIf { verified }) },
         // Pulses and "Can you talk?" ride the chat ratchet, which runs only with a verified partner. A partner's
         // "call me when you're free" calls through the same entry as the header's voice button (ADR-093).
-        together = { if (verified) TogetherPanel(hiltViewModel(), onCall = rememberVoiceCall(call)) },
-        banners = { Restoring(viewModel) },
+        together = {
+            if (verified) {
+                TogetherPanel(hiltViewModel(), onCall = rememberVoiceCall(call))
+                // ADR-106: what is shared in each direction, and the way to the Location page.
+                Spacer(Modifier.height(Nook.spacing.md))
+                LocationStatusCard(hiltViewModel(), onOpen = { pages.open(Page.Location) })
+            }
+        },
+        banners = {
+            Restoring(viewModel)
+            // ADR-106: while any share runs, in either direction, with this phone's one-tap Stop.
+            if (verified) LocationBanner(hiltViewModel(), onOpen = { pages.open(Page.Location) })
+        },
         countdown = if (verified) {
             { NextCountdownCard(hiltViewModel(), onOpen = { pages.open(Page.Countdowns) }) }
         } else {
@@ -481,6 +518,48 @@ private fun OurSpace(
         // ADR-095: the daily question rides the chat ratchet too, so only with a verified partner.
         dailyQuestion = if (verified) ({ DailyQuestionCard(hiltViewModel()) }) else null,
     )
+}
+
+/**
+ * Starting a due date (ADR-110 item 8): a Sleep or Private call through the call modes (ADR-096), Watch together, or a
+ * voice call, each with the permissions it needs. [onStarted] runs once the action is under way.
+ */
+@Composable
+private fun rememberDateStarter(
+    call: CallViewModel,
+    watch: WatchViewModel,
+    onStarted: () -> Unit,
+): (DateAction) -> Unit {
+    val startWatch = rememberWatchStarter(watch)
+    var mode by rememberSaveable { mutableStateOf(CallModeOption.Voice) }
+    val start = rememberCallPermissions(
+        onReady = { camera ->
+            call.startMode(mode, camera)
+            onStarted()
+        },
+        // Refused: nothing starts and the planner stays open.
+        onDenied = {},
+    )
+    return { action ->
+        when (action) {
+            DateAction.WatchTogether -> {
+                onStarted()
+                startWatch()
+            }
+            DateAction.SleepCall -> {
+                mode = CallModeOption.Sleep
+                start()
+            }
+            DateAction.PrivateCall -> {
+                mode = CallModeOption.PrivateVideo
+                start()
+            }
+            DateAction.Call -> {
+                mode = CallModeOption.Voice
+                start()
+            }
+        }
+    }
 }
 
 /** A voice call with the permissions a call needs, as the conversation header's voice button starts one. */
@@ -516,6 +595,7 @@ private fun chatChrome(
     onSpace: () -> Unit,
     onVault: () -> Unit,
     onSealed: () -> Unit,
+    onLocation: () -> Unit,
     onSettings: () -> Unit,
 ): ChatChrome {
     var microphoneDenied by rememberSaveable { mutableStateOf(false) }
@@ -525,6 +605,7 @@ private fun chatChrome(
     val vault = stringResource(R.string.home_vault)
     val settings = stringResource(R.string.home_settings)
     val sealed = stringResource(R.string.chat_attach_sealed)
+    val location = stringResource(nook.feature.location.R.string.location_title)
     return ChatChrome(
         calls = {
             CallHeaderButtons(
@@ -538,6 +619,8 @@ private fun chatChrome(
         banners = {
             CallStrip(call, microphoneDenied)
             WatchBanner(watch)
+            // ADR-106: while any share runs, in either direction, with this phone's one-tap Stop.
+            LocationBanner(hiltViewModel(), onOpen = onLocation)
             Restoring(viewModel)
             // One offer at a time (ADR-085): the Companion Link offer waits while a restore banner shows.
             val restoring by viewModel.restore.collectAsStateWithLifecycle()
@@ -546,6 +629,7 @@ private fun chatChrome(
         menu = listOf(
             ChatMenuEntry(watchTogether, NookIcons.Watch, startWatch),
             ChatMenuEntry(space, NookIcons.Heart, onSpace),
+            ChatMenuEntry(location, LocationIcons.Pin, onLocation),
             ChatMenuEntry(vault, NookIcons.Vault, onVault),
             ChatMenuEntry(settings, NookIcons.Settings, onSettings),
         ),

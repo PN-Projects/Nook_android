@@ -552,6 +552,8 @@ class PeerSessionManager(
         class StreamFrame(val bytes: ByteArray) : EngineEvent
 
         class OverlayFrame(val bytes: ByteArray) : EngineEvent
+
+        class LocationFrame(val bytes: ByteArray) : EngineEvent
         data object OversizeFrame : EngineEvent
         data object MediaProtectionFailed : EngineEvent
         data class PartnerFrames(val authentic: Boolean) : EngineEvent
@@ -622,6 +624,12 @@ class PeerSessionManager(
          * that leaves the overlay bit out cannot hide its traffic in that window (security review L1, ADR-090).
          */
         var earlyOverlay = false
+
+        /** The location channel closed or was misused: location waits for the next session (ADR-106). */
+        var locationClosed = false
+
+        /** As [earlyOverlay], for the location channel (ADR-106): judged when the partner's Caps arrive. */
+        var earlyLocation = false
 
         /** The probe was started by a quiet Hello: if it fails, this phone joins that session instead of ringing. */
         var probeRoom = false
@@ -771,6 +779,16 @@ class PeerSessionManager(
     private val streamIn = Channel<StreamInbound>(WatchTransport.STREAM_INBOUND_CAPACITY)
     private val streamPacer = ChatPacer(BulkBudget.MIN_BPS / BITS_PER_BYTE, STREAM_MIN_BURST_BYTES)
     private val overlayIn = Channel<OverlayInbound>(OverlayTransport.OVERLAY_INBOUND_CAPACITY)
+    private val locationIn = Channel<LocationInbound>(LocationTransport.LOCATION_INBOUND_CAPACITY)
+
+    /** ADR-106: this phone's own ceiling for location frames, whatever its callers ask; used only on the loop. */
+    private val locationBucket by lazy {
+        TokenBucket(
+            LocationTransport.LOCATION_RATE_PER_SECOND,
+            LocationTransport.LOCATION_BURST,
+            clock.monotonicNanos(),
+        )
+    }
 
     /** ADR-090: this phone's own ceiling for overlay frames, whatever its callers ask; used only on the loop. */
     private val overlayBucket by lazy {
@@ -843,6 +861,14 @@ class PeerSessionManager(
 
     /** See [OverlayTransport.overlayClosed]. */
     val overlayClosed: StateFlow<Int?> = overlayClosedState.asStateFlow()
+
+    /** Opened location payloads (see [LocationTransport.locationInbound]); lossy when the consumer is behind. */
+    val locationInbound: Flow<LocationInbound> = locationIn.receiveAsFlow()
+
+    private val locationClosedState = MutableStateFlow<Int?>(null)
+
+    /** See [LocationTransport.locationClosed]. */
+    val locationClosed: StateFlow<Int?> = locationClosedState.asStateFlow()
 
     /**
      * The Quality Lab's live view (CALL_QUALITY.md section 6): the current call's last minute of statistics and the
@@ -982,6 +1008,24 @@ class PeerSessionManager(
                 ?: if (event.claim()) timedOut(epoch) else reply.await()
         } finally {
             // Sealed or dropped by now, as in [sendStream]: the plaintext copy is not left behind (review L2).
+            event.payload.fill(0)
+        }
+    }
+
+    /**
+     * As [sendOverlay], on the location channel (ADR-106): exactly [LocationTransport.LOCATION_PAYLOAD_SIZE] bytes,
+     * never waiting for a busy channel, since the next sample replaces this one anyway.
+     */
+    suspend fun sendLocation(epoch: Int, payload: ByteArray): ChatSend {
+        if (payload.size != LocationTransport.LOCATION_PAYLOAD_SIZE) return ChatSend.Closed
+        val reply = CompletableDeferred<ChatSend>()
+        val event = Event.ChatOut(epoch, payload.copyOf(), reply, SessionChannel.Location)
+        try {
+            if (!chatOut.trySend(event).isSuccess) return ChatSend.Busy
+            return withTimeoutOrNull(CHAT_SEND_TIMEOUT) { reply.await() }
+                ?: if (event.claim()) timedOut(epoch) else reply.await()
+        } finally {
+            // Sealed or dropped by now: the plaintext copy, which holds coordinates, is not left behind.
             event.payload.fill(0)
         }
     }
@@ -1974,7 +2018,7 @@ class PeerSessionManager(
             }
 
             override fun onChannelClosed(channel: SessionChannel) {
-                if (channel !in READ_CHANNELS && channel != SessionChannel.Overlay) return
+                if (channel !in READ_CHANNELS && channel !in LOSSY_CHANNELS) return
                 emit(EngineEvent.ChannelClosed(channel))
             }
 
@@ -1984,9 +2028,10 @@ class PeerSessionManager(
              */
             override fun onChannelMessage(channel: SessionChannel, bytes: ByteArray) {
                 when {
-                    channel !in READ_CHANNELS && channel != SessionChannel.Overlay -> Unit
+                    channel !in READ_CHANNELS && channel !in LOSSY_CHANNELS -> Unit
                     bytes.size > channel.maxFrame -> emit(EngineEvent.OversizeFrame)
                     channel == SessionChannel.Overlay -> emit(EngineEvent.OverlayFrame(bytes))
+                    channel == SessionChannel.Location -> emit(EngineEvent.LocationFrame(bytes))
                     channel == SessionChannel.Control -> emit(EngineEvent.Message(bytes))
                     channel == SessionChannel.Chat -> emit(EngineEvent.ChatFrame(bytes))
                     channel == SessionChannel.Stream -> emit(EngineEvent.StreamFrame(bytes))
@@ -1995,7 +2040,7 @@ class PeerSessionManager(
             }
 
             override fun onOversizeFrame(channel: SessionChannel) {
-                if (channel in READ_CHANNELS || channel == SessionChannel.Overlay) emit(EngineEvent.OversizeFrame)
+                if (channel in READ_CHANNELS || channel in LOSSY_CHANNELS) emit(EngineEvent.OversizeFrame)
             }
 
             override fun onMediaProtectionFailed() = emit(EngineEvent.MediaProtectionFailed)
@@ -2079,6 +2124,9 @@ class PeerSessionManager(
                 // Live reactions wait for the next session, before or after confirmation; nothing depends on them, so
                 // a lossy, optional channel closing never ends a session (ADR-090).
                 event.channel == SessionChannel.Overlay -> closeOverlay(current)
+                // Location waits for the next session in the same way (ADR-106): the sharer's phone keeps its share and
+                // the partner sees "Location turned off" after one missed window.
+                event.channel == SessionChannel.Location -> closeLocation(current)
                 // Chat alone closing (protocol review L1): a call goes on without it; a quiet session, which exists
                 // only for chat, has failed and backs off rather than being renewed at once.
                 event.channel == SessionChannel.Chat && current.confirmed ->
@@ -2095,6 +2143,7 @@ class PeerSessionManager(
             is EngineEvent.TransferFrame -> onTransferFrame(current, event.bytes)
             is EngineEvent.StreamFrame -> onStreamFrame(current, event.bytes)
             is EngineEvent.OverlayFrame -> onOverlayFrame(current, event.bytes)
+            is EngineEvent.LocationFrame -> onLocationFrame(current, event.bytes)
             EngineEvent.OversizeFrame -> fail(current, ErrorCode.PROTOCOL_OVERSIZE, security = true)
             EngineEvent.MediaProtectionFailed ->
                 fail(current, ErrorCode.CRYPTO_MEDIA_PROTECTION_FAILED, security = true)
@@ -2277,6 +2326,7 @@ class PeerSessionManager(
                 val decoded = video.filterValues { it.hardwareDecode }.keys
                 current.quality?.onPartnerVideo(decoded)?.let { target -> applyTarget(current, target) }
                 if (alive(current)) checkEarlyOverlay(current)
+                if (alive(current)) checkEarlyLocation(current)
                 if (alive(current)) flushStream(current)
             }
             is ControlMessage.Media -> if (!current.room) viewState.update { it.copy(partner = message.state) }
@@ -2512,6 +2562,7 @@ class PeerSessionManager(
             deliverTransfer(current, current.earlyTransfer.removeFirst())
         }
         checkEarlyOverlay(current)
+        if (alive(current)) checkEarlyLocation(current)
         if (alive(current)) flushStream(current)
     }
 
@@ -2712,10 +2763,82 @@ class PeerSessionManager(
         return if (frame != null && connection.send(SessionChannel.Overlay, frame)) ChatSend.Sent else ChatSend.Busy
     }
 
+    /**
+     * A location frame (ADR-106), judged exactly as an overlay frame: dropped unopened and remembered before the
+     * partner's Ready and Caps; then agreement first (a frame from a partner that did not announce location, or to a
+     * phone that did not, is a security failure); a frame that fails to open, forged or replayed, ends the session
+     * (PROTOCOL.md section 4: authentication first, then the 64-entry window). The channel is ordered, so an honest
+     * sender's frames never arrive out of order; the window only has to tolerate losses.
+     */
+    private fun onLocationFrame(current: Attempt, bytes: ByteArray) {
+        val session = current.session ?: return fail(current, ErrorCode.CRYPTO_HANDSHAKE_FAILED, security = true)
+        if (!current.confirmed || current.partnerCaps == null) {
+            current.earlyLocation = true
+            return
+        }
+        if (!locationAgreed(current)) return fail(current, ErrorCode.PROTOCOL_UNKNOWN_TYPE, security = true)
+        if (current.locationClosed) return
+        when (val opened = session.cipher.open(SessionChannel.Location, bytes)) {
+            is Outcome.Failure -> fail(current, opened.error.code, security = true)
+            is Outcome.Success -> deliverLocation(current, opened.value)
+        }
+    }
+
+    /**
+     * Exactly [LocationTransport.LOCATION_PAYLOAD_SIZE] bytes: anything else from the authenticated partner is
+     * malformed and turns location off for this session before any copy is made. Every plaintext copy is zeroed once
+     * handed on or dropped; a full inbound queue drops the newest.
+     */
+    private fun deliverLocation(current: Attempt, plaintext: ByteArray) {
+        if (plaintext.size != LocationTransport.LOCATION_PAYLOAD_SIZE) {
+            plaintext.fill(0)
+            closeLocation(current)
+            return
+        }
+        val inbound = LocationInbound(current.id, plaintext, clock.monotonicNanos())
+        plaintext.fill(0)
+        if (!locationIn.trySend(inbound).isSuccess) inbound.payload.fill(0)
+    }
+
+    private fun checkEarlyLocation(current: Attempt) {
+        if (!current.confirmed || current.partnerCaps == null || !current.earlyLocation) return
+        current.earlyLocation = false
+        if (!locationAgreed(current)) fail(current, ErrorCode.PROTOCOL_UNKNOWN_TYPE, security = true)
+    }
+
+    private fun closeLocation(current: Attempt) {
+        current.locationClosed = true
+        locationClosedState.value = current.id
+    }
+
+    private fun locationAgreed(current: Attempt): Boolean {
+        val partner = current.partnerCaps?.features ?: return false
+        return ProtocolFeatures.has(partner, ProtocolFeatures.LOCATION) &&
+            ProtocolFeatures.has(localFeatures, ProtocolFeatures.LOCATION)
+    }
+
+    /**
+     * A location payload (ADR-106), only when both phones announced location in this session, under this phone's own
+     * token bucket; never paced behind media (a 116-byte frame a second cannot crowd the voice, rule 16) and never
+     * waits. A frame sealed but not sent leaves a gap the partner's sliding window tolerates.
+     */
+    private fun onLocationOut(event: Event.ChatOut): ChatSend {
+        val current = attempt?.takeIf { it.id == event.epoch && it.confirmed && !it.locationClosed }
+            ?: return ChatSend.Closed
+        if (!locationAgreed(current)) return ChatSend.Closed
+        val session = current.session ?: return ChatSend.Closed
+        val connection = current.connection ?: return ChatSend.Closed
+        if (!connection.canSend(SessionChannel.Location)) return ChatSend.Busy
+        if (!locationBucket.tryAcquire(clock.monotonicNanos())) return ChatSend.Busy
+        val frame = (session.cipher.seal(SessionChannel.Location, event.payload) as? Outcome.Success)?.value
+        return if (frame != null && connection.send(SessionChannel.Location, frame)) ChatSend.Sent else ChatSend.Busy
+    }
+
     /** Back-pressure is checked before sealing, so a full buffer never uses up a counter (section 4). */
     private fun onChatOut(event: Event.ChatOut): ChatSend {
         if (event.channel == SessionChannel.Control) return onWatchOut(event)
         if (event.channel == SessionChannel.Overlay) return onOverlayOut(event)
+        if (event.channel == SessionChannel.Location) return onLocationOut(event)
         if (event.channel == SessionChannel.Stream) return onStreamOut(event)
         val transfer = event.channel == SessionChannel.Transfer
         val current = attempt?.takeIf {
@@ -3131,6 +3254,9 @@ class PeerSessionManager(
         /** The channels this manager reads; the others are not used yet and their frames are ignored. */
         val READ_CHANNELS =
             setOf(SessionChannel.Control, SessionChannel.Chat, SessionChannel.Transfer, SessionChannel.Stream)
+
+        /** Lossy channels this manager reads, each with its own gating (ADR-090, ADR-106). */
+        val LOSSY_CHANNELS = setOf(SessionChannel.Overlay, SessionChannel.Location)
 
         /** One full stream frame always fits the bucket, whatever the budget. */
         const val STREAM_MIN_BURST_BYTES = WatchTransport.STREAM_PAYLOAD_MAX.toLong()

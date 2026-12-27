@@ -33,6 +33,9 @@ rootProject.name = "nook"
 // Module layout from docs/ARCHITECTURE.md section 3. Features never depend on each other (checkModuleBoundaries).
 include(":app")
 
+// ADR-111: the baseline profile generator (instrumentation only, runs on a device; nothing in it ships).
+include(":baselineprofile")
+
 include(
     ":core:common",
     ":core:crypto",

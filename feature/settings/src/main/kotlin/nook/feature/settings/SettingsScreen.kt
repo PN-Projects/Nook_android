@@ -46,7 +46,8 @@ enum class PartnerSummary { None, Unverified, Verified }
  * [archive] opens Backup and archive (ADR-082). [quickLock] is the panic lock and discreet mode group (ADR-098),
  * supplied by the app from feature:lock and shown under Privacy. [watch] is Watch together's group ("Forget watch
  * positions", ADR-105), supplied by the app from feature:watch and shown after it. [restoreDelay] is the security
- * delay before this phone gives a restore (ADR-103), shown with helping a restore.
+ * delay before this phone gives a restore (ADR-103), shown with helping a restore. [about] is "About this copy" with
+ * the running app's signing certificate (ADR-112), supplied by the app ([AboutSection]) and shown after App updates.
  */
 @Composable
 fun SettingsScreen(
@@ -61,6 +62,7 @@ fun SettingsScreen(
     quickLock: (@Composable () -> Unit)? = null,
     watch: (@Composable () -> Unit)? = null,
     restoreDelay: RestoreDelaySetting? = null,
+    about: (@Composable () -> Unit)? = null,
 ) {
     BackHandler(onBack = onBack)
     var confirming by remember { mutableStateOf(false) }
@@ -104,6 +106,7 @@ fun SettingsScreen(
                 watch?.invoke()
                 Spacer(Modifier.height(Nook.spacing.md))
                 UpdatesSection(updates)
+                about?.invoke()
                 Spacer(Modifier.height(Nook.spacing.md))
                 // TURN relay, relay-only mode and diagnostics: owned by feature:call, passed in by the app (ADR-061).
                 connection()

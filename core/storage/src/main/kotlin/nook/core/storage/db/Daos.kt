@@ -7,6 +7,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
 import nook.core.common.error.ErrorCode
+import nook.core.storage.location.LocationKeys
 import nook.core.storage.sharing.SharedItem
 
 /** Complexity targets from DATA_MODEL.md section 2 are stated on each query. */
@@ -84,6 +85,22 @@ interface MessageDao {
 
     @Query("SELECT COUNT(*) FROM message")
     suspend fun count(): Long
+
+    /**
+     * When the first ordinary message at or after [since] was written (Our story suggestions, ADR-110 item 7): the
+     * time only, never a body. View-once, sender-protected, disappearing, deleted, system and imported messages are
+     * skipped, so nothing is suggested from protected content. One forward seek on the (archived, created time,
+     * identifier) index, O(log n + k) for k skipped rows.
+     */
+    @Query(
+        """
+        SELECT created_at FROM message INDEXED BY index_message_archived_created_id
+        WHERE archived = 0 AND created_at >= :since AND deleted = 0 AND view_once = 0 AND capture_protected = 0
+            AND disappear_after_seconds IS NULL AND kind != 'System'
+        ORDER BY created_at, id LIMIT 1
+        """,
+    )
+    suspend fun firstMessageSince(since: Long): Long?
 }
 
 @Dao
@@ -118,6 +135,21 @@ interface AttachmentDao {
         beforeId: String,
         pageSize: Int,
     ): List<VaultRow>
+
+    /**
+     * One complete vault photo by identifier for a reference from Our story (ADR-110 item 7), only when it may be
+     * shown there: never view-once, sender-protected, disappearing or deleted. One primary-key read, O(log n).
+     */
+    @Query(
+        """
+        SELECT a.*, m.capture_protected AS vault_capture_protected,
+            m.disappear_after_seconds IS NOT NULL AS vault_disappears FROM attachment a
+        JOIN message m ON m.id = a.message_id
+        WHERE a.id = :id AND a.kind = :kind AND a.transfer_state = 'Complete' AND a.vault_file_name IS NOT NULL
+            AND m.view_once = 0 AND m.deleted = 0 AND m.capture_protected = 0 AND m.disappear_after_seconds IS NULL
+        """,
+    )
+    suspend fun shareableVaultItem(id: String, kind: MessageKind): VaultRow?
 
     /** The person exported this item out of the vault (FR-MEDIA-17); shown on the item afterwards. */
     @Query("UPDATE attachment SET exported = 1 WHERE id = :id")
@@ -310,9 +342,11 @@ interface PairingDao {
         // blob (its sealed transfer key) came from the partner that is going. Here, so every path that ends a
         // pairing (removal, replacement and a rolled-back verification) deletes them (security re-review L2). The
         // partner's whole blob this phone keeps survives a replacement for a while, and goes with an unpairing.
+        // Location (ADR-106): an own share and the grid offset belong to this partner only.
         deleteSettings(
             ChatSettingKeys.PAIRING_SCOPED + SharedSettingKeys.PAIRING_SCOPED + RestoreKeys.PAIRING_SCOPED +
-                TogetherKeys.PAIRING_SCOPED + SharedItem.PAIRING_SCOPED_KEYS + BuddyKeys.ENDS_WITH_PAIRING,
+                TogetherKeys.PAIRING_SCOPED + SharedItem.PAIRING_SCOPED_KEYS + BuddyKeys.ENDS_WITH_PAIRING +
+                LocationKeys.PAIRING_SCOPED,
         )
         upsertSetting(SettingEntity(ChatSettingKeys.CHANGES_SENT_AT, now.toString()))
         deleteSharedOps()

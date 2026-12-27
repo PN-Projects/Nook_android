@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -182,8 +183,10 @@ private fun Player(viewModel: WatchViewModel, ui: WatchUi, onLeave: () -> Unit) 
     var volume by remember { mutableFloatStateOf(player?.volume ?: 1f) }
     var brightness by remember { mutableFloatStateOf(currentBrightness(context)) }
     var landscape by remember { mutableStateOf(true) }
-    val position by produceState(0L, player) {
-        while (true) {
+    // ADR-111: the playhead is polled only while the controls show, and read only inside the time row (a deferred
+    // read through a lambda), so the 4 Hz tick recomposes that row instead of this whole player.
+    val position = produceState(player?.positionMillis ?: 0L, player, controls) {
+        while (controls) {
             value = player?.positionMillis ?: 0
             delay(POSITION_REFRESH_MILLIS)
         }
@@ -417,14 +420,17 @@ private fun Player(viewModel: WatchViewModel, ui: WatchUi, onLeave: () -> Unit) 
         } else {
             // Faded by alpha rather than AnimatedVisibility, whose exiting content takes no touches: a tap on a
             // button as the controls fade still presses it, instead of falling through and bringing them back.
-            val shown by animateFloatAsState(if (controls && !pip) 1f else 0f, label = "controls")
-            if (!pip && (controls || shown > 0f)) {
-                Box(Modifier.fillMaxSize().graphicsLayer { alpha = shown }) {
+            // ADR-111: the fade's alpha is read in the layer only (draw phase), and whether anything is left to draw
+            // through derivedStateOf, so the fade recomposes nothing per frame.
+            val fade = animateFloatAsState(if (controls && !pip) 1f else 0f, label = "controls")
+            val fading by remember(fade) { derivedStateOf { fade.value > 0f } }
+            if (!pip && (controls || fading)) {
+                Box(Modifier.fillMaxSize().graphicsLayer { alpha = fade.value }) {
                     Controls(
                         ui = ui,
                         playing = playing,
-                        position = seekPreview ?: position,
-                        buffered = player?.bufferedMillis ?: 0,
+                        position = { seekPreview ?: position.value },
+                        buffered = { player?.bufferedMillis ?: 0 },
                         picture = picture,
                         onLeave = onLeave,
                         onPlay = {
@@ -660,8 +666,8 @@ private fun Pill(text: String, modifier: Modifier, busy: Boolean) {
 private fun Controls(
     ui: WatchUi,
     playing: Boolean,
-    position: Long,
-    buffered: Long,
+    position: () -> Long,
+    buffered: () -> Long,
     picture: PictureSize,
     onLeave: () -> Unit,
     onPlay: () -> Unit,
@@ -675,8 +681,6 @@ private fun Controls(
     onRotate: () -> Unit,
     reactionsToggle: (@Composable () -> Unit)? = null,
 ) {
-    var remaining by remember { mutableStateOf(false) }
-    val total = formatTime(ui.durationMillis)
     Box(Modifier.fillMaxSize()) {
         // Top: leave, title and sync state, tracks.
         Row(
@@ -752,32 +756,7 @@ private fun Controls(
                 .safeDrawingPadding()
                 .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.xs),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    formatTime(position),
-                    style = Nook.type.label,
-                    color = Nook.colors.onMedia,
-                    modifier = Modifier.widthIn(min = 56.dp)
-                )
-                Scrubber(
-                    position = position,
-                    buffered = buffered,
-                    duration = ui.durationMillis,
-                    partner = ui.partnerPositionMillis,
-                    onScrub = onScrub,
-                    onScrubEnd = onScrubEnd,
-                    modifier = Modifier.weight(1f).padding(horizontal = Nook.spacing.xs),
-                )
-                Text(
-                    text = if (remaining) "−" + formatTime(ui.durationMillis - position) else total,
-                    style = Nook.type.label,
-                    color = Nook.colors.onMedia,
-                    textAlign = TextAlign.End,
-                    modifier = Modifier
-                        .widthIn(min = 56.dp)
-                        .pointerInput(Unit) { detectTapGestures { remaining = !remaining } },
-                )
-            }
+            TimeRow(ui, position, buffered, onScrub, onScrubEnd)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 NookIconButton(NookIcons.Lock, stringResource(R.string.watch_lock), onLock, tint = Nook.colors.onMedia)
                 NookIconButton(
@@ -806,6 +785,54 @@ private fun Controls(
                 )
             }
         }
+    }
+}
+
+/**
+ * The time, the scrubber and the total (or the time left, on a tap). ADR-111: the only part of the player that reads
+ * the playhead, so its 4 Hz tick recomposes this row alone; each time text is formatted once per shown second.
+ */
+@Composable
+private fun TimeRow(
+    ui: WatchUi,
+    position: () -> Long,
+    buffered: () -> Long,
+    onScrub: (Long) -> Unit,
+    onScrubEnd: () -> Unit,
+) {
+    var remaining by remember { mutableStateOf(false) }
+    val now = position()
+    val duration = ui.durationMillis
+    val elapsedText = remember(now / MILLIS_PER_SECOND_WATCH) { formatTime(now) }
+    val total = remember(duration) { formatTime(duration) }
+    val leftText = remember(remaining, (duration - now) / MILLIS_PER_SECOND_WATCH) {
+        if (remaining) "−" + formatTime(duration - now) else null
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            elapsedText,
+            style = Nook.type.label,
+            color = Nook.colors.onMedia,
+            modifier = Modifier.widthIn(min = 56.dp)
+        )
+        Scrubber(
+            position = now,
+            buffered = buffered(),
+            duration = duration,
+            partner = ui.partnerPositionMillis,
+            onScrub = onScrub,
+            onScrubEnd = onScrubEnd,
+            modifier = Modifier.weight(1f).padding(horizontal = Nook.spacing.xs),
+        )
+        Text(
+            text = leftText ?: total,
+            style = Nook.type.label,
+            color = Nook.colors.onMedia,
+            textAlign = TextAlign.End,
+            modifier = Modifier
+                .widthIn(min = 56.dp)
+                .pointerInput(Unit) { detectTapGestures { remaining = !remaining } },
+        )
     }
 }
 
@@ -1044,6 +1071,7 @@ private const val TRACK_ALPHA = 0.3f
 private val METER_WIDTH = 6.dp
 private val METER_HEIGHT = 120.dp
 private const val POSITION_REFRESH_MILLIS = 250L
+private const val MILLIS_PER_SECOND_WATCH = 1_000L
 private const val COUNTDOWN_REFRESH_MILLIS = 100L
 private const val COUNTDOWN_SIZE = 120
 private const val NANOS_PER_SECOND = 1_000_000_000.0

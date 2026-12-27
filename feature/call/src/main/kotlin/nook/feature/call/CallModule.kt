@@ -36,6 +36,7 @@ import nook.core.crypto.keystore.AndroidKeystoreKeyWrapper
 import nook.core.crypto.keystore.WrappingPolicy
 import nook.core.designsystem.secure.ScreenCapture
 import nook.core.rtc.ChatTransport
+import nook.core.rtc.LocationTransport
 import nook.core.rtc.OverlayTransport
 import nook.core.rtc.TransferTransport
 import nook.core.rtc.WatchTransport
@@ -94,6 +95,10 @@ object CallModule {
     /** Live reactions' pipe, the same session's overlay channel (ADR-090). */
     @Provides
     fun overlayTransport(coordinator: CallCoordinator): OverlayTransport = coordinator
+
+    /** Live location's pipe, the same session's location channel (ADR-106); feature:location takes it from here. */
+    @Provides
+    fun locationTransport(coordinator: CallCoordinator): LocationTransport = coordinator
 
     /**
      * Live reactions for every screen that floats them (ADR-090): the call and the player share one source, so

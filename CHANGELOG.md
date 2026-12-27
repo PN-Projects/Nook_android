@@ -9,6 +9,11 @@ All notable changes, one section per milestone (docs/ROADMAP.md). Generated code
 - **Our gallery** (ADR-121, section 3.7). Take a photo with Nook's own camera or choose one, hide faces (found on your phone by Android's own detector) or brush over anything with Blur or Cover, then keep it in Just us or send it to your partner's. Photos are kept only in Just us under its own key, never in your phone's gallery, Nook's vault or the chat; location, device and time details are removed; a photo opens only while you hold it; delete destroys its key.
 - **Our cards** (ADR-121, section 3.4). Write your own question cards at any level, or import a deck from a text file on your phone, and play them together like the built-in cards. They are sealed so only your two phones can read them; a deck that marks cards graphic or explicit is not imported.
 
+### Fixed
+- **While incoming media is paused, photos from your partner in Our gallery stay sealed and unopened on this phone** (ADR-121 amendment 2). The gallery page now says so. Your own sent photos show whether they arrived once you turn the pause off.
+- **A private call that could not start as private is hung up**, and the activity stops for both of you, instead of continuing as an ordinary call.
+- **A photo you declined is not offered again** if removing it was interrupted, and your partner sees "Not delivered" for it.
+
 ### Not verified
 - Checked in JVM tests only; not on emulators or real phones. The call screen with the consent bar, the in-app camera, the photo picker, face finding and the screen dimming have not been seen on a device.
 

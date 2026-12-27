@@ -30,6 +30,13 @@ interface IntimacyCallPort {
 
     /** Hangs up. */
     fun end()
+
+    /**
+     * How many calls were hung up because they could not be made, or stay, Private (re-review L3: CallModes ignores a
+     * Private choice while another call runs). It only grows. Each new value stops the activity this phone started the
+     * call for, so an Intimacy activity never goes on beside a call that is not Private.
+     */
+    val refusals: StateFlow<Int>
 }
 
 /** No call wired (a build or test without feature:call): never in a call, every request ignored. */
@@ -45,6 +52,8 @@ object NoIntimacyCall : IntimacyCallPort {
     override fun holdUnrecorded(): AutoCloseable = AutoCloseable { }
 
     override fun end() = Unit
+
+    override val refusals: StateFlow<Int> = MutableStateFlow(0).asStateFlow()
 }
 
 /** The current Call activity as this phone sees it, or null when there is none (or the section is not open). */

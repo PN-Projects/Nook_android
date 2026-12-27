@@ -129,6 +129,23 @@ class IntimacyPart2Test {
     }
 
     @Test
+    fun `a call hung up as not Private stops the activity for both and is never placed again`() = runTest {
+        // Re-review L3: CallModes ignored the Private choice (another call ran), so the app hung up and refused.
+        val (a, b) = together()
+        assertOk(a.space.activities.propose(HeatLevel.Romantic, ActivityKind.Call))
+        settle(1.seconds)
+        b.call.connects = false
+        assertOk(b.space.activities.join())
+        settle(1.seconds)
+        assertEquals(1, b.call.starts)
+        b.call.refuse()
+        settle(1.seconds)
+        assertTrue(a.phase is Phase.Ended)
+        assertTrue(b.phase is Phase.Ended)
+        assertEquals("a refused session is never placed again", 1, b.call.starts)
+    }
+
+    @Test
     fun `cards and next card refuse a call session`() = runTest {
         val (a, b) = together()
         assertOk(a.space.activities.propose(HeatLevel.Romantic, ActivityKind.Call))
@@ -334,6 +351,61 @@ class IntimacyPart2Test {
             assertTrue(b.space.galleryView.value.items.isEmpty())
             assertFalse(b.space.galleryView.value.incomingPaused)
             assertArrayEquals(id, b.space.galleryView.value.offers.single().id)
+        }
+
+    @Test
+    fun `while paused the partner's values stay sealed, so their answers settle nothing until the pause lifts`() =
+        runTest {
+            // Re-review L2: a paused pass opens none of the partner's values. B's own photo is answered by A as
+            // stored, but B, paused, never opens that answer: it stays on its way (never read as Not delivered from
+            // the pieces being gone), and is settled as Sent only once the pause lifts.
+            val (a, b) = together()
+            b.mediaPaused = true
+            assertOk(b.space.gallery.send(jpeg(Random(20))))
+            settle()
+            assertOk(a.space.gallery.accept(a.space.galleryView.value.offers.single().id))
+            settle()
+            assertEquals(GalleryState.Received, a.space.galleryView.value.items.single().state)
+            b.space.gallery.refresh()
+            settle()
+            assertEquals(GalleryState.Sending, b.space.galleryView.value.items.single().state)
+            assertTrue("the held answer is announced, unopened", b.space.galleryView.value.incomingPaused)
+            assertTrue(b.visible(IntimacyCollections.gallery) > 0)
+            b.mediaPaused = false
+            b.space.gallery.refresh()
+            settle()
+            assertEquals(GalleryState.Sent, b.space.galleryView.value.items.single().state)
+            assertFalse(b.space.galleryView.value.incomingPaused)
+            assertEquals(0, a.visible(IntimacyCollections.gallery) + b.visible(IntimacyCollections.gallery))
+        }
+
+    @Test
+    fun `a declined photo whose removal failed is never offered again, and the sender shows not delivered`() =
+        runTest {
+            // Re-review L4: the not-stored receipt is written, then removing the pieces fails. Apart, the sender
+            // cannot tidy them; the next passes must remove them again rather than offer the photo a second time.
+            val (a, b, link) = together()
+            assertOk(a.space.gallery.send(jpeg(Random(21))))
+            settle()
+            val offer = b.space.galleryView.value.offers.single()
+            link.disconnect()
+            b.failRemovesIn = IntimacyCollections.gallery
+            assertEquals(ErrorCode.STORAGE_IO, b.space.gallery.decline(offer.id).code())
+            b.space.gallery.refresh()
+            settle()
+            assertTrue("never offered again", b.space.galleryView.value.offers.isEmpty())
+            assertTrue(b.visible(IntimacyCollections.gallery) > 0)
+            // The store recovers: the next pass removes the pieces, still without offering the photo.
+            b.failRemovesIn = null
+            b.space.gallery.refresh()
+            settle()
+            assertTrue(b.space.galleryView.value.offers.isEmpty())
+            assertTrue(b.space.galleryView.value.items.isEmpty())
+            link.connect()
+            settle()
+            assertEquals(GalleryState.NotDelivered, a.space.galleryView.value.items.single().state)
+            assertEquals(0, a.visible(IntimacyCollections.gallery) + b.visible(IntimacyCollections.gallery))
+            assertFalse(File(folder.root, "b/gallery").listFiles().orEmpty().any { it.name != "index.bin" })
         }
 
     @Test

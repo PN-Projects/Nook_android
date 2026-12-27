@@ -12,8 +12,3 @@ interface IntimacyMediaPort {
      */
     suspend fun incomingPaused(): Boolean
 }
-
-/** No setting to honour (a test or build without the chat): incoming media is never paused, acceptance still asked. */
-internal object NoMediaPause : IntimacyMediaPort {
-    override suspend fun incomingPaused(): Boolean = false
-}

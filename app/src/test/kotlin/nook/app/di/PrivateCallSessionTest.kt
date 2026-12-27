@@ -86,6 +86,44 @@ class PrivateCallSessionTest {
     }
 
     @Test
+    fun aStandardCallThePrivateChoiceMissedIsWatchedAndHungUpOnceActive() = runTest {
+        // Re-review L3: the choice was ignored (another call ran), so the call is Standard and not active yet.
+        mode.value = CallModeState.Running(CallMode.Standard)
+        val session = launch { follow() }
+        runCurrent()
+        assertFalse("not active yet: still watched, never given up", session.isCompleted)
+        assertEquals(0, hangUps)
+        inCall.value = true
+        runCurrent()
+        assertEquals(1, hangUps)
+        assertEquals("never treated as an Intimacy call", 0, activeCalls)
+        assertTrue(session.isCompleted)
+    }
+
+    @Test
+    fun aStandardCallThatEndsBeforeActiveEndsTheSessionQuietly() = runTest {
+        mode.value = CallModeState.Armed(CallMode.Standard, 0)
+        val session = launch { follow() }
+        runCurrent()
+        assertFalse(session.isCompleted)
+        mode.value = CallModeState.Idle
+        runCurrent()
+        assertTrue(session.isCompleted)
+        assertEquals(0, hangUps + activeCalls)
+    }
+
+    @Test
+    fun aPlacingNotArmedPrivateIsRefused() {
+        // What the bridge checks right after placing: anything but Private means the choice was ignored.
+        assertTrue(PrivateCallSession.placedPrivately(CallModeState.Armed(CallMode.Private, 0)))
+        assertTrue(PrivateCallSession.placedPrivately(CallModeState.Running(CallMode.Private)))
+        assertFalse(PrivateCallSession.placedPrivately(CallModeState.Running(CallMode.Standard)))
+        assertFalse(PrivateCallSession.placedPrivately(CallModeState.Running(CallMode.Sleep)))
+        assertFalse(PrivateCallSession.placedPrivately(CallModeState.Armed(CallMode.Standard, 0)))
+        assertFalse(PrivateCallSession.placedPrivately(CallModeState.Idle))
+    }
+
+    @Test
     fun onlyArmedOrRunningPrivateCounts() {
         assertTrue(PrivateCallSession.isPrivate(CallModeState.Armed(CallMode.Private, 0)))
         assertTrue(PrivateCallSession.isPrivate(CallModeState.Running(CallMode.Private)))

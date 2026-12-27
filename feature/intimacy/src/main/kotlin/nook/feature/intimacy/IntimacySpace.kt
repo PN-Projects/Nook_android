@@ -34,7 +34,6 @@ import nook.feature.intimacy.call.LiveCall
 import nook.feature.intimacy.call.NoIntimacyCall
 import nook.feature.intimacy.gallery.GalleryStore
 import nook.feature.intimacy.media.IntimacyMediaPort
-import nook.feature.intimacy.media.NoMediaPause
 import nook.feature.intimacy.store.IntimacyVault
 import nook.feature.intimacy.wire.ActivityKind
 import nook.feature.intimacy.wire.HeatLevel
@@ -70,8 +69,11 @@ class IntimacySpace internal constructor(
     logger: NookLogger = NoOpLogger(),
     /** feature:call's Private call, supplied by the app (ADR-121 item 1); none in a build or test without calls. */
     callPort: IntimacyCallPort = NoIntimacyCall,
-    /** The person's "Pause incoming media" (FR-MEDIA-6), supplied by the app from the chat's media settings. */
-    mediaPort: IntimacyMediaPort = NoMediaPause,
+    /**
+     * The person's "Pause incoming media" (FR-MEDIA-6), supplied by the app from the chat's media settings. Required,
+     * with no default (re-review L1): a default that never paused would let a caller forget the setting silently.
+     */
+    mediaPort: IntimacyMediaPort,
 ) {
     internal val core = SpaceCore(engine, vault, contentShown, storageOpen, random, io, logger)
     internal val activities = SpaceActivities(core)

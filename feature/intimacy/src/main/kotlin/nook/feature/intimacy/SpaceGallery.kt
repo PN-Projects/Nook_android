@@ -25,7 +25,6 @@ import nook.feature.intimacy.gallery.GalleryState
 import nook.feature.intimacy.gallery.GalleryStore
 import nook.feature.intimacy.gallery.PhotoClean
 import nook.feature.intimacy.media.IntimacyMediaPort
-import nook.feature.intimacy.media.NoMediaPause
 import nook.feature.intimacy.wire.Chunk
 import nook.feature.intimacy.wire.GalleryWire
 import nook.feature.intimacy.wire.IntimacyWire
@@ -85,19 +84,22 @@ internal class GalleryInbox(offers: List<ByteArray>, val paused: Boolean) {
  * Nothing the partner sends is stored without this person's answer (FR-MEDIA-6). A photo whose pieces all arrived and
  * check out (agreeing pieces, SHA-256, a JPEG cleaned of metadata, at most PhotoPrep.MAX_SIDE pixels a side) is listed
  * as an offer while its pieces stay sealed in the shared table; [accept] stores it under this phone's own Intimacy key
- * and [decline] removes it unopened. While "Pause incoming media" is on ([IntimacyMediaPort]) the partner's pieces are
- * left untouched and nothing is offered or accepted. An answer (or a broken photo) is a sealed receipt, the same item
+ * and [decline] removes it unopened. While "Pause incoming media" is on ([IntimacyMediaPort]) a pass opens none of the
+ * partner's values (re-review L2): their pieces are held on this phone, sealed and unopened, and nothing is offered or
+ * accepted; the partner's answers about this person's own photos wait unopened too, so none of those is settled
+ * meanwhile. An answer (or a broken photo) is a sealed receipt, the same item
  * type and size as a piece, written before the pieces are removed for both phones: the sender shows "Sent" only on a
  * stored receipt and "Not delivered" otherwise, never merely because its pieces are gone.
  *
  * Bounds: [GalleryIndex.MAX_ITEMS] photos here; [MAX_IN_FLIGHT] own photos on their way at once (so at most 2 × 207
- * pieces from each phone); [READ] items read per pass. A pass ([step]) opens every item it reads: O(n) for n up to
- * [READ] values of at most 2 KB each, plus O(size) to assemble, hash and check a photo not checked before.
+ * pieces from each phone); [READ] items read per pass. A pass ([step]) opens every item it reads (only this phone's own
+ * while paused): O(n) for n up to [READ] values of at most 2 KB each, plus O(size) to assemble, hash and check a photo
+ * not checked before.
  */
 internal class SpaceGallery(
     private val core: SpaceCore,
     private val store: GalleryStore,
-    private val media: IntimacyMediaPort = NoMediaPause,
+    private val media: IntimacyMediaPort,
 ) {
     /** Asks for a pass ([refresh]): the page came on screen, and the pause may have been turned off meanwhile. */
     private val wakes = MutableStateFlow(0L)
@@ -169,7 +171,7 @@ internal class SpaceGallery(
             is Outcome.Failure -> return@withTogether loaded
             is Outcome.Success -> loaded.value
         }
-        val shared = readShared(seal)
+        val shared = readShared(seal, openPartner = true)
         try {
             val group = shared.pieces.filter { it.item.valueByPartner && it.chunk.photo.contentEquals(id) }
             val answered = shared.receipts.any { !it.item.valueByPartner && it.receipt.photo.contentEquals(id) }
@@ -187,7 +189,7 @@ internal class SpaceGallery(
 
     /** Declines the partner's photo [id]: a not-stored receipt, then its pieces are removed for both, never opened. */
     suspend fun decline(id: ByteArray): Outcome<Unit> = core.withTogether { u, seal, _ ->
-        val shared = readShared(seal)
+        val shared = readShared(seal, openPartner = true)
         try {
             val group = shared.pieces.filter { it.item.valueByPartner && it.chunk.photo.contentEquals(id) }
             val answered = shared.receipts.any { !it.item.valueByPartner && it.receipt.photo.contentEquals(id) }
@@ -251,10 +253,16 @@ internal class SpaceGallery(
         if (u.closed) return Outcome.Unit
         val seal = u.sealFor(partner) ?: return failure(ErrorCode.CRYPTO_KEY_UNAVAILABLE)
         val index = index(u).let { if (it is Outcome.Failure) return it else (it as Outcome.Success).value }
-        val shared = readShared(seal)
+        // Re-review L2: while paused the partner's values stay sealed; the pause is read before anything is opened.
+        val paused = media.incomingPaused()
+        val shared = readShared(seal, openPartner = !paused)
         try {
-            val mine = settleMine(u, index, shared)
-            val incoming = incoming(u, seal, u.gallery.value ?: index, shared)
+            val mine = settleMine(u, index, shared, partnerRead = !paused)
+            val incoming = if (paused) {
+                Outcome.Unit.also { publish(u, GalleryInbox(emptyList(), paused = shared.partnerHeld > 0)) }
+            } else {
+                incoming(u, seal, u.gallery.value ?: index, shared)
+            }
             return if (mine is Outcome.Failure) mine else incoming
         } finally {
             shared.wipe()
@@ -265,9 +273,16 @@ internal class SpaceGallery(
      * This person's photos on their way: a stored receipt makes one "Sent"; a not-stored receipt, or pieces gone with
      * no receipt, makes it "Not delivered" (kept here only). Its remaining pieces and the receipt are then removed; so
      * are pieces of a photo this phone no longer sends (deleted, an interrupted send) and receipts for one it does not
-     * send. A group mixing both authors is never read as gone: only this phone's own pieces count here.
+     * send. A group mixing both authors is never read as gone: only this phone's own pieces count here. Unless the
+     * partner's values were opened ([partnerRead], false while incoming media is paused) an answer may be among them
+     * unseen, so no photo is settled from its absence.
      */
-    private suspend fun settleMine(u: Unlocked, index: GalleryIndex, shared: Shared): Outcome<Unit> {
+    private suspend fun settleMine(
+        u: Unlocked,
+        index: GalleryIndex,
+        shared: Shared,
+        partnerRead: Boolean,
+    ): Outcome<Unit> {
         val pieces = shared.pieces.filter { !it.item.valueByPartner }.groupBy { it.photoKey }
         val answers = shared.receipts.filter { it.item.valueByPartner }.groupBy { it.photoKey }
         val sending = index.entries.filter { it.state == GalleryState.Sending }
@@ -279,6 +294,7 @@ internal class SpaceGallery(
             val answer = answers[k]
             val next = when {
                 answer != null -> if (answer.any { it.receipt.stored }) GalleryState.Sent else GalleryState.NotDelivered
+                !partnerRead -> null
                 k !in pieces -> GalleryState.NotDelivered
                 else -> null
             }
@@ -296,15 +312,16 @@ internal class SpaceGallery(
     }
 
     /**
-     * The partner's photos. While incoming media is paused they are left untouched and none is offered. Otherwise a
-     * photo still arriving waits; a whole one that checks out is offered (never stored without [accept]); a broken one
-     * is answered as not stored and removed unseen; one already stored here (accepted, its pieces not all gone yet) is
-     * answered again if its receipt is missing, and tidied.
+     * The partner's photos, only while incoming media is not paused ([step] never opens them while it is). A photo
+     * still arriving waits; a whole one that checks out is offered (never stored without [accept]); a broken one is
+     * answered as not stored and removed unseen; one already stored here (accepted, its pieces not all gone yet) is
+     * answered again if its receipt is missing, and tidied. One this phone already answered without storing it
+     * (declined, or broken) whose removal failed is removed again, never offered again (re-review L4): accepting it
+     * then would leave the sender reading the earlier answer, "Not delivered", for a photo stored here.
      */
     private suspend fun incoming(u: Unlocked, seal: PairSeal, index: GalleryIndex, shared: Shared): Outcome<Unit> {
         val groups = shared.pieces.filter { it.item.valueByPartner }.groupBy { it.photoKey }
         if (groups.isEmpty()) return Outcome.Unit.also { publish(u, GalleryInbox.EMPTY) }
-        if (media.incomingPaused()) return Outcome.Unit.also { publish(u, GalleryInbox(emptyList(), paused = true)) }
         val answered = shared.receipts.filter { !it.item.valueByPartner }.map { it.photoKey }.toSet()
         val known = u.inbox.value.offers.map(::key).toSet()
         val offers = ArrayList<ByteArray>()
@@ -316,6 +333,7 @@ internal class SpaceGallery(
                 entry?.state == GalleryState.Received -> finish(seal, id, stored = true, group, k in answered)
                 // A partner photo named like one of this person's own: removed unseen, never answered.
                 entry != null -> remove(group.map { it.item.id })
+                k in answered -> remove(group.map { it.item.id })
                 k in known && complete(group) -> Outcome.Unit.also { offers += id }
                 else -> when (val whole = whole(group)) {
                     null -> Outcome.Unit
@@ -481,7 +499,7 @@ internal class SpaceGallery(
         val k = core.keys.view.first()
         val partner = k.partner?.let(IntimacyWire::decodeKey) ?: return Outcome.Unit
         val seal = u.sealFor(partner) ?: return failure(ErrorCode.CRYPTO_KEY_UNAVAILABLE)
-        val shared = readShared(seal)
+        val shared = readShared(seal, openPartner = !own)
         try {
             val ids = shared.pieces.filter { it.item.valueByPartner != own && it.chunk.photo.contentEquals(photo) }
             return remove(ids.map { it.item.id })
@@ -526,9 +544,16 @@ internal class SpaceGallery(
         }
     }
 
-    /** Every piece and receipt of 0x0607 present now, opened under the pair seal; the caller wipes it. O(n). */
-    private suspend fun readShared(seal: PairSeal): Shared {
-        val items = core.engine.items(IntimacyCollections.gallery, READ).first()
+    /**
+     * Every piece and receipt of 0x0607 present now, opened under the pair seal; the caller wipes it. Unless
+     * [openPartner], the partner's values are filtered out before anything is opened and only counted
+     * ([Shared.partnerHeld]): while incoming media is paused they stay sealed, never decrypted in memory. O(n).
+     */
+    private suspend fun readShared(seal: PairSeal, openPartner: Boolean): Shared {
+        val all = core.engine.items(IntimacyCollections.gallery, READ).first()
+        // Filtered before anything is opened: a held partner value never reaches openValue.
+        val (heldItems, items) = all.partition { it.valueByPartner && !openPartner }
+        val held = heldItems.count { it.type == IntimacyCollections.ITEM_CHUNK && it.value != null }
         val pieces = ArrayList<Piece>()
         val receipts = ArrayList<Answer>()
         for (item in items) {
@@ -544,7 +569,7 @@ internal class SpaceGallery(
                 plain.fill(0)
             }
         }
-        return Shared(pieces, receipts)
+        return Shared(pieces, receipts, held)
     }
 
     /** [item]'s plaintext under the pair seal, or null (another item type, no value, or it does not open). */
@@ -563,7 +588,8 @@ internal class SpaceGallery(
         val photoKey: String = key(receipt.photo)
     }
 
-    private class Shared(val pieces: List<Piece>, val receipts: List<Answer>) {
+    /** [partnerHeld]: the partner's values left sealed and unopened by this read (none when they were opened). */
+    private class Shared(val pieces: List<Piece>, val receipts: List<Answer>, val partnerHeld: Int) {
         fun wipe() = pieces.forEach { it.chunk.wipe() }
     }
 

@@ -23,6 +23,9 @@ internal class IntimacyCallMode(
 
     @Volatile
     private var track = CallTrack()
+
+    /** The port's refusal count already handled; one seen before following started is not this session's. */
+    private var refusalsSeen = port.refusals.value
     private var veil: AutoCloseable? = null
     private var unrecorded: AutoCloseable? = null
 
@@ -44,14 +47,21 @@ internal class IntimacyCallMode(
     /** Starts following. Call once. */
     fun start() {
         scope.launch {
-            combine(
-                live,
-                port.inCall
-            ) { call, active -> call to active }.collect { (call, active) -> step(call, active) }
+            combine(live, port.inCall, port.refusals) { call, active, refused -> Triple(call, active, refused) }
+                .collect { (call, active, refused) -> step(call, active, refused) }
         }
     }
 
-    private fun step(call: LiveCall?, active: Boolean) {
+    private fun step(call: LiveCall?, active: Boolean, refusals: Int) {
+        if (refusals != refusalsSeen) {
+            refusalsSeen = refusals
+            // The call this phone started was hung up as not Private (fail closed): the activity stops for both and
+            // this session is never started again.
+            track.startedFor?.let { tag ->
+                track = CallTrack(finished = tag)
+                scope.launch { stopActivity() }
+            }
+        }
         val decision = CallRules.decide(track, call, active)
         track = decision.track
         // Holds first: a veil is in force before anything else happens on this step.

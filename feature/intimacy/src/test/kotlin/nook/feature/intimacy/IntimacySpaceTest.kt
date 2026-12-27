@@ -283,6 +283,7 @@ class IntimacySpaceTest {
             SeededRandomSource(SEED),
             backgroundScope,
             StandardTestDispatcher(testScheduler),
+            mediaPort = a.media,
         ).also { it.start() }
         settle()
         assertEquals(SpaceState.Off(invited = true), restarted.state.value)

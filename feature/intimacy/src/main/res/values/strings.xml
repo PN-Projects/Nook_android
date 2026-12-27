@@ -216,7 +216,7 @@
     <string name="justus_gallery_offer_body">It is kept in Just us only if you accept it. Declining removes it without opening it.</string>
     <string name="justus_gallery_accept">Accept</string>
     <string name="justus_gallery_decline">Decline</string>
-    <string name="justus_gallery_paused">Your partner sent a photo. Incoming media is paused in the chat\'s media settings, so it waits unopened until you turn that off.</string>
+    <string name="justus_gallery_paused">Incoming media is paused in the chat\'s media settings. What your partner sends here is held on this phone, sealed and unopened, until you turn that off.</string>
     <string name="justus_gallery_notice_title">Photos from your gallery</string>
     <string name="justus_gallery_notice_body">A photo already in your phone\'s gallery may also be in a cloud backup, and Nook cannot reach that copy. Taking it with the camera here keeps it only in Just us.</string>
     <string name="justus_gallery_notice_continue">Choose from gallery</string>

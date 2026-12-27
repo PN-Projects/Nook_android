@@ -123,6 +123,16 @@ class IsolationTest {
     }
 
     @Test
+    fun `the media port is required everywhere, with no default that never pauses`() {
+        // Re-review L1: a default port answering "not paused" would let a build or caller skip FR-MEDIA-6 silently.
+        val inFeature = sources(feature).map { it.readText() }.toList()
+        assertTrue(inFeature.none { it.contains("NoMediaPause") })
+        assertTrue(inFeature.none { Regex("IntimacyMediaPort\\s*=").containsMatchIn(it) })
+        val port = File(feature, "kotlin/nook/feature/intimacy/media/IntimacyMediaPort.kt").readText()
+        assertTrue(Regex(":\\s*IntimacyMediaPort").findAll(port).none())
+    }
+
+    @Test
     fun `nothing outside the feature can reach its store`() {
         val outside = mainSources().filterNot { it.path.replace('\\', '/').contains("/feature/intimacy/") }
         val names = listOf("IntimacyVault", "LocalRecord", "OpenVault", "store.bin", "WrapIntimacyKey", "IntimacyStore")

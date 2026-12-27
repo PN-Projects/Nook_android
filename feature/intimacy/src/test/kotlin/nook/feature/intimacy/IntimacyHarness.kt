@@ -6,13 +6,18 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
+import nook.core.common.error.ErrorCode
 import nook.core.common.result.Outcome
+import nook.core.common.result.failure
+import nook.core.protocol.shared.OpKind
 import nook.core.shared.LinkSend
 import nook.core.shared.SharedEngine
 import nook.core.shared.SharedLink
 import nook.core.shared.SharedStore
 import nook.core.shared.SharedTx
 import nook.core.shared.SharedTypes
+import nook.core.storage.db.SharedAuthor
+import nook.core.storage.db.SharedOpEntity
 import nook.core.testing.FakeKeyWrapper
 import nook.core.testing.MemorySharedStore
 import nook.core.testing.SchedulerClock
@@ -28,13 +33,24 @@ class IntimacyPhone(val rank: Int, test: TestScope, seed: Long, dir: File) {
 
     /** Runs once, just before the next transaction on this phone's shared store (a lock landing inside a write). */
     var beforeNextTransaction: (() -> Unit)? = null
+
+    /** While set: every change of this phone's that removes an item of this collection fails (STORAGE_IO). */
+    @Volatile
+    var failRemovesIn: nook.core.protocol.shared.CollectionId? = null
+
     private val hooked = object : SharedStore by store {
         override suspend fun <T> transaction(block: (SharedTx) -> T): Outcome<T> {
             beforeNextTransaction?.let { hook ->
                 beforeNextTransaction = null
                 hook()
             }
-            return store.transaction(block)
+            val failing = failRemovesIn?.text ?: return store.transaction(block)
+            return try {
+                store.transaction { tx -> block(FailingRemoves(tx, failing)) }
+            } catch (_: InjectedFault) {
+                // The store rolled the whole transaction back, as a database fault would.
+                failure(ErrorCode.STORAGE_IO)
+            }
         }
     }
     val engine = SharedEngine(
@@ -59,7 +75,9 @@ class IntimacyPhone(val rank: Int, test: TestScope, seed: Long, dir: File) {
     /** "Pause incoming media" as the chat's stored setting would answer it through the app (FR-MEDIA-6). */
     @Volatile
     var mediaPaused = false
-    private val media = object : nook.feature.intimacy.media.IntimacyMediaPort {
+
+    /** The port the space is given, passed explicitly (it has no default, re-review L1). */
+    val media = object : nook.feature.intimacy.media.IntimacyMediaPort {
         override suspend fun incomingPaused(): Boolean = mediaPaused
     }
     val space = IntimacySpace(
@@ -91,6 +109,16 @@ class IntimacyPhone(val rank: Int, test: TestScope, seed: Long, dir: File) {
 
     /** Present items of [collection] in the shared tables. */
     fun visible(collection: nook.core.protocol.shared.CollectionId): Int = store.visible(collection.text).size
+
+    private class InjectedFault : RuntimeException()
+
+    private class FailingRemoves(private val tx: SharedTx, private val collection: String) : SharedTx by tx {
+        override fun insertOp(op: SharedOpEntity): Boolean {
+            val remove = op.author == SharedAuthor.MINE && op.kind == OpKind.Remove.id && op.collection == collection
+            if (remove) throw InjectedFault()
+            return tx.insertOp(op)
+        }
+    }
 
     private companion object {
         const val WRAPPER_SEED = 5L
@@ -203,6 +231,15 @@ class FakeCallPort(var connects: Boolean = true) : nook.feature.intimacy.call.In
     override fun end() {
         ends++
         active.value = false
+    }
+
+    private val refused = MutableStateFlow(0)
+    override val refusals: kotlinx.coroutines.flow.StateFlow<Int> = refused
+
+    /** The app hung up the call because it could not be made Private (re-review L3). */
+    fun refuse() {
+        active.value = false
+        refused.value++
     }
 
     /** The partner hung up, or the link failed. */

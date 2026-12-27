@@ -11,13 +11,16 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import nook.core.common.log.LogEvent
@@ -68,7 +71,8 @@ object IntimacyCallWiring {
  *
  * Each [start] begins one [PrivateCallSession]: it fails closed if the call is ever active without being Private
  * (hangs up), and it ends, giving the settings back, when the call ends, never became active, or a new start replaces
- * it. Main thread only.
+ * it. A placing that CallModes did not arm as Private (it ignores a choice while another call runs, re-review L3) is
+ * hung up at once. Every such hang-up counts in [refusals], which stops the Intimacy activity. Main thread only.
  */
 internal class IntimacyCallBridge(
     private val coordinator: CallCoordinator,
@@ -83,6 +87,9 @@ internal class IntimacyCallBridge(
     /** Lights low wanted for the current session, and whether its call became active. Main thread. */
     private var low = false
     private var connected = false
+    private val refused = MutableStateFlow(0)
+
+    override val refusals: StateFlow<Int> = refused.asStateFlow()
 
     override val inCall: StateFlow<Boolean> = coordinator.view
         .map { it.presence() == CallPresence.InCall }
@@ -99,6 +106,11 @@ internal class IntimacyCallBridge(
                 modes.makePrivate()
             } else {
                 modes.place(CallModeOption.PrivateVideo, cameraOn)
+                // Re-review L3: CallModes ignores the choice while a call already runs, which then stays Standard.
+                if (!PrivateCallSession.placedPrivately(modes.state.value)) {
+                    refuse()
+                    return@launch
+                }
             }
             session = scope.launch {
                 try {
@@ -109,7 +121,7 @@ internal class IntimacyCallBridge(
                             connected = true
                             if (low) lower()
                         },
-                        hangUp = { coordinator.hangup() },
+                        hangUp = ::refuse,
                     )
                 } finally {
                     connected = false
@@ -136,6 +148,12 @@ internal class IntimacyCallBridge(
         scope.launch { coordinator.hangup() }
     }
 
+    /** Hangs up a call that is not Private (fail closed) and stops the Intimacy activity through [refusals]. */
+    private fun refuse() {
+        coordinator.hangup()
+        refused.update { it + 1 }
+    }
+
     private fun lower() {
         if (saved != null) return
         val view = coordinator.view.value
@@ -160,11 +178,14 @@ internal class IntimacyCallBridge(
 /**
  * One Intimacy call, followed from its start (ADR-121 item 1, security review): fail closed on the call's mode.
  *
- * 1. Until the call is active it must be placed as Private (Armed Private); if the arm is dropped first (the call
- *    never connected, it was refused or hung up), the session ends without [onActive]: nothing was changed.
- * 2. Once active, [onActive] runs once; from then on the call must be Private (Armed Private only until CallModes
- *    sees it active). If it is anything else (MakePrivate was ignored, from Sleep or before CallModes saw the call)
- *    the call is hung up rather than carried on without the Private protections. The session ends with the call.
+ * 1. Until the call is active it is watched whatever its mode (re-review L3: a Private choice CallModes ignored leaves
+ *    a Standard call that may become active later). Only once there is no call at all (Idle, not active: the arm
+ *    was dropped, the call never connected, was refused or hung up) does the session end without [onActive]:
+ *    nothing was changed.
+ * 2. Once active, the call must be Private (Armed Private only until CallModes sees it active). If it is anything
+ *    else (a Standard call the choice did not reach, MakePrivate ignored from Sleep or before CallModes saw the call)
+ *    it is hung up rather than carried on without the Private protections, at the start or at any later change.
+ *    Otherwise [onActive] runs once, and the session ends with the call.
  *
  * O(1) per state change; suspends until the call ends.
  */
@@ -176,12 +197,22 @@ internal object PrivateCallSession {
         hangUp: () -> Unit,
     ) {
         val both = combine(inCall, mode) { active, state -> active to state }
-        val (active, _) = both.first { (active, state) -> active || !isPrivate(state) }
+        val (active, state) = both.first { (active, state) -> active || state == CallModeState.Idle }
         if (!active) return
-        onActive()
-        val (still, _) = both.first { (active, state) -> !active || !isPrivate(state) }
-        if (still) hangUp()
+        if (isPrivate(state)) {
+            onActive()
+            val (still, _) = both.first { (active, state) -> !active || !isPrivate(state) }
+            if (still) hangUp()
+        } else {
+            hangUp()
+        }
     }
+
+    /**
+     * Whether a call just placed with a Private choice is Private: armed (or already running) as Private. Anything
+     * else means the choice was ignored, and the caller hangs up (fail closed). O(1).
+     */
+    fun placedPrivately(state: CallModeState): Boolean = isPrivate(state)
 
     /** Placed or running as a Private call. */
     fun isPrivate(state: CallModeState): Boolean = when (state) {

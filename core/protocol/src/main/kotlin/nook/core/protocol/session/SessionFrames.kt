@@ -343,11 +343,11 @@ object ControlCodec {
      * trailing fields and Media extra flag bits, which are ignored, and unknown types are reported, not failed, so
      * old phones keep working. The ignored bytes are skipped, never copied.
      *
-     * Caps (ADR-107): when both [senderMinor] and [ownMinor] are at least [CAPS_EXTENSION_MINOR] and the sender is
-     * not newer, Caps is exactly [CAPS_EXTENDED_SIZE] bytes: such a sender always writes the extension, so the short
-     * form from it is PROTOCOL_TRUNCATED (one encoding per value; a dropped extension never reads as "bits 32 to 63
-     * off") and anything beyond is PROTOCOL_TRAILING_BYTES. From a newer sender the extension is read when its four
-     * bytes are there and later fields are skipped. From an older sender only the short form is valid. [ownMinor] is
+     * Caps (ADR-107): when both [senderMinor] and [ownMinor] are at least [CAPS_EXTENSION_MINOR], every sender
+     * writes the extension, so its four bytes are required (the short form is PROTOCOL_TRUNCATED: one encoding per
+     * value, and a dropped extension never reads as "bits 32 to 63 off"). From a sender that is not newer anything
+     * beyond is PROTOCOL_TRAILING_BYTES; from a newer sender later fields are skipped. From an older sender only the
+     * short form is valid. [ownMinor] is
      * this build's minor; only a test that models an older build passes another value. O(size).
      */
     fun decode(bytes: ByteArray, senderMinor: Int, ownMinor: Int = ProtocolVersion.MINOR): Outcome<DecodedControl> {
@@ -357,7 +357,7 @@ object ControlCodec {
             val decoded = when (val type = reader.u8()) {
                 READY -> DecodedControl.Message(ControlMessage.Ready)
                 HANGUP -> DecodedControl.Message(ControlMessage.Hangup)
-                CAPS -> DecodedControl.Message(ControlMessage.Caps(readCaps(reader, extension, required = !newer)))
+                CAPS -> DecodedControl.Message(ControlMessage.Caps(readCaps(reader, extension)))
                 MEDIA -> {
                     val bits = reader.u8()
                     if (!newer && bits and (MICROPHONE or CAMERA).inv() != 0) throw fieldError()
@@ -378,17 +378,15 @@ object ControlCodec {
     }
 
     /**
-     * The short form, then the extension when the minors allow it: always from a sender that is not newer
-     * ([required]; missing bytes are PROTOCOL_TRUNCATED), and from a newer sender only when its four bytes remain.
-     * Anything left after that is the caller's: trailing bytes from a sender that is not newer are refused by
-     * [parseWire].
+     * The short form, then the extension whenever both minors allow it (missing bytes are PROTOCOL_TRUNCATED, whatever
+     * the sender's minor). Anything left after that is the caller's: trailing bytes from a sender that is not newer
+     * are refused by [parseWire], and skipped from a newer one.
      */
-    private fun readCaps(reader: WireReader, extension: Boolean, required: Boolean): Capabilities {
+    private fun readCaps(reader: WireReader, extension: Boolean): Capabilities {
         val appVersionCode = reader.u32()
         val minor = reader.u8()
         val low = reader.u32()
-        val present = extension && (required || reader.remaining >= Int.SIZE_BYTES)
-        val high = if (present) reader.u32() else 0L
+        val high = if (extension) reader.u32() else 0L
         return Capabilities(appVersionCode, minor, (high shl Int.SIZE_BITS) or low)
     }
 

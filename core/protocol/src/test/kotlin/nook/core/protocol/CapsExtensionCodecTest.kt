@@ -58,10 +58,9 @@ class CapsExtensionCodecTest {
         val old = MINOR_ONE_HEX.fromHex()
         val expected = Capabilities(41, 1, ProtocolFeatures.SHARED_SYNC or ProtocolFeatures.BUDDY)
         assertEquals(expected, ControlCodec.decode(old, senderMinor = 1).caps())
-        // A newer minor may send the short form (it reads as bits 32 to 63 off) ...
-        assertEquals(expected, ControlCodec.decode(old, senderMinor = 3).caps())
-        // ... but a minor-2 sender always writes the extension: the short form from it is not a second encoding.
+        // Every sender at minor 2 or later writes the extension: the short form from one is never a second encoding.
         assertEquals(ErrorCode.PROTOCOL_TRUNCATED, ControlCodec.decode(old, senderMinor = 2).code())
+        assertEquals(ErrorCode.PROTOCOL_TRUNCATED, ControlCodec.decode(old, senderMinor = 3).code())
     }
 
     @Test
@@ -86,11 +85,11 @@ class CapsExtensionCodecTest {
         listOf(byteArrayOf(0), ByteArray(4), ByteArray(40)).forEach { garbage ->
             assertEquals(ErrorCode.PROTOCOL_TRAILING_BYTES, ControlCodec.decode(long + garbage, 2).code())
         }
-        // From a newer minor, fields after the extension are skipped, as for every control type, and a short form
-        // (or one with fewer than four bytes after it) reads as bits 32 to 63 off.
+        // From a newer minor, fields after the extension are skipped, as for every control type, but the extension
+        // itself is required: a short form (or one with fewer than four bytes after it) is PROTOCOL_TRUNCATED.
         assertEquals(SAMPLE, ControlCodec.decode(long + ByteArray(5) { 9 }, senderMinor = 3).caps())
-        assertEquals(SAMPLE.features and U32, ControlCodec.decode(short, 3).caps().features)
-        assertEquals(SAMPLE.features and U32, ControlCodec.decode(short + byteArrayOf(1, 2), 3).caps().features)
+        assertEquals(ErrorCode.PROTOCOL_TRUNCATED, ControlCodec.decode(short, 3).code())
+        assertEquals(ErrorCode.PROTOCOL_TRUNCATED, ControlCodec.decode(short + byteArrayOf(1, 2), 3).code())
     }
 
     @Test

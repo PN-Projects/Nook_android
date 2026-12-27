@@ -3,7 +3,7 @@
 
 [versions]
 agp = "9.5.3"
-kotlin = "2.4.21"
+kotlin = "2.5.0"
 ksp = "2.3.16"
 detekt = "1.23.8"
 # Test-time coverage agent only (ADR-053); used with -Pnook.coverage, never on a shipped classpath.
@@ -44,7 +44,7 @@ androidx-test-ext = "1.3.0"
 # ADR-111: baseline profile generation and startup measurement only (the :baselineprofile test APK and the build).
 # Never on a shipped classpath: the release APK gets only the generated profile text, installed by profileinstaller.
 benchmark = "1.5.0"
-uiautomator = "2.4.0"
+uiautomator = "2.4.1"
 # ADR-111: JankStats, debug builds only (debugImplementation); logs frame counts, never content.
 metrics-performance = "1.0.0"
 

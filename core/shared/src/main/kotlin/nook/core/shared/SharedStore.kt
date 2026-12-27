@@ -78,6 +78,13 @@ interface SharedTx {
      */
     fun pairingStamp(): String?
 
+    /**
+     * Present items of [collection] in list order, at most [limit], read inside this transaction (ADR-110 amendment):
+     * unlike [SharedStore.visibleItems], a locked or failing store is a typed failure, never an empty list.
+     * O(limit + log n).
+     */
+    fun presentItems(collection: String, limit: Int): List<SharedItemEntity>
+
     /** A restore's export (ADR-103): items after [after] in identifier order, deleted ones too. O(limit + log n). */
     fun itemsAfter(collection: String, after: String, limit: Int): List<SharedItemEntity>
 
@@ -181,6 +188,8 @@ private class RoomSharedTx(database: NookDatabase) : SharedTx {
     override fun deleteSetting(key: String) {
         dao.deleteSetting(key)
     }
+
+    override fun presentItems(collection: String, limit: Int) = dao.presentItems(collection, limit)
 
     override fun itemsAfter(collection: String, after: String, limit: Int) = dao.itemsAfter(collection, after, limit)
 

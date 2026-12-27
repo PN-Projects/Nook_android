@@ -53,6 +53,8 @@ fun RoomScreen(
     onSealed: (() -> Unit)? = null,
     /** Shared lists (ADR-094); null until the pair is verified. */
     onLists: (() -> Unit)? = null,
+    /** Plans: dates and Our story (ADR-110); null until the pair is verified. */
+    onPlans: (() -> Unit)? = null,
     /** Play: games together (ADR-099); null until the pair is verified. */
     onPlay: (() -> Unit)? = null,
     callPanel: @Composable () -> Unit = {},
@@ -143,6 +145,9 @@ fun RoomScreen(
                     }
                     onLists?.let {
                         SpaceRow(NookIcons.CheckCircle, R.string.room_lists, R.string.room_lists_hint, onClick = it)
+                    }
+                    onPlans?.let {
+                        SpaceRow(NookIcons.Clock, R.string.room_plans, R.string.room_plans_hint, onClick = it)
                     }
                     onPlay?.let {
                         SpaceRow(NookIcons.Smile, R.string.room_play, R.string.room_play_hint, onClick = it)

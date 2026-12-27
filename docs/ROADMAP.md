@@ -264,6 +264,8 @@ Status (2026-12-25, ADR-095): the daily question with commit-reveal is built. A 
 
 Status (2026-12-25, ADR-108): starred and pinned messages are built. Pins are shared collection type 0x0203 (only the message identifier and pin time travel, at most 20 pins); stars stay on this phone (encrypted table, schema 10, at most 1,000). A convergence property test over random interleavings with duplicated and reordered delivery passes. Checked in JVM tests only; the instrumented migration test was not run.
 
+Status (2026-12-25, ADR-110): the date planner (dual time zones, weekly recurrence, accept or suggest another time, "Find a time", local reminders on each phone that survive a reboot, the matching action when due) and the journal "Our story" (milestones with notes and vault photos by reference, paged, local suggestions) are built over shared collections 0x0204 and 0x0205. Convergence under random interleavings, the overlap finder, daylight-saving and zone changes, reminder re-arming and pagination are covered by JVM tests; that reminders fire on both phones is not yet verified on devices.
+
 ## M9D — Date Modes, Listen and View Together, Call Extras
 
 Deliverables: Date Modes (Movie night, Sleep call and Private call as P0; Cook, Dinner, Study, Workout, Walk with me as P1); hold hands; touch canvas; listen together; photo viewing together; consented snapshot; stickers over video; call notes; home screen widgets with privacy-safe content.

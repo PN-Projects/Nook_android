@@ -72,6 +72,7 @@ import nook.feature.call.ConnectionSection
 import nook.feature.call.RoomCallPanel
 import nook.feature.call.companion.CompanionOffer
 import nook.feature.call.presence
+import nook.feature.call.mode.CallModeOption
 import nook.feature.call.rememberCallPermissions
 import nook.feature.chat.ChatChrome
 import nook.feature.chat.ChatMenuEntry
@@ -93,7 +94,9 @@ import nook.feature.pairing.PairingPhase
 import nook.feature.pairing.ui.PairingRoute
 import nook.feature.planner.countdown.CountdownScreen
 import nook.feature.planner.countdown.NextCountdownCard
+import nook.feature.planner.dates.DateAction
 import nook.feature.planner.lists.ListsScreen
+import nook.feature.planner.plans.PlansScreen
 import nook.feature.play.daily.DailyQuestionCard
 import nook.feature.play.games.PlayScreen
 import nook.feature.qualitylab.QualityLabPanel
@@ -320,6 +323,7 @@ private enum class Page(val verified: Boolean = false) {
 
     /** ADR-106: live location rides the session's location channel with a verified partner only. */
     Location(true),
+    Plans(true),
 }
 
 /**
@@ -398,6 +402,13 @@ private fun PairedScreens(
         Page.Lists -> ListsScreen(hiltViewModel(), onBack = pages::close)
         Page.Play -> PlayScreen(hiltViewModel(), onBack = pages::close)
         Page.Location -> LocationScreen(hiltViewModel(), onBack = pages::close)
+        // ADR-110: a due date starts the matching call mode or Watch together, and the planner closes behind it.
+        Page.Plans -> PlansScreen(
+            hiltViewModel(),
+            hiltViewModel(),
+            onBack = pages::close,
+            onAction = rememberDateStarter(call, watch, onStarted = pages::close),
+        )
         Page.Vault ->
             VaultScreen(hiltViewModel(), viewModel.lockFreshness, onBack = pages::close, makeSticker = vaultSticker)
         Page.Settings -> {
@@ -470,6 +481,8 @@ private fun OurSpace(
         onWatch = if (verified) startWatch else null,
         onSealed = if (verified) ({ pages.open(Page.Sealed) }) else null,
         onLists = if (verified) ({ pages.open(Page.Lists) }) else null,
+        // ADR-110: dates and Our story ride the shared engine (chat ratchet), so only with a verified partner.
+        onPlans = if (verified) ({ pages.open(Page.Plans) }) else null,
         // ADR-099: games ride the shared engine (chat ratchet), so only with a verified partner.
         onPlay = if (verified) ({ pages.open(Page.Play) }) else null,
         // ADR-096: the call modes' Movie night opens Watch together.
@@ -503,6 +516,48 @@ private fun OurSpace(
         // ADR-095: the daily question rides the chat ratchet too, so only with a verified partner.
         dailyQuestion = if (verified) ({ DailyQuestionCard(hiltViewModel()) }) else null,
     )
+}
+
+/**
+ * Starting a due date (ADR-110 item 8): a Sleep or Private call through the call modes (ADR-096), Watch together, or a
+ * voice call, each with the permissions it needs. [onStarted] runs once the action is under way.
+ */
+@Composable
+private fun rememberDateStarter(
+    call: CallViewModel,
+    watch: WatchViewModel,
+    onStarted: () -> Unit,
+): (DateAction) -> Unit {
+    val startWatch = rememberWatchStarter(watch)
+    var mode by rememberSaveable { mutableStateOf(CallModeOption.Voice) }
+    val start = rememberCallPermissions(
+        onReady = { camera ->
+            call.startMode(mode, camera)
+            onStarted()
+        },
+        // Refused: nothing starts and the planner stays open.
+        onDenied = {},
+    )
+    return { action ->
+        when (action) {
+            DateAction.WatchTogether -> {
+                onStarted()
+                startWatch()
+            }
+            DateAction.SleepCall -> {
+                mode = CallModeOption.Sleep
+                start()
+            }
+            DateAction.PrivateCall -> {
+                mode = CallModeOption.PrivateVideo
+                start()
+            }
+            DateAction.Call -> {
+                mode = CallModeOption.Voice
+                start()
+            }
+        }
+    }
 }
 
 /** A voice call with the permissions a call needs, as the conversation header's voice button starts one. */

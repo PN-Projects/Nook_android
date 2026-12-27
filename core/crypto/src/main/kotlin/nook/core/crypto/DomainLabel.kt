@@ -102,6 +102,9 @@ enum class DomainLabel(val value: String) {
     /** The sealed-letter alarm mirror: opening instants wrapped under their own no-auth Keystore key (ADR-089). */
     WrapSealedAlarm("nook/v1/wrap/sealed-alarm"),
 
+    /** The date reminder mirror: reminder instants wrapped under their own no-auth Keystore key (ADR-110). */
+    WrapPlanAlarm("nook/v1/wrap/plan-alarm"),
+
     // Attachment transfer chunks (ADR-068, PROTOCOL.md section 7).
     TransferChunk("nook/v1/transfer/chunk"),
 

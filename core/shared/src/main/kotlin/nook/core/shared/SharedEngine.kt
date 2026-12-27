@@ -404,6 +404,20 @@ class SharedEngine(
         }
 
     /**
+     * Present items of [collection] in list order, at most [limit], read once in a transaction (ADR-110 amendment).
+     * Where [items] reads as empty behind the lock screen or after a database fault, this fails typed
+     * (STORAGE_LOCKED, STORAGE_IO), so a caller that acts on the absence of an item (cancelling a reminder) never
+     * mistakes a locked store for an empty collection. O(limit + log n). Writes nothing.
+     */
+    suspend fun readItems(
+        collection: CollectionId,
+        limit: Int = SharedLimits.MAX_ITEMS,
+    ): Outcome<List<CollectionItem>> {
+        val bounded = limit.coerceIn(1, SharedLimits.MAX_ITEMS)
+        return store.transaction { tx -> tx.presentItems(collection.text, bounded).mapNotNull { it.toItem() } }
+    }
+
+    /**
      * Present items of [collection] in reverse list order, at most [limit]: for a collection without position keys,
      * the most recently created first (identifiers start with their creation time).
      */

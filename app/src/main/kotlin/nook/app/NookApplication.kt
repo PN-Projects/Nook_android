@@ -39,6 +39,7 @@ import nook.feature.call.presence
 import nook.feature.chat.ChatNotifier
 import nook.feature.chat.TransferEngine
 import nook.feature.lock.AppLockController
+import nook.feature.planner.dates.PlanReminders
 import nook.feature.play.daily.DailyQuestions
 import nook.feature.play.games.Games
 import nook.feature.restore.RestoreDelayNotice
@@ -87,6 +88,10 @@ class NookApplication : Application() {
     /** ADR-092: injected at launch so the shared sky follows the person's sharing choices whenever Nook runs. */
     @Inject
     lateinit var skyPublisher: SkyPublisher
+
+    /** ADR-110: injected at launch so date reminders follow every edit whenever Nook is unlocked. */
+    @Inject
+    lateinit var planReminders: PlanReminders
 
     /** ADR-095: injected at launch so a daily answer is revealed as soon as both partners have committed. */
     @Inject

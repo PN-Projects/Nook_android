@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Plans: the date planner and Our story (COUPLE_FEATURES.md D2 and D3, UX_SPEC.md 3.15, ADR-110) -->
+    <string name="plans_title">Plans</string>
+    <string name="plans_back">Back</string>
+    <string name="plans_new">New</string>
+    <string name="plans_tab_dates">Dates</string>
+    <string name="plans_tab_story">Our story</string>
+    <string name="plans_tabs">Plans sections</string>
+    <string name="plans_save">Save</string>
+    <string name="plans_delete">Delete</string>
+    <string name="plans_keep">Keep</string>
+    <string name="plans_cancel">Cancel</string>
+    <string name="plans_ok">OK</string>
+    <string name="plans_edit">Change</string>
+    <string name="plans_dismiss">OK</string>
+    <string name="plans_pick_date">Pick a day</string>
+    <string name="plans_pick_time">Pick a time</string>
+
+    <!-- Problems (calm copy, UX_SPEC.md section 6) -->
+    <string name="plans_problem_locked">Nook is locked. Unlock it and try again.</string>
+    <string name="plans_problem_full">There is no room for more here. Remove an old one first.</string>
+    <string name="plans_problem_gone">Your partner removed this one.</string>
+    <string name="plans_problem_other">That did not save. Please try again.</string>
+    <string name="plans_problem_title_empty">Give it a title.</string>
+    <string name="plans_problem_title_long">That title is a little long.</string>
+    <string name="plans_problem_title_characters">That title has characters Nook cannot keep.</string>
+    <string name="plans_problem_time">Pick a time between 2000 and 2200.</string>
+
+    <!-- Dates -->
+    <string name="dates_empty_headline">Plan something together</string>
+    <string name="dates_empty_caption">A movie night, a sleep call, dinner over video. You both see it, and your partner can say yes or suggest another time.</string>
+    <string name="dates_empty_action">Plan a date</string>
+    <string name="dates_empty_motif">The two of you</string>
+    <string name="dates_passed_header">Earlier</string>
+    <string name="dates_footer">Dates are shared with your partner and kept on both phones. Each phone reminds its own person. If you both change one while apart, the later change is kept.</string>
+    <string name="dates_new_title">New date</string>
+    <string name="dates_edit_title">Change date</string>
+    <string name="dates_field_title">What are you planning?</string>
+    <string name="dates_kind">Kind</string>
+    <string name="dates_day">Day</string>
+    <string name="dates_time">Time</string>
+    <string name="dates_weekly">Every week</string>
+    <string name="dates_weekly_hint">Repeats on the same day each week.</string>
+    <string name="dates_weekly_exact">Without your shared time zone it repeats every 7 days exactly, so after a clock change it may show an hour earlier or later.</string>
+    <string name="dates_reminder">Reminder</string>
+    <string name="dates_find_time">Find a time</string>
+    <string name="dates_find_time_hint">The next hour you are both usually awake this week.</string>
+    <string name="dates_find_time_need_mine">To find a time, set your sleep hours and share your local time and sleep hours in Settings.</string>
+    <string name="dates_find_time_need_partner">To find a time, your partner needs to share their local time and sleep hours.</string>
+    <string name="dates_find_time_none">No hour this week when you are both usually awake.</string>
+    <string name="dates_in_zone">%1$s in %2$s</string>
+    <string name="dates_your_time">%1$s your time</string>
+    <string name="dates_every_week">Every week</string>
+    <string name="dates_row_description">%1$s, %2$s, %3$s, %4$s</string>
+    <string name="dates_delete_title">Delete this date?</string>
+    <string name="dates_delete_body">It goes from both phones the next time they are connected.</string>
+    <string name="dates_notification">A date is coming up</string>
+    <string name="dates_channel_name">Plans</string>
+
+    <string name="dates_kind_movie">Movie night</string>
+    <string name="dates_kind_cook">Cook together</string>
+    <string name="dates_kind_dinner">Dinner</string>
+    <string name="dates_kind_sleep">Sleep call</string>
+    <string name="dates_kind_workout">Workout</string>
+    <string name="dates_kind_study">Study</string>
+    <string name="dates_kind_talk">Just talk</string>
+
+    <string name="dates_reminder_none">No reminder</string>
+    <string name="dates_reminder_start">When it starts</string>
+    <string name="dates_reminder_quarter">15 minutes before</string>
+    <string name="dates_reminder_hour">1 hour before</string>
+    <string name="dates_reminder_day">1 day before</string>
+    <string name="dates_reminder_open">Choose a reminder</string>
+
+    <string name="dates_status_planned">You are both in</string>
+    <string name="dates_status_needs_answer">Your partner asked. Does this time work?</string>
+    <string name="dates_status_waiting">Waiting for your partner\'s answer</string>
+    <string name="dates_status_partner_proposed">Your partner suggested %1$s</string>
+    <string name="dates_status_proposed">You suggested %1$s</string>
+    <string name="dates_accept">Accept</string>
+    <string name="dates_accept_new_time">Accept the new time</string>
+    <string name="dates_propose">Suggest another time</string>
+    <string name="dates_due">Now</string>
+    <string name="dates_start_sleep">Start a sleep call</string>
+    <string name="dates_start_private">Start a private call</string>
+    <string name="dates_start_watch">Watch together</string>
+    <string name="dates_start_call">Call</string>
+
+    <!-- Our story -->
+    <string name="story_empty_headline">Your story, together</string>
+    <string name="story_empty_caption">Keep the days that mattered: the first message, the first call, a trip. You both see them and can add more.</string>
+    <string name="story_empty_action">Add a moment</string>
+    <string name="story_new_title">New moment</string>
+    <string name="story_edit_title">Change moment</string>
+    <string name="story_field_title">What happened?</string>
+    <string name="story_field_note">A note (optional)</string>
+    <string name="story_day">Day</string>
+    <string name="story_photo">Photo</string>
+    <string name="story_photo_add">Add a photo from the vault</string>
+    <string name="story_photo_hint">Only a link to the photo is shared. It stays in the vault on each phone and shows only where it is kept.</string>
+    <string name="story_photo_remove">Remove the photo</string>
+    <string name="story_photo_missing">The photo is not on this phone</string>
+    <string name="story_photo_label">Photo</string>
+    <string name="story_photo_pick">Pick a photo</string>
+    <string name="story_photo_none">No photos you can add yet. Photos sent with protection or a timer stay in the chat.</string>
+    <string name="story_photo_more">Show more</string>
+    <string name="story_more">Show earlier moments</string>
+    <string name="story_delete_title">Delete this moment?</string>
+    <string name="story_delete_body">It goes from both phones the next time they are connected.</string>
+    <string name="story_footer">Our story is shared with your partner and kept on both phones.</string>
+    <string name="story_suggest_header">Add to your story?</string>
+    <string name="story_suggest_add">Add</string>
+    <string name="story_suggest_not_now">Not now</string>
+    <string name="story_suggest_hint">Found on this phone from the dates of your messages and calls. Nothing is added unless you choose.</string>
+    <string name="story_first_message">Our first message</string>
+    <string name="story_first_call">Our first call</string>
+    <string name="story_hundred_hours">100 hours on calls</string>
+    <string name="story_row_description">%1$s, %2$s</string>
+</resources>

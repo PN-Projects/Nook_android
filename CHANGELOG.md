@@ -2,6 +2,26 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Date Planner and Our Story (2026-12-25)
+
+### Added
+- **Plans in Our space** (ADR-110): two tabs, Dates and Our story, with a verified partner. Both ride the shared collections engine inside the chat ratchet (types 0x0204 and 0x0205); no new Caps bit or chat type.
+- **Dates.** Seven kinds (movie night, cook together, dinner, sleep call, workout, study, just talk), the time shown in both time zones side by side (the partner's only while they share their local time), weekly recurrence and a reminder.
+- **Accept or suggest another time.** A suggestion is one register write. Accepting starts a new round, so an acceptance made at the same time as a new suggestion wins on both phones.
+- **Find a time.** The next hour in the coming week when both of you are usually awake, from the sleep hours you both share. Without them the button is off and says what is missing. Computed on the phone; nothing is sent.
+- **Reminders on each phone.** Local alarms (inexact from Android 12, no exact-alarm permission). They follow every edit made on either phone and are armed again after a reboot from a wrapped list of times only. The notification says "A date is coming up" and nothing else.
+- **Starting a due date** offers the matching action: a sleep or private call for a sleep call, Watch together for movie night, a call for the others.
+- **Our story.** A shared timeline of moments with a day, a note and a vault photo by reference only (the photo is never copied, and view-once, protected or timed media cannot be chosen). Newest first, 30 at a time.
+- **Suggested moments.** "Our first message", "Our first call" and "100 hours on calls", from the times on this phone since you paired. They are offered, never added, and only when known exactly (the call log keeps 200 calls).
+- Bounds: 500 dates and 1,000 moments present, both phones' together as this phone sees them; titles of 60 characters, notes of 280.
+
+### Security
+- A weekly date carries the saver's time zone only while they share "Local time and time zone"; a one-off date never does. A JVM test checks every payload on the wire.
+- New storage queries read times and blurred thumbnails only, and skip view-once, sender-protected, disappearing and deleted messages. The reminder mirror uses its own Keystore key and label.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The alarm, the boot receiver, the notification and the screens have not been seen on a device, and there is no Compose UI test.
+
 ## Live Location, Part 1 (2026-12-25)
 
 ### Added

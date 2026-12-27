@@ -692,6 +692,8 @@ Each feature registers its types from its own Hilt module (ADR-088). Identifiers
 | `0x0301` | feature:play daily question (ADR-095), one singleton collection | 1: one person's answer to one day | below |
 | `0x0302` | feature:play game move logs (ADR-099), one singleton collection holding every game | 1: game header, 2: move | below |
 | `0x0203` | feature:chat pinned messages (ADR-108), one singleton collection, one item per pinned message | 1: pin | below |
+| `0x0204` | feature:planner dates (ADR-110), one singleton collection | 1: date, 2: a date's proposal register | below |
+| `0x0205` | feature:planner Our story (ADR-110), one singleton collection | 1: milestone | below |
 
 **Countdown value** (version 1, big-endian, nothing may follow, at most 317 bytes):
 - version (u8, 1), kind (u8: 1 At, 2 OnDay, 3 Yearly), flags (u8: bit 0 a zone follows the title, At only; other bits zero);
@@ -722,6 +724,21 @@ A value that breaks any of these rules, or has another version, is skipped by th
 - **Older partner:** a build that does not register 0x0203 never lists it, so it is never sent pin operations; pins wait on the pinning phone and every other collection syncs as before.
 - **Frozen item types:** {1}, as for 0x5E01 below.
 - Stars (ADR-108 item 9) are local to each phone and have no wire format.
+
+**Date values (type 0x0204, ADR-110).** Big-endian, version 1, nothing may follow; texts as for 0x0202:
+
+| Item type | Value |
+|-----------|-------|
+| 1, date | version (u8, 1), kind (u8: 1 movie night, 2 cook together, 3 dinner, 4 sleep call, 5 workout, 6 study, 7 just talk), flags (u8: bit 0 weekly, bit 1 a zone follows the title, weekly only, bit 2 confirmed; other bits zero), reminder (u8: 0 none, 1 at the start, 2 15 minutes, 3 1 hour, 4 1 day before), round (u32), start (epoch milliseconds, i64, years 2000 to 2200), title length (u8, 1 to 240) and title (1 to 60 characters), then with bit 1 zone length (u8, 1 to 64) and zone id (ASCII `A-Za-z0-9/_-+:`); at most 322 bytes |
+| 2, proposal | version (u8, 1), the round it answers (u32), proposed start (i64); exactly 13 bytes |
+
+- The proposal register of date `d` has the identifier of `d` with the top bit of its last byte flipped. A proposal counts only while its round equals the date's round and its time differs; accepting writes the date with the next round and `confirmed`, and removes the register, so an acceptance concurrent with a proposal wins on both phones.
+- **Rule 11:** the zone is written only on a weekly date and only while the saver shares "Local time and time zone" (paused reads off); a one-off date never carries one. Without a zone a weekly date repeats every 7 × 24 hours exactly.
+- Edits re-add the date (an edit concurrent with a deletion keeps it). A proposal left by a concurrent deletion is an orphan, removed by a bounded sweep.
+- **Bounds:** a phone refuses its own add at 500 present dates and reads at most 1,000 dates (2,000 items with their proposals). Unknown kinds, reminders, flags or versions are skipped (never shown); an unknown zone is dropped and the date kept.
+- **Frozen item types:** {1, 2}.
+
+**Milestone value (type 0x0205, item type 1, ADR-110).** Big-endian, version 1, nothing may follow, at most 1,386 bytes: version (u8, 1), flags (u8: bit 0 a note follows the title, bit 1 a photo reference follows; other bits zero), source (u8: 0 the person, 1 first message, 2 first call, 3 100 hours on calls, set only when that suggestion was accepted), day (year u16 1900 to 2200, month u8, day u8), title length (u8, 1 to 240) and title (1 to 60 characters), then with bit 0 note length (u16, 1 to 1,120) and note (1 to 280 characters, line feeds allowed), then with bit 1 the photo's vault item identifier (16 bytes; a reference only, the media never travels with it). A phone refuses its own add at 1,000 present milestones and reads at most 2,000. Frozen item types: {1}.
 
 **Sealed letter value (type 0x5E01, item type 1).** The SetValue register of one letter (COUPLE_FEATURES.md C1). Big-endian, nothing may follow, at most 2,013 bytes:
 

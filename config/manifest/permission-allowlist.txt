@@ -72,3 +72,8 @@ android.permission.FOREGROUND_SERVICE_DATA_SYNC
 android.permission.ACCESS_FINE_LOCATION
 android.permission.ACCESS_COARSE_LOCATION
 android.permission.FOREGROUND_SERVICE_LOCATION
+
+# Listen together (ADR-118): a foreground service of type mediaPlayback while a shared playlist runs, whose
+# notification says only "Listening together" (no file name) and offers Leave. Normal protection; it grants no data
+# access. Nothing plays out of sight without it.
+android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK

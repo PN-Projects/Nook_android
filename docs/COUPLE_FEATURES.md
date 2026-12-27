@@ -127,8 +127,10 @@ Status (ADR-096): Private call and Sleep call are built, with Movie night reacha
 ### G. Listen and View Together
 
 **G1. Listen together (P1).** The Watch Together engine plays audio files (music, podcasts, voice memories) in sync mode or stream mode with a minimal "vinyl" UI, shared queue and reactions.
+Status (2026-12-27, ADR-118): built with a compact player and a leader's playlist of up to 50 files that either phone can skip through; a queue both edit and reactions in the player are not built.
 
 **G2. Photo viewing together (P1).** Open a photo or a vault album and both screens show the same image with synchronized zoom and pan and a pointer dot showing where the partner is looking. Sensitive items need explicit confirmation to present and require the partner's acceptance first.
+Status (2026-12-27, ADR-118): built for up to 30 ordinary photos both phones hold, with the leader's swipe, zoom and pan mirrored and "Follow" or "Look on my own"; the partner always accepts first. View-once, protected and disappearing items can never be presented, so no sensitive-item confirmation exists. The pointer dot is not built.
 
 **G3. Shared background and wallpaper (P1).** Choose a chat or Room background from the vault, applied locally; optionally "set a background for both" sends it to the partner for approval.
 

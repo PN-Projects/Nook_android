@@ -124,11 +124,17 @@ import nook.feature.together.skies.SkiesViewModel
 import nook.feature.together.skies.TwoSkiesCard
 import nook.feature.vault.MakeSticker
 import nook.feature.vault.VaultScreen
+import nook.feature.watch.TogetherIcons
 import nook.feature.watch.WatchBanner
 import nook.feature.watch.WatchScreen
 import nook.feature.watch.WatchSettingsSection
 import nook.feature.watch.WatchViewModel
 import nook.feature.watch.fullScreen
+import nook.feature.watch.listen.ListenBar
+import nook.feature.watch.listen.rememberListenStarter
+import nook.feature.watch.look.LookBanner
+import nook.feature.watch.look.LookViewModel
+import nook.feature.watch.look.rememberLookStarter
 import nook.feature.watch.rememberWatchStarter
 import javax.inject.Inject
 
@@ -630,6 +636,12 @@ private fun chatChrome(
     var microphoneDenied by rememberSaveable { mutableStateOf(false) }
     val startWatch = rememberWatchStarter(watch)
     val watchTogether = stringResource(nook.feature.watch.R.string.watch_entry)
+    // ADR-118: listen together and look at photos together, from the same overflow as Watch together.
+    val look: LookViewModel = hiltViewModel()
+    val startListen = rememberListenStarter(watch)
+    val startLook = rememberLookStarter(look)
+    val listenTogether = stringResource(nook.feature.watch.R.string.listen_entry)
+    val lookTogether = stringResource(nook.feature.watch.R.string.look_entry)
     val space = stringResource(R.string.home_our_space)
     val vault = stringResource(R.string.home_vault)
     val settings = stringResource(R.string.home_settings)
@@ -648,6 +660,8 @@ private fun chatChrome(
         banners = {
             CallStrip(call, microphoneDenied)
             WatchBanner(watch)
+            ListenBar(watch)
+            LookBanner(look)
             // ADR-106: while any share runs, in either direction, with this phone's one-tap Stop.
             LocationBanner(hiltViewModel(), onOpen = onLocation)
             Restoring(viewModel)
@@ -657,6 +671,8 @@ private fun chatChrome(
         },
         menu = listOf(
             ChatMenuEntry(watchTogether, NookIcons.Watch, startWatch),
+            ChatMenuEntry(listenTogether, TogetherIcons.Music, startListen),
+            ChatMenuEntry(lookTogether, TogetherIcons.Photos, startLook),
             ChatMenuEntry(space, NookIcons.Heart, onSpace),
             ChatMenuEntry(location, LocationIcons.Pin, onLocation),
             ChatMenuEntry(vault, NookIcons.Vault, onVault),

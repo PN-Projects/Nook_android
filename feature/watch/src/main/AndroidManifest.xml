@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Listen together (ADR-118). Every permission is allow-listed with its reason in config/manifest/permission-allowlist.txt.
+  No MediaSessionService or MediaLibraryService is declared: the media session lives inside the service below and is
+  reached only through the platform's session the notification carries.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Normal protection: the visible service of a running shared playlist, with its notification. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+
+    <application>
+        <!--
+          Security: not exported, so only Nook's own intents and its notification's immutable, explicit pending
+          intents reach it. Started only from a visible Nook screen; never restarted by the system (START_NOT_STICKY).
+          Holds no key and no file name.
+        -->
+        <service
+            android:name="nook.feature.watch.listen.ListenService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+    </application>
+</manifest>

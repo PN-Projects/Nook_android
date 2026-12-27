@@ -13,9 +13,10 @@ import nook.core.protocol.wire.parseWire
  * Feature bits a phone announces in its session capabilities (PROTOCOL.md section 5, Caps), all 64 of them in one
  * Long. Bits 0 to 15 belong to video codec support; protocol features start at bit 16. Bits 0 to 31 travel in every
  * Caps; bits 32 to 63 only in the minor-2 Caps extension (ADR-107), so a partner on minor 1 or older never sees them
- * and a feature on one of them is simply absent there. Bit 32 is on-screen text (ADR-113) and bit 35 the call extras
- * (ADR-119); 33, 34 and 36 to 63 are reserved. A bit is only ever acted on when the partner sent it, so an older
- * partner (which never sets it, and ignores it) is never sent a message type it would refuse.
+ * and a feature on one of them is simply absent there. Bit 32 is on-screen text (ADR-113), bit 34 listen and look
+ * together (ADR-118) and bit 35 the call extras (ADR-119); 33 and 36 to 63 are reserved here. A bit is only ever
+ * acted on when the partner sent it, so an older partner (which never sets it, and ignores it) is never sent a
+ * message type it would refuse.
  */
 object ProtocolFeatures {
     /** Shared collections sync (PROTOCOL.md section 12) inside the chat ratchet (ADR-066). */
@@ -112,6 +113,12 @@ object ProtocolFeatures {
      * is malformed (the overlay goes off for that session). Bits 32 to 63 travel only in the Caps extension (ADR-107).
      */
     const val CALL_EXTRAS = 1L shl 35
+
+     * Listen together and look at photos together (PROTOCOL.md section 5.1, ADR-118): watch types 12 to 17 inside
+     * control type 7. Both phones must announce it, with WATCH: a watch type from 12 up from a partner that did not is
+     * malformed and ends the watch session. Travels only in the minor-2 Caps extension (ADR-107).
+     */
+    const val LISTEN_VIEW = 1L shl 34
 
     /** True when every bit of [feature] is set in [features]; works for all 64 bits, the sign bit (63) included. */
     fun has(features: Long, feature: Long): Boolean = features and feature == feature

@@ -2,6 +2,16 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Listen Together and Look at Photos Together (2026-12-25)
+
+### Added
+- **Listen together** (ADR-118, Caps bit 34). Pick up to 50 audio files on your phone and both phones play them in sync, track after track: streamed from your phone, or each of you plays your own copies. A compact player under the chat header shows the title, "2 of 12", a scrubber with your partner's playhead, previous, play and pause, next and leave; either of you can skip. It keeps playing in the background while a notification that says only "Listening together" shows, and headset and lock-screen controls act for both. Nook never asks for audio focus, so one phone never pauses alone, and during a call the music plays under your voices.
+- **Look at photos together** (ADR-118). Choose up to 30 photos you both already have in the chat and open them together: your swipe, zoom and pan show on your partner's phone, and they can follow you or look on their own. View-once, protected and disappearing photos can never be shown this way.
+- Media3 session 1.9.0 for the background player's media session, allow-listed and checksum-pinned.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones.
+
 ## Call Extras: Consented Snapshot, Stickers Over Video, Hold Hands (2026-12-25)
 
 ### Added

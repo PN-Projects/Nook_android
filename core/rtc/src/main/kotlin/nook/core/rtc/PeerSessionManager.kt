@@ -80,6 +80,7 @@ import nook.core.rtc.session.HandshakeParameters
 import nook.core.rtc.session.MailboxSeedMaterial
 import nook.core.rtc.session.SdpFingerprint
 import nook.core.rtc.session.SessionHandshake
+import nook.core.signaling.ClockSkew
 import nook.core.signaling.SessionNonce
 import nook.core.signaling.VerifiedSignal
 import java.io.Closeable
@@ -349,6 +350,14 @@ interface SignalingPort {
      */
     suspend fun sendByHand(message: SignalingMessage, nonce: SessionNonce): Outcome<Unit> =
         failure(ErrorCode.SIGNALING_ALL_BROKERS_DOWN)
+
+    /**
+     * How far the partner's clock is ahead of this phone's, as signaling learned it from accepted broker frames
+     * (core:signaling's SignalingOpener.learnedSkewMillis); 0 when unknown. The call by hand's ordering check uses it
+     * to compare a partner timestamp with this phone's tap (ADR-116, review L-3a). The manager bounds it to the
+     * signaling skew bound, so a port cannot widen the check without limit.
+     */
+    val partnerAheadMillis: Long get() = 0L
 }
 
 /**
@@ -1618,6 +1627,9 @@ class PeerSessionManager(
         val message = (verified.signal as? DecodedSignal.Message)?.message ?: return false
         val nonce = verified.sessionNonce
         val current = attempt
+        // What the call by hand waited for before this signal: whether it took the code is read from what changed
+        // (review L-2), never from the role alone.
+        val before = byHandStep(current, byHand)
         // Every accepted signal of this attempt moves the ordering baseline, so an older Hello (withheld by a
         // broker) can never end this attempt or ring after it.
         // Hellos and RoomHellos pass their own ordering check (freshHello) instead: moving the baseline first would
@@ -1643,19 +1655,40 @@ class PeerSessionManager(
         // ADR-116: the Offer an answerer by hand read from a code named this attempt's nonce only now (onOffer), so it
         // moves the baseline now: no Hello the partner sent before that code can end this attempt or ring after it.
         if (!hello && !owned) moveBaselineIfAdopted(current, verified)
-        return byHand && tookByHand(current, nonce, message)
+        return tookByHand(current, before, nonce, message)
     }
+
+    private fun byHandStep(current: Attempt?, byHand: Boolean): ByHandStep? =
+        if (byHand && current != null) ByHandStep(current.awaitingAnswer, current.connection != null) else null
+
+    /**
+     * The step a call by hand was at when a code was handed to it: the offerer's wait for the Answer, the answerer's
+     * connection (made by the partner's Offer).
+     */
+    private class ByHandStep(val awaitingAnswer: Boolean, val connected: Boolean)
 
     private fun moveBaselineIfAdopted(current: Attempt?, verified: VerifiedSignal) {
         if (current != null && attempt === current && current.owns(verified.sessionNonce)) moveBaseline(verified)
     }
 
-    /** Whether a call by hand took [message] from a code: the Offer for its answerer, the Answer for its offerer. */
-    private fun tookByHand(current: Attempt?, nonce: SessionNonce, message: SignalingMessage): Boolean {
-        val mine = current?.takeIf { it.byHand && it.owns(nonce) } ?: return false
+    /**
+     * Whether a call by hand took [message] from a code (review L-2): the attempt is still the live one and owns the
+     * code's nonce, and the code moved it on. An answerer's Offer made its connection (and so its Answer); an
+     * offerer's Answer ended its wait for the Answer and was applied. A dropped code (no wait for an Answer, an Offer
+     * for a connection that already exists), a refused fingerprint or a connection that could not open (both end the
+     * attempt) is not taken.
+     */
+    private fun tookByHand(
+        current: Attempt?,
+        before: ByHandStep?,
+        nonce: SessionNonce,
+        message: SignalingMessage,
+    ): Boolean {
+        val mine = current?.takeIf { alive(it) && it.byHand && it.owns(nonce) }
+        if (mine == null || before == null) return false
         return when (message) {
-            is SignalingMessage.Offer -> !mine.offerer
-            is SignalingMessage.Answer -> mine.offerer
+            is SignalingMessage.Offer -> !mine.offerer && !before.connected && mine.connection != null
+            is SignalingMessage.Answer -> mine.offerer && before.awaitingAnswer && !mine.awaitingAnswer
             else -> false
         }
     }
@@ -1669,12 +1702,17 @@ class PeerSessionManager(
      * ADR-116: until a call by hand is confirmed, a partner Hello or RoomHello under another nonce sealed before this
      * phone's tap is older than the call by hand and changes nothing (protocol review H1). The offerer by hand has no
      * partner signal to move the baseline until it reads the answer, and the answerer none until it reads the offer,
-     * so the tap itself is the bound. Measured on the partner's clock against this phone's: a partner clock behind
-     * this one delays a genuinely newer call by at most the difference (their Hello repeats pass once it is past).
+     * so the tap itself is the bound. The partner's timestamp is on the partner's clock, so the tap is moved onto it
+     * by the skew signaling learned (review L-3a): a partner clock ahead of this one by d stamps a Hello it sealed
+     * just before the tap up to d later, and is still refused. The skew is bounded to [0, the signaling skew bound]:
+     * a partner clock behind this one delays a genuinely newer call by at most the difference (their Hello repeats
+     * pass once it is past), as before.
      */
     private fun olderThanByHand(current: Attempt?, verified: VerifiedSignal): Boolean {
         val waiting = current?.takeIf { it.byHand && !it.confirmed } ?: return false
-        return !waiting.owns(verified.sessionNonce) && verified.timestampMillis < waiting.startedAt
+        if (waiting.owns(verified.sessionNonce)) return false
+        val ahead = signaling.partnerAheadMillis.coerceIn(0L, ClockSkew.DEFAULT_MAX_SKEW_MILLIS)
+        return verified.timestampMillis < waiting.startedAt + ahead
     }
 
     /**

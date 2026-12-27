@@ -1,9 +1,14 @@
 package nook.core.rtc.webrtc
 
 import android.content.Context
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import nook.core.common.error.ErrorCode
 import nook.core.common.result.Outcome
 import nook.core.common.result.failure
@@ -22,6 +27,7 @@ import org.webrtc.PeerConnectionFactory
 import org.webrtc.VideoFrame
 import org.webrtc.VideoSink
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Where the call UI draws video. The engine owns the GL context; the UI attaches a renderer while it is on screen
@@ -49,6 +55,9 @@ interface CallVideo {
     fun detachRemote(sink: VideoSink)
 }
 
+/** What a still capture's wait got: a packed frame, or null when the frame could not be read. */
+private class Arrived(val frame: Nv21Frame?)
+
 /** A frame's width and height in pixels, as displayed (rotation applied). */
 data class VideoFrameSize(val width: Int, val height: Int)
 
@@ -59,6 +68,9 @@ data class VideoFrameSize(val width: Int, val height: Int)
 internal class ProxySink : VideoSink {
     @Volatile var target: VideoSink? = null
 
+    /** ADR-119: a one-shot reader of the next frame (the consented snapshot); at most one waits. */
+    private val tap = AtomicReference<((VideoFrame) -> Unit)?>(null)
+
     private val size = MutableStateFlow<VideoFrameSize?>(null)
     val frameSize: StateFlow<VideoFrameSize?> = size.asStateFlow()
 
@@ -67,12 +79,21 @@ internal class ProxySink : VideoSink {
         val height = frame.rotatedHeight
         val known = size.value
         if (known == null || known.width != width || known.height != height) size.value = VideoFrameSize(width, height)
+        tap.getAndSet(null)?.invoke(frame)
         target?.onFrame(frame)
     }
 
     /** Clears [sink] only while it is the target (see [CallVideo.detachRemote]). O(1). */
     fun detach(sink: VideoSink) {
         if (target === sink) target = null
+    }
+
+    /** Hands the next frame to [reader], once, on the frame's thread; false when another reader already waits. O(1). */
+    fun tapOnce(reader: (VideoFrame) -> Unit): Boolean = tap.compareAndSet(null, reader)
+
+    /** Withdraws [reader] if it is still waiting. O(1). */
+    fun untap(reader: (VideoFrame) -> Unit) {
+        tap.compareAndSet(reader, null)
     }
 
     /** A new connection: the last call's size no longer says anything. */
@@ -89,7 +110,11 @@ internal class ProxySink : VideoSink {
  * The library talks to the network only through the ICE servers the session passes in, which come from the egress
  * policy (ADR-012); it has no telemetry. Thread-safe.
  */
-class WebRtcEngine(context: Context) : RtcEngine, CallVideo {
+class WebRtcEngine(
+    context: Context,
+    /** Where a snapshot's still is encoded (ADR-119), off the camera's frame thread. */
+    private val encodeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+) : RtcEngine, CallVideo, LocalStillSource {
     private val appContext = context.applicationContext
     private val egl: EglBase by lazy { EglBase.create() }
     private val local = ProxySink()
@@ -110,6 +135,37 @@ class WebRtcEngine(context: Context) : RtcEngine, CallVideo {
     override fun detachLocal(sink: VideoSink) = local.detach(sink)
 
     override fun detachRemote(sink: VideoSink) = remote.detach(sink)
+
+    /**
+     * ADR-119: the next frame of this phone's own camera only, read from the local sink (the partner's frames go to
+     * [remote], which this never touches). The pixels are copied out on the frame's thread, encoded off it, and every
+     * intermediate copy is zeroed. O(pixels).
+     */
+    override suspend fun captureLocalStill(timeoutMillis: Long): Outcome<LocalStill> {
+        val pending = CompletableDeferred<Nv21Frame?>()
+        val reader: (VideoFrame) -> Unit = { frame ->
+            val packed = runCatchingFrame { Nv21.of(frame) }
+            if (!pending.complete(packed)) packed?.wipe()
+        }
+        if (!local.tapOnce(reader)) return failure(ErrorCode.PEER_CLOSED)
+        // Null: no frame in time. A wrapped null: a frame came but could not be read.
+        val waited = try {
+            withTimeoutOrNull(timeoutMillis) { Arrived(pending.await()) }
+        } finally {
+            local.untap(reader)
+            // A frame that arrives after the wait gave up is zeroed by the reader itself (complete fails).
+            pending.cancel()
+        }
+        val frame = waited?.frame
+            ?: return failure(if (waited == null) UNAVAILABLE else ErrorCode.MEDIA_DECODER_FAILURE)
+        return try {
+            withContext(encodeDispatcher) { Nv21.jpeg(frame, JPEG_QUALITY) }
+                ?.let { Outcome.Success(LocalStill(it, frame.rotation)) }
+                ?: failure(ErrorCode.MEDIA_DECODER_FAILURE)
+        } finally {
+            frame.wipe()
+        }
+    }
 
     /**
      * The codecs the library's own hardware factories would use (CALL_QUALITY.md section 4.2): what a call actually
@@ -144,6 +200,18 @@ class WebRtcEngine(context: Context) : RtcEngine, CallVideo {
 
     private companion object {
         private val initialized = AtomicBoolean(false)
+        private val UNAVAILABLE = ErrorCode.MEDIA_FILE_UNAVAILABLE
+
+        /** The still is re-encoded again on import (metadata stripped), so this only needs to keep detail. */
+        private const val JPEG_QUALITY = 92
+
+        /** A vendor buffer that cannot be read throws from native code: a refusal, never a crash on its thread. */
+        @Suppress("TooGenericExceptionCaught")
+        private inline fun <T> runCatchingFrame(block: () -> T): T? = try {
+            block()
+        } catch (_: RuntimeException) {
+            null
+        }
 
         /**
          * ADR-078: on a network route change (a handover), the congestion control restarts its estimate from what the

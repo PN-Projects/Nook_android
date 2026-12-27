@@ -7,7 +7,10 @@ import dagger.hilt.components.SingletonComponent
 import nook.core.common.platform.DispatcherProvider
 import nook.core.common.platform.NookClock
 import nook.core.crypto.keystore.AndroidKeystoreKeyedHash
+import nook.core.media.VaultLibrary
 import nook.core.storage.StorageSession
+import nook.feature.watch.look.LookPhotos
+import nook.feature.watch.look.VaultLookPhotos
 import nook.feature.watch.resume.StorageResumeRows
 import nook.feature.watch.resume.WatchResume
 import javax.inject.Singleton
@@ -28,4 +31,8 @@ object WatchModule {
             clock,
             dispatchers,
         )
+
+    /** Looking at photos together (ADR-118) reads ordinary vault photos only. */
+    @Provides
+    fun lookPhotos(library: VaultLibrary): LookPhotos = VaultLookPhotos(library)
 }

@@ -23,6 +23,8 @@ import nook.core.rtc.PeerState
 import nook.core.rtc.overlay.LiveReaction
 import nook.core.rtc.overlay.LiveReactions
 import nook.core.rtc.webrtc.CallVideo
+import nook.core.stickers.ui.StickerCache
+import nook.feature.call.extras.CallExtras
 import nook.feature.call.mode.CallModeOption
 import nook.feature.call.mode.CallModeState
 import nook.feature.call.mode.CallModes
@@ -87,6 +89,10 @@ class CallViewModel @Inject constructor(
     private val live: LiveReactions,
     private val modes: CallModes,
     private val notes: CallNotes,
+    /** The consented snapshot, stickers over video and hold hands (ADR-119). */
+    val extras: CallExtras,
+    /** Decrypted stickers in bounded memory, for stickers over video (never sensitive ones, ADR-119). */
+    val stickerCache: StickerCache,
 ) : ViewModel() {
     val view: StateFlow<CallView> = coordinator.view
 

@@ -1,11 +1,16 @@
 package nook.feature.watch
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -32,6 +37,12 @@ internal interface WatchPlayerEvents {
     fun onPlayerStalled(positionMillis: Long)
 
     fun onPlayerEnded()
+
+    /**
+     * Listen together only (ADR-118 amendment): the headphones went, so the audio would move to the loudspeaker. The
+     * coordinator turns it into a shared pause; the player itself never pauses alone.
+     */
+    fun onAudioBecomingNoisy()
 
     /** The file cannot be played or read any more (gone, permission lost, unsupported). */
     fun onPlayerFailed()
@@ -62,8 +73,32 @@ internal class WatchPlayer(
     private val events: WatchPlayerEvents,
     /** The session layer's monotonic clock (NookClock.monotonicNanos). */
     private val nanos: () -> Long,
+    /**
+     * Listen together (ADR-118): music rather than a film. Still no audio focus, for the same reason: one phone must
+     * never pause alone, and during a call the music mixes under the call's voice instead of taking the audio. The
+     * headphones going is reported ([WatchPlayerEvents.onAudioBecomingNoisy]) so both phones pause together, rather
+     * than the music moving to the loudspeaker with nobody looking.
+     */
+    music: Boolean = false,
 ) {
+    private val appContext: Context = context.applicationContext
     private val handler = Handler(Looper.getMainLooper())
+
+    /**
+     * ACTION_AUDIO_BECOMING_NOISY, registered while a music player lives. Not exported: only the system's own
+     * broadcast reaches it (a broadcast from the system is delivered to a not-exported receiver).
+     */
+    private val noisy: BroadcastReceiver? = if (music) {
+        object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (!released && intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                    events.onAudioBecomingNoisy()
+                }
+            }
+        }
+    } else {
+        null
+    }
     private val onlySource = when (media) {
         is WatchMedia.Local -> DataSource.Factory { ContentDataSource(context) }
         is WatchMedia.Stream -> DataSource.Factory { StreamDataSource(media.client) }
@@ -72,7 +107,10 @@ internal class WatchPlayer(
         .setMediaSourceFactory(DefaultMediaSourceFactory(onlySource))
         .apply { if (media is WatchMedia.Stream) setLoadControl(streamLoadControl()) }
         .setAudioAttributes(
-            AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
+            AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(if (music) C.AUDIO_CONTENT_TYPE_MUSIC else C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build(),
             false,
         )
         .setHandleAudioBecomingNoisy(false)
@@ -130,6 +168,14 @@ internal class WatchPlayer(
 
     init {
         exo.addListener(listener)
+        noisy?.let { receiver ->
+            ContextCompat.registerReceiver(
+                appContext,
+                receiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
         // Exact seeks: both phones must land on the same frame, not the nearest key frame.
         exo.setSeekParameters(SeekParameters.EXACT)
         exo.setMediaItem(
@@ -245,6 +291,7 @@ internal class WatchPlayer(
         handler.removeCallbacks(pendingAction)
         handler.removeCallbacks(stallCheck)
         exo.removeListener(listener)
+        noisy?.let { receiver -> runCatching { appContext.unregisterReceiver(receiver) } }
         exo.release()
     }
 

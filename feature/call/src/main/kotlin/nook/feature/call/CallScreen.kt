@@ -92,6 +92,8 @@ import nook.core.rtc.webrtc.CallVideoViews
 import nook.feature.call.byhand.ByHandPanel
 import nook.feature.call.byhand.MeetingPointCard
 import nook.feature.call.byhand.showsByHand
+import nook.feature.call.extras.CallExtrasControls
+import nook.feature.call.extras.CallExtrasLayer
 import nook.feature.call.mode.CallMode
 import nook.feature.call.notes.CallNoteEditor
 import kotlin.math.roundToInt
@@ -168,13 +170,20 @@ fun RoomCallPanel(viewModel: CallViewModel, enabled: Boolean, onMovieNight: (() 
         notice?.let { CallNoticeCard(it, onClose = viewModel::dismissNotice) }
         // ADR-116: with no broker in reach, the codes by hand are the way to connect.
         val unreachable by viewModel.meetingPointUnreachable.collectAsStateWithLifecycle()
-        val stuck = unreachable || notice == CallNotice.Unreachable
-        if (stuck && !view.state.isActive() && !view.incomingCall) {
+        if (showsMeetingPoint(enabled, unreachable, notice, view)) {
             Spacer(Modifier.height(Nook.spacing.md))
             MeetingPointCard(onConnectByHand = { if (enabled) byHand() })
         }
     }
 }
+
+/**
+ * Whether the room's call area offers "Connect by hand" (ADR-116): only where a call could be placed now ([enabled]:
+ * unlocked, a verified partner who may call; review round 2, L-4), with no broker in reach or the last call ended
+ * unreachable, and nothing ringing or under way.
+ */
+internal fun showsMeetingPoint(enabled: Boolean, unreachable: Boolean, notice: CallNotice?, view: CallView): Boolean =
+    enabled && (unreachable || notice == CallNotice.Unreachable) && !view.state.isActive() && !view.incomingCall
 
 @Composable
 internal fun IncomingCall(onJoin: () -> Unit, onDecline: () -> Unit) {
@@ -262,9 +271,13 @@ fun CallScreen(viewModel: CallViewModel, quality: (@Composable (onClose: () -> U
         return
     }
     val partnerVideo = view.state == PeerState.Connected && view.partner?.cameraOn == true
+    val hold by viewModel.extras.hold.collectAsStateWithLifecycle()
     // Over the partner's video the controls step aside after a few quiet seconds (ADR-085); never while covered, with
-    // the Quality Lab open, without video, or for a TalkBack user. Cover itself never hides (FR-CALL-4: one tap).
-    val chrome = rememberCallChrome(canHide = partnerVideo && !view.covered && !showQuality && !touchExploring())
+    // the Quality Lab open, without video, for a TalkBack user, or while a finger holds the heart (ADR-119). Cover
+    // itself never hides (FR-CALL-4: one tap).
+    val chrome = rememberCallChrome(
+        canHide = partnerVideo && !view.covered && !showQuality && !touchExploring() && !hold.mine,
+    )
     Box(
         Modifier
             .fillMaxSize()
@@ -369,6 +382,9 @@ private fun BoxScope.CallOverVideo(
         )
         if (noting) CallNoteEditor(viewModel.noteActions, onClose = { noting = false })
     }
+    // ADR-119: stickers, the hold-hands glow and the snapshot's status and dialogs, over the controls (they take no
+    // touches but their own buttons).
+    CallExtrasLayer(viewModel.extras, viewModel.stickerCache)
 }
 
 @Composable
@@ -576,6 +592,14 @@ private fun Controls(
     var tray by rememberSaveable { mutableStateOf(false) }
     // The tray belongs to the controls (ADR-090): it closes when they hide or when the partner could not see it.
     LaunchedEffect(shown, reactions) { if (!shown || !reactions) tray = false }
+    // ADR-119: hold hands, stickers over video and the consented snapshot fade with the controls too.
+    AnimatedVisibility(shown, enter = fadeIn(tween(FADE_MILLIS)), exit = fadeOut(tween(FADE_MILLIS))) {
+        CallExtrasControls(
+            viewModel.extras,
+            viewModel.stickerCache,
+            Modifier.widthIn(max = CONTROLS_MAX_WIDTH),
+        )
+    }
     AnimatedVisibility(shown && reactions, enter = fadeIn(tween(FADE_MILLIS)), exit = fadeOut(tween(FADE_MILLIS))) {
         CallReactionControls(
             open = tray,

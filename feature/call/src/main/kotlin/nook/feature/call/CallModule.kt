@@ -42,6 +42,7 @@ import nook.core.rtc.TransferTransport
 import nook.core.rtc.WatchTransport
 import nook.core.rtc.overlay.LiveReactions
 import nook.core.rtc.overlay.LiveText
+import nook.core.rtc.overlay.OverlayRefusal
 import nook.core.rtc.quality.AudioProfile
 import nook.core.rtc.quality.QualityControls
 import nook.core.rtc.webrtc.CallVideo
@@ -60,6 +61,7 @@ import nook.core.storage.sharing.SharingSettings
 import nook.feature.call.companion.CompanionSettings
 import nook.feature.call.companion.CompanionState
 import nook.feature.call.companion.KeystoreMailboxVault
+import nook.feature.call.extras.CallExtras
 import nook.feature.call.mode.CallModeControls
 import nook.feature.call.mode.CallModes
 import nook.feature.call.notes.CallNoteLines
@@ -117,11 +119,15 @@ object CallModule {
         random: SecureRandomSource,
         dispatchers: DispatcherProvider,
         logger: NookLogger,
+        // ADR-119: overlay types 3 and 4 go to the call extras, after the overlay's own checks, and both read the one
+        // refusal record, so a malformed payload of any type turns the whole overlay off.
+        extras: CallExtras,
+        refusal: OverlayRefusal,
     ): LiveReactions {
         val scope = CoroutineScope(
             SupervisorJob() + dispatchers.default + CoroutineExceptionHandler { _, _ -> logger.debug(TAG, FAULT) },
         )
-        return LiveReactions(overlay, clock, random, scope)
+        return LiveReactions(overlay, clock, random, scope, setOf(extras), refusal)
     }
 
     /**

@@ -3,6 +3,7 @@ package nook.core.protocol
 import io.kotest.property.RandomSource
 import nook.core.common.error.ErrorFamily
 import nook.core.common.result.Outcome
+import nook.core.common.result.failure
 import nook.core.protocol.chat.ChatCodec
 import nook.core.protocol.chat.ChatEnvelope
 import nook.core.protocol.chat.ChatFrame
@@ -10,10 +11,13 @@ import nook.core.protocol.chat.ChatFrames
 import nook.core.protocol.history.HistoryCodec
 import nook.core.protocol.history.RestoreCodec
 import nook.core.protocol.mailbox.MailboxCodec
+import nook.core.protocol.overlay.CallExtrasCodec
+import nook.core.protocol.overlay.CallExtrasMessage
 import nook.core.protocol.overlay.OverlayCodec
 import nook.core.protocol.overlay.OverlayMessage
 import nook.core.protocol.overlay.OverlayText
 import nook.core.protocol.overlay.ReactionKind
+import nook.core.protocol.overlay.SnapshotReply
 import nook.core.protocol.pairing.Invitation
 import nook.core.protocol.pairing.InvitationCodec
 import nook.core.protocol.pairing.PairingEnvelope
@@ -28,6 +32,8 @@ import nook.core.protocol.session.HandshakeCodec
 import nook.core.protocol.session.HandshakeMessage
 import nook.core.protocol.session.SessionChannel
 import nook.core.protocol.shared.SharedCodec
+import nook.core.protocol.signaling.ManualCode
+import nook.core.protocol.signaling.ManualCodeAssembler
 import nook.core.protocol.signaling.SignalingBodies
 import nook.core.protocol.signaling.SignalingEnvelope
 import nook.core.protocol.signaling.SignalingHeader
@@ -66,6 +72,27 @@ class ProtocolFuzzTest {
             (SignalingBodies.encodePlaintext(nonce, index + 1L, message) as Outcome.Success).value
         }
         fuzz("plaintexts", corpus) { input -> SignalingBodies.decodePlaintext(input, minorFor(input)) }
+    }
+
+    @Test
+    fun `manual code parsers survive mutation`() {
+        // ADR-116: the text form, the code bytes, the QR parts and the stateful assembler. Text is mutated as bytes
+        // read as Latin-1 characters, so separators, case and stray symbols all occur.
+        val envelopes = envelopeSeeds()
+        val latin1 = Charsets.ISO_8859_1
+        val texts = envelopes.map { ManualCode.toText(it).toByteArray(latin1) }
+        fuzz("manual-code-text", texts) { input -> ManualCode.parseText(String(input, latin1)) }
+        fuzz("manual-code-bytes", envelopes.map(ManualCode::encode)) { ManualCode.fromCodeBytes(it) }
+        val parts = envelopes.flatMap(ManualCode::qrTexts).filter(ManualCode::isPart).map { it.toByteArray(latin1) }
+        fuzz("manual-code-part", parts) { input -> ManualCode.parsePart(String(input, latin1)) }
+        // One assembler fed mutated parts and whole codes in turn, as a camera would: never a throw, never unbounded.
+        val assembler = ManualCodeAssembler()
+        fuzz("manual-code-assembler", parts + texts) { input ->
+            when (val result = assembler.offer(String(input, latin1))) {
+                is ManualCodeAssembler.Result.Ignored -> failure(result.code)
+                else -> Outcome.Success(Unit)
+            }
+        }
     }
 
     @Test
@@ -209,6 +236,20 @@ class ProtocolFuzzTest {
             (OverlayCodec.encode(OverlayMessage.Text(text)) as Outcome.Success).value
         }
         fuzz("overlay", seeds) { input -> OverlayCodec.decode(input) }
+    }
+
+    /** ADR-119: overlay types 3 and 4, the call extras. */
+    @Test
+    fun `call extras parser survives mutation`() {
+        val seeds = listOf(
+            CallExtrasMessage.SnapshotAsk(1L),
+            CallExtrasMessage.SnapshotAnswer(Long.MIN_VALUE, SnapshotReply.Accept),
+            CallExtrasMessage.SnapshotAnswer(2L, SnapshotReply.Unavailable),
+            CallExtrasMessage.SnapshotCancel(-3L),
+            CallExtrasMessage.Hold(true),
+            CallExtrasMessage.Sticker(ByteArray(CallExtrasCodec.HASH_SIZE) { it.toByte() }),
+        ).map(CallExtrasCodec::encode)
+        fuzz("call-extras", seeds) { input -> CallExtrasCodec.decode(input) }
     }
 
     @Test

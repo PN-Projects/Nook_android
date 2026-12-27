@@ -38,7 +38,9 @@ class CallModePolicyTest {
         for (state in states) {
             val expected = state is CallModeState.Running && state.mode == CallMode.Private
             assertEquals(state.toString(), expected, CallModePolicy.protectsWindow(state))
-            assertEquals(state.toString(), !expected, CallModePolicy.snapshotAllowed(state))
+            // ADR-119: a Sleep call (audio only) never offers a snapshot either.
+            val sleeping = state is CallModeState.Running && state.mode == CallMode.Sleep
+            assertEquals(state.toString(), !expected && !sleeping, CallModePolicy.snapshotAllowed(state))
         }
     }
 

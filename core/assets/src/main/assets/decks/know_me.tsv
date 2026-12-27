@@ -1,0 +1,45 @@
+# Nook "How well do you know me" deck, edition 1 (ADR-120). Original work written for Nook; see assets/LICENSES.tsv.
+# Schema (core:games DeckFormat): id<TAB>category<TAB>text, where text is the question and exactly four options joined by " | ".
+# Identifiers are stable forever: never renumber or reuse one. A game's header carries the identifiers it uses.
+1	everyday	My ideal Sunday morning | Sleeping in | An early walk | A big breakfast | Coffee and a book
+2	everyday	The first thing I do after waking up | Check my phone | Stretch | Make a warm drink | Snooze once more
+3	everyday	My go-to comfort food | Pasta | Soup | Something sweet | Rice and curry
+4	everyday	How I like my tea or coffee | Strong and plain | Milky and sweet | Iced | I skip both
+5	everyday	When I am stressed, I most want to | Talk it through | Be alone for a bit | Go for a walk | Sleep on it
+6	everyday	My favourite time of day | Early morning | Midday | Golden hour | Late night
+7	everyday	The chore I mind least | Cooking | Laundry | Washing dishes | Tidying up
+8	everyday	My weekend energy | Out all day | Cosy at home | A mix of both | Whatever my mood says
+9	everyday	How I pack for a trip | The night before | A week ahead | Right before leaving | With a careful list
+10	everyday	My phone is usually | On silent | On vibrate | Loud | Out of battery
+11	tastes	The season I love most | Spring | Summer | Autumn | Winter
+12	tastes	A film night pick I would choose | A comedy | A thriller | Something animated | A love story
+13	tastes	The snack I reach for first | Crisps | Chocolate | Fruit | Nuts
+14	tastes	My dream holiday | Beach and sun | Mountains and trails | A big city | A quiet countryside
+15	tastes	The music I play when nobody is listening | Old favourites | Something loud | Something calm | Songs to sing along to
+16	tastes	A gift that makes me happiest | Something handmade | A shared experience | Something useful | A heartfelt note
+17	tastes	My favourite kind of weather | Sunny and warm | Rainy and cosy | Crisp and cold | Windy and wild
+18	tastes	The pizza topping I would defend | Mushrooms | Pineapple | Extra cheese | Spicy peppers
+19	tastes	A colour I keep choosing | Blue | Green | Warm reds | Black and white
+20	tastes	The dessert I never say no to | Ice cream | Cake | Something with fruit | Cookies
+21	us	What I miss most when we are apart | Your voice | Your hugs | Small everyday moments | Eating together
+22	us	My favourite way to say I love you | Words | Little gifts | Doing something for you | A long hug
+23	us	When we finally meet again, I want to first | Hug for ages | Eat something good | Just talk | Go somewhere new
+24	us	The kind of date I love most | A quiet dinner | An adventure | A night in | A long walk
+25	us	What makes me feel closest to you over a call | Laughing together | Deep talks | Silence together | Watching something together
+26	us	How I like to make up after a quarrel | Talk right away | Take a little time first | A hug before words | A small gesture
+27	us	My favourite memory type | Our first meeting | A trip together | A silly moment | A late-night talk
+28	us	The message from you I love getting | Good morning | Thinking of you | A funny picture | Good night
+29	dreams	If I could learn one thing tomorrow | A new language | An instrument | How to cook anything | How to dance
+30	dreams	Where I would love to live one day | By the sea | In the mountains | In a lively city | Somewhere small and quiet
+31	dreams	A superpower I would pick | Flying | Teleporting | Reading minds | Pausing time
+32	dreams	My dream job if money did not matter | Something creative | Helping people | Travelling the world | Running a small cafe
+33	dreams	The adventure on my wish list | Seeing the northern lights | A long road trip | Learning to dive | A hot air balloon ride
+34	dreams	If we had a free week together I would choose | A beach | A city break | Staying home | A road trip
+35	me	How I recharge after a long day | A shower | A nap | A good show | Talking to you
+36	me	When I get a surprise, I | Light up right away | Go quiet and smile | Laugh nervously | Want to know everything
+37	me	How I handle a long queue | Patiently | Scrolling my phone | Chatting to someone | Leaving
+38	me	I am most likely to be late because of | Oversleeping | Picking an outfit | Losing my keys | Underestimating the time
+39	me	The compliment that means most to me | You are kind | You are funny | You are clever | You look lovely
+40	me	On a rainy day off I would most likely | Read | Bake something | Watch films | Nap
+41	me	My secret talent is closest to | Remembering details | Making people laugh | Fixing things | Finding the best food
+42	me	When I cannot sleep, I | Read | Listen to music | Think too much | Message you

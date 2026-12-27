@@ -23,28 +23,48 @@ import nook.core.common.platform.SecureRandomSource
 import nook.core.common.result.Outcome
 import nook.core.common.result.failure
 import nook.core.games.CommitReveal
+import nook.core.games.GameModule
 import nook.core.games.GameMove
 import nook.core.games.GameRegistry
+import nook.core.games.KnowMe
+import nook.core.games.PickRounds
 import nook.core.games.RatherDeck
-import nook.core.games.RatherState
+import nook.core.games.SealedGame
 import nook.core.games.Step
 import nook.core.games.TicTacToe
+import nook.core.games.TruthsState
+import nook.core.games.TwoTruths
+import nook.core.games.Wavelength
 import nook.core.games.WouldYouRather
 import nook.core.protocol.chat.MessageId
 import nook.core.shared.CollectionItem
 import nook.core.shared.SharedEngine
 
 /**
- * Everything the Play page shows: the games (newest first), whether a new one may start, the card deck, and this
- * phone's own picks not yet revealed ([openings], local only: shown to this person alone).
+ * Everything the Play page shows: the games (newest first), whether a new one may start, the card decks, and this
+ * phone's own sealed secrets not yet revealed ([openings], local only: shown to this person alone).
  */
-class GameBoard(val table: GameTable, val deck: RatherDeck?, private val openings: List<GameOpening> = emptyList()) {
+class GameBoard(
+    val table: GameTable,
+    val deck: RatherDeck?,
+    private val openings: List<GameOpening> = emptyList(),
+    /** The "How well do you know me" and "On the same wavelength" decks (ADR-120). */
+    val decks: OptionDecks = OptionDecks.NONE,
+) {
     val games: List<GameView> get() = table.visible
 
     /** This person's own pick in the current round of [view], before it is revealed; null when none. */
-    fun pendingPick(view: GameView): Int? {
-        val state = view.replayed.state as? RatherState ?: return null
-        return openings.lastOrNull { it.game == view.id && it.round == state.round && !it.revealed }?.pick
+    fun pendingPick(view: GameView): Int? = pendingSecret(view)?.let { it[0].toInt() and BYTE }
+
+    /**
+     * This person's own sealed secret in the current round of [view] (a pick, an answer and a guess, or the lie's
+     * position), before it is revealed; null when none. O(k) for k openings.
+     */
+    fun pendingSecret(view: GameView): ByteArray? {
+        val sealed = view.module as? SealedGame ?: return null
+        val round = sealed.round(view.replayed.state)
+        return openings.lastOrNull { it.game == view.id && it.round == round && !it.revealed && !it.isGuess }?.secret
+            ?.takeIf { it.isNotEmpty() }
     }
 
     /**
@@ -57,6 +77,10 @@ class GameBoard(val table: GameTable, val deck: RatherDeck?, private val opening
     fun game(id: MessageId): GameView? = table.game(id)?.takeIf { !it.superseded }
 
     override fun toString(): String = "GameBoard(${table.games.size})"
+
+    private companion object {
+        const val BYTE = 0xFF
+    }
 }
 
 /**
@@ -82,6 +106,8 @@ class Games(
     private val scope: CoroutineScope,
     private val registry: GameRegistry = GameRegistry.standard,
     private val logger: NookLogger? = null,
+    /** The ADR-120 decks; without them those games cannot start (STORAGE_NOT_FOUND) and show neutral labels. */
+    private val optionDecks: OptionDeckSource = OptionDeckSource { null },
 ) {
     private val lock = Mutex()
     private val boardState = MutableStateFlow<GameBoard?>(null)
@@ -139,23 +165,112 @@ class Games(
     }
 
     /**
-     * Commits this person's [option] (0 or 1) for the current round of the "Would you rather" [game]. Only the
-     * commitment is written; the opening is kept on this phone first and revealed once the partner has committed.
-     * STORAGE_CONSTRAINT_VIOLATION when this round is already picked, PEER_STATE_DIVERGED when the game is troubled.
+     * Commits this person's [option] for the current round of a "Would you rather" (0 or 1) or "On the same
+     * wavelength" (0 to 3) [game]. Only the commitment is written; the opening is kept on this phone first and
+     * revealed once the partner has committed. STORAGE_CONSTRAINT_VIOLATION when this round is already picked,
+     * PEER_STATE_DIVERGED when the game is troubled.
      */
-    suspend fun pick(game: MessageId, option: Int): Outcome<Unit> = bounded {
+    suspend fun pick(game: MessageId, option: Int): Outcome<Unit> =
+        seal(game, setOf(WouldYouRather.kind, Wavelength.kind), byteArrayOf(option.toByte())) { option in 0..MAX_U8 }
+
+    /**
+     * Seals this person's own answer [self] and their [guess] of the partner's answer (0 to 3 each) in the current
+     * round of a "How well do you know me" [game] (ADR-120). Errors as [pick].
+     */
+    suspend fun answer(game: MessageId, self: Int, guess: Int): Outcome<Unit> {
+        val valid = self in 0 until PickRounds.OPTIONS && guess in 0 until PickRounds.OPTIONS
+        val secret = byteArrayOf(self.toByte(), guess.toByte())
+        return seal(game, setOf(KnowMe.kind), secret) { valid }
+    }
+
+    /**
+     * Tells this person's three [statements] in the current round of a "Two truths and a lie" [game] and seals which
+     * one is the [lie] (ADR-120): the commitment and the statements go out in one change; the lie's position stays on
+     * this phone until the partner has guessed. PROTOCOL_INVALID_FIELD for statements that are not valid
+     * ([TwoTruths.validStatement]) or when it is not this person's turn to tell.
+     */
+    suspend fun tell(game: MessageId, statements: List<String>, lie: Int): Outcome<Unit> {
+        val trimmed = statements.map { it.trim() }
+        val valid = trimmed.size == TwoTruths.STATEMENTS && trimmed.all(TwoTruths::validStatement) &&
+            lie in 0 until TwoTruths.STATEMENTS
+        return seal(game, setOf(TwoTruths.kind), byteArrayOf(lie.toByte()), extra = { round ->
+            trimmed.mapIndexed { i, text -> TwoTruths.statementPayload(round, i, text) }
+        }) { valid }
+    }
+
+    /**
+     * Guesses which of the partner's statements is the lie ([pick], 0 to 2) in a "Two truths and a lie" [game]. A
+     * plain move: the guess has nothing to hide. PROTOCOL_INVALID_FIELD when it is not this person's guess to make.
+     *
+     * Before the guess leaves, this phone keeps its durable record of it ([GameOpening.guessed]: round, pick and the
+     * commitment guessed against), so a modified teller build that removes the guess and its commitment and commits
+     * again to another lie is caught ([GameTables.tampered]) instead of the round being played again (ADR-120
+     * amendment A). If the write fails the record is undone; if undoing fails too, the game shows as troubled rather
+     * than ever accepting a replayed round. PEER_STATE_DIVERGED when this phone already has a record of this round or
+     * a later one.
+     */
+    suspend fun guess(game: MessageId, pick: Int): Outcome<Unit> = bounded {
         lock.withLock {
             val view = readView(game) ?: return@withLock failure(ErrorCode.STORAGE_NOT_FOUND)
             if (view.troubled) return@withLock failure(ErrorCode.PEER_STATE_DIVERGED)
-            val state = view.replayed.state as? RatherState
-            if (state == null || option !in 0..1 || state.finished) {
+            val state = (view.replayed.state as? TruthsState)?.takeIf { !it.finished }
+            if (state == null || pick !in 0 until TwoTruths.STATEMENTS) {
                 return@withLock failure(ErrorCode.PROTOCOL_INVALID_FIELD)
             }
-            val round = state.round
-            if (state.committed(view.me) || view.myPayloads.any { it.isCommit(round) }) {
+            val payload = TwoTruths.guessPayload(state.round, pick)
+            val count = view.replayed.count
+            val legal = view.module.reduce(view.replayed.state, GameMove(view.me, count, count, payload))
+            val commitment = state.commitment
+            if (legal !is Step.Applied || commitment == null) return@withLock failure(ErrorCode.PROTOCOL_INVALID_FIELD)
+            val loaded = when (val result = openings.load()) {
+                is Outcome.Failure -> return@withLock result
+                is Outcome.Success -> result.value
+            }
+            // Never replace a record of this round or a later one (fail closed: this phone already acted there).
+            if (loaded.any { it.game == view.id && it.round >= state.round }) {
+                return@withLock failure(ErrorCode.PEER_STATE_DIVERGED)
+            }
+            // One record per game: this round's guess supersedes the earlier round's (revealed) opening.
+            val kept = loaded.filterNot { it.game == view.id } +
+                GameOpening.guessed(view.id, state.round, pick, commitment)
+            openings.save(kept).let { if (it is Outcome.Failure) return@withLock it }
+            val written = writeMove(view, payload)
+            if (written is Outcome.Failure) {
+                openings.save(loaded).let { if (it is Outcome.Failure) logger?.warn(TAG, SAVE_FAILED, it.error) }
+                return@withLock written
+            }
+            evaluate()
+            written
+        }
+    }
+
+    /**
+     * The shared path of every sealed choice: checks the game is one of [kinds], playable, and asks this person for
+     * a secret in this round, then keeps the opening and writes the commitment (with [extra] moves for the round in
+     * the same change). [valid] checks the person's input.
+     */
+    private suspend fun seal(
+        game: MessageId,
+        kinds: Set<Int>,
+        secret: ByteArray,
+        extra: (Int) -> List<ByteArray> = { emptyList() },
+        valid: () -> Boolean,
+    ): Outcome<Unit> = bounded {
+        lock.withLock {
+            val view = readView(game) ?: return@withLock failure(ErrorCode.STORAGE_NOT_FOUND)
+            if (view.troubled) return@withLock failure(ErrorCode.PEER_STATE_DIVERGED)
+            val sealed = (view.module as? SealedGame)?.takeIf { view.kind in kinds }
+            val state = view.replayed.state
+            val acceptable = valid() && sealed?.validSecret(secret) == true
+            if (sealed == null || state.finished || !acceptable) {
+                return@withLock failure(ErrorCode.PROTOCOL_INVALID_FIELD)
+            }
+            val round = sealed.round(state)
+            if (sealed.committed(state, view.me) || view.myPayloads.any { sealed.isCommit(it, round) }) {
                 return@withLock failure(ErrorCode.STORAGE_CONSTRAINT_VIOLATION)
             }
-            commit(view, round, option)
+            if (!sealed.mayCommit(state, view.me)) return@withLock failure(ErrorCode.PROTOCOL_INVALID_FIELD)
+            commit(view, sealed, round, secret, extra(round))
         }
     }
 
@@ -167,25 +282,34 @@ class Games(
         }
     }
 
-    private suspend fun commit(view: GameView, round: Int, option: Int): Outcome<Unit> {
+    private suspend fun commit(
+        view: GameView,
+        sealed: SealedGame,
+        round: Int,
+        secret: ByteArray,
+        extra: List<ByteArray>,
+    ): Outcome<Unit> {
         val loaded = when (val result = openings.load()) {
             is Outcome.Failure -> return result
             is Outcome.Success -> result.value
         }
         // Never replace a record of a round this phone already revealed, or of a later one (fail closed).
         val previous = loaded.filter { it.game == view.id }
-        if (previous.any { it.round > round || (it.round == round && it.revealed) }) {
-            return failure(ErrorCode.PEER_STATE_DIVERGED)
+        val blocked = previous.any { record ->
+            // A revealed opening or a guess record of this round: this phone already acted in it.
+            val acted = record.revealed || record.isGuess
+            record.round > round || (record.round == round && acted)
         }
+        if (blocked) return failure(ErrorCode.PEER_STATE_DIVERGED)
         val nonce = CommitReveal.nonce(random)
-        val context = WouldYouRather.context(view.setup.game, round, view.me)
-        val commitment = CommitReveal.commitment(context, nonce, WouldYouRather.secret(option))
+        val context = sealed.context(view.setup.game, round, view.me)
+        val commitment = CommitReveal.commitment(context, nonce, secret)
         // The opening is kept before the commitment leaves, so a commitment is never stranded without it. One per
         // game: this round's replaces the previous (revealed) round's, which replay now shows complete.
         val others = loaded.filterNot { it.game == view.id }
-        val kept = others + GameOpening(view.id, round, nonce, option)
+        val kept = others + GameOpening(view.id, round, nonce, secret)
         openings.save(kept).let { if (it is Outcome.Failure) return it }
-        val written = writeMove(view, WouldYouRather.commitPayload(round, commitment))
+        val written = writeAll((listOf(sealed.commitPayload(round, commitment)) + extra).map { view to it })
         // Revealed at once when the partner had already committed.
         if (written is Outcome.Success) evaluate()
         return written
@@ -205,13 +329,7 @@ class Games(
         val module = registry[kind ?: checkNotNull(old).kind] ?: return failure(ErrorCode.PROTOCOL_UNKNOWN_TYPE)
         if (!GameBoard(table, null).canStart) return failure(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED)
         val id = engine.newItemId()
-        val params = when (module) {
-            WouldYouRather -> {
-                val deck = decks.deck() ?: return failure(ErrorCode.STORAGE_NOT_FOUND)
-                WouldYouRather.params(deck.draw(id.bytes, minOf(WouldYouRather.ROUNDS, deck.size)))
-            }
-            else -> ByteArray(0)
-        }
+        val params = paramsFor(module, id) ?: return failure(ErrorCode.STORAGE_NOT_FOUND)
         // This person is slot 0 of the new game; in a rematch the other person (from the old game) begins.
         val first = if (old != null && old.setup.first == old.me) 1 else 0
         val value = GameCodec.encodeHeader(GameHeader(module.kind, first, rematchOf, params))
@@ -228,6 +346,21 @@ class Games(
         }
     }
 
+    /**
+     * The new game [id]'s parameters: cards drawn from the deck by a permutation seeded with [id] (ADR-099, ADR-120),
+     * the round count, or nothing; null when the deck the game needs is missing.
+     */
+    private suspend fun paramsFor(module: GameModule, id: MessageId): ByteArray? = when (module) {
+        WouldYouRather -> decks.deck()?.let { deck ->
+            WouldYouRather.params(deck.draw(id.bytes, minOf(WouldYouRather.ROUNDS, deck.size)))
+        }
+        is PickRounds -> optionDecks.deck(module.kind)?.let { deck ->
+            module.params(deck.draw(id.bytes, minOf(PickRounds.ROUNDS, deck.size)))
+        }
+        TwoTruths -> TwoTruths.params(TwoTruths.ROUNDS)
+        else -> ByteArray(0)
+    }
+
     private suspend fun evaluate(): Outcome<Unit> {
         if (!contentShown.value) return locked()
         val table = when (val result = read()) {
@@ -242,25 +375,27 @@ class Games(
         val kept = prune(table, current)
         // The lock may have landed meanwhile: nothing shared stays in memory behind it (ADR-084).
         if (!contentShown.value) return locked()
-        boardState.value = GameBoard(table, decks.deck(), kept)
+        boardState.value = GameBoard(table, decks.deck(), kept, OptionDecks.of(optionDecks))
         return outcome
     }
 
     /**
-     * A reveal due for [view]: both committed this round, this phone has the round's opening and has never revealed
+     * A reveal due for [view]: this person committed in this round and what must come first has come (the partner's
+     * commitment, or their guess: [SealedGame.revealDue]), this phone has the round's opening and has never revealed
      * it (the opening's durable mark, not only the moves present now, which a modified partner build can remove), and
      * the game is not troubled. The opening is returned with the payload so it can be marked.
      */
     private fun revealFor(view: GameView, loaded: List<GameOpening>): Reveal? {
         if (view.troubled) return null
-        val state = view.replayed.state as? RatherState ?: return null
-        val round = state.round
-        val due = !state.finished && state.committed(view.me) && state.committed(view.partner) &&
-            state.pick(round, view.me) < 0 && view.myPayloads.none { it.isReveal(round) }
+        val sealed = view.module as? SealedGame ?: return null
+        val state = view.replayed.state
+        val round = sealed.round(state)
+        val due = !state.finished && sealed.revealDue(state, view.me) &&
+            view.myPayloads.none { sealed.isReveal(it, round) }
         if (!due) return null
-        val opening = loaded.lastOrNull { it.game == view.id && it.round == round } ?: return null
-        if (opening.revealed) return null
-        return Reveal(view, opening, WouldYouRather.revealPayload(round, opening.nonce, opening.pick))
+        val opening = loaded.lastOrNull { it.game == view.id && it.round == round && !it.isGuess } ?: return null
+        if (opening.revealed || !sealed.validSecret(opening.secret)) return null
+        return Reveal(view, opening, sealed.revealPayload(round, opening.nonce, opening.secret))
     }
 
     /**
@@ -379,6 +514,7 @@ class Games(
         const val MAX_REMOVALS_PER_PASS = 4 * REMOVE_BATCH
 
         private const val CELLS = 9
+        private const val MAX_U8 = 0xFF
         private val TAG = LogTag.of("Games")
         private val WRITE_FAILED = LogEvent.of("games.writeFailed")
         private val SAVE_FAILED = LogEvent.of("games.saveFailed")

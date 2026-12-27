@@ -2,6 +2,7 @@ package nook.core.rtc
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import nook.core.protocol.overlay.CallExtrasCodec
 import nook.core.protocol.overlay.OverlayCodec
 
 /**
@@ -17,7 +18,8 @@ class OverlayInbound(val epoch: Int, payload: ByteArray, val receivedAtNanos: Lo
 /**
  * The overlay channel of the confirmed session, quiet or call (ADR-090): unordered, unreliable, lossy by design. Used
  * only when both phones announced ProtocolFeatures.OVERLAY in [partnerFeatures] for the same epoch. It carries live
- * reactions and on-screen text (ADR-113) only; nothing on it is stored or shown in the chat history.
+ * reactions, on-screen text (ADR-113) and the call extras (ADR-119) only; nothing on it is stored or shown in the chat
+ * history (a snapshot both people accepted never crosses it: it travels as an attachment).
  */
 interface OverlayTransport {
     val link: StateFlow<ChatLink?>
@@ -46,8 +48,9 @@ interface OverlayTransport {
         /**
          * The session's own ceiling for one overlay payload, either way: at least every message this build defines (a
          * reaction is [OverlayCodec.REACTION_SIZE] bytes, the longest on-screen text [OverlayCodec.TEXT_MAX_SIZE],
-         * ADR-113) and far below the wire's [OverlayCodec.MAX_PAYLOAD], so the inbound queue holds at most 32 x 128
-         * bytes (4 KiB) of partner-chosen plaintext (security review L2). It was 16 before ADR-113.
+         * ADR-113, a padded call extra [CallExtrasCodec.PADDED_SIZE], ADR-119) and far below the wire's
+         * [OverlayCodec.MAX_PAYLOAD], so the inbound queue holds at most 32 x 128 bytes (4 KiB) of partner-chosen
+         * plaintext (security review L2). It was 16 before ADR-113.
          */
         const val OVERLAY_PAYLOAD_MAX = 128
 

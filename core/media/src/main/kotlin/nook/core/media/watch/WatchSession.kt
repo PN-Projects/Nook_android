@@ -2,6 +2,8 @@ package nook.core.media.watch
 
 import nook.core.protocol.watch.DeclineReason
 import nook.core.protocol.watch.EndReason
+import nook.core.protocol.watch.ListenTrack
+import nook.core.protocol.watch.TogetherMessage
 import nook.core.protocol.watch.WatchAction
 import nook.core.protocol.watch.WatchCodec
 import nook.core.protocol.watch.WatchId
@@ -9,7 +11,8 @@ import nook.core.protocol.watch.WatchMessage
 
 /**
  * A file one phone picked: what the partner's copy must match (PROTOCOL.md section 8.1). With [stream] (Stream mode,
- * ADR-076) only the proposer has it, and the partner plays it over the stream channel.
+ * ADR-076) only the proposer has it, and the partner plays it over the stream channel. With [listen] (ADR-118) it is
+ * one track of a shared playlist: the session is a Listen together session, played the same way.
  */
 class WatchFile(
     val name: String,
@@ -17,13 +20,30 @@ class WatchFile(
     fingerprint: ByteArray,
     val durationMillis: Long,
     val stream: Boolean = false,
+    val listen: ListenTrack? = null,
 ) {
     val fingerprint: ByteArray = fingerprint.copyOf()
 
     fun matches(size: Long, fingerprint: ByteArray): Boolean =
         size == this.size && fingerprint.contentEquals(this.fingerprint)
 
-    override fun toString(): String = "WatchFile(size=$size, stream=$stream, name=redacted)"
+    override fun toString(): String = "WatchFile(size=$size, stream=$stream, listen=${listen != null}, name=redacted)"
+
+    /** The invitation that offers this file as session [id]. */
+    fun proposal(id: WatchId): WatchMessage.Propose =
+        WatchMessage.Propose(id, size, fingerprint, durationMillis, name, stream, listen)
+
+    companion object {
+        /** The file the partner's invitation [message] offers. */
+        fun offeredBy(message: WatchMessage.Propose): WatchFile = WatchFile(
+            message.name,
+            message.size,
+            message.fingerprint,
+            message.durationMillis,
+            message.stream,
+            message.listen,
+        )
+    }
 }
 
 /** The proposer leads the shared timeline; the other phone follows it and corrects its own drift (ADR-075). */
@@ -215,9 +235,7 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
         phase = WatchPhase.Inviting(file)
         deadline = nowNanos + INVITE_TIMEOUT_NANOS
         return listOf(
-            WatchEffect.Send(
-                WatchMessage.Propose(proposal, file.size, file.fingerprint, file.durationMillis, file.name, file.stream)
-            ),
+            WatchEffect.Send(file.proposal(proposal)),
         )
     }
 
@@ -589,6 +607,7 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
             } else {
                 emptyList()
             }
+            is TogetherMessage -> emptyList() // Listen skips and photo viewing are the coordinator's (ADR-118).
             is WatchMessage.ClockPong -> {
                 val ping = pings.firstOrNull { it.first == message.token }
                 if (ping != null && message.t0 == wire(ping.second)) {
@@ -613,7 +632,7 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
         id = message.id
         role = WatchRole.Follower
         lastHeard = nowNanos
-        val offered = WatchFile(message.name, message.size, message.fingerprint, message.durationMillis, message.stream)
+        val offered = WatchFile.offeredBy(message)
         file = offered
         phase = WatchPhase.Invited(offered)
         deadline = nowNanos + INVITE_TIMEOUT_NANOS
@@ -928,16 +947,7 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
         /** About 3 days: wide enough to hide uptime, narrow enough that no instant can overflow. */
         private const val WIRE_SHIFT_MASK = (1L shl 48) - 1
 
-        /** Unsigned byte order of two ids; decides which of two crossed invitations stands. */
-        private fun compare(a: WatchId, b: WatchId): Int {
-            for (i in 0 until WatchId.SIZE) {
-                val diff = (a.bytes[i].toInt() and BYTE_MASK) - (b.bytes[i].toInt() and BYTE_MASK)
-                if (diff != 0) return diff
-            }
-            return 0
-        }
         private const val NANOS_PER_MILLI = 1_000_000L
-        private const val BYTE_MASK = 0xFF
 
         private fun sessionOf(message: WatchMessage): WatchId? = when (message) {
             is WatchMessage.Propose -> null
@@ -949,6 +959,7 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
             is WatchMessage.Buffering -> message.id
             is WatchMessage.End -> message.id
             is WatchMessage.ClockPing, is WatchMessage.ClockPong -> null
+            is TogetherMessage -> null
         }
 
         /** Running-session traffic for a session this phone does not have; never End or Decline (no echo loops). */
@@ -957,3 +968,14 @@ class WatchSession(private val newId: () -> WatchId, private val newToken: () ->
                 this is WatchMessage.Buffering
     }
 }
+
+/** Unsigned byte order of two ids; decides which of two crossed invitations stands. */
+private fun compare(a: WatchId, b: WatchId): Int {
+    for (i in 0 until WatchId.SIZE) {
+        val diff = (a.bytes[i].toInt() and BYTE_MASK) - (b.bytes[i].toInt() and BYTE_MASK)
+        if (diff != 0) return diff
+    }
+    return 0
+}
+
+private const val BYTE_MASK = 0xFF

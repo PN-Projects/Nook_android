@@ -268,6 +268,8 @@ Status (2026-12-25, ADR-115): the shared doodle board is built. Boards are share
 
 Status (2026-12-25, ADR-108): starred and pinned messages are built. Pins are shared collection type 0x0203 (only the message identifier and pin time travel, at most 20 pins); stars stay on this phone (encrypted table, schema 10, at most 1,000). A convergence property test over random interleavings with duplicated and reordered delivery passes. Checked in JVM tests only; the instrumented migration test was not run.
 
+Status (2026-12-25, ADR-120): more decks and quick games are built: "How well do you know me", "Two truths and a lie" and "On the same wavelength" over the game engine (kinds 3 to 5 of collection 0x0302), with two new bundled decks. JVM tests inspect every payload sent before the partner commits or guesses and find neither the nonce nor a reveal. Checked in JVM tests only.
+
 Status (2026-12-25, ADR-110): the date planner (dual time zones, weekly recurrence, accept or suggest another time, "Find a time", local reminders on each phone that survive a reboot, the matching action when due) and the journal "Our story" (milestones with notes and vault photos by reference, paged, local suggestions) are built over shared collections 0x0204 and 0x0205. Convergence under random interleavings, the overlap finder, daylight-saving and zone changes, reminder re-arming and pagination are covered by JVM tests; that reminders fire on both phones is not yet verified on devices.
 
 ## M9D — Date Modes, Listen and View Together, Call Extras
@@ -277,6 +279,9 @@ Acceptance: Private call mode disables snapshots and hides notifications; consen
 
 Status (2026-12-27, ADR-114): call notes and the home screen countdown widget are built. A note is written during a Standard call (never Private or Sleep), kept in the encrypted database on this phone only (2,000 characters, the newest 200 notes, schema 11) and never sent; the chat's local "Call note" line opens it and Delete removes it. The widget shows the next countdown's title and days only while Nook is unlocked and discreet mode is off, the number only in discreet mode, the last number or "Nook" while locked, and reads nothing while locked. Checked in JVM tests only; the instrumented DAO and migration tests were compiled, not run, and the widget was not tried on a launcher.
 
+Status (2026-12-27, ADR-119): hold hands, the consented snapshot and stickers over video are built on the call screen, over overlay types 3 and 4 behind Caps bit 35. A snapshot needs a fresh Accept on the other phone every time (a 30-second answer window, then a 3-second countdown), each phone takes only its own camera's still, both go to the vault only as protected attachments, and it is never offered in a Private or Sleep call, while covered or with the camera off. Stickers send only their identity and never sensitive or locked-pack ones; hold hands pings at most 2 Hz and stops at once on release. Checked in JVM tests only; not on emulators or real phones. Not built: the side-by-side composite, the touch canvas, listen together, photo viewing together.
+
+Status (2026-12-27, ADR-118): listen together and photo viewing together are built on the Watch Together engine, behind Caps bit 34. A playlist of up to 50 local audio files plays track by track as watch sessions in Sync or Stream mode, with a compact player, the partner's playhead, previous and next from either phone, and background play through a Media3 MediaSession and a "Listening together" foreground-service notification; the two-phone simulation keeps the drift over whole playlists under the Watch sync bound as tested there: median under 150 ms and 95th percentile under 400 ms over every sample while both phones play the same track (recovery after a seek is not measured for playlists). Up to 30 photos both phones already hold open in a shared viewer whose swipe, zoom and pan are mirrored, with Follow or look on my own; view-once, protected and disappearing media are refused on both phones. Checked in JVM tests only; not on emulators or real phones.
 Status (2026-12-25, ADR-096): Private and Sleep calls are built. In a Private call the secure flag is held and no Nook notifier posts (NotificationQuiet); notices already posted are not withdrawn, and a separate cover gesture is not built (Cover is one tap on every call screen). Checked in JVM tests only.
 
 ## M9E — Live Location and Safety
@@ -290,6 +295,10 @@ Status, part 1 (2026-12-25, ADR-106): live location on the live path is built, c
 
 Deliverables: core:games with registry, reducers, move log, commit-reveal; deck schema and loaders; P0 games and decks; P1 games, virtual dates library, challenges and suggestions.
 Acceptance: determinism and divergence-repair tests pass; offline play converges; commit-reveal cheating detected.
+
+Status (2026-12-25, ADR-099): core:games (registry, pure reducers, replayed move log, state hashes, commit-reveal) with tic-tac-toe and "Would you rather".
+
+Status (2026-12-25, ADR-120): FR-FUN-4 is complete with "How well do you know me" and "Two truths and a lie", plus "On the same wavelength" and two new decks. Property tests show any delivery order with duplicates gives the same state; two phones playing apart converge; a reveal that does not open its commitment is refused on both phones and stops the game; move logs are bounded. Not built: the other FR-FUN-5 games, P1 games, virtual dates, challenges and suggestions. Checked in JVM tests only.
 
 ## M9G — Intimacy Mode
 

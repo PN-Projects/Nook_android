@@ -250,3 +250,10 @@ androidx.media3:media3-exoplayer
 androidx.media3:media3-extractor
 androidx.media3:media3-ui
 androidx.recyclerview:recyclerview
+# Listen together (2026-12-27, ADR-118): androidx.media3:media3-session 1.9.0 (the same Media3 release) for the
+#   MediaSession behind the "Listening together" notification, which pulls androidx.media:media 1.7.0. Jars scanned
+#   2026-12-27 for Socket, URLConnection, HttpURLConnection, DatagramSocket and javax.net.ssl: none in media; in
+#   media3-session only SimpleBitmapLoader (artwork from a URL), which is unreachable: Nook publishes no artwork and
+#   gives the session a bitmap loader that refuses everything. Both AAR manifests declare no component or permission.
+androidx.media3:media3-session
+androidx.media:media

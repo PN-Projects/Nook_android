@@ -148,7 +148,7 @@ fun ByHandPanel(view: CallView, viewModel: ByHandViewModel = hiltViewModel()) {
         } else {
             Steps(current, view, onScan = scan, onPaste = viewModel::readPasted)
         }
-        problem?.let { Status(stringResource(it.text()), danger = true) }
+        problem?.let { Status(stringResource(it.text()), danger = it != CodeProblem.StillChecking) }
         if (cameraDenied) Status(stringResource(R.string.byhand_camera_denied), danger = true)
         if (cameraFailed) Status(stringResource(R.string.byhand_camera_failed), danger = true)
         Spacer(Modifier.height(Nook.spacing.sm))
@@ -323,4 +323,5 @@ private fun CodeProblem.text(): Int = when (this) {
     CodeProblem.WrongStep -> R.string.byhand_problem_wrong_step
     CodeProblem.Unsafe -> R.string.byhand_problem_unsafe
     CodeProblem.Unavailable -> R.string.byhand_problem_unavailable
+    CodeProblem.StillChecking -> R.string.byhand_problem_checking
 }

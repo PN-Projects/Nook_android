@@ -37,6 +37,8 @@ class ByHandPresentationTest {
         // A partner-signed code that fails to open is a security event, never "another step" (review L-3).
         assertEquals(CodeProblem.Unsafe, CodeProblem.of(ErrorCode.SIGNALING_AUTHENTICATED_FRAME_INVALID))
         assertEquals(CodeProblem.Unavailable, CodeProblem.of(ErrorCode.SIGNALING_ALL_BROKERS_DOWN))
+        // A code the call has not answered for yet is still being checked, never "already used" (round 2, L-2).
+        assertEquals(CodeProblem.StillChecking, CodeProblem.of(ErrorCode.SIGNALING_WAIT_TIMEOUT))
     }
 
     @Test

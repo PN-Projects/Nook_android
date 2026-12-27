@@ -17,4 +17,9 @@ dependencies {
     // of media3-common is on the classpath. Only content:// sources are built (WatchPlayer): no network data source.
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.ui)
+    // Listen together (ADR-118): the MediaSession behind its foreground-service notification, the same Media3 release.
+    // The session's player is Nook's own SimpleBasePlayer, which names no file and routes every control through the
+    // shared timeline; no MediaSessionService or MediaLibraryService is declared, so nothing is exported.
+    implementation(libs.androidx.media3.session)
+    implementation(libs.androidx.core.ktx)
 }

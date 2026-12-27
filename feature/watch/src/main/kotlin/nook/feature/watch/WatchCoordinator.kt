@@ -38,8 +38,12 @@ import nook.core.media.watch.WatchRole
 import nook.core.media.watch.WatchSession
 import nook.core.media.watch.WatchWait
 import nook.core.protocol.shared.ProtocolFeatures
+import nook.core.protocol.watch.ListenSkip
+import nook.core.protocol.watch.ListenStep
 import nook.core.protocol.watch.StreamCodec
 import nook.core.protocol.watch.StreamMessage
+import nook.core.protocol.watch.TogetherMessage
+import nook.core.protocol.watch.TogetherWire
 import nook.core.protocol.watch.WatchCodec
 import nook.core.protocol.watch.WatchId
 import nook.core.protocol.watch.WatchMessage
@@ -47,6 +51,12 @@ import nook.core.rtc.ChatSend
 import nook.core.rtc.StreamInbound
 import nook.core.rtc.WatchInbound
 import nook.core.rtc.WatchTransport
+import nook.feature.watch.listen.ListenControls
+import nook.feature.watch.listen.ListenHost
+import nook.feature.watch.listen.ListenPresence
+import nook.feature.watch.listen.ListenRunner
+import nook.feature.watch.listen.ListenSnapshot
+import nook.feature.watch.look.LookTogether
 import nook.feature.watch.resume.FilmIdentity
 import nook.feature.watch.resume.FilmPosition
 import nook.feature.watch.resume.ResumeKeeper
@@ -58,7 +68,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /** Something the person should know, shown once. */
-enum class WatchNotice { PartnerAway, Unreadable, NotAVideo, TooLarge, PartnerInvitedFirst, NoPicker }
+enum class WatchNotice { PartnerAway, Unreadable, NotAVideo, TooLarge, PartnerInvitedFirst, NoPicker, NeedsUpdate }
 
 /** What the watch screens show. Positions are media milliseconds. */
 data class WatchUi(
@@ -93,6 +103,16 @@ data class WatchUi(
      * or "Start over" before the invitation goes. Null when there is nothing to offer.
      */
     val resumeOffer: Long? = null,
+    /** Listen together (ADR-118): the partner's phone speaks it on this link (Caps bit 34). */
+    val canListen: Boolean = false,
+    /** A playlist runs here (as its leader or as the partner who joined), or the invitation shown is one. */
+    val listening: Boolean = false,
+    /** This phone leads the playlist. */
+    val listenLeading: Boolean = false,
+    /** A playlist runs on this phone right now (between two tracks too). */
+    val listenRunning: Boolean = false,
+    /** 1-based track number and the playlist's length; null outside a playlist. */
+    val track: Pair<Int, Int>? = null,
 ) {
     // The title is the partner's file name: never in a log line or crash text (security review L10).
     override fun toString(): String = "WatchUi(phase=$phase, role=$role, playerOpen=$playerOpen)"
@@ -115,6 +135,7 @@ class WatchCoordinator @Inject constructor(
     private val dispatchers: DispatcherProvider,
     private val trips: PickerTrips,
     resume: WatchResume,
+    together: TogetherParts,
 ) : WatchPlayerEvents {
     // A last resort only: every handler below catches its own failure and ends the watch session (review M7).
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.main + CoroutineExceptionHandler { _, _ -> })
@@ -123,6 +144,35 @@ class WatchCoordinator @Inject constructor(
     private val outbox = Channel<WatchMessage>(OUTBOX_CAPACITY)
     private val state = MutableStateFlow(WatchUi())
     val ui: StateFlow<WatchUi> = state.asStateFlow()
+
+    /** Looking at photos together (ADR-118): its messages arrive here, the control channel's one watch consumer. */
+    private val look: LookTogether = together.look
+
+    /** Listen together's foreground notification, verified on screen before anything plays out of sight (ADR-118). */
+    private val presence: ListenPresence = together.presence
+
+    /** Listen together (ADR-118): playlists over this session, and the foreground service that plays them unseen. */
+    private val listen = ListenRunner(Host(), together.presence, files::inspect, scope, dispatchers.io) {
+        WatchId(random.nextBytes(WatchId.SIZE))
+    }
+    private val snapshotState = MutableStateFlow<ListenSnapshot?>(null)
+
+    /** What the system's media controls show while a playlist runs; null otherwise (the service then stops). */
+    val listenSnapshot: StateFlow<ListenSnapshot?> = snapshotState.asStateFlow()
+
+    /** Controls from outside Nook (headset, lock screen), all through the shared timeline. */
+    val listenControls: ListenControls = object : ListenControls {
+        override fun play() = this@WatchCoordinator.play()
+
+        override fun pause() = this@WatchCoordinator.pause()
+
+        override fun seekTo(positionMillis: Long) = this@WatchCoordinator.seekTo(positionMillis)
+
+        override fun skip(step: ListenStep) = this@WatchCoordinator.skip(step)
+    }
+
+    /** The partner announced Caps bit 34 on this link. */
+    private var partnerTogether = false
 
     /** Remembered positions (ADR-105): offered when proposing a film again, written while one plays. */
     private val keeper = ResumeKeeper(resume, scope, dispatchers.io)
@@ -206,9 +256,11 @@ class WatchCoordinator @Inject constructor(
             combine(transport.link, transport.partnerFeatures) { link, features ->
                 val watch = features != null && ProtocolFeatures.has(features.features, ProtocolFeatures.WATCH)
                 val streams = features != null && ProtocolFeatures.has(features.features, ProtocolFeatures.WATCH_STREAM)
-                link?.epoch?.takeIf { watch && features.epoch == it }?.let { it to streams }
+                link?.epoch?.takeIf { watch && features.epoch == it }
+                    ?.let { Triple(it, streams, TogetherGate.allows(features?.features)) }
             }.distinctUntilChanged().collect { current ->
                 partnerStreams = current?.second == true
+                partnerTogether = current?.third == true
                 onEpoch(current?.first)
             }
         }
@@ -232,6 +284,8 @@ class WatchCoordinator @Inject constructor(
             transport.linkDegraded.collect { degraded -> guarded { session.linkDegraded(degraded, now()) } }
         }
         scope.launch { for (message in outbox) guarded { send(message) } }
+        // The listening service came up or went: music may play out of sight only while it shows (ADR-118).
+        scope.launch { presence.shown.collect { guarded { run(session.setVisible(visibleNow(), now())) } } }
     }
 
     // ---- From the screens -----------------------------------------------------------------------------------------
@@ -358,6 +412,7 @@ class WatchCoordinator @Inject constructor(
      */
     fun pauseForPanic() = guarded {
         dropPendingStart()
+        look.closeForPanic()
         if (startedOrPlaying()) run(session.pause(snapshot(), now())) else publish()
     }
 
@@ -366,8 +421,13 @@ class WatchCoordinator @Inject constructor(
         background = !visible
         // Leaving the front (and so any app lock) drops an unanswered resume offer.
         if (!visible) dropPendingStart()
-        run(session.setVisible(visible, now()))
+        // Out of sight only with the notification verified on screen now, not as last seen (security review M).
+        if (!visible && listen.driver.active) presence.verify()
+        run(session.setVisible(visibleNow(), now()))
     }
+
+    /** Nook is in front, or a playlist runs with its notification showing (ADR-118). */
+    private fun visibleNow(): Boolean = !background || listen.playsUnseen
 
     private fun dropPendingStart() {
         pendingStart = null
@@ -381,6 +441,34 @@ class WatchCoordinator @Inject constructor(
     fun skip(deltaMillis: Long) = seekTo((snapshot().positionMillis + deltaMillis).coerceAtLeast(0))
 
     fun setSpeed(permille: Int) = guarded { run(session.speed(permille, snapshot(), now())) }
+
+    // ---- Listen together (ADR-118) --------------------------------------------------------------------------------
+
+    /** Plays [uris] (1 to 50 audio files) together, track after track: streamed from here, or each its own copy. */
+    fun listen(uris: List<Uri>, stream: Boolean) = guarded {
+        when {
+            epoch == null -> notice = WatchNotice.PartnerAway
+            !partnerTogether -> notice = WatchNotice.NeedsUpdate
+            session.active -> notice = WatchNotice.PartnerInvitedFirst
+            else -> listen.start(uris, stream) { notice = WatchNotice.Unreadable }
+        }
+        publish()
+    }
+
+    /** Joins the partner's playlist with this person's own copies [uris] (Sync mode). */
+    fun joinListening(uris: List<Uri>) = guarded { listen.join(uris) { notice = WatchNotice.Unreadable } }
+
+    /** Joins the partner's playlist from their phone (Stream mode). */
+    fun joinListeningStream() = guarded { listen.joinStream() }
+
+    /** Next or previous track: the leader moves both phones; the partner asks the leader. */
+    fun skip(step: ListenStep) = guarded { listen.step(step) }
+
+    /** Leaves the playlist: the current track ends for both phones and nothing more is offered. */
+    fun leaveListening() = guarded {
+        listen.stop()
+        run(session.leave())
+    }
 
     // ---- Own subtitle file (ADR-105) ------------------------------------------------------------------------------
 
@@ -408,6 +496,17 @@ class WatchCoordinator @Inject constructor(
     override fun onPlayerStalled(positionMillis: Long) = guarded { run(session.playerStalled(positionMillis, now())) }
 
     override fun onPlayerEnded() = guarded { run(session.finished()) }
+
+    /**
+     * Listen together (ADR-118 amendment): the headphones went (unplugged, or Bluetooth disconnected). The music would
+     * go on from the loudspeaker, usually with nobody looking, so it pauses for both phones as any pause does: never
+     * one phone alone. Already paused: nothing is sent. The player stops at once, not at the Pause's instant.
+     */
+    override fun onAudioBecomingNoisy() = guarded {
+        if (session.file?.listen == null) return@guarded
+        if (startedOrPlaying()) run(session.pause(snapshot(), now()))
+        player?.hold()
+    }
 
     override fun onPlayerFailed() = guarded {
         // The guest's player stops when the host's file went: that is the partner's file, not this phone's (re-review
@@ -474,15 +573,30 @@ class WatchCoordinator @Inject constructor(
                 outbox.trySend(farewell)
             }
             run(session.linkBack(snapshot(), now()))
+            endListeningIfUncarried()
         }
         publish()
     }
 
+    /**
+     * A new link whose partner no longer announces Caps bit 34 (or Stream mode, for a streamed playlist) cannot carry
+     * the playlist (ADR-118 item 6, security review M): it ends here, and for the partner through an ordinary End or
+     * Decline, so no type 12 or 13 ever goes to a phone that did not announce it on this link.
+     */
+    private fun endListeningIfUncarried() {
+        if (!listen.driver.active) return
+        val streamed = session.file?.let { it.listen != null && it.stream } == true
+        if (partnerTogether && (!streamed || partnerStreams)) return
+        listen.stop()
+        if (session.active && session.file?.listen != null) run(session.leave())
+    }
+
     private fun onInbound(inbound: WatchInbound) {
         if (inbound.epoch != epoch || !admit(now())) return
-        when (val decoded = WatchCodec.decodePadded(inbound.payload)) {
+        when (val decoded = WatchCodec.decodePadded(inbound.payload, together = partnerTogether)) {
             is Outcome.Success -> {
                 val message = decoded.value
+                if (message is TogetherMessage) return onTogether(message, inbound.epoch)
                 // A Stream invitation from a phone that never announced Stream mode could never stream (review L3).
                 if (message is WatchMessage.Propose && message.stream && !partnerStreams) return run(session.fail())
                 val wasInvited = session.phase is WatchPhase.Invited
@@ -492,10 +606,21 @@ class WatchCoordinator @Inject constructor(
                     title = WatchNames.clean(message.name)
                 }
                 run(effects)
+                if (message is WatchMessage.Propose) listen.onInvited()
             }
-            // Authenticated yet malformed: a broken or hostile sender. The watch session ends here.
-            is Outcome.Failure -> run(session.fail())
+            // Authenticated yet malformed: a broken or hostile sender. A viewing message ends the photo set as
+            // broken (security review L); anything else ends the watch session here.
+            is Outcome.Failure -> {
+                val type = WatchCodec.peekPaddedType(inbound.payload)
+                val viewing = partnerTogether && type != null && TogetherWire.isViewing(type)
+                if (viewing) look.broken() else run(session.fail())
+            }
         }
+    }
+
+    /** A bit-34 message (ADR-118): a listen skip for the playlist, anything else for the shared photo viewer. */
+    private fun onTogether(message: TogetherMessage, onEpoch: Int) {
+        if (message is ListenSkip) listen.onSkip(message) else look.receive(message, onEpoch)
     }
 
     /** Token bucket over inbound messages: [INBOUND_PER_SECOND] sustained, [INBOUND_BURST] at once. O(1). */
@@ -541,6 +666,7 @@ class WatchCoordinator @Inject constructor(
 
     private fun run(effects: List<WatchEffect>) {
         effects.forEach(::apply)
+        listen.afterRun()
         // A session started (the partner's invitation came first): the unanswered resume offer is out of date.
         if (session.active) dropPendingStart()
         holdWhileUnseen()
@@ -592,12 +718,12 @@ class WatchCoordinator @Inject constructor(
                 link != null && streamOut.trySend(message to link).isSuccess
             })
             streamClient = client
-            player = WatchPlayer(context, WatchMedia.Stream(client), this, clock::monotonicNanos)
+            player = WatchPlayer(context, WatchMedia.Stream(client), this, clock::monotonicNanos, file.listen != null)
             return
         }
         val uri = localUri ?: return run(session.leave(lost = true))
         if (file.stream && !startHost(uri, file, id)) return run(session.leave(lost = true))
-        player = WatchPlayer(context, WatchMedia.Local(uri), this, clock::monotonicNanos)
+        player = WatchPlayer(context, WatchMedia.Local(uri), this, clock::monotonicNanos, file.listen != null)
     }
 
     /** Stream mode, as the host: serve [file] to the partner for session [id]. False when it cannot be opened. */
@@ -738,7 +864,7 @@ class WatchCoordinator @Inject constructor(
      * front: this phone pauses both (security review M5). Called after every batch of effects.
      */
     private fun holdWhileUnseen() {
-        if (!background) return
+        if (visibleNow()) return
         if (startedOrPlaying()) session.pause(snapshot(), now()).forEach(::apply)
         // The player itself, whatever the session believes: it stops now, not at the Pause's instant.
         if (player?.playing == true) player?.hold()
@@ -765,6 +891,10 @@ class WatchCoordinator @Inject constructor(
                 if (farewell) pendingFarewell = message
                 return
             }
+            // Bit-34 types go only to a partner that announced them on this very link, checked before every send
+            // (ADR-118 item 6): a playlist that outlived a reconnect never sends a type 12 or 13 to an older phone.
+            val features = transport.partnerFeatures.value?.takeIf { it.epoch == target }?.features
+            if (!TogetherGate.mayGo(message, features)) return
             when (transport.sendWatch(target, bytes)) {
                 ChatSend.Sent, ChatSend.Closed -> return
                 ChatSend.Busy -> delay(BUSY_RETRY_MILLIS)
@@ -814,7 +944,37 @@ class WatchCoordinator @Inject constructor(
             streamed = file?.stream == true,
             tooSlow = streamClient?.tooSlow == true,
             resumeOffer = pendingStart?.offerMillis?.takeIf { !session.active },
+            canListen = epoch != null && partnerTogether,
+            // By the session's file: a film offered during a playlist is a film, full screen (security review M).
+            listening = file?.listen != null || (file == null && listen.driver.active),
+            listenLeading = listen.driver.leading,
+            listenRunning = listen.driver.active,
+            track = listen.driver.position(file),
         )
+        snapshotState.value = listen.snapshot(player?.playing == true, own ?: 0, state.value.durationMillis)
+    }
+
+    /** What Listen together borrows from this coordinator (ADR-118). Main thread. */
+    private inner class Host : ListenHost {
+        override val session: WatchSession get() = this@WatchCoordinator.session
+
+        override fun run(effects: List<WatchEffect>) = this@WatchCoordinator.run(effects)
+
+        override fun adopt(file: PickedFile) = this@WatchCoordinator.adopt(file)
+
+        override fun acceptStream() = this@WatchCoordinator.acceptStream()
+
+        override fun send(message: WatchMessage) {
+            outbox.trySend(message)
+        }
+
+        override fun streamUsable(): Boolean = this@WatchCoordinator.streamUsable()
+
+        override fun positionMillis(): Long = snapshot().positionMillis
+
+        override fun now(): Long = this@WatchCoordinator.now()
+
+        override fun publish() = this@WatchCoordinator.publish()
     }
 
     private companion object {
@@ -833,6 +993,9 @@ class WatchCoordinator @Inject constructor(
         const val PACE_WAIT_MILLIS = 50L
     }
 }
+
+/** The parts of looking and listening together the coordinator holds (ADR-118); one injection, two singletons. */
+class TogetherParts @Inject constructor(val look: LookTogether, val presence: ListenPresence)
 
 /** A picked film waiting for the person's answer to the resume offer (ADR-105). Never logged: it names a file. */
 private class PendingStart(val file: PickedFile, val stream: Boolean, val offerMillis: Long) {

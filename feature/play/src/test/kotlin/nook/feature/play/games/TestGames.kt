@@ -6,7 +6,10 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import nook.core.common.result.Outcome
+import nook.core.games.KnowMe
+import nook.core.games.OptionDeck
 import nook.core.games.RatherDeck
+import nook.core.games.Wavelength
 import nook.core.protocol.chat.MessageId
 import nook.core.shared.LinkSend
 import nook.core.shared.SharedEngine
@@ -29,6 +32,25 @@ object ShippedRather {
     }
 }
 
+/** The shipped ADR-120 decks, read from core:assets. */
+object ShippedOptions {
+    private fun read(asset: String): OptionDeck {
+        var dir: File? = File("").absoluteFile
+        while (dir != null && !File(dir, "settings.gradle.kts").exists()) dir = dir.parentFile
+        val file = File(requireNotNull(dir) { "repository root" }, "core/assets/src/main/assets/$asset")
+        return requireNotNull(OptionDeck.from(file.readText(Charsets.UTF_8)))
+    }
+
+    val knowMe: OptionDeck by lazy { read(OptionDeck.KNOW_ME) }
+    val wavelength: OptionDeck by lazy { read(OptionDeck.WAVELENGTH) }
+
+    fun of(kind: Int): OptionDeck? = when (kind) {
+        KnowMe.kind -> knowMe
+        Wavelength.kind -> wavelength
+        else -> null
+    }
+}
+
 /** Openings in memory, through the real row codec, so codec bugs show up here too. */
 class MemoryOpeningStore : GameOpeningStore {
     var row: String? = null
@@ -44,7 +66,12 @@ class MemoryOpeningStore : GameOpeningStore {
 }
 
 /** One phone: its shared store and engine, its openings and its games layer. */
-class GamePhone(val rank: Int, test: TestScope, seed: Long) {
+class GamePhone(
+    val rank: Int,
+    test: TestScope,
+    seed: Long,
+    optionDecks: OptionDeckSource = OptionDeckSource { ShippedOptions.of(it) },
+) {
     val store = MemorySharedStore()
     val engine = SharedEngine(
         store,
@@ -62,6 +89,7 @@ class GamePhone(val rank: Int, test: TestScope, seed: Long) {
         random = SeededRandomSource(seed + NONCE_SEED_OFFSET),
         contentShown = shown,
         scope = test.backgroundScope,
+        optionDecks = optionDecks,
     )
 
     fun board(): GameBoard = requireNotNull(games.board.value)

@@ -30,3 +30,5 @@ res/drawable/ic_pip_pause.xml	Original-Nook	Original artwork drawn for Nook (the
 assets/decks/would_you_rather.tsv	Original-Nook	Original "Would you rather" deck written for Nook (ADR-099), project license
 assets/decks/just_us.tsv	Original-Nook	Original "Just us" question cards for Intimacy Mode, non-graphic, written for Nook (ADR-109), project license
 res/drawable/widget_preview_countdown.xml	Original-Nook	Original artwork drawn for Nook (the countdown widget picker preview: card, ring and quiet bars, no personal content, ADR-114)
+assets/decks/know_me.tsv	Original-Nook	Original "How well do you know me" deck written for Nook (ADR-120), project license
+assets/decks/wavelength.tsv	Original-Nook	Original "On the same wavelength" word and emoji deck written for Nook (ADR-120), project license

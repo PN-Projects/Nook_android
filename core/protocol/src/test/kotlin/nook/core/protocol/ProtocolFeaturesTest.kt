@@ -50,6 +50,8 @@ class ProtocolFeaturesTest {
             "BUDDY" to 30,
             "LOCATION" to 31,
             "OVERLAY_TEXT" to 32,
+            "LISTEN_VIEW" to 34,
+            "CALL_EXTRAS" to 35,
         )
         assertEquals(frozen, features.mapValues { java.lang.Long.numberOfTrailingZeros(it.value) })
     }

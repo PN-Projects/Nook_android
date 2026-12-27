@@ -126,4 +126,76 @@
     <string name="watch_bubble_smaller">Make smaller</string>
     <string name="watch_bubble_hide">Hide your partner\'s video</string>
     <string name="watch_bubble_show">Show your partner\'s video</string>
+
+    <!-- Listen together (ADR-118). The notification never names a file. -->
+    <string name="listen_entry">Listen together</string>
+    <string name="listen_channel_name">Listening together</string>
+    <string name="listen_notice_title">Listening together</string>
+    <string name="listen_leave">Leave</string>
+    <string name="listen_notice_update">Your partner\'s Nook needs an update for this.</string>
+    <string name="listen_mode_title">How should you both listen?</string>
+    <string name="listen_mode_body">Stream from your phone, so your partner needs nothing, or each of you plays your own copies of the same files.</string>
+    <string name="listen_mode_stream">Stream from my phone</string>
+    <string name="listen_mode_sync">Each our own copy</string>
+    <string name="listen_cancel">Cancel</string>
+    <string name="listen_invited_title">Listen together?</string>
+    <string name="listen_invited_stream_body">Your partner wants to listen to %1$s with you, from their phone.</string>
+    <string name="listen_invited_body">Your partner wants to listen to %1$s with you. Choose your own copies of their files.</string>
+    <string name="listen_join">Join</string>
+    <string name="listen_choose_copies">Choose my copies</string>
+    <string name="listen_not_now">Not now</string>
+    <string name="listen_waiting">Waiting for your partner…</string>
+    <string name="listen_getting_ready">Getting ready…</string>
+    <string name="listen_next_track">Next track…</string>
+    <string name="listen_partner_buffering">Waiting for your partner\'s phone…</string>
+    <string name="listen_reconnecting">Reconnecting…</string>
+    <string name="listen_track">%1$d of %2$d</string>
+    <string name="listen_play">Play for both</string>
+    <string name="listen_pause">Pause for both</string>
+    <string name="listen_next">Next track</string>
+    <string name="listen_previous">Previous track</string>
+    <string name="listen_partner_at">Your partner is at %1$s</string>
+    <string name="listen_scrubber">Position in the track</string>
+    <string name="listen_ended">Listening together ended.</string>
+    <string name="listen_ended_partner">Your partner stopped listening.</string>
+    <string name="listen_ended_connection">The connection was lost.</string>
+    <string name="listen_ended_no_copies">None of your files matched your partner\'s.</string>
+    <string name="listen_close">Close</string>
+
+    <!-- Look at photos together (ADR-118). -->
+    <string name="look_entry">Look at photos together</string>
+    <string name="look_choose_title">Choose up to 30 photos</string>
+    <string name="look_choose_body">Only photos you both already have in the chat appear here. View-once and protected photos never do.</string>
+    <string name="look_choose_empty">No photos to look at yet. Send some in the chat first.</string>
+    <string name="look_choose_more">Show more</string>
+    <plurals name="look_choose_count">
+        <item quantity="one">%1$d chosen</item>
+        <item quantity="other">%1$d chosen</item>
+    </plurals>
+    <string name="look_start">Look together</string>
+    <string name="look_cancel">Cancel</string>
+    <string name="look_photo_selected">Photo, chosen</string>
+    <string name="look_photo">Photo</string>
+    <string name="look_invited_title">Look at photos together?</string>
+    <plurals name="look_invited_body">
+        <item quantity="one">Your partner wants to show you %1$d photo.</item>
+        <item quantity="other">Your partner wants to show you %1$d photos.</item>
+    </plurals>
+    <string name="look_join">Look together</string>
+    <string name="look_not_now">Not now</string>
+    <string name="look_waiting">Waiting for your partner to join…</string>
+    <string name="look_follow">Follow</string>
+    <string name="look_own">Look on my own</string>
+    <string name="look_leading">They see what you see</string>
+    <string name="look_close">Close</string>
+    <string name="look_not_here">This photo is not on this phone.</string>
+    <string name="look_failed">This photo could not be opened.</string>
+    <string name="look_position">%1$d of %2$d</string>
+    <string name="look_ended_partner">Your partner closed the photos.</string>
+    <string name="look_ended_declined">Your partner can\'t look right now.</string>
+    <string name="look_ended_other">Looking together ended.</string>
+    <string name="look_notice_away">Your partner isn\'t connected right now.</string>
+    <string name="look_notice_update">Your partner\'s Nook needs an update for this.</string>
+    <string name="look_notice_nothing">None of these photos can be shown together.</string>
+    <string name="look_ok">OK</string>
 </resources>

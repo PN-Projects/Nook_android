@@ -2,6 +2,41 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Listen Together and Look at Photos Together (2026-12-25)
+
+### Added
+- **Listen together** (ADR-118, Caps bit 34). Pick up to 50 audio files on your phone and both phones play them in sync, track after track: streamed from your phone, or each of you plays your own copies. A compact player under the chat header shows the title, "2 of 12", a scrubber with your partner's playhead, previous, play and pause, next and leave; either of you can skip. It keeps playing in the background while a notification that says only "Listening together" shows, and headset and lock-screen controls act for both. Nook never asks for audio focus, so one phone never pauses alone, and during a call the music plays under your voices.
+- **Look at photos together** (ADR-118). Choose up to 30 photos you both already have in the chat and open them together: your swipe, zoom and pan show on your partner's phone, and they can follow you or look on their own. View-once, protected and disappearing photos can never be shown this way.
+- Media3 session 1.9.0 for the background player's media session, allow-listed and checksum-pinned.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones.
+
+## Call Extras: Consented Snapshot, Stickers Over Video, Hold Hands (2026-12-25)
+
+### Added
+- **Take a photo together** (ADR-119, COUPLE_FEATURES.md H1). During a video call either of you can ask; the other phone shows a fresh question every time, with Accept and Not now, and nothing happens without that Accept. After a three-second countdown each phone takes one photo with its own camera (never the other's video). Both photos go into your conversation and are kept only in Nook's vault with their metadata stripped, never in the gallery; each phone shows them with screenshots blocked (best effort: another camera can still capture the screen). A question nobody answers lapses after 30 seconds. It is never offered in a Private or Sleep call, while covered or with your camera off, and covering, making the call private, picture in picture or leaving the call screen stops a countdown at once, so the countdown and its Stop are always in sight. Accept works only from 0.6 seconds after the question appears.
+- **Stickers over video** (COUPLE_FEATURES.md H2, FR-STK-16 part). Your own stickers float over your partner's view of you, like reactions. Only the sticker's identity is sent, and your partner sees it only if their phone already holds that sticker. Sensitive stickers and stickers in locked packs never appear in the tray and are never sent. Rate-limited; nothing is kept; reduced motion shows them in place.
+- **Hold hands** (COUPLE_FEATURES.md B5). Press and hold the heart on the call screen; while you both hold, both phones glow softly and beat a gentle heartbeat, following your phone's touch-feedback setting. It stops the moment either of you lets go. TalkBack's activation toggles it.
+- **Protocol.** Caps bit 35 and overlay types 3 and 4 (PROTOCOL.md section 9.3). A phone never sends either to a partner without bit 35, and treats either from such a partner as malformed (the overlay goes off for that call). Every type 3 and 4 payload is padded to 122 bytes, the size of an on-screen text, so a frame's size does not say which extra it is; the overlay's per-message bound stays 128 bytes.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. Taking a frame from a real camera, the photo's encode, the heartbeat haptics, the glow and the screens have not been seen on a device.
+
+## More Games and Decks (2026-12-25)
+
+### Added
+- **How well do you know me** (ADR-120). Each round shows a question with four answers. You both pick what is true for you and guess your partner's answer, in secret; once you have both answered, both are shown and right guesses are counted. Neither of you sees the other's answers before sending your own.
+- **Two truths and a lie.** Take turns writing three short things about yourself, one of them untrue. Which one is untrue is sealed before your partner guesses and opened after, so it cannot be changed once they have guessed: the guesser's phone keeps its own record of the guess, so a round that is quietly undone and sealed again stops the game instead.
+- **On the same wavelength.** A word or an emoji and four ideas: see whether you both pick the same one.
+- **Two new decks**, written for Nook and bundled with the app: 42 "know me" questions and 40 word and emoji prompts. Warm and non-graphic; nothing is downloaded.
+- If a partner's phone ever sends an answer that does not match what it sealed, the game stops on both phones with "Something in this game did not add up", and only End game remains.
+- Scores are shown during and at the end of a game; nothing is stored, kept or compared over time.
+- Statements cannot contain invisible characters such as zero-width spaces or direction marks, and must show at least one visible character.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The new game boards have no Compose UI test.
+
 ## Manual Signaling Fallback (2026-12-25)
 
 ### Added
@@ -11,6 +46,14 @@ All notable changes, one section per milestone (docs/ROADMAP.md). Generated code
 - No trickle by hand: candidates are gathered first (up to 5 seconds) and folded into the description, at most 16, within the description bound, and never a line break.
 - Nook's own QR scanner on CameraX for codes; the system camera app is never launched, and frames stay in memory.
 - Tests: the codec (round trip, parts in any order, typing errors, bounds, fuzzing), the candidate folding (placement, injection refusal, bounds as a property), the exchange through the real sealer and opener between two parties (round trip, tampered, replayed, stale, foreign and misdirected codes, size bounds), and two in-process phones connecting by hand with no broker, which derive the very same session keys as a broker call between the same phones.
+
+### Fixed (review round 2, ADR-116 amendment)
+- A tap on Connect by hand that the call did not answer within 5 seconds no longer leaves a dead exchange behind: the next tap starts fresh.
+- A code is reported as read only when the call actually moved on with it; a code the call answers for late says "still checking" instead of a refusal, and is marked read if it is taken.
+- The check that ignores Hellos older than the tap accounts for a partner clock that runs ahead; codes read by hand no longer change the clock offset learned from brokers.
+- The "Can't reach the meeting point" card shows only when a call could be placed now.
+- Only real code refusals are counted in the connection statistics, in the listening period they belong to.
+- Tests: ManualCode text, code bytes, QR parts and the assembler in the protocol fuzz suite; the skew and statistics rules of the exchange; taken and not-taken codes and a partner clock ahead in two-phone calls by hand; the late-answer feedback and the meeting-point condition.
 
 ### Not verified
 - Checked in JVM tests only; not on emulators or real phones. The scanner, the turning QR parts, Share and Copy have not been seen on a device, and whether libwebrtc keeps the answerer's checks alive while the offerer reads the Answer is untested.

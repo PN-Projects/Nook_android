@@ -89,7 +89,7 @@ class RatherState internal constructor(
  *
  * Cost: O(1) per move plus one SHA-256 for a reveal; the canonical state is at most 111 bytes.
  */
-object WouldYouRather : GameModule {
+object WouldYouRather : SealedGame {
     override val kind: Int = 2
     override val style: GameStyle = GameStyle.Simultaneous
 
@@ -101,6 +101,7 @@ object WouldYouRather : GameModule {
 
     override val maxMoves: Int = MAX_ROUNDS * 4
     override val maxPayload: Int = REVEAL_SIZE
+    override val maxRounds: Int = MAX_ROUNDS
 
     /** The setup parameters for [cards] (deck identifiers 1 to 65535). */
     fun params(cards: List<Int>): ByteArray {
@@ -116,7 +117,7 @@ object WouldYouRather : GameModule {
     }
 
     /** The commit-reveal context of [slot]'s pick in [round] of [game]. */
-    fun context(game: ByteArray, round: Int, slot: Int): ByteArray {
+    override fun context(game: ByteArray, round: Int, slot: Int): ByteArray {
         require(game.size == GameSetup.GAME_SIZE && round in 0 until MAX_ROUNDS && slot in GameSetup.SLOTS) {
             "Invariant: context"
         }
@@ -134,7 +135,7 @@ object WouldYouRather : GameModule {
         return byteArrayOf(pick.toByte())
     }
 
-    fun commitPayload(round: Int, commitment: ByteArray): ByteArray {
+    override fun commitPayload(round: Int, commitment: ByteArray): ByteArray {
         require(round in 0 until MAX_ROUNDS && commitment.size == CommitReveal.SIZE) { "Invariant: commit" }
         return byteArrayOf(TAG_COMMIT.toByte(), round.toByte()) + commitment
     }
@@ -145,6 +146,32 @@ object WouldYouRather : GameModule {
         }
         return byteArrayOf(TAG_REVEAL.toByte(), round.toByte()) + nonce + byteArrayOf(pick.toByte())
     }
+
+    override fun revealPayload(round: Int, nonce: ByteArray, secret: ByteArray): ByteArray {
+        require(validSecret(secret)) { "Invariant: secret" }
+        return revealPayload(round, nonce, secret[0].toInt())
+    }
+
+    override fun validSecret(secret: ByteArray): Boolean = secret.size == 1 && secret[0].toInt() in PICKS
+
+    override fun round(state: GameState): Int = (state as? RatherState)?.round ?: 0
+
+    override fun rounds(state: GameState): Int = (state as? RatherState)?.rounds ?: 0
+
+    override fun mayCommit(state: GameState, slot: Int): Boolean =
+        state is RatherState && !state.finished && slot in GameSetup.SLOTS && !state.committed(slot)
+
+    override fun committed(state: GameState, slot: Int): Boolean =
+        state is RatherState && slot in GameSetup.SLOTS && state.committed(slot)
+
+    override fun revealDue(state: GameState, slot: Int): Boolean = state is RatherState && !state.finished &&
+        slot in GameSetup.SLOTS && state.committed(0) && state.committed(1) && state.pick(state.round, slot) < 0
+
+    override fun isCommit(payload: ByteArray, round: Int): Boolean =
+        payload.size >= 2 && payload[0].toInt() == TAG_COMMIT && payload[1].toInt() == round
+
+    override fun isReveal(payload: ByteArray, round: Int): Boolean =
+        payload.size >= 2 && payload[0].toInt() == TAG_REVEAL && payload[1].toInt() == round
 
     override fun initial(setup: GameSetup): GameState? {
         if (!setup.wellFormed) return null

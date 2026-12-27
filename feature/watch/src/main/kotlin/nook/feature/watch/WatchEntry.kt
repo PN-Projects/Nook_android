@@ -118,10 +118,11 @@ class WatchViewModel @Inject constructor(
     fun cancelStart() = coordinator.cancelStart()
 }
 
-/** Whether the full-screen player belongs on screen. */
+/** Whether the full-screen player belongs on screen. Listen together uses the compact player instead (ADR-118). */
 val WatchUi.fullScreen: Boolean
-    get() = when (phase) {
-        WatchPhase.Idle, is WatchPhase.Invited -> false
+    get() = when {
+        listening -> false
+        phase == WatchPhase.Idle || phase is WatchPhase.Invited -> false
         else -> true
     }
 
@@ -243,6 +244,8 @@ fun WatchBanner(viewModel: WatchViewModel, modifier: Modifier = Modifier) {
         )
     }
     val invited = ui.phase as? WatchPhase.Invited ?: return
+    // A playlist's invitation is the compact player's (ADR-118).
+    if (invited.file.listen != null) return
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -301,6 +304,7 @@ internal fun WatchNotice.text(): Int = when (this) {
     WatchNotice.TooLarge -> R.string.watch_notice_too_large
     WatchNotice.PartnerInvitedFirst -> R.string.watch_notice_invited_first
     WatchNotice.NoPicker -> R.string.watch_notice_no_picker
+    WatchNotice.NeedsUpdate -> R.string.listen_notice_update
 }
 
 /** 1:42:05 or 4:05. */

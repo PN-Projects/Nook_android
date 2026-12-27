@@ -70,6 +70,12 @@ class ManualExchange(
     /** This phone's role, from the glare rule (the identity that sorts lower offers). */
     val offerer: Boolean,
     private val gatherTimeout: Duration = DEFAULT_GATHER_TIMEOUT,
+    /**
+     * Where a refused code is counted (review L-5): the statistics of the listening period whose opener this is. Only
+     * the code parser's and the opener's own refusals go there, as a broker frame's would; a closed exchange or a
+     * verified code of another step is no refused frame. Called outside the exchange's lock; must not block.
+     */
+    private val rejected: (ErrorCode) -> Unit = {},
 ) : Closeable {
     private class Staged(val nonce: SessionNonce, val description: SessionDescription, val offer: Boolean)
 
@@ -148,16 +154,22 @@ class ManualExchange(
      * description this phone waits for is accepted: an Answer for the offerer, an Offer for the answerer, never a
      * restart; anything else that verified is PROTOCOL_INVALID_FIELD (its counter stays consumed, as on a broker).
      */
-    fun open(text: CharSequence): Outcome<VerifiedSignal> = when (val parsed = ManualCode.parseText(text)) {
-        is Outcome.Failure -> parsed
-        is Outcome.Success -> openEnvelope(parsed.value)
+    fun open(text: CharSequence): Outcome<VerifiedSignal> {
+        if (synchronized(this) { closed }) return failure(ErrorCode.SIGNALING_ALL_BROKERS_DOWN)
+        return when (val parsed = ManualCode.parseText(text)) {
+            is Outcome.Failure -> parsed.also { rejected(it.error.code) }
+            is Outcome.Success -> openEnvelope(parsed.value)
+        }
     }
 
-    /** As [open], for an envelope a QR scanner assembled (core:protocol's ManualCodeAssembler). */
+    /**
+     * As [open], for an envelope a QR scanner assembled (core:protocol's ManualCodeAssembler). The opener does not
+     * learn the partner's clock from a code (review L-3b): a code is read up to two minutes after it was sealed.
+     */
     fun openEnvelope(envelope: ByteArray): Outcome<VerifiedSignal> {
         if (synchronized(this) { closed }) return failure(ErrorCode.SIGNALING_ALL_BROKERS_DOWN)
-        val verified = when (val opened = opener.open(envelope)) {
-            is Outcome.Failure -> return opened
+        val verified = when (val opened = opener.open(envelope, observeSkew = false)) {
+            is Outcome.Failure -> return opened.also { rejected(it.error.code) }
             is Outcome.Success -> opened.value
         }
         val message = (verified.signal as? DecodedSignal.Message)?.message

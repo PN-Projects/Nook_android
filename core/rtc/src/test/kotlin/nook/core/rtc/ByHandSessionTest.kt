@@ -16,6 +16,7 @@ import nook.core.common.result.failure
 import nook.core.crypto.SecretBytes
 import nook.core.crypto.identity.IdentityKeyManager
 import nook.core.crypto.identity.LocalIdentityKeys
+import nook.core.protocol.WireBytes
 import nook.core.protocol.signaling.DecodedSignal
 import nook.core.protocol.signaling.HelloIntent
 import nook.core.protocol.signaling.ManualCode
@@ -66,6 +67,10 @@ class ByHandSessionTest {
 
         /** What a broker would deliver, had one been reachable. */
         val inbox = MutableSharedFlow<VerifiedSignal>(extraBufferCapacity = 16)
+
+        /** The partner's clock lead signaling learned (review L-3a). */
+        var partnerAhead = 0L
+        override val partnerAheadMillis: Long get() = partnerAhead
 
         override val incoming: Flow<VerifiedSignal> = inbox
 
@@ -358,6 +363,79 @@ class ByHandSessionTest {
         settle()
         assertFalse(taken.await())
         assertEquals(0, pair.answerer.engine.opened)
+    }
+
+    @Test
+    fun aCodeTheCallByHandDropsIsNotTaken() = runTest {
+        // Review L-2: taken means the code moved the call on, not only that the role and nonce fit.
+        val pair = unreachablePair()
+        val offererCodes = pair.offerer.exchange(backgroundScope)
+        val answererCodes = pair.answerer.exchange(backgroundScope)
+        pair.offerer.manager.connectByHand()
+        pair.answerer.manager.connectByHand()
+        settle()
+        val offer = answererCodes.open(ready(offererCodes).text).value()
+        val first = pair.answerer.manager.acceptByHand(offer)
+        settle()
+        assertTrue(first.await())
+        // The same Offer once more (a later counter, as if the opener had passed it): the connection exists already.
+        val repeated = pair.answerer.manager.acceptByHand(offer.copy(counter = offer.counter + 1))
+        settle()
+        assertFalse(repeated.await())
+        assertEquals(1, pair.answerer.engine.opened)
+        val answer = offererCodes.open(ready(answererCodes).text).value()
+        val taken = pair.offerer.manager.acceptByHand(answer)
+        settle()
+        assertTrue(taken.await())
+        // An Answer after the wait for it ended is dropped by the session, so it is not taken either.
+        val late = pair.offerer.manager.acceptByHand(answer.copy(counter = answer.counter + 1))
+        settle()
+        assertFalse(late.await())
+    }
+
+    @Test
+    fun anAnswerWhoseFingerprintIsRefusedIsNotTaken() = runTest {
+        val pair = unreachablePair()
+        val offererCodes = pair.offerer.exchange(backgroundScope)
+        val answererCodes = pair.answerer.exchange(backgroundScope)
+        pair.offerer.manager.connectByHand()
+        pair.answerer.manager.connectByHand()
+        settle()
+        pair.answerer.manager.acceptByHand(answererCodes.open(ready(offererCodes).text).value())
+        settle()
+        val answer = offererCodes.open(ready(answererCodes).text).value()
+        val real = ((answer.signal as DecodedSignal.Message).message as SignalingMessage.Answer).description
+        // Signed fingerprint and description disagree: the call ends as a security event, and the code was not taken.
+        val forged = real.copy(fingerprint = WireBytes.of(ByteArray(32) { 1 }))
+        val taken = pair.offerer.manager.acceptByHand(
+            answer.copy(signal = DecodedSignal.Message(SignalingMessage.Answer(forged))),
+        )
+        settle()
+        assertFalse(taken.await())
+        assertEquals(PeerState.Failed, pair.offerer.view.state)
+    }
+
+    @Test
+    fun aHelloSealedBeforeTheTapOnAClockAheadIsStillOlderThanTheCallByHand() = runTest {
+        // Review L-3a: the partner's clock runs 30 seconds ahead of the offerer's, as signaling learned. A Hello they
+        // sealed a second before the tap carries a timestamp after it, and must still change nothing.
+        val pair = unreachablePair()
+        val offererCodes = pair.offerer.exchange(backgroundScope)
+        (pair.offerer.port as Unreachable).partnerAhead = 30_000
+        val ahead = pair.answerer.clock.nowEpochMillis() + 30_000
+        val stale = listOf(SignalingMessage.Hello(HelloIntent.Connect), SignalingMessage.RoomHello).mapIndexed { i, m ->
+            pair.answerer.sealer.seal(m, SessionNonce.random(SeededRandomSource(20L + i)), ahead).value()
+        }
+        settle()
+        pair.offerer.manager.connectByHand()
+        settle()
+        ready(offererCodes)
+        val before = pair.offerer.view.state
+        deliverAsBroker(pair.offerer, stale)
+        settle()
+        assertEquals(before, pair.offerer.view.state)
+        assertTrue(pair.offerer.view.byHand)
+        assertFalse(pair.offerer.view.incomingCall)
     }
 
     private companion object {

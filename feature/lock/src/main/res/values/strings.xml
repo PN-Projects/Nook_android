@@ -18,6 +18,10 @@
     <string name="panic_section_footer">To lock Nook and leave it at once, press and hold the Lock tab on the edge of the screen. You can also add the \"Quick lock\" tile to Quick Settings. Locking ends a call that is running.</string>
     <string name="panic_discreet">Discreet mode</string>
     <string name="panic_discreet_help">Notifications say only \"New activity\" and stay off the lock screen. Nook\'s preview in recent apps stays hidden, which on older Android versions also blocks screenshots of Nook.</string>
+    <!-- ADR-112: the optional neutral launcher label and icon. -->
+    <string name="panic_launcher">Plain app icon</string>
+    <string name="panic_launcher_help">Your home screen shows Nook under a plain name and a plain icon. Opening it shows Nook as usual. Some home screens remove a shortcut when this changes, so you may need to add it again. Android\'s app list and Nook\'s notifications still say Nook; turn on Discreet mode too for neutral notifications.</string>
+    <string name="panic_launcher_failed">The home screen icon didn\'t finish changing, so the Nook icon may still show. Turn this on or off again.</string>
     <string name="panic_shake">Shake to lock</string>
     <string name="panic_shake_help">Shake the phone firmly to lock Nook and leave it at once.</string>
     <string name="panic_tile_label">Lock Nook</string>

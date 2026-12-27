@@ -41,6 +41,7 @@ import nook.feature.call.presence
 import nook.feature.chat.ChatNotifier
 import nook.feature.chat.TransferEngine
 import nook.feature.lock.AppLockController
+import nook.feature.lock.LauncherIcon
 import nook.feature.planner.dates.PlanReminders
 import nook.feature.play.daily.DailyQuestions
 import nook.feature.play.games.Games
@@ -105,6 +106,10 @@ class NookApplication : Application() {
     /** ADR-099: created at launch so a game pick is revealed as soon as both partners have committed. */
     @Inject
     lateinit var games: Lazy<Games>
+
+    /** ADR-112: a plain-icon switch cut short by a crash is finished at the next start. */
+    @Inject
+    lateinit var launcherIcon: LauncherIcon
 
     override fun attachBaseContext(base: Context) {
         // F9: logging and Netty's leak detector off before content providers or any Netty class can load, so no
@@ -188,6 +193,9 @@ class NookApplication : Application() {
         }
         // ADR-082: an archive copy staged by a process that died mid-import is deleted at every start.
         background.launch(Dispatchers.IO) { archiveStaging.delete() }
+        // ADR-112: both launcher entries left enabled (a crash between the two switch calls) are finished toward the
+        // person's last choice, so the "Nook" icon never stays while Settings would say the plain icon is on.
+        background.launch { launcherIcon.refresh() }
         background.launch { restoreEngine.mediaChanged.collect { transferEngine.wake() } }
         background.launch { restoreEngine.mediaGivenUp.collect { transferEngine.sweepAbandoned() } }
         // ADR-103: while the security delay runs, a notice names the start time and offers "Cancel restore"; a cancel

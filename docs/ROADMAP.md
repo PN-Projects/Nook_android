@@ -295,11 +295,14 @@ Acceptance: all acceptance tests in INTIMACY_MODE.md section 6.
 Deliverables: optional per-frame media encryption layer with measured CPU cost; padding to size buckets; evaluation of hybrid post-quantum key agreement (ADR-027); external security review preparation; encrypted backup and restore; manual signaling fallback; subtitle files; resume positions; edit and delete-for-both; picture-in-picture; discreet mode; panic lock; screenshot and recording detection; hold-to-view; environment integrity warnings; guarded export; optional remote wipe request; optional wake-up nudge; battery and OEM guidance screens; soak tests; performance documentation.
 Acceptance: full security checklist ticked; soak test clean; battery report recorded.
 Status (2026-12-25, ADR-098): the panic lock (press and hold the Lock tab, shake when enabled, the "Lock Nook" Quick Settings tile) and discreet mode (neutral "New activity" notifications hidden on the lock screen, recents preview hidden) are built. The discreet launcher alias is not built. Checked in JVM tests only.
+Status (2026-12-25, ADR-112): the discreet launcher alias is built as "Plain app icon" in Settings, Quick lock and discretion: a neutral label ("Corner", nook.discreetLabel) and an original plain icon that imitate no other app, switched between two activity aliases without ever leaving no launcher entry. The About section in Settings shows the running copy's signing certificate. Checked in JVM tests only; launcher behaviour on real phones is not verified.
 
 ## M11 — Release
 
 Deliverables: signed release build with ABI splits and R8; SBOM; dependency allow-list verification; release report with PRD acceptance run on two real phones; installation guide for the partner including signature fingerprint check.
 Acceptance: every item in PRD section 13 passes and the report is saved in /docs/release-reports.
+
+Status (2026-12-25, ADR-112): built without phones: ABI split APKs (arm64-v8a, armeabi-v7a, x86_64) next to the universal APK, each signed and checked against the pinned certificate by the release job; R8, resource shrinking and not-debuggable enforced on the release build type; a CycloneDX SBOM of the release runtime classpath built on every pull request and attached to each release; the dependency allow-list checked by the build and against the SBOM; docs/INSTALL.md for the partner (SHA256SUMS, apksigner and the in-app fingerprint); docs/release-reports/TEMPLATE.md for the acceptance run. Not done: the PRD section 13 run on two real phones, so M11's acceptance is still open.
 
 ## Cross-Milestone Rules
 

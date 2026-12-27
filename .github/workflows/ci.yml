@@ -53,10 +53,11 @@ jobs:
         with:
           fetch-depth: 0 # all history and release tags
           persist-credentials: false
-      - name: Versioning and update-manifest self-tests
+      - name: Versioning, update-manifest and SBOM self-tests
         run: |
           python3 tools/versioning/version.py selftest
           python3 tools/release/make_manifest.py selftest
+          python3 tools/release/sbom_check.py selftest
       - name: Pinned signing certificate is set and published in SECURITY.md
         run: |
           cert=$(grep -v '^#' config/release/signing-cert-sha256.txt | tr -d ' \r\n')

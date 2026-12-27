@@ -104,6 +104,7 @@ import nook.feature.restore.ArchiveScreen
 import nook.feature.restore.RestoreBanner
 import nook.feature.room.RoomScreen
 import nook.feature.sealed.SealedScreen
+import nook.feature.settings.AboutSection
 import nook.feature.settings.PartnerSummary
 import nook.feature.settings.PrivacySettings
 import nook.feature.settings.RestoreDelaySetting
@@ -427,6 +428,7 @@ private fun PairedScreens(
                 archive = { pages.open(Page.Archive) },
                 quickLock = { PanicSettingsSection(viewModel.panicSettings) },
                 watch = { WatchSettingsSection(hiltViewModel()) },
+                about = { AboutSection(hiltViewModel()) },
                 restoreDelay = RestoreDelaySetting(
                     delay.hours,
                     viewModel::chooseRestoreDelay,

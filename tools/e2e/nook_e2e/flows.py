@@ -38,7 +38,8 @@ class App:
 
     def launch(self, d: Device, timeout: float = 20) -> None:
         """Brings Nook to the front and passes the app lock (the system credential screen) when it appears."""
-        d.sh(f"input keyevent 224; wm dismiss-keyguard; am start -W -n {self.package}/nook.app.MainActivity "
+        # The ordinary launcher alias (ADR-112): MainActivity itself is not exported.
+        d.sh(f"input keyevent 224; wm dismiss-keyguard; am start -W -n {self.package}/nook.app.Launcher "
              ">/dev/null")
         end = time.time() + timeout
         clear = 0

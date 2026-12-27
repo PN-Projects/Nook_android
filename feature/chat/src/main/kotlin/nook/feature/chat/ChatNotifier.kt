@@ -19,6 +19,7 @@ import kotlinx.coroutines.sync.withLock
 import nook.core.common.platform.NotificationQuiet
 import nook.core.common.result.Outcome
 import nook.core.designsystem.secure.DiscreetNotice
+import nook.core.designsystem.secure.NoticeOpen
 import nook.core.designsystem.secure.NoticeText
 import nook.core.storage.db.ChatSettingKeys
 import nook.core.storage.notice.NoticeMirror
@@ -91,7 +92,7 @@ class ChatNotifier(private val context: Context, private val store: ChatStore) {
         val wanted = shouldPost(count, chatVisible, hiddenState.value, NotificationQuiet.quiet.value)
         if (!wanted || !allowed()) return
         ensureChannel()
-        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
+        val launch = NoticeOpen.intent(context) ?: return
         val open = PendingIntent.getActivity(
             context,
             REQUEST_OPEN,

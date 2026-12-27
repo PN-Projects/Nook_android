@@ -25,10 +25,13 @@ Official releases are signed with one key. Its certificate SHA-256 is:
 
 Release signing certificate SHA-256: `c5616f5d3a5c439e240c8272617f5f591fe64e010c58cc18db4127e074d8313d`
 
-To check an APK before the first install, run `apksigner verify --print-certs Nook-<version>-universal.apk` (from
-the Android SDK build-tools). The line `Signer #1 certificate SHA-256 digest` must show exactly this value. The
+To check an APK before the first install, run `apksigner verify --print-certs Nook-<version>-<abi>.apk` (from
+the Android SDK build-tools; every APK of a release, universal or per ABI, carries the same signer). The line `Signer #1 certificate SHA-256 digest` must show exactly this value. The
 `SHA256SUMS.txt` file on the release page proves only that the download is intact, not who made it. After the first
-install, Android and Nook's updater check the signature of every update for you.
+install, Android and Nook's updater check the signature of every update for you. In the app, Settings → About this
+copy shows the signing certificate of the running copy (a convenience: a copy that isn't Nook's could show anything).
+[docs/INSTALL.md](docs/INSTALL.md) walks through every step. Each release also attaches a CycloneDX software bill of
+materials (`Nook-<version>-sbom.cdx.json`) of its release build.
 
 ## Supported versions
 

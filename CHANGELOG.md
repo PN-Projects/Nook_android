@@ -2,6 +2,20 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Release Readiness (2026-12-25)
+
+### Added
+- **Smaller downloads per phone** (ADR-112). Each release now has an APK for 64-bit ARM, 32-bit ARM and x86_64 next to the universal APK, all signed with the same key. The release job checks every APK's signer against the pinned certificate and that each holds only its own native libraries. Installed copies update to the APK for their phone; the universal APK stays for anyone unsure.
+- **Software bill of materials.** Every build makes a CycloneDX 1.5 SBOM of the release build's libraries, with each library's checksum as pinned for dependency verification and the graph between them. Each release attaches it as `Nook-<version>-sbom.cdx.json`, checked against the dependency allowlist, and `SHA256SUMS.txt` now lists it with every APK.
+- **Settings › About this copy** shows the signing certificate of the copy you are running, in the same form `apksigner` prints, and says whether it is the official release key. It says plainly that a copy that isn't Nook's could show anything there.
+- **Plain app icon** (FR-SEC-5). Settings › Quick lock and discretion can show Nook on the home screen as "Corner" with a plain original icon. It opens the same app, with the same lock and screen protection. The planned "Notes" label is dropped, because it would make Nook pass for another app.
+- **Install guide for your partner** (docs/INSTALL.md): which file to download, how to check `SHA256SUMS.txt`, how to check the signing fingerprint with `apksigner` or in the app, then install, pair and update.
+- **Release report template** (docs/release-reports/TEMPLATE.md) for the PRD acceptance run on two real phones, with what emulator, JVM and CI runs already cover.
+- The build now refuses a release build type without R8, without resource shrinking, or debuggable.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. A local unsigned split build gave the four APKs with the right native libraries (arm64 31 MB against 74 MB universal); the signed split APKs, their checks and the attached SBOM run only in the release job on `main`. How home screens react when the plain icon is switched (icon refresh, a dropped shortcut) and the About section on real phones have not been seen. The two-phone acceptance run is still to be done.
+
 ## Speed and Smoothness (2026-12-25)
 
 ### Added

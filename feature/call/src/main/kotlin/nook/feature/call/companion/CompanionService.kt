@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import nook.core.designsystem.secure.DiscreetMode
 import nook.core.designsystem.secure.DiscreetNotice
+import nook.core.designsystem.secure.NoticeOpen
 import nook.core.designsystem.secure.NoticeText
 import nook.core.designsystem.secure.OwnedNotice
 import nook.core.protocol.mailbox.MailboxMessage
@@ -285,7 +286,7 @@ class CompanionService : Service() {
         // The person blocked call notifications: no sound either, since nothing would show what rings (review M1).
         val channel = manager.getNotificationChannel(RING_CHANNEL)
         if (channel == null || channel.importance == NotificationManager.IMPORTANCE_NONE) return
-        if (packageManager.getLaunchIntentForPackage(packageName) == null) return
+        if (NoticeOpen.intent(this) == null) return
         // A tag of this notification's own, so its Silence names this ring only; unused if the ring does not go ahead.
         val tag = synchronized(ringLock) { ++silenceTags }
         val duration = (until - System.currentTimeMillis()).coerceIn(MIN_RING_MILLIS, MAX_RING_MILLIS)
@@ -326,7 +327,7 @@ class CompanionService : Service() {
      * stay as they were.
      */
     private fun ringNotification(tag: Long, durationMillis: Long, discreet: Boolean): Notification? {
-        val open = packageManager.getLaunchIntentForPackage(packageName) ?: return null
+        val open = NoticeOpen.intent(this) ?: return null
         // Immutable and explicit: nothing else can change where it goes.
         val pending = PendingIntent.getActivity(this, REQUEST_RING, open, PendingIntent.FLAG_IMMUTABLE)
         // Silence quiets this phone only; the caller keeps waiting until the invitation ends (review M2).
@@ -530,7 +531,7 @@ class CompanionService : Service() {
                 setSound(null, null)
             },
         )
-        val open = packageManager.getLaunchIntentForPackage(packageName)?.let { launch ->
+        val open = NoticeOpen.intent(this)?.let { launch ->
             PendingIntent.getActivity(this, REQUEST_OPEN, launch, PendingIntent.FLAG_IMMUTABLE)
         }
         val linkText = NoticeText(getString(R.string.companion_link_title), null, NotificationCompat.VISIBILITY_SECRET)

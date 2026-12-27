@@ -1,6 +1,7 @@
 package nook.feature.lock
 
 import android.content.Context
+import dagger.Binds
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -71,4 +72,15 @@ object LockModule {
 interface PanicParticipantsModule {
     @Multibinds
     fun participants(): Set<PanicParticipant>
+}
+
+/** The plain launcher icon's Android parts (ADR-112). */
+@Module
+@InstallIn(SingletonComponent::class)
+interface LauncherIconModule {
+    @Binds
+    fun components(components: AndroidLauncherComponents): LauncherComponents
+
+    @Binds
+    fun intent(intent: PreferencesLauncherIntent): LauncherIntent
 }

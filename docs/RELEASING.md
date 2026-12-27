@@ -57,7 +57,7 @@ flowchart LR
     PLAN -->|major bump pending| WAIT["Wait for the manual<br/>Major release workflow"]
     PLAN -->|otherwise| NEXT["Next version from tags<br/>patch +1 or semver:minor"]
     NEXT --> REL["release environment (main only):<br/>verify, build and sign, check signer"]
-    REL --> PUB["tag vX.Y.Z + GitHub Release<br/>APK, nook-update.txt, SHA256SUMS"]
+    REL --> PUB["tag vX.Y.Z + GitHub Release<br/>APKs (universal + per ABI), SBOM,<br/>nook-update.txt, SHA256SUMS"]
 ```
 
 The pipeline is [`release-pipeline.yml`](../.github/workflows/release-pipeline.yml): one job in the `release`
@@ -67,10 +67,17 @@ environment, which only workflow runs on `main` can use (ADR-058).
 2. It re-runs the full `verify` gate on the released commit; Gradle builds the official APK and signs it with that
    key, the same way `tools/release/build-release.ps1 -Version X.Y.Z -Official` does locally. The key is then
    deleted. The PR title check and the Version guard's pull-request checks are not re-run.
-3. It refuses to publish unless the APK's signer matches the certificate pinned in
-   [`config/release/signing-cert-sha256.txt`](../config/release/signing-cert-sha256.txt).
-4. It writes the release notes, the update manifest `nook-update.txt` and `SHA256SUMS.txt`, then creates the tag
-   and the GitHub Release.
+   With `-PnookAbiSplits=true` it builds one APK per ABI (arm64-v8a, armeabi-v7a, x86_64) next to the universal
+   APK (ADR-112); the gate also writes the SBOM (`:app:releaseSbom`).
+3. It refuses to publish unless there is exactly one APK per shipped ABI plus the universal one, each signed by the
+   certificate pinned in [`config/release/signing-cert-sha256.txt`](../config/release/signing-cert-sha256.txt) and
+   holding native libraries for exactly its ABIs.
+4. It checks the CycloneDX SBOM against the dependency allowlist (`tools/release/sbom_check.py`).
+5. It writes the release notes, the update manifest `nook-update.txt` (listing every APK; the app picks the one for
+   its ABI) and `SHA256SUMS.txt` (every APK, the SBOM and the manifest), then creates the tag and the GitHub Release.
+
+Before calling a release accepted (M11), copy [`release-reports/TEMPLATE.md`](release-reports/TEMPLATE.md) and run it
+on two real phones (PRD section 13). Partners install with [`INSTALL.md`](INSTALL.md).
 
 To check signing before a release, build the same APK locally with
 `.\tools\release\build-release.ps1 -Version X.Y.Z -Official`. It needs the official key in

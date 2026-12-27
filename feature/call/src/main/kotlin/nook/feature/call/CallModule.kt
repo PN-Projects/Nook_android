@@ -41,6 +41,7 @@ import nook.core.rtc.OverlayTransport
 import nook.core.rtc.TransferTransport
 import nook.core.rtc.WatchTransport
 import nook.core.rtc.overlay.LiveReactions
+import nook.core.rtc.overlay.LiveText
 import nook.core.rtc.quality.AudioProfile
 import nook.core.rtc.quality.QualityControls
 import nook.core.rtc.webrtc.CallVideo
@@ -61,6 +62,10 @@ import nook.feature.call.companion.CompanionState
 import nook.feature.call.companion.KeystoreMailboxVault
 import nook.feature.call.mode.CallModeControls
 import nook.feature.call.mode.CallModes
+import nook.feature.call.notes.CallNoteLines
+import nook.feature.call.notes.CallNoteStore
+import nook.feature.call.notes.CallNotes
+import nook.feature.call.notes.RoomCallNoteStore
 import java.io.File
 import java.time.ZoneId
 import javax.inject.Singleton
@@ -117,6 +122,25 @@ object CallModule {
             SupervisorJob() + dispatchers.default + CoroutineExceptionHandler { _, _ -> logger.debug(TAG, FAULT) },
         )
         return LiveReactions(overlay, clock, random, scope)
+    }
+
+    /**
+     * On-screen text over a film (ADR-113): rides the same overlay as live reactions, which reads it for both, so
+     * feature:watch takes it from here without importing this feature. Its faults are dropped quietly (no details).
+     */
+    @Provides
+    @Singleton
+    fun liveText(
+        reactions: LiveReactions,
+        overlay: OverlayTransport,
+        clock: NookClock,
+        dispatchers: DispatcherProvider,
+        logger: NookLogger,
+    ): LiveText {
+        val scope = CoroutineScope(
+            SupervisorJob() + dispatchers.default + CoroutineExceptionHandler { _, _ -> logger.debug(TAG, FAULT) },
+        )
+        return LiveText(reactions, overlay, clock, scope)
     }
 
     @Provides
@@ -316,6 +340,45 @@ object CallModule {
         ).also { it.start() }
     }
 
+    /** Call notes' storage (ADR-114): the encrypted database, this phone only. */
+    @Provides
+    @Singleton
+    fun callNoteStore(session: StorageSession, dispatchers: DispatcherProvider): CallNoteStore =
+        RoomCallNoteStore(session, dispatchers)
+
+    /**
+     * Private call notes (ADR-114), one for the process. The chat's "Call note" lines come through [CallNoteLines],
+     * which the app binds to the chat engine. Faults are logged without details and never end the app.
+     */
+    @Provides
+    @Singleton
+    @Suppress("LongParameterList") // Dagger provider: each argument is one injected dependency.
+    fun callNotes(
+        store: CallNoteStore,
+        lines: CallNoteLines,
+        random: SecureRandomSource,
+        clock: NookClock,
+        modes: CallModes,
+        coordinator: CallCoordinator,
+        session: StorageSession,
+        dispatchers: DispatcherProvider,
+        logger: NookLogger,
+    ): CallNotes {
+        val scope = CoroutineScope(
+            SupervisorJob() + dispatchers.default + CoroutineExceptionHandler { _, _ -> logger.debug(TAG, NOTE_FAULT) },
+        )
+        return CallNotes(
+            store = store,
+            lines = lines,
+            random = random,
+            clock = clock,
+            modes = modes.state,
+            inCall = coordinator.view.map { it.state.isActive() },
+            unlocked = session.isUnlocked,
+            scope = scope,
+        ).also { it.start() }
+    }
+
     /** One ringer for the process: the room connection and the Companion Link share its single sound. */
     @Provides
     @Singleton
@@ -332,4 +395,5 @@ object CallModule {
     private val TAG = LogTag.of("RoomConnection")
     private val FAULT = LogEvent.of("room.fault")
     private val MODE_FAULT = LogEvent.of("call.modeFault")
+    private val NOTE_FAULT = LogEvent.of("call.noteFault")
 }

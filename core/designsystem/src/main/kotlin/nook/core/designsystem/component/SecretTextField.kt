@@ -209,6 +209,51 @@ fun NookMessageField(
     }
 }
 
+/**
+ * A one-line composer over a film or a call (ADR-113, UX_SPEC.md 3.5): the same privacy as [NookMessageField] (no
+ * personalised learning, no autofill, sensitive data, Paste the only menu item), on one line, with the keyboard's
+ * action key sending. [fits] bounds what can be typed (for example a byte count): an edit that would not fit is undone
+ * as it happens, so the person sees exactly what will go. O(length) per edit.
+ */
+@Composable
+fun NookLineField(
+    state: TextFieldState,
+    label: String,
+    fits: (CharSequence) -> Boolean,
+    onSend: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    InterceptPlatformTextInput(NoPersonalizedLearning) {
+        OutlinedTextField(
+            state = state,
+            inputTransformation = InputTransformation { if (!fits(asCharSequence())) revertAllChanges() },
+            placeholder = { Text(label, style = Nook.type.body, color = Nook.colors.textSecondary) },
+            textStyle = Nook.type.body,
+            lineLimits = TextFieldLineLimits.SingleLine,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Sentences,
+                keyboardType = KeyboardType.Text,
+                imeAction = ImeAction.Send,
+            ),
+            onKeyboardAction = KeyboardActionHandler { onSend() },
+            shape = COMPOSER_SHAPE,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = Nook.colors.textPrimary,
+                unfocusedTextColor = Nook.colors.textPrimary,
+                focusedContainerColor = Nook.colors.surfaceRaised,
+                unfocusedContainerColor = Nook.colors.surfaceRaised,
+                focusedBorderColor = Nook.colors.surfaceRaised,
+                unfocusedBorderColor = Nook.colors.surfaceRaised,
+                cursorColor = Nook.colors.textPrimary,
+            ),
+            modifier = modifier
+                .excludedFromAutofill()
+                .labelledBy(label)
+                .filterTextContextMenuComponents { it.key == TextContextMenuKeys.PasteKey },
+        )
+    }
+}
+
 private const val COMPOSER_MAX_LINES = 5
 private val COMPOSER_SHAPE = RoundedCornerShape(24.dp)
 

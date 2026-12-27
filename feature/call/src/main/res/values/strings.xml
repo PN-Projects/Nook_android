@@ -145,4 +145,15 @@
     <string name="call_sleep_left_hours">%1$d h %2$02d min</string>
     <string name="call_sleep_left_minutes">%1$d min</string>
     <string name="call_sleep_hint">The screen stays very dim and turns off against your cheek on the earpiece. Leaving Nook or locking your phone ends the call, as with any call.</string>
+    <!-- ADR-114: call notes, written during a Standard call, kept on this phone only. -->
+    <string name="call_notepad_open">Note</string>
+    <string name="call_notepad_title">Call note</string>
+    <string name="call_notepad_private">Only on this phone. Never sent. You\'ll find it in the chat after the call.</string>
+    <string name="call_notepad_hint">Write a note for yourself</string>
+    <string name="call_notepad_count">%1$d / %2$d</string>
+    <string name="call_notepad_save">Save</string>
+    <string name="call_notepad_cancel">Cancel</string>
+    <string name="call_notepad_problem">The note couldn\'t be saved. Check that Nook is unlocked and try again.</string>
+    <string name="call_notepad_too_long">The note is too long. Shorten it and save again.</string>
+    <string name="call_notepad_characters">The note has a character Nook can\'t keep, such as a hidden text control. Remove it and save again.</string>
 </resources>

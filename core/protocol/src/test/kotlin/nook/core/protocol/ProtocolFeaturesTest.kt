@@ -49,14 +49,15 @@ class ProtocolFeaturesTest {
             "RESTORE_SHARED" to 29,
             "BUDDY" to 30,
             "LOCATION" to 31,
+            "OVERLAY_TEXT" to 32,
         )
         assertEquals(frozen, features.mapValues { java.lang.Long.numberOfTrailingZeros(it.value) })
     }
 
     /**
      * ADR-107: the table covers bits 0 to 63. Bits 0 to 15 are codec bits, 16 to 31 travel in every Caps, 32 to 63
-     * only in the minor-2 extension. A feature on 32 to 63 is added to the frozen table like any other; until then
-     * they are reserved (none is assigned by ADR-107 itself).
+     * only in the minor-2 extension. A feature on 32 to 63 is added to the frozen table like any other (bit 32 is
+     * on-screen text, ADR-113); the rest are reserved.
      */
     @Test
     fun `every bit from 0 to 63 has at most one meaning`() {

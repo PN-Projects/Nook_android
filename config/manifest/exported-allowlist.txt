@@ -8,3 +8,6 @@ nook.app.DiscreetLauncher
 # The "Lock Nook" Quick Settings tile (ADR-098). Exported because the system UI binds it; android:permission
 # BIND_QUICK_SETTINGS_TILE (system only) keeps every other app out.
 nook.feature.lock.LockTileService android.permission.BIND_QUICK_SETTINGS_TILE
+# Deliberately NOT listed (ADR-114): nook.feature.planner.widget.CountdownWidgetProvider, the countdown home screen
+# widget. It declares android:exported="false": the system's AppWidget service still delivers its update broadcasts,
+# and no other app can reach it. feature:planner WidgetResourcesTest keeps it unexported.

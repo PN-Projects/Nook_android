@@ -4,6 +4,8 @@
   config/manifest/permission-allowlist.txt (chat's notification, ADR-083's restart after a reboot) and declared here so
   this module stands alone. SCHEDULE_EXACT_ALARM is deliberately not requested: reminders are exact only below
   Android 12 (no permission needed there), otherwise inexact, like sealed letters (ADR-089).
+  The countdown widget (ADR-114) adds no permission: the midnight tick is an inexact, non-waking AlarmManager.set
+  alarm, which needs none, and no exact alarm is used.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
@@ -31,6 +33,23 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
+        </receiver>
+        <!--
+          Security (ADR-114): not exported. The system's AppWidget service delivers APPWIDGET_UPDATE (and enabled,
+          disabled, deleted) to a non-exported receiver, so no other app can reach it; the intent filter is what the
+          AppWidget service looks for. The midnight tick reaches it only through Nook's own explicit, immutable pending
+          intent. It reads nothing while Nook is locked and never carries data in a tap.
+        -->
+        <receiver
+            android:name="nook.feature.planner.widget.CountdownWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/countdown_widget_info" />
         </receiver>
     </application>
 </manifest>

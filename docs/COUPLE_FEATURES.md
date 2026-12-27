@@ -30,7 +30,7 @@ Priority marks: P0 required for v1, P1 for v1.1, P2 later.
 
 **A4. "Can you talk?" quick ping (P0).** One tap sends a gentle question with preset answers: Now, In 10 minutes, Later tonight, Can't today. The answer appears as a small card in chat and updates presence ("Free to talk"). Status (ADR-087): built in Our space rather than in chat; the answer shows "Free to talk" only while the answerer shares presence. It arrives when both phones next have a session (no closed-Nook path yet).
 
-**A5. Shared countdown (P0).** One or many countdowns (next visit, flight, wedding, anything) with a title, date and time, optional cover image from the vault, and optional "days, hours" ring animation. Either partner can edit (last writer wins with author tie-break). Home screen displays the next countdown. *Status (ADR-088): built in feature:planner over core:shared (moments, all-day dates, the ring in Our space); the cover image and the widget are not built yet.* A privacy-safe home screen widget (P1) shows only the title and days remaining, with a discreet-mode variant that shows only a number.
+**A5. Shared countdown (P0).** One or many countdowns (next visit, flight, wedding, anything) with a title, date and time, optional cover image from the vault, and optional "days, hours" ring animation. Either partner can edit (last writer wins with author tie-break). Home screen displays the next countdown. *Status (ADR-088): built in feature:planner over core:shared (moments, all-day dates, the ring in Our space); the cover image is not built yet. The widget is built (ADR-114): title and days only while Nook is unlocked, the number only in discreet mode, the last number or "Nook" while locked.* A privacy-safe home screen widget (P1) shows only the title and days remaining, with a discreet-mode variant that shows only a number.
 
 **A6. Anniversaries and special dates (P0).** Relationship start date with "days together" counters (days, months, years, total hours), plus any number of special dates (birthdays, first call, first meeting) with advance reminders on both phones and a sealed surprise option (section C). *Status (ADR-088): special dates recur yearly with the February 29 rule and an optional years count; reminders, the days-together counter and surprises are not built yet.*
 
@@ -87,7 +87,7 @@ Tamper-evidence: the reveal uses both wall-clock and monotonic checks; if the sy
 **D5. Starred and pinned messages (P1).** Star messages; pin a few to the top of chat ("Our little notes").
 Status (ADR-108): built. Pins are shared (at most 20, a pinned bar under the chat header), and protected, view-once and disappearing messages show no text in them; stars stay on this phone (at most 1,000, a Starred page from the chat's menu). Stars do not yet feed "On this day" (D4).
 
-**D6. Shared doodle and notes board (P1).** A freeform board for drawings, photos and notes both can add to; saved in the encrypted store.
+**D6. Shared doodle and notes board (P1).** A freeform board for drawings, photos and notes both can add to; saved in the encrypted store. Status (ADR-115): drawing boards are built (shared collection 0x0206, up to 10 boards of 2,000 strokes, Undo, Clear, Delete); photos and notes on a board are not.
 
 **D7. Photo widget "Latest from [partner]" (P2).** Opt-in widget showing the latest item the partner marks as widget-safe; sensitive items never appear; shown only when the device is unlocked.
 

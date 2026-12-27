@@ -3,13 +3,17 @@ package nook.feature.call
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.launch
 import nook.core.common.error.ErrorCode
 import nook.core.protocol.overlay.ReactionKind
@@ -23,7 +27,10 @@ import nook.feature.call.mode.CallModeOption
 import nook.feature.call.mode.CallModeState
 import nook.feature.call.mode.CallModes
 import nook.feature.call.mode.SleepTimerOption
+import nook.feature.call.notes.CallNoteActions
+import nook.feature.call.notes.CallNotes
 import javax.inject.Inject
+import kotlin.time.Duration.Companion.seconds
 
 /** What the room shows about the call: nothing, an incoming call, the call itself, or how the last one ended. */
 enum class CallPresence { None, Incoming, InCall }
@@ -79,6 +86,7 @@ class CallViewModel @Inject constructor(
     val video: CallVideo,
     private val live: LiveReactions,
     private val modes: CallModes,
+    private val notes: CallNotes,
 ) : ViewModel() {
     val view: StateFlow<CallView> = coordinator.view
 
@@ -126,8 +134,33 @@ class CallViewModel @Inject constructor(
 
     fun setSleepTimer(option: SleepTimerOption) = modes.setSleepTimer(option)
 
+    /** ADR-114: the call note editor's actions; "Note" is offered in a running Standard call only. */
+    val noteActions: CallNoteActions get() = notes
+
     /** Milliseconds left on the Sleep timer, or null without one. */
     fun sleepRemaining(): Long? = modes.sleepRemaining()
+
+    /**
+     * "Can't reach the meeting point" (ADR-116): listening, with no broker connected for 20 seconds (the grace
+     * UX_SPEC.md section 3.2 uses for the helpers). Clears as soon as one connects.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val meetingPointUnreachable: StateFlow<Boolean> = coordinator.brokersUnreachable
+        .transformLatest { down ->
+            emit(false)
+            if (down) {
+                delay(MEETING_POINT_GRACE)
+                emit(true)
+            }
+        }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), false)
+
+    /** Connect by hand (ADR-116): without the camera permission the call starts with the camera off. */
+    fun connectByHand(cameraGranted: Boolean) {
+        if (!cameraGranted) coordinator.setCamera(false)
+        coordinator.connectByHand()
+    }
 
     fun decline() = coordinator.decline()
 
@@ -163,5 +196,6 @@ class CallViewModel @Inject constructor(
 
     private companion object {
         const val STOP_TIMEOUT_MILLIS = 5_000L
+        val MEETING_POINT_GRACE = 20.seconds
     }
 }

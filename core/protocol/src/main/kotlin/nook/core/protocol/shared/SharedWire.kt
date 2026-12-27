@@ -13,9 +13,9 @@ import nook.core.protocol.wire.parseWire
  * Feature bits a phone announces in its session capabilities (PROTOCOL.md section 5, Caps), all 64 of them in one
  * Long. Bits 0 to 15 belong to video codec support; protocol features start at bit 16. Bits 0 to 31 travel in every
  * Caps; bits 32 to 63 only in the minor-2 Caps extension (ADR-107), so a partner on minor 1 or older never sees them
- * and a feature on one of them is simply absent there. Bits 32 to 63 are reserved: none is assigned yet. A bit is
- * only ever acted on when the partner sent it, so an older partner (which never sets it, and ignores it) is never
- * sent a message type it would refuse.
+ * and a feature on one of them is simply absent there. Bit 32 is on-screen text (ADR-113); 33 to 63 are reserved. A
+ * bit is only ever acted on when the partner sent it, so an older partner (which never sets it, and ignores it) is
+ * never sent a message type it would refuse.
  */
 object ProtocolFeatures {
     /** Shared collections sync (PROTOCOL.md section 12) inside the chat ratchet (ADR-066). */
@@ -97,6 +97,13 @@ object ProtocolFeatures {
      * security failure of the session, as for the overlay. The last bit of the u32 Caps field.
      */
     const val LOCATION = 1L shl 31
+
+    /**
+     * On-screen text over a film: overlay type 2 (PROTOCOL.md section 9.2, ADR-113). The first bit of the minor-2
+     * extension (ADR-107), so a partner on minor 1 never sees it and is never sent type 2. Needs [OVERLAY]; a phone
+     * sends type 2 only to a partner that announced both, and a type 2 from a partner that did not is malformed.
+     */
+    const val OVERLAY_TEXT = 1L shl 32
 
     /** True when every bit of [feature] is set in [features]; works for all 64 bits, the sign bit (63) included. */
     fun has(features: Long, feature: Long): Boolean = features and feature == feature

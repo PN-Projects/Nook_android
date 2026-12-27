@@ -40,6 +40,7 @@ import nook.core.crypto.SecretBytes
         HistoryDayEntity::class,
         HistoryDirtyEntity::class,
         StarredMessageEntity::class,
+        CallNoteEntity::class,
     ],
     version = NookDatabase.VERSION,
     exportSchema = true,
@@ -62,9 +63,10 @@ abstract class NookDatabase : RoomDatabase() {
     abstract fun restoreDao(): RestoreDao
     abstract fun archiveDao(): ArchiveDao
     abstract fun markDao(): MarkDao
+    abstract fun callNoteDao(): CallNoteDao
 
     companion object {
-        const val VERSION = 10
+        const val VERSION = 11
         const val FILE_NAME = "nook.db"
 
         /** Every migration, in order. Destructive fallback is forbidden (DATA_MODEL.md section 4). */
@@ -78,6 +80,7 @@ abstract class NookDatabase : RoomDatabase() {
             Migration7To8,
             Migration8To9,
             Migration9To10,
+            Migration10To11,
         )
 
         /**
@@ -152,6 +155,23 @@ private const val HISTORY_SCHEMA = 7
 private const val RESTORE_SCHEMA = 8
 private const val ARCHIVE_SCHEMA = 9
 private const val STARRED_SCHEMA = 10
+private const val CALL_NOTE_SCHEMA = 11
+
+/**
+ * M9D call notes (ADR-114): the local call note table and its two indexes. Adds a table only; no row changes. The
+ * statements are exactly what Room creates (schemas/11.json); MigrationTest compares the two.
+ */
+object Migration10To11 : androidx.room.migration.Migration(STARRED_SCHEMA, CALL_NOTE_SCHEMA) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `call_note` (`id` TEXT NOT NULL, `created_at` INTEGER NOT NULL, " +
+                "`updated_at` INTEGER NOT NULL, `line_id` TEXT, `body` TEXT NOT NULL, PRIMARY KEY(`id`), " +
+                "FOREIGN KEY(`line_id`) REFERENCES `message`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        )
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_call_note_line` ON `call_note` (`line_id`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_call_note_created` ON `call_note` (`created_at`, `id`)")
+    }
+}
 
 /**
  * M9C starred messages (ADR-108): the local star table. Adds a table only; no row changes. The statement is exactly

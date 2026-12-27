@@ -87,6 +87,13 @@ Responsibilities:
 - Provide a "glare" resolution rule when both phones press Connect at the same moment: the phone whose identity key sorts lower becomes the offerer.
 - Enforce that only the verified partner identity may establish a session.
 
+### 5.0 Connectivity Ladder
+
+Finding each other and reaching each other are separate rungs:
+
+1. **Signaling** (finding each other): the public brokers in parallel (PROTOCOL.md section 2). When none can be reached for 20 seconds, the screen says "Can't reach the meeting point" and offers **Connect by hand** (ADR-116): the two phones swap their Offer and Answer as codes, shown as QR codes for Nook's own scanner or copied through any messenger. A code is the same signed and sealed envelope a broker would carry, checked by the same opener, so nothing about trust changes; only the transport does. Candidates are gathered first and folded into the description, since nothing can trickle.
+2. **Path** (reaching each other): direct on the local network, IPv6 or IPv4 through public STUN, then the optional user-configured TURN relay (PRD FR-CONN-3). A call connected by hand uses the same ladder; it cannot restart ICE without a broker, so a call by hand that loses its path ends after the reconnect budget.
+
 ### 5.1 Data Channel Plan
 
 | Channel | Reliability | Purpose |

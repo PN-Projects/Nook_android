@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The countdown widget (ADR-114). updatePeriodMillis is the system's backstop (every 6 hours; the midnight tick and
+  Nook's own updates do the rest): no exact alarm and no WorkManager. The preview is generated, licensed artwork from
+  core:assets (assets/LICENSES.tsv), showing no personal content. Home screen only: never on the lock screen. Android 12 and newer use xml-v31, which adds the
+  picker description and the target cell size.
+-->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:initialLayout="@layout/widget_countdown"
+    android:minWidth="110dp"
+    android:minHeight="40dp"
+    android:minResizeWidth="70dp"
+    android:minResizeHeight="40dp"
+    android:previewImage="@drawable/widget_preview_countdown"
+    android:resizeMode="horizontal|vertical"
+    android:updatePeriodMillis="21600000"
+    android:widgetCategory="home_screen" />

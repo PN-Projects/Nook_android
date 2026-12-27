@@ -52,6 +52,8 @@ import nook.core.storage.db.VerificationState
 import nook.core.storage.partner.PartnerRecords
 import nook.core.storage.sharing.SharedItem
 import nook.core.storage.sharing.SharingSettings
+import nook.feature.chat.callnote.CallNoteReader
+import nook.feature.chat.callnote.RoomCallNoteReader
 import nook.feature.chat.pins.ChatMarkHooks
 import nook.feature.chat.pins.MarkStore
 import nook.feature.chat.pins.PinCollections
@@ -87,6 +89,12 @@ object ChatModule {
     @Singleton
     fun pinStore(engine: SharedEngine, marks: MarkStore, clock: NookClock): PinStore =
         PinStore(engine, marks, clock::nowEpochMillis)
+
+    /** Call notes (ADR-114): read and deleted from the chat's "Call note" line; this phone only. */
+    @Provides
+    @Singleton
+    fun callNoteReader(session: StorageSession, dispatchers: DispatcherProvider): CallNoteReader =
+        RoomCallNoteReader(session, dispatchers)
 
     /** Starred messages (ADR-108): this phone only. */
     @Provides

@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -58,6 +59,7 @@ import nook.core.protocol.signaling.HelloIntent
 import nook.core.protocol.signaling.IceCandidate
 import nook.core.protocol.signaling.SessionDescription
 import nook.core.protocol.signaling.SignalingBodies
+import nook.core.protocol.signaling.SignalingEnvelope
 import nook.core.protocol.signaling.SignalingMessage
 import nook.core.rtc.quality.AudioProfile
 import nook.core.rtc.quality.BulkBudget
@@ -88,6 +90,7 @@ import kotlin.math.abs
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.nanoseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -141,6 +144,11 @@ data class CallView(
      * encrypted by construction (a call whose frames cannot be encrypted never connects).
      */
     val mediaVerified: Boolean = false,
+    /**
+     * This attempt is connected by hand (ADR-116): the two phones exchange their Offer and Answer as codes, because no
+     * rendezvous broker can be reached. The call screen shows the codes and the scanner while this is set.
+     */
+    val byHand: Boolean = false,
 )
 
 /**
@@ -333,6 +341,14 @@ interface SignalingPort {
     val incoming: Flow<VerifiedSignal>
 
     suspend fun send(message: SignalingMessage, nonce: SessionNonce): Outcome<Unit>
+
+    /**
+     * ADR-116: the Offer or Answer of a session connected by hand, and its candidates until the code is sealed. The
+     * port seals it into a code for the person to pass on (core:signaling's ManualExchange), with the same sealer as
+     * [send]. A port without manual signaling refuses, which fails the attempt.
+     */
+    suspend fun sendByHand(message: SignalingMessage, nonce: SessionNonce): Outcome<Unit> =
+        failure(ErrorCode.SIGNALING_ALL_BROKERS_DOWN)
 }
 
 /**
@@ -395,6 +411,12 @@ data class SessionTimeouts(
     val invitedWait: Duration = 90.seconds,
     /** While invited and unanswered, the signaling Hello is sent again this often, for a partner who opens Nook. */
     val helloEvery: Duration = 10.seconds,
+    /**
+     * ADR-116: how long a session connected by hand waits for the partner's code (the signaling wait), and how long
+     * its answerer waits for ICE while the offerer reads the Answer. Each code is accepted for about two minutes
+     * (signaling freshness), so two codes and the reading of both fit.
+     */
+    val byHand: Duration = 5.minutes,
 )
 
 /**
@@ -488,7 +510,15 @@ class PeerSessionManager(
     private sealed interface Event {
         data class Command(val command: UserCommand) : Event
 
-        data class Signal(val signal: VerifiedSignal) : Event
+        /**
+         * [byHand]: read from the partner's code on this phone (ADR-116), not from a broker; [taken] is answered on the
+         * loop with whether the call by hand took it.
+         */
+        data class Signal(
+            val signal: VerifiedSignal,
+            val byHand: Boolean = false,
+            val taken: CompletableDeferred<Boolean>? = null,
+        ) : Event
 
         data class Engine(val attempt: Int, val event: EngineEvent) : Event
 
@@ -532,6 +562,10 @@ class PeerSessionManager(
         data class Audio(val profile: AudioProfile) : UserCommand
         data object NetworkChanged : UserCommand
         data object Room : UserCommand
+
+        /** [started] is answered on the loop: true once a call by hand replaced whatever was waiting. */
+        class ByHand(val started: CompletableDeferred<Boolean>) : UserCommand
+
         class MailboxRing(val nonce: SessionNonce, val remaining: Duration, val sentAt: Long) : UserCommand
         class MailboxCancel(val nonce: SessionNonce) : UserCommand
         class InvitationSent(val nonce: SessionNonce, val remaining: Duration) : UserCommand
@@ -585,6 +619,8 @@ class PeerSessionManager(
          * wait instead of ending the call (H1), and a failure of an older generation is ignored.
          */
         val restart: Long = 0,
+        /** ADR-116: part of a code connected by hand, so it goes to [SignalingPort.sendByHand]. */
+        val byHand: Boolean = false,
     )
 
     /** One attempt to establish (and keep) a session under one nonce. */
@@ -595,6 +631,8 @@ class PeerSessionManager(
         val startedAt: Long,
         /** A quiet, data-only chat session (ADR-065) rather than a call. */
         val room: Boolean = false,
+        /** Connected by hand (ADR-116): the Offer and Answer travel as codes the two people exchange. */
+        val byHand: Boolean = false,
     ) {
         val offerer = peer.isOfferer
 
@@ -905,6 +943,36 @@ class PeerSessionManager(
     fun call() = command(UserCommand.Call)
 
     /**
+     * Connect by hand (ADR-116), for when no rendezvous broker can be reached: starts a call whose Offer and Answer
+     * travel as codes the two people pass between the phones ([SignalingPort.sendByHand], [acceptByHand]). Each
+     * person taps it on their own phone, which is their consent, and the partner must be allowed to call, as for any
+     * call. The offerer (the glare rule decides) makes its Offer at once; the answerer waits for the partner's code.
+     * A quiet session or an unanswered call gives way; a confirmed call, another call by hand or a ringing call is
+     * left alone.
+     */
+    fun connectByHand(): Deferred<Boolean> {
+        val started = CompletableDeferred<Boolean>()
+        if (!commands.trySend(UserCommand.ByHand(started)).isSuccess) started.complete(false)
+        return started
+    }
+
+    /**
+     * The partner's code, already verified by the signaling opener (signature, freshness, replay window): handled
+     * like any verified signal. Only through this path may a waiting answerer by hand take the Offer's nonce as its
+     * own (ADR-116). Answers whether the call by hand took it: an Offer for the answerer that adopted (or already had)
+     * its nonce, an Answer for the offerer that owns it; false for a code of another step or of an ended attempt, so
+     * the person is told instead of waiting out the timer (review L-2).
+     */
+    fun acceptByHand(signal: VerifiedSignal): Deferred<Boolean> {
+        val taken = CompletableDeferred<Boolean>()
+        if (!events.trySend(Event.Signal(signal, byHand = true, taken)).isSuccess) {
+            overflowed.set(true)
+            taken.complete(false)
+        }
+        return taken
+    }
+
+    /**
      * A call invitation that came through the mailbox (ADR-067), sent at [sentAt] by the caller's clock: rings like a
      * signaled Hello, under the caller's [nonce], so answering joins that call, for [remaining] (what is left of the
      * invitation's lifetime, which the caller waits too). A quiet session gives way, as for a signaled Hello; a newer
@@ -1146,7 +1214,12 @@ class PeerSessionManager(
     private suspend fun handle(event: Event) {
         when (event) {
             is Event.Command -> onCommand(event.command)
-            is Event.Signal -> onSignal(event.signal)
+            is Event.Signal -> try {
+                val took = onSignal(event.signal, event.byHand)
+                event.taken?.complete(took)
+            } finally {
+                event.taken?.complete(false)
+            }
             is Event.Engine -> attempt?.takeIf { it.id == event.attempt }?.let { onEngine(it, event.event) }
             is Event.Timeout -> onTimeout(event)
             is Event.SendFailed -> attempt?.takeIf { it.id == event.attempt }?.let { fail(it, event.code) }
@@ -1182,8 +1255,23 @@ class PeerSessionManager(
         essential: Boolean = true,
         restart: Long = 0,
     ) {
-        val queued = outbound.trySend(Outbound(message, nonce, forAttempt?.id, essential, restart)).isSuccess
+        val manual = byHand(message, forAttempt)
+        val queued = outbound.trySend(Outbound(message, nonce, forAttempt?.id, essential, restart, manual)).isSuccess
         if (!queued && forAttempt != null && essential) overflowed.set(true)
+    }
+
+    /**
+     * ADR-116: what a session connected by hand sends as its code: the first Offer or Answer and its candidates, until
+     * the path first comes up. A restart (and everything else: Hello, Bye) goes to the brokers as usual, best effort.
+     */
+    private fun byHand(message: SignalingMessage, forAttempt: Attempt?): Boolean {
+        if (forAttempt?.byHand != true || forAttempt.confirmed || forAttempt.reconnects > 0) return false
+        return when (message) {
+            is SignalingMessage.Offer -> !message.description.iceRestart
+            is SignalingMessage.Answer -> !message.description.iceRestart
+            is SignalingMessage.Candidates, SignalingMessage.CandidateEnd -> true
+            else -> false
+        }
     }
 
     /** Supervised: a throwing port fails the attempt instead of killing the sender (ENGINEERING_STANDARDS 2.10). */
@@ -1191,7 +1279,11 @@ class PeerSessionManager(
     @Suppress("TooGenericExceptionCaught")
     private suspend fun deliver(item: Outbound) {
         val sent = try {
-            signaling.send(item.message, item.nonce)
+            if (item.byHand) {
+                signaling.sendByHand(item.message, item.nonce)
+            } else {
+                signaling.send(item.message, item.nonce)
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -1266,6 +1358,11 @@ class PeerSessionManager(
             UserCommand.Room -> {
                 roomsWanted = true
                 startRoom()
+            }
+            is UserCommand.ByHand -> try {
+                command.started.complete(startByHand())
+            } finally {
+                command.started.complete(false)
             }
             UserCommand.LeaveRoom -> {
                 roomsWanted = false
@@ -1372,6 +1469,64 @@ class PeerSessionManager(
         beginAttempt(joining = null, room = true)
     }
 
+    /**
+     * ADR-116: a call connected by hand. Only when no call is ringing, being placed by hand or confirmed; a quiet
+     * session or an unanswered call (waiting on brokers that cannot be reached) gives way. The trust policy and the
+     * identity are checked as for any call. The offerer makes its Offer at once: the two people's taps are the two
+     * consents, and the partner's code is the join. The answerer waits for the partner's code, under a placeholder
+     * nonce that is never sent; the Offer it reads names the session's nonce (onOffer).
+     */
+    private suspend fun startByHand(): Boolean {
+        if (incomingNonce != null) return false
+        val waiting = attempt
+        if (waiting != null && (waiting.confirmed || waiting.byHand)) return false
+        // The checks come before the waiting attempt gives way, so it is replaced in one turn of the loop and the call
+        // view never passes through Idle: a Private call stays Private, its secure window held throughout (security
+        // review M-1). A refusal ends the waiting attempt as before.
+        val refused = (callsAllowed() as? Outcome.Failure)?.error?.code
+        val loaded = if (refused == null) identity() else null
+        val peer = (loaded as? Outcome.Success)?.value
+        if (peer == null || attempt !== waiting) {
+            peer?.close()
+            if (attempt !== waiting) return false
+            waiting?.let { hangUp(it, CallEnd.None) }
+            (refused ?: (loaded as? Outcome.Failure)?.error?.code)?.let(::failByHand)
+            return false
+        }
+        waiting?.let { hangUp(it, CallEnd.None, replaced = true) }
+        // Drawing nothing for the answerer keeps this phone's use of randomness exactly that of a broker call.
+        val nonce = if (peer.isOfferer) SessionNonce.random(random) else BY_HAND_PLACEHOLDER
+        val current = Attempt(++attemptIds, nonce, peer, clock.nowEpochMillis(), byHand = true)
+        linkDegradedState.value = false
+        attempt = current
+        qualityState.value = null
+        clearIncoming(remember = false)
+        viewState.update {
+            CallView(
+                state = PeerState.Preparing,
+                local = it.local,
+                speakerphone = it.speakerphone,
+                covered = it.covered,
+                lowData = it.lowData,
+                preset = it.preset,
+                audioProfile = it.audioProfile,
+                byHand = true,
+            )
+        }
+        setState(PeerState.Signaling)
+        if (current.offerer) {
+            current.partnerJoined = true
+            beginOffer(current)
+        } else {
+            arm(current, TimerKind.Signaling, timeouts.byHand)
+        }
+        return true
+    }
+
+    private fun failByHand(code: ErrorCode) {
+        viewState.update { it.copy(state = PeerState.Failed, error = code, lastEnd = CallEnd.Failed) }
+    }
+
     private suspend fun beginAttempt(joining: SessionNonce?, room: Boolean = false) {
         val peer = when (val loaded = identity()) {
             is Outcome.Failure -> if (room) {
@@ -1458,8 +1613,9 @@ class PeerSessionManager(
 
     // ---- Signaling ------------------------------------------------------------------------------------------------
 
-    private suspend fun onSignal(verified: VerifiedSignal) {
-        val message = (verified.signal as? DecodedSignal.Message)?.message ?: return
+    /** True when [byHand] and the call by hand took this Offer or Answer (see [acceptByHand]). */
+    private suspend fun onSignal(verified: VerifiedSignal, byHand: Boolean = false): Boolean {
+        val message = (verified.signal as? DecodedSignal.Message)?.message ?: return false
         val nonce = verified.sessionNonce
         val current = attempt
         // Every accepted signal of this attempt moves the ordering baseline, so an older Hello (withheld by a
@@ -1467,14 +1623,14 @@ class PeerSessionManager(
         // Hellos and RoomHellos pass their own ordering check (freshHello) instead: moving the baseline first would
         // make the partner's join of this phone's own quiet session look stale (protocol review H1).
         val hello = message is SignalingMessage.Hello || message == SignalingMessage.RoomHello
-        if (!hello && current != null && current.owns(nonce)) {
-            lastHelloCounter = maxOf(lastHelloCounter, verified.counter)
-            lastHelloAt = clock.bootElapsedMillis()
-        }
+        val owned = current?.owns(nonce) == true
+        if (!hello && owned) moveBaseline(verified)
         when (message) {
             is SignalingMessage.Hello -> onHello(current, verified)
             SignalingMessage.RoomHello -> onRoomHello(current, verified)
-            is SignalingMessage.Offer -> if (current != null && !current.offerer) onOffer(current, nonce, message)
+            is SignalingMessage.Offer -> if (current != null && !current.offerer) {
+                onOffer(current, nonce, message, byHand)
+            }
             is SignalingMessage.Answer -> if (current != null && current.offerer && current.owns(nonce)) {
                 onAnswer(current, message.description)
             }
@@ -1484,6 +1640,41 @@ class PeerSessionManager(
             is SignalingMessage.Bye -> onBye(current, nonce, message.reason)
             SignalingMessage.CandidateEnd, SignalingMessage.Nudge -> Unit
         }
+        // ADR-116: the Offer an answerer by hand read from a code named this attempt's nonce only now (onOffer), so it
+        // moves the baseline now: no Hello the partner sent before that code can end this attempt or ring after it.
+        if (!hello && !owned) moveBaselineIfAdopted(current, verified)
+        return byHand && tookByHand(current, nonce, message)
+    }
+
+    private fun moveBaselineIfAdopted(current: Attempt?, verified: VerifiedSignal) {
+        if (current != null && attempt === current && current.owns(verified.sessionNonce)) moveBaseline(verified)
+    }
+
+    /** Whether a call by hand took [message] from a code: the Offer for its answerer, the Answer for its offerer. */
+    private fun tookByHand(current: Attempt?, nonce: SessionNonce, message: SignalingMessage): Boolean {
+        val mine = current?.takeIf { it.byHand && it.owns(nonce) } ?: return false
+        return when (message) {
+            is SignalingMessage.Offer -> !mine.offerer
+            is SignalingMessage.Answer -> mine.offerer
+            else -> false
+        }
+    }
+
+    private fun moveBaseline(verified: VerifiedSignal) {
+        lastHelloCounter = maxOf(lastHelloCounter, verified.counter)
+        lastHelloAt = clock.bootElapsedMillis()
+    }
+
+    /**
+     * ADR-116: until a call by hand is confirmed, a partner Hello or RoomHello under another nonce sealed before this
+     * phone's tap is older than the call by hand and changes nothing (protocol review H1). The offerer by hand has no
+     * partner signal to move the baseline until it reads the answer, and the answerer none until it reads the offer,
+     * so the tap itself is the bound. Measured on the partner's clock against this phone's: a partner clock behind
+     * this one delays a genuinely newer call by at most the difference (their Hello repeats pass once it is past).
+     */
+    private fun olderThanByHand(current: Attempt?, verified: VerifiedSignal): Boolean {
+        val waiting = current?.takeIf { it.byHand && !it.confirmed } ?: return false
+        return !waiting.owns(verified.sessionNonce) && verified.timestampMillis < waiting.startedAt
     }
 
     /**
@@ -1510,7 +1701,7 @@ class PeerSessionManager(
      * phone will ring for that call instead).
      */
     private suspend fun onRoomHello(current: Attempt?, verified: VerifiedSignal) {
-        if (!freshHello(verified)) return
+        if (olderThanByHand(current, verified) || !freshHello(verified)) return
         val nonce = verified.sessionNonce
         when {
             current == null -> if (incomingNonce == null) joinRoom(nonce)
@@ -1604,7 +1795,7 @@ class PeerSessionManager(
         // A quiet phone forgets the baseline (protocol review L5, security L-4): after the partner's clock stepped
         // back, or a new pairing, their Hellos would otherwise be ignored. Signals that old are refused by signaling
         // freshness (ADR-040) before they get here, so this reopens nothing.
-        if (!freshHello(verified)) return
+        if (olderThanByHand(current, verified) || !freshHello(verified)) return
         when {
             // A repeat of the Hello already ringing keeps its ring as it is: its end and whether a newer mailbox
             // invitation may replace it (protocol review L1).
@@ -1620,6 +1811,11 @@ class PeerSessionManager(
             } else {
                 resendJoin(current)
                 scheduleResend(current)
+            }
+            // ADR-116: the brokers carry the partner's call after all; it rings instead of the wait for a code.
+            !current.partnerJoined && current.byHand -> {
+                end(current, CallEnd.None)
+                ringFor(nonce)
             }
             !current.partnerJoined -> onUnjoinedHello(current, verified)
             current.confirmed -> startProbe(current, nonce)
@@ -1815,7 +2011,19 @@ class PeerSessionManager(
         }
     }
 
-    private suspend fun onOffer(current: Attempt, nonce: SessionNonce, offer: SignalingMessage.Offer) {
+    // Each check of an Offer fails closed on its own (PROTOCOL.md section 3 steps 4 to 6), in order.
+    @Suppress("ReturnCount")
+    private suspend fun onOffer(
+        current: Attempt,
+        nonce: SessionNonce,
+        offer: SignalingMessage.Offer,
+        byHand: Boolean = false,
+    ) {
+        // ADR-116: the answerer by hand has no nonce of its own; the partner's first Offer read from their code names
+        // it. Only the partner can sign an Offer, and only a code the person scanned or pasted can do this.
+        // A code from an attempt that already ended here names no live call (review L-2).
+        val adoptable = byHand && !offer.description.iceRestart && nonce !in endedNonces
+        if (adoptable && waitsForCode(current)) current.nonce = nonce
         if (!current.owns(nonce)) return
         // The offerer never changes its nonce, so the one its first Offer carries is the session's: the Answer and
         // the handshake use it, even if a stale glare Hello made this phone adopt another (protocol review M1).
@@ -1843,8 +2051,13 @@ class PeerSessionManager(
         if (!applyRemote(current, connection, isOffer = true, description.sdp)) return
         if (!answer(current, connection, iceRestart = false)) return
         setState(PeerState.Connecting)
-        arm(current, TimerKind.Ice, timeouts.ice)
+        // By hand, the path can only come up once the partner has read this phone's code (ADR-116).
+        arm(current, TimerKind.Ice, if (current.byHand) timeouts.byHand else timeouts.ice)
     }
+
+    /** An answerer by hand that has not yet read the partner's Offer (ADR-116). */
+    private fun waitsForCode(current: Attempt): Boolean =
+        current.byHand && !current.offerer && !current.partnerJoined && current.connection == null
 
     private suspend fun onRestartOffer(current: Attempt, fingerprint: ByteArray, description: SessionDescription) {
         val connection = current.connection ?: return
@@ -1913,7 +2126,7 @@ class PeerSessionManager(
         val offer = SignalingMessage.Offer(description(false, fingerprint, sdp))
         current.lastOffer = offer
         send(offer, current.nonce, current)
-        arm(current, TimerKind.Signaling, timeouts.signaling)
+        arm(current, TimerKind.Signaling, if (current.byHand) timeouts.byHand else timeouts.signaling)
     }
 
     private suspend fun onAnswer(current: Attempt, description: SessionDescription) {
@@ -2708,10 +2921,10 @@ class PeerSessionManager(
     }
 
     /**
-     * Bounded to [OverlayTransport.OVERLAY_PAYLOAD_MAX], far above every message this build defines: a longer payload
-     * from the authenticated partner is malformed and turns the overlay off for this session (PROTOCOL.md 9.1), before
-     * any copy is made. Every plaintext copy is zeroed once handed on or dropped (security review L2). A full inbound
-     * queue drops the newest.
+     * Bounded to [OverlayTransport.OVERLAY_PAYLOAD_MAX], at least every message this build defines (the longest is
+     * OverlayCodec.TEXT_MAX_SIZE, 122 bytes): a longer payload from the authenticated partner is malformed and turns
+     * the overlay off for this session (PROTOCOL.md 9.1), before any copy is made. Every plaintext copy is zeroed once
+     * handed on or dropped (security review L2). A full inbound queue drops the newest.
      */
     private fun deliverOverlay(current: Attempt, plaintext: ByteArray) {
         if (plaintext.size > OverlayTransport.OVERLAY_PAYLOAD_MAX) {
@@ -2989,12 +3202,15 @@ class PeerSessionManager(
         current.timer = null
         current.timerKind = null
         when (kind) {
-            TimerKind.Signaling -> if (current.partnerJoined) {
-                fail(current, ErrorCode.SIGNALING_WAIT_TIMEOUT)
-            } else {
-                val nonce = current.nonce
-                end(current, CallEnd.NoAnswer)
-                send(SignalingMessage.Bye(ByeReason.Hangup), nonce, null)
+            TimerKind.Signaling -> when {
+                current.partnerJoined -> fail(current, ErrorCode.SIGNALING_WAIT_TIMEOUT)
+                // ADR-116: no code was read in time; nobody was called, so nobody is told.
+                current.byHand -> fail(current, ErrorCode.SIGNALING_WAIT_TIMEOUT, notify = false)
+                else -> {
+                    val nonce = current.nonce
+                    end(current, CallEnd.NoAnswer)
+                    send(SignalingMessage.Bye(ByeReason.Hangup), nonce, null)
+                }
             }
             TimerKind.Ice -> when {
                 !current.confirmed -> fail(current, ErrorCode.PEER_ICE_TIMEOUT)
@@ -3023,12 +3239,13 @@ class PeerSessionManager(
         if (current.room) roomState.value.state else viewState.value.state
 
     /** Ends the call from this side: a sealed Hangup if confirmed, then a Bye under every nonce of the attempt. */
-    private fun hangUp(current: Attempt, reason: CallEnd) {
+    private fun hangUp(current: Attempt, reason: CallEnd, replaced: Boolean = false) {
         if (current.confirmed) sendControl(current, ControlMessage.Hangup)
         // Every nonce of this attempt, glare alias included (at most one), so a partner whose own call was merged
         // into this one stops waiting too (protocol review N4).
-        val nonces = listOf(current.nonce) + current.aliases
-        end(current, reason)
+        // The placeholder of an answerer by hand that never read a code names no call (ADR-116).
+        val nonces = (listOf(current.nonce) + current.aliases).filter { it != BY_HAND_PLACEHOLDER }
+        end(current, reason, replaced)
         nonces.forEach { send(SignalingMessage.Bye(ByeReason.Hangup), it, null) }
     }
 
@@ -3133,7 +3350,12 @@ class PeerSessionManager(
         current.close()
     }
 
-    private fun end(current: Attempt, reason: CallEnd) {
+    /**
+     * Ends [current]. [replaced]: another attempt takes its place at once on this loop turn (a call by hand, ADR-116),
+     * so the call view is left for that attempt to write and never shows Idle in between: watchers of the call (the
+     * Date Mode, CallModes) see one call continuing, and a Private call stays Private (security review M-1).
+     */
+    private fun end(current: Attempt, reason: CallEnd, replaced: Boolean = false) {
         if (!alive(current)) return
         retire(current, partnerEnded = reason in PARTNER_ENDS)
         if (current.room) {
@@ -3141,6 +3363,7 @@ class PeerSessionManager(
             roomState.value = RoomView(unanswered = reason == CallEnd.NoAnswer)
             return log(PeerState.Idle)
         }
+        if (replaced) return log(PeerState.Idle)
         viewState.update {
             CallView(
                 state = PeerState.Idle,
@@ -3196,7 +3419,7 @@ class PeerSessionManager(
             )
         }
         log(PeerState.Failed)
-        if (notify) send(SignalingMessage.Bye(reason), nonce, null)
+        if (notify && nonce != BY_HAND_PLACEHOLDER) send(SignalingMessage.Bye(reason), nonce, null)
     }
 
     private fun setState(state: PeerState) {
@@ -3219,6 +3442,12 @@ class PeerSessionManager(
     }
 
     private companion object {
+        /**
+         * ADR-116: the nonce of an answerer by hand until it reads the partner's Offer. All zeros, never sent and never
+         * owned by a partner's message (a partner's nonce is 128 random bits), and nothing is drawn to make it.
+         */
+        val BY_HAND_PLACEHOLDER: SessionNonce =
+            SessionNonce.of(WireBytes.of(ByteArray(SignalingEnvelope.SESSION_NONCE_SIZE)))
         val TAG = LogTag.of("PeerSession")
         val TRANSITION = LogEvent.of("session.transition")
         val RECEIVE_FAILED = LogEvent.of("session.receiveFailed")

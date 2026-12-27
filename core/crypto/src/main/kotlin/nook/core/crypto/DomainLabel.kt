@@ -151,6 +151,23 @@ enum class DomainLabel(val value: String) {
 
     /** Location's stop ledger, outside the database, wrapped under its own no-auth Keystore key (ADR-106 amendment). */
     WrapLocationLedger("nook/v1/wrap/location-ledger"),
+
+    // Intimacy Mode, its own key tier (ADR-109, INTIMACY_MODE.md section 4).
+
+    /** The Intimacy key at rest, wrapped by its own Keystore key that needs fresh user authentication (ADR-109). */
+    WrapIntimacyKey("nook/v1/wrap/intimacy-key"),
+
+    /** The Intimacy store's sealed record under the Intimacy key (ADR-109). */
+    IntimacyStore("nook/v1/intimacy/store"),
+
+    /** The pair key both phones derive only once both have turned Intimacy Mode on (ADR-109). */
+    IntimacyPairKey("nook/v1/intimacy/pair-key"),
+
+    /** One shared value sealed under the pair key, bound to its collection, item type and author (ADR-109). */
+    IntimacyValue("nook/v1/intimacy/value"),
+
+    /** The hash of a boundaries topic to an X25519 u-coordinate for the mutual-match exchange (ADR-109). */
+    IntimacyMatch("nook/v1/intimacy/match"),
     ;
 
     val bytes: ByteArray get() = value.toByteArray(Charsets.UTF_8)

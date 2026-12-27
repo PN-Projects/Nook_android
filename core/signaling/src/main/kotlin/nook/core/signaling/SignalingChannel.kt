@@ -128,15 +128,21 @@ class SignalingChannel(
         listening.subscription.close()
     }
 
+    /**
+     * Counts a frame this channel's opener refused with [code], exactly as one from a broker: a partner-signed frame
+     * that failed to decrypt or decode is a security event. A code read by hand (ADR-116) is opened by the same
+     * opener and counted here too, so a security event that arrives by hand shows in the diagnostics. O(taxonomy).
+     */
+    fun recordRejected(code: ErrorCode) = statsState.update { stats ->
+        val counts = EnumMap<ErrorCode, Long>(ErrorCode::class.java).apply { putAll(stats.rejected) }
+        counts.merge(code, 1L, Long::plus)
+        val security = if (code == ErrorCode.SIGNALING_AUTHENTICATED_FRAME_INVALID) 1 else 0
+        stats.copy(rejected = counts, securityEvents = stats.securityEvents + security)
+    }
+
     private suspend fun handle(frame: InboundFrame) {
         when (val opened = opener.open(frame.payload)) {
-            is Outcome.Failure -> statsState.update { stats ->
-                val code = opened.error.code
-                val counts = EnumMap<ErrorCode, Long>(ErrorCode::class.java).apply { putAll(stats.rejected) }
-                counts.merge(code, 1L, Long::plus)
-                val security = if (code == ErrorCode.SIGNALING_AUTHENTICATED_FRAME_INVALID) 1 else 0
-                stats.copy(rejected = counts, securityEvents = stats.securityEvents + security)
-            }
+            is Outcome.Failure -> recordRejected(opened.error.code)
             is Outcome.Success -> when (opened.value.signal) {
                 is DecodedSignal.IgnoredUnknown -> statsState.update {
                     it.copy(ignoredUnknownTypes = it.ignoredUnknownTypes + 1)

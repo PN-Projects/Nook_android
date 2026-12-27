@@ -16,6 +16,7 @@ import nook.core.common.log.NookLogger
 import nook.core.common.log.debug
 import nook.core.common.platform.DispatcherProvider
 import nook.core.common.platform.NookClock
+import nook.core.designsystem.secure.DiscreetMode
 import nook.core.media.VaultLibrary
 import nook.core.shared.SharedEngine
 import nook.core.shared.SharedType
@@ -40,6 +41,10 @@ import nook.feature.planner.story.StoryFactsSource
 import nook.feature.planner.story.StoryPhotos
 import nook.feature.planner.story.StoryStore
 import nook.feature.planner.story.VaultStoryPhotos
+import nook.feature.planner.widget.AppWidgetSurface
+import nook.feature.planner.widget.CountdownWidgets
+import nook.feature.planner.widget.PreferencesWidgetMemory
+import nook.feature.planner.widget.WidgetGate
 import java.time.ZoneId
 import javax.inject.Singleton
 
@@ -127,4 +132,40 @@ object PlannerModule {
 
     private val TAG = LogTag.of("Plans")
     private val FAULT = LogEvent.of("plans.scopeFault")
+
+    /**
+     * The privacy-safe countdown widget (ADR-114), one for the process; injected at launch so it follows the lock and
+     * discreet mode whenever Nook runs. It reads countdowns only while content shows. Faults are logged without
+     * details and never end the app.
+     */
+    @Provides
+    @Singleton
+    @Suppress("LongParameterList") // Dagger provider: each argument is one injected dependency.
+    fun countdownWidgets(
+        @ApplicationContext context: Context,
+        store: CountdownStore,
+        session: StorageSession,
+        clock: NookClock,
+        zone: LocalZone,
+        dispatchers: DispatcherProvider,
+        logger: NookLogger,
+    ): CountdownWidgets {
+        val scope = CoroutineScope(
+            SupervisorJob() + dispatchers.default +
+                CoroutineExceptionHandler { _, _ -> logger.debug(WIDGET_TAG, WIDGET_FAULT) },
+        )
+        return CountdownWidgets(
+            surface = AppWidgetSurface(context),
+            memory = PreferencesWidgetMemory(context),
+            countdowns = store.countdowns,
+            gate = WidgetGate(session.contentShown, session.contentShownUntil, session.isWiped),
+            discreet = DiscreetMode.on,
+            clock = clock,
+            zone = zone,
+            scope = scope,
+        ).also { it.start() }
+    }
+
+    private val WIDGET_TAG = LogTag.of("CountdownWidget")
+    private val WIDGET_FAULT = LogEvent.of("widget.fault")
 }

@@ -703,6 +703,23 @@ class PeerSessionManagerTest {
     }
 
     @Test
+    fun theLongestOnScreenLineCrossesTheOverlayAndBit32ReachesThePartner() = runTest {
+        // ADR-113: bit 32 rides the minor-2 Caps extension, and a 122-byte line fits the session's payload bound.
+        val features = ProtocolFeatures.OVERLAY or ProtocolFeatures.OVERLAY_TEXT
+        val world = world(aFeatures = features, bFeatures = features)
+        val toB = mutableListOf<OverlayInbound>()
+        backgroundScope.launch { world.b.manager.overlayInbound.collect { toB += it } }
+        openRoom(world)
+        val announced = checkNotNull(world.b.manager.partnerFeatures.value).features
+        assertTrue("bit 32 arrived", ProtocolFeatures.has(announced, ProtocolFeatures.OVERLAY_TEXT))
+        val line = byteArrayOf(2, 120) + ByteArray(120) { 'a'.code.toByte() }
+        assertEquals(ChatSend.Sent, world.a.manager.sendOverlay(world.a.epoch(), line))
+        runCurrent()
+        assertEquals(line.toList(), toB.single().payload.toList())
+        world.both.forEach { assertNotNull("the session stays up", it.manager.link.value) }
+    }
+
+    @Test
     fun theOverlayIsNeverSentToAPartnerThatDidNotAnnounceIt() = runTest {
         val world = world(aFeatures = ProtocolFeatures.OVERLAY)
         openRoom(world)

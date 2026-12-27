@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Shared doodle board (COUPLE_FEATURES.md D6, UX_SPEC.md 3.15, ADR-115) -->
+    <string name="doodle_title">Doodle</string>
+    <string name="doodle_back">Back</string>
+    <string name="doodle_new">New board</string>
+    <string name="doodle_empty_headline">A board for the two of you</string>
+    <string name="doodle_empty_caption">Draw something small for your partner, or draw together. You both see the same board.</string>
+    <string name="doodle_empty_action">Start a board</string>
+    <string name="doodle_empty_motif">The two of you</string>
+    <string name="doodle_board_name">Board %1$d</string>
+    <string name="doodle_footer">Boards are shared with your partner and kept on both phones once both have a Nook version with boards. Strokes drawn apart arrive the next time you are both online. You can keep up to 10 boards.</string>
+    <plurals name="doodle_strokes">
+        <item quantity="one">%1$d stroke</item>
+        <item quantity="other">%1$d strokes</item>
+    </plurals>
+    <string name="doodle_no_strokes">Nothing drawn yet</string>
+    <plurals name="doodle_canvas_description">
+        <item quantity="one">Board with %1$d stroke</item>
+        <item quantity="other">Board with %1$d strokes</item>
+    </plurals>
+    <string name="doodle_canvas_empty">Empty board. Draw with one finger.</string>
+
+    <!-- Board actions -->
+    <string name="doodle_undo">Undo your last stroke</string>
+    <string name="doodle_more">Board options</string>
+    <string name="doodle_clear">Clear board</string>
+    <string name="doodle_delete">Delete board</string>
+    <string name="doodle_clear_title">Clear this board?</string>
+    <string name="doodle_clear_body">Removes every stroke on this board from both phones. This cannot be undone. Strokes your partner drew while you were apart may still arrive.</string>
+    <string name="doodle_delete_title">Delete this board?</string>
+    <string name="doodle_delete_body">Deletes the board from both phones. If your partner drew on it while you were apart, it may come back.</string>
+    <string name="doodle_keep">Keep it</string>
+
+    <!-- Pen -->
+    <string name="doodle_pen_fine">Fine pen</string>
+    <string name="doodle_pen_medium">Medium pen</string>
+    <string name="doodle_pen_bold">Bold pen</string>
+    <string name="doodle_ink_0">Ink</string>
+    <string name="doodle_ink_1">Ember</string>
+    <string name="doodle_ink_2">Rose</string>
+    <string name="doodle_ink_3">Honey</string>
+    <string name="doodle_ink_4">Sage</string>
+    <string name="doodle_ink_5">Teal</string>
+    <string name="doodle_ink_6">Sky</string>
+    <string name="doodle_ink_7">Lavender</string>
+
+    <!-- Problems: calm, never blaming -->
+    <string name="doodle_full">This board is full. Clear it or start another board to keep drawing.</string>
+    <string name="doodle_full_boards">You have 10 boards. Delete one to start another.</string>
+    <string name="doodle_problem_locked">Unlock Nook to draw.</string>
+    <string name="doodle_problem_other">That did not go through. Please try again in a moment.</string>
+    <string name="doodle_problem_dismiss">OK</string>
+</resources>

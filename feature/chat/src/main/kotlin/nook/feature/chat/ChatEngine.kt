@@ -52,6 +52,7 @@ import nook.core.signaling.mailbox.EarlyText
 import nook.core.storage.db.AttachmentEntity
 import nook.core.storage.db.AttachmentSource
 import nook.core.storage.db.Author
+import nook.core.storage.db.CallNoteLimits
 import nook.core.storage.db.ChatSettingKeys
 import nook.core.storage.db.Direction
 import nook.core.storage.db.MessageEntity
@@ -396,6 +397,14 @@ class ChatEngine(
 
     /** ADR-108: this person pinned a message: "You pinned a message", a local line that is never sent. */
     suspend fun notePinned(): Outcome<String> = command(ChatCommand.NotePinned)
+
+    /**
+     * ADR-114: a local "Call note" line for each call note whose call has ended and that has no line yet (at most
+     * [CallNoteLimits.LINES_PER_PASS] at once), each tied to its note in the same transaction, so a crash never leaves
+     * a line without its note or writes one twice. Never sent. The result is the number of lines written. The caller
+     * runs it only while no call is active, so a note still being written gets its line after its call.
+     */
+    suspend fun lineCallNotes(): Outcome<String> = command(ChatCommand.LineCallNotes)
 
     /**
      * ADR-108: the partner's pins present now (message identifiers). Each one not announced before gets a local line,
@@ -1279,6 +1288,7 @@ class ChatEngine(
             store.transaction { tx -> insertLocalLine(tx, SystemLines.PIN_MINE, now) }
         }
         is ChatCommand.AnnouncePins -> announcePartnerPins(command.ids)
+        ChatCommand.LineCallNotes -> lineCallNotesNow()
     }
 
     /**
@@ -1292,6 +1302,21 @@ class ChatEngine(
             .copy(kind = MessageKind.System, state = MessageState.Delivered, deliveredAt = now)
         tx.insert(row)
         return row.id
+    }
+
+    /**
+     * ADR-114: one local line per finished call note, tied to it in the same transaction. A line whose note could not
+     * be tied (gone meanwhile) is removed again, so no line ever opens nothing. O(k log n) for k ≤
+     * [CallNoteLimits.LINES_PER_PASS] notes.
+     */
+    private suspend fun lineCallNotesNow(): Outcome<String> {
+        val now = clock.nowEpochMillis()
+        return store.transaction { tx ->
+            tx.unlinkedCallNotes(CallNoteLimits.LINES_PER_PASS).count { note ->
+                val line = insertLocalLine(tx, SystemLines.CALL_NOTE, now)
+                tx.linkCallNote(note, line).also { tied -> if (!tied) tx.remove(line) }
+            }.toString()
+        }
     }
 
     /**
@@ -2306,6 +2331,9 @@ sealed interface ChatCommand {
 
     /** This person pinned a message (ADR-108): a local line. */
     data object NotePinned : ChatCommand
+
+    /** Call notes whose call ended (ADR-114): a local line for each, tied to its note. */
+    data object LineCallNotes : ChatCommand
 
     /** The partner's pins present now (ADR-108): local lines for new ones. */
     class AnnouncePins(ids: List<String>) : ChatCommand {

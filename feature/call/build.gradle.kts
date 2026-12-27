@@ -13,4 +13,11 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.process)
+    // ADR-116: codes by hand. QR encoding and decoding with ZXing core, as pairing (ADR-046); Nook's own scanner on
+    // CameraX, as the in-app camera (ADR-068), so the system camera app is never launched. Pure Java and on-device.
+    implementation(libs.zxing.core)
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
 }

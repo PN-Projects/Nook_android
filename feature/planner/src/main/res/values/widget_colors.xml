@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The countdown widget's colours (ADR-114): RemoteViews cannot read the Compose theme, so these mirror the Ember Night
+  tokens in core:designsystem Palettes.kt exactly. WidgetColorsTest fails if they drift apart.
+-->
+<resources>
+    <color name="nook_widget_surface">#FF1A161D</color>
+    <color name="nook_widget_hairline">#FF2E2833</color>
+    <color name="nook_widget_text">#FFF1EBF2</color>
+    <color name="nook_widget_text_secondary">#FFA99FAE</color>
+</resources>

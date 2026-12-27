@@ -57,6 +57,8 @@ fun RoomScreen(
     onPlans: (() -> Unit)? = null,
     /** Play: games together (ADR-099); null until the pair is verified. */
     onPlay: (() -> Unit)? = null,
+    /** Shared doodle boards (ADR-115); null until the pair is verified. */
+    onDoodle: (() -> Unit)? = null,
     callPanel: @Composable () -> Unit = {},
     /** Pulses and "Can you talk?" (ADR-087); empty until the pair is verified. */
     together: @Composable () -> Unit = {},
@@ -68,6 +70,8 @@ fun RoomScreen(
 
     /** The daily question card (ADR-095), from feature:play through the app; nothing when not given. */
     dailyQuestion: (@Composable () -> Unit)? = null,
+    /** The small "Just us" tile (ADR-109), from feature:intimacy through the app; nothing when not given. */
+    justUs: (@Composable () -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier
@@ -152,10 +156,17 @@ fun RoomScreen(
                     onPlay?.let {
                         SpaceRow(NookIcons.Smile, R.string.room_play, R.string.room_play_hint, onClick = it)
                     }
+                    onDoodle?.let {
+                        SpaceRow(NookIcons.Edit, R.string.room_doodle, R.string.room_doodle_hint, onClick = it)
+                    }
                     onOpenVault?.let {
                         SpaceRow(NookIcons.Vault, R.string.room_vault, R.string.room_vault_hint, onClick = it)
                     }
                     SpaceRow(NookIcons.Settings, R.string.room_settings, R.string.room_settings_hint, onOpenSettings)
+                }
+                justUs?.let {
+                    Spacer(Modifier.height(Nook.spacing.md))
+                    it()
                 }
             }
         }

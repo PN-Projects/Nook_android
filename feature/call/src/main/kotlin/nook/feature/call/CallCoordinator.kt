@@ -3,20 +3,26 @@ package nook.feature.call
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -83,6 +89,8 @@ import nook.core.signaling.SignalingSealer
 import nook.core.signaling.SignalingStats
 import nook.core.signaling.VerifiedSignal
 import nook.core.signaling.mailbox.Mailbox
+import nook.core.signaling.manual.ManualExchange
+import nook.core.signaling.manual.ManualOutbound
 import nook.core.storage.StorageSession
 import nook.core.storage.db.PartnerEntity
 import nook.core.storage.db.SessionLogEntity
@@ -104,6 +112,12 @@ data class CallDiagnostics(
     val signaling: SignalingStats = SignalingStats(),
     val recentCalls: List<CallRecord> = emptyList(),
 )
+
+/**
+ * A call by hand on this phone (ADR-116): [offerer] shows its code first; [code] is this phone's code as it is made;
+ * [partnerCodeRead] once the partner's code was read and verified.
+ */
+data class ByHandView(val offerer: Boolean, val code: ManualOutbound, val partnerCodeRead: Boolean)
 
 /** One past call from the local session log: when, how long, how it ended and the path. No address, no content. */
 data class CallRecord(val startedAtMillis: Long, val durationMillis: Long?, val endCode: Int?, val path: String?)
@@ -157,6 +171,11 @@ class CallCoordinator(
         val topics: RoomTopics,
         val channel: SignalingChannel,
         val relay: Job,
+        /** The channel's own sealer and opener: a code by hand shares its counter and replay window (ADR-116). */
+        val sealer: SignalingSealer,
+        val opener: SignalingOpener,
+        /** This phone offers in a call by hand (the glare rule: the identity that sorts lower). */
+        val offerer: Boolean,
     ) {
         // Each step stands alone: a throwing channel close must not skip zeroing the keyring and identity keys.
         fun close() = closeEach(
@@ -173,9 +192,19 @@ class CallCoordinator(
             val channel = listening?.channel ?: return failure(ErrorCode.SIGNALING_ALL_BROKERS_DOWN)
             return channel.send(message, nonce)
         }
+
+        /** ADR-116: the Offer or Answer of a call by hand becomes this phone's code instead of a broker frame. */
+        override suspend fun sendByHand(message: SignalingMessage, nonce: SessionNonce): Outcome<Unit> {
+            val exchange = byHandExchange.value ?: return failure(ErrorCode.SIGNALING_ALL_BROKERS_DOWN)
+            return exchange.stage(message, nonce)
+        }
     }
 
     private val mutex = Mutex()
+
+    /** The manual exchange of the call by hand under way, if any (ADR-116); closed with its listening period. */
+    private val byHandExchange = MutableStateFlow<ManualExchange?>(null)
+    private val partnerCodeRead = MutableStateFlow(false)
     private val port = RelayPort()
 
     /**
@@ -233,12 +262,13 @@ class CallCoordinator(
         // Shared sync (ADR-066), attachments (ADR-068), stickers (ADR-070), history checks (ADR-071), restore
         // (ADR-072), restored media (ADR-073), Watch Together in both modes (ADR-075, ADR-076), together signals
         // (ADR-087), live reactions (ADR-090), capture notices (ADR-101), restored shared collections (ADR-103),
-        // buddy backup (ADR-104) and live location (ADR-106): all ride the session's own channels.
+        // buddy backup (ADR-104), live location (ADR-106) and on-screen text over a film (ADR-113, bit 32: minor-2
+        // partners only): all ride the session's own channels.
         localFeatures = ProtocolFeatures.SHARED_SYNC or ProtocolFeatures.ATTACHMENTS or ProtocolFeatures.STICKERS or
             ProtocolFeatures.HISTORY or ProtocolFeatures.RESTORE or ProtocolFeatures.RESTORE_MEDIA or
             ProtocolFeatures.WATCH or ProtocolFeatures.WATCH_STREAM or ProtocolFeatures.TOGETHER or
             ProtocolFeatures.OVERLAY or ProtocolFeatures.CAPTURE_NOTICE or ProtocolFeatures.RESTORE_SHARED or
-            ProtocolFeatures.BUDDY or ProtocolFeatures.LOCATION,
+            ProtocolFeatures.BUDDY or ProtocolFeatures.LOCATION or ProtocolFeatures.OVERLAY_TEXT,
         statusFeatures = {
             when {
                 !alertsOn() -> 0L
@@ -295,6 +325,12 @@ class CallCoordinator(
             }.distinctUntilChanged().collect { (wanted, partner) -> apply(wanted, partner) }
         }
         scope.launch { manager.view.collect(::record) }
+        // ADR-116: an exchange lives only as long as its call by hand; a code is never made for another call.
+        scope.launch {
+            manager.view.map { it.byHand && it.state.isActive() }.distinctUntilChanged().collect { live ->
+                if (!live) closeByHand()
+            }
+        }
         scope.launch {
             // Content shown, not just storage open: a mailbox invitation that arrives during a delivery hold waits for
             // the unlock as it would with storage locked, never rings into a call the policy ends (round 3, M1).
@@ -358,6 +394,96 @@ class CallCoordinator(
     }
 
     fun call() = manager.call()
+
+    /**
+     * What a call by hand shows (ADR-116): this phone's role, its code once sealed, and whether the partner's code was
+     * read. Null while no exchange exists.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val byHand: StateFlow<ByHandView?> = byHandExchange
+        .flatMapLatest { exchange ->
+            if (exchange == null) {
+                flowOf(null)
+            } else {
+                combine(exchange.outbound, partnerCodeRead) { code, read -> ByHandView(exchange.offerer, code, read) }
+            }
+        }
+        .stateIn(scope, SharingStarted.Eagerly, null)
+
+    /**
+     * Whether listening is on but no rendezvous broker is connected: after [HELPER_GRACE] this is the "can't reach the
+     * meeting point" state in which Connect by hand is offered (ADR-116).
+     */
+    val brokersUnreachable: Flow<Boolean> = combine(listeningState, fanout.health) { listen, brokers ->
+        listen && brokers.none { it.state == BrokerState.Connected }
+    }.distinctUntilChanged()
+
+    /**
+     * Connect by hand (ADR-116): a call whose Offer and Answer travel as codes the two people pass between the phones,
+     * for networks where no broker can be reached. Needs listening (the keys of this unlock period); the code is made
+     * by the listening period's own sealer and read by its own opener, so every check of a broker frame applies. False
+     * when it cannot start now (locked, no verified partner).
+     *
+     * One exchange per call by hand (review L-1): it is made under the listening mutex, so it never belongs to a
+     * listening period that is closing; a second tap while one exists keeps it (and any code it already staged); and
+     * when the session manager does not start a call by hand (a ringing or confirmed call, a refused partner), the
+     * exchange it was made for is closed at once instead of waiting for listening to close.
+     */
+    fun connectByHand(): Boolean {
+        if (listening == null) return false
+        scope.launch {
+            val exchange = mutex.withLock {
+                val current = listening ?: return@withLock null
+                if (byHandExchange.value != null) return@withLock null
+                ManualExchange(current.sealer, current.opener, clock, scope, current.offerer).also {
+                    byHandExchange.value = it
+                    partnerCodeRead.value = false
+                }
+            } ?: return@launch
+            val started = withTimeoutOrNull(BY_HAND_ANSWER) { manager.connectByHand().await() }
+            if (started == false) closeByHand(exchange)
+        }
+        return true
+    }
+
+    /**
+     * Reads the partner's code, from pasted text ([text]) or a scanned envelope ([envelope]); null when the call by
+     * hand took it, else why it was refused: the opener's own error (signature, freshness, replay; or a malformed
+     * code), counted in the listening channel's statistics as a broker frame's would be (review L-3), or
+     * PROTOCOL_INVALID_FIELD for a verified code this call by hand did not take (another step, an ended attempt).
+     * Call it off the main thread: opening a code is CPU work (Base32, HKDF, Ed25519, AEAD) under the opener's lock.
+     */
+    suspend fun readCode(text: CharSequence? = null, envelope: ByteArray? = null): ErrorCode? {
+        val exchange = byHandExchange.value ?: return ErrorCode.SIGNALING_ALL_BROKERS_DOWN
+        val opened = when {
+            envelope != null -> exchange.openEnvelope(envelope)
+            text != null -> exchange.open(text)
+            else -> return ErrorCode.PROTOCOL_MALFORMED
+        }
+        return when (opened) {
+            is Outcome.Failure -> opened.error.code.also { code -> listening?.channel?.recordRejected(code) }
+            is Outcome.Success -> {
+                val taken = withTimeoutOrNull(BY_HAND_ANSWER) { manager.acceptByHand(opened.value).await() } == true
+                if (taken && byHandExchange.value === exchange) {
+                    partnerCodeRead.value = true
+                    null
+                } else {
+                    ErrorCode.PROTOCOL_INVALID_FIELD
+                }
+            }
+        }
+    }
+
+    /** Closes [only] if it is still the exchange (null: whichever there is). */
+    private fun closeByHand(only: ManualExchange? = null) {
+        val closed = if (only == null) {
+            byHandExchange.getAndUpdate { null }
+        } else {
+            only.takeIf { byHandExchange.compareAndSet(it, null) }
+        }
+        closed?.close()
+        if (only == null || closed != null) partnerCodeRead.value = false
+    }
 
     override val link: StateFlow<ChatLink?> get() = manager.link
 
@@ -538,6 +664,8 @@ class CallCoordinator(
     private fun closeListening() {
         // A quiet session never outlives listening (security review L5); a call is left to its own rules.
         manager.leaveRoom()
+        // The code's sealer and opener belong to this listening period (ADR-116).
+        closeByHand()
         val current = listening
         listening = null
         current?.let { runCatching { it.close() } }
@@ -564,19 +692,17 @@ class CallCoordinator(
         try {
             val roomTopics = relationship.use { RoomTopics(it, keys.fingerprint, keyring.partner) }
                 .also { topics = it }
-            val signaling = SignalingChannel(
-                fanout,
-                roomTopics,
-                SignalingSealer(keyring, random),
-                SignalingOpener(keyring, clock),
-                clock,
-            ).also { channel = it }
+            val sealer = SignalingSealer(keyring, random)
+            val opener = SignalingOpener(keyring, clock)
+            val signaling = SignalingChannel(fanout, roomTopics, sealer, opener, clock).also { channel = it }
             fanout.ensureStarted(scope)
             signaling.start(scope)
             // Back-pressure: a full inbox suspends this relay (the channel's own buffer then fills and drops),
             // never the session manager.
             val relay = scope.launch { signaling.incoming.collect { port.inbox.send(it) } }
-            opened = Listening(keys, keyring, roomTopics, signaling, relay)
+            // The glare rule of PeerIdentity.isOfferer, from the same two fingerprints.
+            val offerer = keys.fingerprint.toHex() < keyring.partner.toHex()
+            opened = Listening(keys, keyring, roomTopics, signaling, relay, sealer, opener, offerer)
         } finally {
             // Fail closed: if any step threw or was cancelled, close what was built, newest first, so a fault
             // never leaves identity or signaling keys in memory.
@@ -812,6 +938,9 @@ class CallCoordinator(
         /** The chat or a film that left the screen this recently still counts as the wish to talk (ADR-084). */
         const val RECENT_WISH_MILLIS = 3_000L
         val QUIET_START = 5.seconds
+
+        /** The session loop answers a by-hand step within one turn; past this something is wrong (ADR-116). */
+        val BY_HAND_ANSWER = 5.seconds
 
         /**
          * How long a mailbox invitation lives after it was sent: the caller waits until then (at most

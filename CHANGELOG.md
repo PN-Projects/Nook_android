@@ -2,6 +2,81 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Manual Signaling Fallback (2026-12-25)
+
+### Added
+- **Connect by hand** (ADR-116, FR-CONN-5). When no rendezvous broker can be reached for 20 seconds, or a call ended unreachable, Nook says "Can't reach the meeting point" and offers "Connect by hand". Each person taps it; the phone that goes first shows its code, the partner reads it with Nook's own scanner or pastes it, then shows their code back. Two codes, then the call connects as usual.
+- A code is exactly the signed and sealed signaling envelope a broker would carry, checked by the same opener: a tampered, replayed, stale (older than about two minutes) or foreign code is refused, as it would be on a broker. There is no weaker path.
+- Text codes (`NOOKS1:`, base32 with a checksum, self-delimiting inside a longer message) and QR codes that turn through up to 25 parts (`NOOKP1:`), read in any order (PROTOCOL.md section 2.9).
+- No trickle by hand: candidates are gathered first (up to 5 seconds) and folded into the description, at most 16, within the description bound, and never a line break.
+- Nook's own QR scanner on CameraX for codes; the system camera app is never launched, and frames stay in memory.
+- Tests: the codec (round trip, parts in any order, typing errors, bounds, fuzzing), the candidate folding (placement, injection refusal, bounds as a property), the exchange through the real sealer and opener between two parties (round trip, tampered, replayed, stale, foreign and misdirected codes, size bounds), and two in-process phones connecting by hand with no broker, which derive the very same session keys as a broker call between the same phones.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The scanner, the turning QR parts, Share and Copy have not been seen on a device, and whether libwebrtc keeps the answerer's checks alive while the offerer reads the Answer is untested.
+- A call by hand cannot restart ICE without a broker: after a network change it ends after the reconnect budget.
+
+## Shared Doodle Board (2026-12-25)
+
+### Added
+- **Doodle in Our space** (ADR-115, COUPLE_FEATURES.md D6). Up to 10 boards you both draw on, with three pen widths and eight inks from the Nook palette. Strokes drawn apart reach the other phone the next time you are both online, and both phones end up with the same drawing.
+- **Undo** removes your own last stroke, never your partner's. **Clear board** removes every stroke from both phones after you confirm. **Delete board** frees its place for a new one.
+- Each stroke is simplified (Ramer–Douglas–Peucker, 4 units, about 1.4 pixels) and stored as quantized, delta-encoded points: at most 512 points and 2 KiB a stroke, at most 2,000 strokes and 512 KiB a board. A full board says so calmly and stops taking strokes.
+- Drawing stays smooth on large boards: finished strokes are baked into a cached bitmap and only new strokes are drawn; your stroke stays on screen while it is saved.
+- Boards ride the shared collections engine inside the chat ratchet (shared collection type 0x0206). Who drew a stroke comes from the engine, never from the stroke's bytes.
+- TalkBack reads the board as "Board with 42 strokes"; every pen control is a 48 dp named radio button; reduce motion is honoured.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones, so drawing feel and frame times on devices are not measured.
+
+## Home Screen Widget and Call Notes (2026-12-25)
+
+### Added
+- **Countdown widget** (ADR-114, COUPLE_FEATURES.md A5). A home screen widget shows the next countdown's title and the days left while Nook is unlocked, only the number in discreet mode, and only the last number (or "Nook") while Nook is locked. Nothing is read while Nook is locked, and it never shows a name, a message, a place, intimacy content or anything from the vault. A tap opens Nook as from its icon, carrying no data. The receiver is not exported, updates need no exact alarm and no new permission, and the picker preview is new original artwork.
+- **Call notes** (ADR-114). During an ordinary call, "Note" opens a private note for that call, up to 2,000 characters, kept in the encrypted database on this phone only and never sent. After the call a "You wrote a note during this call" line in the chat opens it; Delete removes it. Not offered in Private or Sleep calls. At most 200 notes are kept. Database schema 11.
+- Tests: the widget's content rules (examples and a seeded property: a title appears only unlocked with discreet mode off, nothing else personal ever does), discreet and locked output, the widget's updates with a fake home screen, its manifest entry, words and colours; call notes' availability, bounds and lifecycle; the chat's call note lines over the real engine; an instrumented call note DAO test and the schema 11 migration test (compiled only).
+
+### Not verified
+- Checked in JVM tests only; not on emulators, real phones or launchers. The instrumented DAO and migration tests were compiled, not run.
+
+## Watch Together: On-Screen Text and Partner Bubble (2026-12-25)
+
+### Added
+- **On-screen text over a film** (ADR-113, FR-WATCH-8). "Write on screen" in the player opens a one-line field with the chat composer's keyboard privacy; Send shows the line as a pill near the lower third on both screens for six seconds. At most 120 bytes, cleaned of control and direction characters, at most one every two seconds (three at once), at most three on screen. Live only: never stored, never in the chat history or a notification. TalkBack reads the partner's lines politely, at most every two seconds; reduce motion shows them in place.
+- **Overlay type 2 and Caps bit 32** (PROTOCOL.md sections 5 and 9.2): the first feature on the minor-2 extension. A phone with an older Nook keeps reactions and is never sent a line; a line from a partner that did not announce the bit turns the overlay off for that session.
+- **The partner's camera bubble** during a video call over a film: a round, draggable bubble of the partner's video; double-tap to enlarge, swipe it off the screen to hide, bring it back from the controls. Never while the call is covered, during a Private call or in picture in picture; this phone's own camera is not shown. It is drawn inside the window, so the screenshot setting covers it like the rest of the screen.
+- `NookLineField` (core:designsystem), a one-line private composer field; `CallVideo.detachLocal`/`detachRemote`, so a renderer leaving the screen never blanks the one that replaced it.
+
+### Changed
+- The session's overlay payload bound is 128 bytes (was 16), enough for the longest line.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The bubble's TextureView renderer, the keyboard flags and TalkBack announcements need a device.
+
+## Intimacy Mode, Part 1 (2026-12-25)
+
+### Added
+- **Just us** (Intimacy Mode, ADR-109): an optional, separate space for two consenting adults, off by default and turned on in Settings, under Privacy, after a plain explanation, an adult confirmation and your fingerprint, face or screen lock.
+- **Its own key and lock.** Everything in it is sealed under its own key, which opens only with a fresh fingerprint, face or screen lock. It locks again when you leave it, when Nook locks, and with Cover and the panic lock. Screenshots are always blocked inside it, and it never appears in notifications.
+- **Both of you, or nothing.** Turning it on shares nothing. Invite your partner when you want; they see a quiet invitation they can ignore. Nothing inside opens until you have both joined, and either of you can stop sharing or turn it off at once, which removes what was shared from both phones. Turning it off destroys its key.
+- **Pause and Stop** on every page during an activity, honoured on both phones at once. Only the person who paused resumes their pause.
+- **Heat levels** (Romantic, Flirty, Sensual, Spicy): activities use the gentler of your two choices.
+- **Boundaries map.** Mark ideas yes, maybe or no; your answers stay on your phone, and you both see only what you both marked yes or maybe.
+- **Sparks, notes and invitations** ("Tonight", "Tomorrow night", "This weekend"), with kind answers such as "Not tonight, love you".
+- **Question cards**: 48 original cards from romantic to spicy, never graphic.
+
+### Security (re-review of this part, ADR-109 amendment)
+- **Locking pauses for your partner at once.** When Cover, the timeout, the panic lock, "Lock now" or a lock held for a delivery closes Just us during an activity, your partner sees "Your partner paused" right away, instead of only when you came back. The app lock gives this last write at most 0.4 seconds before it closes storage, and locks regardless. A pause that could not be sent is tried again for about two minutes while Nook's storage is open, and again when it next opens.
+- **Nothing in flight undoes a pause.** A Join or Resume still being saved as Just us locks is followed by a pause, so the activity never runs while you are away.
+- **A withdrawn map stays withdrawn.** If taking your map back fails (for example, storage was busy), it is tried again while Just us is open.
+- **Locking also pauses what is waiting.** An activity you proposed and your partner has not joined yet, or one only your partner paused, is paused too, so it never runs while you are away.
+- **Changing an answer takes your map back.** Editing a yes, maybe or no that counts withdraws your shared map on both phones; it is shared again only when you tap "Share my map", so your partner cannot watch matches come and go while you decide.
+- **Pause and Stop cannot get stuck.** Each consent write has its own 4-second limit (error E4012), so one stuck write never holds back the next Pause or Stop.
+- **No unlock in the background.** If Nook goes to the background just as your fingerprint or screen lock succeeds, Just us stays locked.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The Keystore key's authentication window, the fingerprint and screen-lock prompts, the blank recents thumbnail and the screens' appearance have not been seen on a device.
+
 ## Release Readiness (2026-12-25)
 
 ### Added

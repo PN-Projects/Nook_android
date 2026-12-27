@@ -2,6 +2,21 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Speed and Smoothness (2026-12-25)
+
+### Added
+- **A baseline profile ships with the app** (ADR-111). After it is installed (on first start), Android compiles Nook's hot paths ahead of time during its next background optimization, so later launches, scrolling and the call screen start from compiled code; the very first launches after installing still run partly interpreted. Not yet measured on a device. A starter profile covers Nook's code now; a new `:baselineprofile` module regenerates a measured one on a phone (`./gradlew :app:generateBaselineProfile`) and measures cold start and frame timing with and without it. The measurement builds install as a separate app (their own id, updater off, debug key only), and the generator places a call only when asked. No library is added to the release APK.
+- **The conversation redraws only what changed.** Messages are compared by value and an unchanged message keeps its place in memory between reads, so a new message, a tick or a reaction redraws that bubble alone instead of every bubble on screen. An open photo no longer reloads when another message changes.
+- **Blurred previews are decoded once**, also while a photo or video is still arriving, and kept in a small memory-only cache while the conversation is open (never on disk, dropped when Nook locks). A message that is deleted or disappears takes its preview out of that cache at once.
+- **Coming back to the conversation shows it straight away**: no blank flash, the scroll position is kept, and messages you had scrolled away from are not marked read by the return.
+- **The call timer turns over exactly on the second**, and only the timer pill redraws. The call screen's state now counts as stable for Compose, so its parts skip redrawing when nothing they show changed.
+- **The player's controls redraw only the time row** while a film plays, instead of the whole player four times a second, and the controls' fade redraws nothing.
+- **Faster start.** Four background engines (sealed letters, the shared sky, daily questions, games) are created just after start-up on a background thread instead of before the first frame. The lock, the secure window and the screenshot and discreet choices are still set up first. Start-up reports "fully drawn" when the lock screen or the first messages are on screen.
+- **Developer tools, debug builds only:** StrictMode reports main-thread disk and network access, JankStats logs frame counts (never content), and `-Pnook.composeReports` writes the Compose compiler's stability report. ENGINEERING_STANDARDS.md has a new UI and start-up performance section.
+
+### Not verified
+- Checked in JVM tests and build-time reports only; not on emulators or real phones. The baseline profile has not been generated or measured on a device yet, and no start-up or frame-time number is claimed.
+
 ## Date Planner and Our Story (2026-12-25)
 
 ### Added

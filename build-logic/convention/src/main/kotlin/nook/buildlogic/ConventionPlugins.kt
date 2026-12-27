@@ -56,6 +56,7 @@ class AndroidLibraryConventionPlugin : Plugin<Project> {
 class AndroidComposeConventionPlugin : Plugin<Project> {
     override fun apply(target: Project): Unit = with(target) {
         pluginManager.apply("org.jetbrains.kotlin.plugin.compose")
+        configureComposeStability()
         pluginManager.withPlugin("com.android.library") {
             extensions.configure<LibraryExtension> { buildFeatures.compose = true }
         }

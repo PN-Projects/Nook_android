@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import dagger.Lazy
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import nook.app.network.AndroidNetworkMonitor
+import nook.app.perf.DebugChecks
 import nook.core.common.platform.DeliveryHold
 import nook.core.designsystem.secure.DiscreetMode
 import nook.core.designsystem.secure.ScreenCapture
@@ -81,25 +83,28 @@ class NookApplication : Application() {
     @Inject
     lateinit var deliveryHold: DeliveryHold
 
-    /** ADR-089: injected at launch so sealed letters are checked (and their alarm armed) whenever Nook is unlocked. */
+    /**
+     * ADR-089: created at launch so sealed letters are checked (and their alarm armed) whenever Nook is unlocked.
+     * ADR-111: created just after onCreate on a background thread, not on the start-up path (see [startDeferred]).
+     */
     @Inject
-    lateinit var sealedReveals: SealedReveals
+    lateinit var sealedReveals: Lazy<SealedReveals>
 
-    /** ADR-092: injected at launch so the shared sky follows the person's sharing choices whenever Nook runs. */
+    /** ADR-092: created at launch so the shared sky follows the person's sharing choices whenever Nook runs. */
     @Inject
-    lateinit var skyPublisher: SkyPublisher
+    lateinit var skyPublisher: Lazy<SkyPublisher>
 
     /** ADR-110: injected at launch so date reminders follow every edit whenever Nook is unlocked. */
     @Inject
     lateinit var planReminders: PlanReminders
 
-    /** ADR-095: injected at launch so a daily answer is revealed as soon as both partners have committed. */
+    /** ADR-095: created at launch so a daily answer is revealed as soon as both partners have committed. */
     @Inject
-    lateinit var dailyQuestions: DailyQuestions
+    lateinit var dailyQuestions: Lazy<DailyQuestions>
 
-    /** ADR-099: injected at launch so a game pick is revealed as soon as both partners have committed. */
+    /** ADR-099: created at launch so a game pick is revealed as soon as both partners have committed. */
     @Inject
-    lateinit var games: Games
+    lateinit var games: Lazy<Games>
 
     override fun attachBaseContext(base: Context) {
         // F9: logging and Netty's leak detector off before content providers or any Netty class can load, so no
@@ -110,6 +115,8 @@ class NookApplication : Application() {
 
     override fun onCreate() {
         CrashPolicy.install()
+        // ADR-111: StrictMode in debug builds only (main-thread disk and network access, leaks); release: nothing.
+        DebugChecks.install()
         super.onCreate()
         // ADR-059: the screenshot choice is known before any activity window exists (blocked until read).
         ScreenCapture.load(this)
@@ -196,6 +203,22 @@ class NookApplication : Application() {
         )
         // ADR-067: the Companion Link, when the person turned it on, runs while Nook is closed.
         CompanionLink.install(this, companionSettings)
+        startDeferred(background)
+    }
+
+    /**
+     * ADR-111: shared-feature engines that only react to stored state are created off the main thread, after the
+     * security-relevant set-up above (lock, secure window, screenshot and discreet choices, receivers), so they do
+     * not delay the first frame. Each starts its own work on its own background scope, as before; nothing here is
+     * security-critical, and none of them touches the main thread while being created.
+     */
+    private fun startDeferred(background: CoroutineScope) {
+        background.launch {
+            sealedReveals.get()
+            skyPublisher.get()
+            dailyQuestions.get()
+            games.get()
+        }
     }
 
     /**

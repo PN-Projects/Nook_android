@@ -2,6 +2,8 @@ plugins {
     alias(libs.plugins.nook.android.application)
     alias(libs.plugins.nook.android.compose)
     alias(libs.plugins.nook.android.hilt)
+    // ADR-111: merges the baseline profile the :baselineprofile generator writes; adds no library to the APK.
+    alias(libs.plugins.androidx.baselineprofile)
 }
 
 // Build identity comes from gradle.properties only (ARCHITECTURE.md section 11). The discreet-mode label
@@ -143,8 +145,54 @@ android {
     }
 }
 
+// ADR-111: baseline profiles. The generator (:baselineprofile) runs on a device only when asked
+// (`:app:generateBaselineProfile`), never as part of an ordinary build, and writes into src/main so the profile ships
+// with every variant. A hand-written starter profile (src/main/baseline-prof.txt) covers Nook's own code until then.
+baselineProfile {
+    mergeIntoMain = true
+    automaticGenerationDuringBuild = false
+}
+
+androidComponents {
+    // ADR-111: the plugin's nonMinifiedRelease and benchmarkRelease build types are local measurement builds, never
+    // shipped or published. They are signed with the debug key so they install on a test device without the release
+    // key ever being present; the release build type keeps its environment-only signing (ADR-052).
+    // They also compile the release source set (the no-op logger, crash policy and frame watch), as release does.
+    val measurementTypes = setOf("nonMinifiedRelease", "benchmarkRelease")
+    val measurementSuffix = providers.gradleProperty("nook.measurementIdSuffix").get()
+    check(measurementSuffix.startsWith(".") && measurementSuffix.length > 1) {
+        "nook.measurementIdSuffix must be a non-empty application id suffix starting with '.'"
+    }
+    finalizeDsl { extension ->
+        extension.buildTypes.matching { it.name in measurementTypes }
+            .configureEach { signingConfig = extension.signingConfigs.getByName("debug") }
+        extension.sourceSets.matching { it.name in measurementTypes }
+            .configureEach { kotlin.srcDir("src/release/kotlin") }
+    }
+    // Security (security review of ADR-111): set on the variant, after every plugin's DSL changes, so the copy of
+    // release the baselineprofile plugin makes cannot carry the production identity or the updater. A measurement
+    // build is a separate install (its own application id, its own empty data) with the updater compiled off, and the
+    // build fails if it would ever be signed with the release key.
+    onVariants { variant ->
+        val type = variant.buildType
+        if (type == null || type !in measurementTypes) return@onVariants
+        variant.applicationId.set(identityApplicationId + measurementSuffix)
+        variant.buildConfigFields?.put(
+            "UPDATES_ENABLED",
+            com.android.build.api.variant.BuildConfigField("boolean", "false", "Measurement build: never updates"),
+        )
+        val signing = android.buildTypes.getByName(type).signingConfig?.name
+        check(signing == "debug") {
+            "Measurement build type $type must be signed with the debug key only (ADR-111), found ${signing ?: "none"}"
+        }
+    }
+}
+
 dependencies {
     coreLibraryDesugaring(libs.desugar.jdk.libs)
+    baselineProfile(project(":baselineprofile"))
+    // ADR-111: JankStats in debug builds only; frame counts reach logcat, never content. Not in the release APK.
+    debugImplementation(libs.androidx.metrics.performance)
     implementation(project(":core:common"))
     implementation(project(":core:designsystem"))
     implementation(project(":core:history"))

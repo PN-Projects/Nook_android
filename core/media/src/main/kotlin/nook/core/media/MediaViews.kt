@@ -52,10 +52,14 @@ import nook.core.designsystem.theme.Nook
 /**
  * The offer's tiny thumbnail, always heavily blurred (FR-MEDIA-3, FR-MEDIA-6): 32 pixels stretched and, from
  * Android 12, blurred again. With no thumbnail (view-once, voice notes, files) a plain tile shows [label].
+ * ADR-111: decoded once per thumbnail while the screen's [LocalThumbnailMemory] keeps it, not on every scroll back.
  */
 @Composable
 fun BlurredPreview(thumbnail: ByteArray?, label: String, modifier: Modifier = Modifier) {
-    val bitmap = remember(thumbnail) { thumbnail?.let(::tinyThumbnail) }
+    val memory = LocalThumbnailMemory.current
+    val bitmap = remember(thumbnail, memory) {
+        thumbnail?.let { bytes -> if (memory != null) memory.bitmap(bytes) else tinyThumbnail(bytes) }
+    }
     Box(
         modifier.background(Nook.colors.surfaceRaised, Nook.shapes.card),
         contentAlignment = Alignment.Center,

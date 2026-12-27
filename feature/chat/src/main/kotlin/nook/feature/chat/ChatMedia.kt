@@ -32,6 +32,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -95,9 +96,15 @@ data class MediaSettings(
     val galleryNoticeSeen: Boolean = true,
 )
 
-/** What a message's attachment row says, for the bubble. Never prints content or names. */
+/**
+ * What a message's attachment row says, for the bubble. Never prints content or names.
+ *
+ * ADR-111: immutable and compared by value (the thumbnail and the vault reference by content), so an unchanged
+ * attachment never recomposes its bubble and an open viewer is not reloaded when another row changes.
+ */
 // A flat view model: one value per thing the bubble shows.
 @Suppress("LongParameterList")
+@Immutable
 class AttachmentView(
     val kind: MessageKind,
     /** Null once the row is gone: consumed, shredded or deleted from the vault. */
@@ -124,11 +131,57 @@ class AttachmentView(
     val width: Int = 0,
     val height: Int = 0,
 ) {
-    val thumbnail: ByteArray? = thumbnail?.copyOf()
+    /** A private copy; shared with the previous read of the same row only when the bytes are equal. */
+    var thumbnail: ByteArray? = thumbnail?.copyOf()
+        private set
+
+    /**
+     * ADR-111: takes [previous]'s thumbnail array when its bytes equal this one's, so the identity-keyed thumbnail
+     * memory keeps hitting while only the transfer progress changes. The value (and so [equals]) is unchanged; only
+     * which equal array stands for it. Called by the window's structural sharing on a view built for that read and
+     * not yet published to the UI. O(thumbnail size).
+     */
+    internal fun shareThumbnailWith(previous: AttachmentView) {
+        val mine = thumbnail ?: return
+        val theirs = previous.thumbnail ?: return
+        if (mine !== theirs && mine.contentEquals(theirs)) thumbnail = theirs
+    }
 
     override fun toString(): String = "AttachmentView($kind, $state)"
 
+    /** Field by field; byte arrays by content. O(fields + thumbnail size), only for rows with the same id. */
+    @Suppress("CyclomaticComplexMethod")
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is AttachmentView) return false
+        return kind == other.kind && state == other.state && size == other.size && done == other.done &&
+            accepted == other.accepted && failure == other.failure && name == other.name &&
+            viewOnce == other.viewOnce && consumed == other.consumed && mediaType == other.mediaType &&
+            restored == other.restored && durationMillis == other.durationMillis && width == other.width &&
+            height == other.height && sameRef(ref, other.ref) && sameBytes(thumbnail, other.thumbnail)
+    }
+
+    /** Over the cheap fields only (equal values still hash equally); the byte arrays are left to [equals]. */
+    override fun hashCode(): Int {
+        var hash = kind.hashCode()
+        hash = HASH_PRIME * hash + (state?.hashCode() ?: 0)
+        hash = HASH_PRIME * hash + size.hashCode()
+        hash = HASH_PRIME * hash + done.hashCode()
+        hash = HASH_PRIME * hash + (ref?.attachmentId?.hashCode() ?: 0)
+        return hash
+    }
+
     companion object {
+        private const val HASH_PRIME = 31
+
+        private fun sameBytes(a: ByteArray?, b: ByteArray?): Boolean = a === b || (a != null && a.contentEquals(b))
+
+        private fun sameRef(a: VaultRef?, b: VaultRef?): Boolean = a === b ||
+            (
+                a != null && b != null && a.attachmentId == b.attachmentId && a.fileName == b.fileName &&
+                    a.wrappedFileKey.contentEquals(b.wrappedFileKey)
+                )
+
         fun of(row: ChatRow): AttachmentView? {
             val message = row.message
             if (message.kind == MessageKind.Text || message.kind == MessageKind.System) return null

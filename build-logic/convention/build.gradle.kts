@@ -49,6 +49,10 @@ gradlePlugin {
             id = "nook.root"
             implementationClass = "nook.buildlogic.RootConventionPlugin"
         }
+        register("androidBaselineProfile") {
+            id = "nook.android.baselineprofile"
+            implementationClass = "nook.buildlogic.AndroidBaselineProfileConventionPlugin"
+        }
         register("jvmLibrary") {
             id = "nook.jvm.library"
             implementationClass = "nook.buildlogic.JvmLibraryConventionPlugin"

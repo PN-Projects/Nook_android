@@ -27,6 +27,9 @@ harness is in [tools/e2e](tools/e2e).
 |---|---|
 | `./gradlew verify` | The full gate: debug and release (R8) builds, unit tests, lint with warnings as errors, Detekt, manifest and security-XML hardening, release dependency allowlist, forbidden API scan, module boundaries, hard-coded endpoint scan, asset licence check |
 | `./gradlew detekt -Pnook.detektAutoCorrect` | Apply formatting fixes |
+| `./gradlew :app:generateBaselineProfile` | Regenerate the baseline profile on a connected device (ADR-111); commit the file it writes under app/src/main/generated |
+| `./gradlew :baselineprofile:connectedBenchmarkReleaseAndroidTest` | Measure cold start and the journey's frames with and without the profile (device only) |
+| `./gradlew compileDebugKotlin -Pnook.composeReports` | Write the Compose compiler's stability report for each module to build/reports/compose |
 | `./gradlew --write-verification-metadata sha256 verify` | Record checksums after a reviewed dependency change. Run it from an empty Gradle home (`GRADLE_USER_HOME`), because some metadata is downloaded only on a cold cache, and check new hashes against the repository's published checksums. |
 
 Signing keys are never committed. A local release build is signed only when all four `NOOK_RELEASE_*` variables are

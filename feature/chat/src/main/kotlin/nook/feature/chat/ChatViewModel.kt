@@ -1,5 +1,6 @@
 package nook.feature.chat
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -10,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -33,8 +35,12 @@ import javax.inject.Inject
 /** Where the partner is, from the session alone (M5 presence): nothing else about them is read or sent. */
 enum class Presence { Offline, Connecting, Here, InCall }
 
-/** What the reply strip of a message shows. */
-class ReplyPreview(
+/**
+ * What the reply strip of a message shows. Compared by value (ADR-111), so an unchanged quote never recomposes its
+ * bubble.
+ */
+@Immutable
+data class ReplyPreview(
     val body: String?,
     val mine: Boolean,
     val deleted: Boolean,
@@ -45,10 +51,16 @@ class ReplyPreview(
     override fun toString(): String = "ReplyPreview(redacted)"
 }
 
-/** One row of the conversation, newest first. Bodies never appear in toString. */
+/**
+ * One row of the conversation, newest first. Bodies never appear in toString.
+ *
+ * ADR-111: an immutable value, compared by its fields, so Compose skips every bubble whose row did not change when the
+ * window is read again, and [ChatViewModel.items] does not emit a window equal to the last one.
+ */
 // A flat row model: one value per thing the bubble shows.
 @Suppress("LongParameterList")
-class ChatItem(
+@Immutable
+data class ChatItem(
     val id: String,
     val mine: Boolean,
     val body: String?,
@@ -133,9 +145,10 @@ class ChatItem(
 
 /**
  * A sticker in the conversation (ADR-070): shown from the sticker library by hash, once its bytes are there. A
- * protected message's sticker counts as sensitive: it stays a plain card until tapped.
+ * protected message's sticker counts as sensitive: it stays a plain card until tapped. Compared by value (ADR-111).
  */
-class StickerView(
+@Immutable
+data class StickerView(
     val hash: StickerHash,
     val animated: Boolean,
     val sensitive: Boolean,
@@ -183,10 +196,24 @@ class ChatViewModel @Inject constructor(
     val stickerCache: StickerCache,
 ) : ViewModel() {
     private val cap = MutableStateFlow(FIRST_WINDOW)
+    private val windowReadState = MutableStateFlow(false)
 
+    /** ADR-111: the first window was read from storage (empty or not); the "fully drawn" marker waits on it. */
+    val windowRead: StateFlow<Boolean> = windowReadState
+
+    /** The last window [items] produced, kept across upstream restarts (see [ReusedWindows]). */
+    private val windows = ReusedWindows<ChatItem> { rows, previous -> rows.reuseUnchanged(previous) }
+
+    /**
+     * The loaded window. ADR-111: rows that did not change keep their instance from the previous window
+     * ([reuseUnchanged], O(n)), so Compose skips their bubbles by a reference check and a decoded thumbnail keyed by
+     * the row stays valid; an unchanged window is not emitted again (StateFlow compares by value). The previous
+     * window survives a restart of the upstream, so returning to the conversation never shows an empty window first.
+     */
     val items: StateFlow<List<ChatItem>> = cap
         .flatMapLatest { history.window(it) }
-        .map { rows -> rows.map(ChatItem::of) }
+        .onEach { windowReadState.value = true }
+        .map { rows -> windows.next(rows.map(ChatItem::of)) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MILLIS), emptyList())
 
     val waiting: StateFlow<Int> =

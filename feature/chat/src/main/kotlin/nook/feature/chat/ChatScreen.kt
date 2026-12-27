@@ -2,6 +2,7 @@ package nook.feature.chat
 
 import android.Manifest
 import android.os.Build
+import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -98,8 +99,10 @@ import nook.core.designsystem.icon.NookIcons
 import nook.core.designsystem.secure.ProtectFromCapture
 import nook.core.designsystem.secure.SensitiveClipboard
 import nook.core.designsystem.theme.Nook
+import nook.core.media.LocalThumbnailMemory
 import nook.core.media.LockFreshness
 import nook.core.media.freshEnough
+import nook.core.media.rememberThumbnailMemory
 import nook.core.protocol.chat.ChatCodec
 import nook.core.stickers.StickerHash
 import nook.core.stickers.ui.StickerCache
@@ -166,6 +169,9 @@ fun ChatScreen(
     marks: ChatMarksViewModel = hiltViewModel(),
 ) {
     val items by viewModel.items.collectAsStateWithLifecycle()
+    // ADR-111: an unlocked start is fully drawn once the first window of messages is on screen (reportFullyDrawn).
+    val windowRead by viewModel.windowRead.collectAsStateWithLifecycle()
+    ReportDrawnWhen { windowRead }
     val waiting by viewModel.waiting.collectAsStateWithLifecycle()
     val presence by viewModel.presence.collectAsStateWithLifecycle()
     val typing by viewModel.partnerTyping.collectAsStateWithLifecycle()
@@ -187,8 +193,10 @@ fun ChatScreen(
         onPauseOrDispose { }
     }
     AskForNotifications(hidden)
-    // ADR-059: a message its sender protected keeps the window secure while it can be on screen.
-    if (items.any { it.protectsWindow }) ProtectFromCapture()
+    // ADR-059: a message its sender protected keeps the window secure while it can be on screen. O(n), once per window
+    // read (ADR-111), not on every recomposition.
+    val protects = remember(items) { items.any { it.protectsWindow } }
+    if (protects) ProtectFromCapture()
     // ADR-108: pins (both phones) and stars (this phone), the pages over the conversation, and jumps to a message.
     val pinned by marks.pinned.collectAsStateWithLifecycle()
     val starredIds by marks.starredIds.collectAsStateWithLifecycle()
@@ -240,7 +248,15 @@ fun ChatScreen(
             MoreWaitingNotice(viewModel)
             problem?.let { ProblemNotice(it, media) }
         }
-        CompositionLocalProvider(LocalVoiceNotes provides voice) {
+        // ADR-111: decoded thumbnails stay in bounded memory while the conversation is composed (never on disk), and
+        // only for the rows the window still holds: a deleted, disappeared or shredded message's picture leaves with
+        // its row. O(n) once per window read.
+        val thumbnails = rememberThumbnailMemory()
+        LaunchedEffect(thumbnails, items) { thumbnails.retainOnly(items.mapNotNull { it.attachment?.thumbnail }) }
+        CompositionLocalProvider(
+            LocalVoiceNotes provides voice,
+            LocalThumbnailMemory provides thumbnails,
+        ) {
             Messages(
                 items = items,
                 viewModel = viewModel,

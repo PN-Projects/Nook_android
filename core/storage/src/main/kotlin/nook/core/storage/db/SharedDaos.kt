@@ -165,6 +165,16 @@ interface SharedDao {
     @Query("SELECT value FROM setting WHERE `key` = :key")
     fun setting(key: String): String?
 
+    /**
+     * The verified partner's pairing as an opaque stamp (identity hash, pairing time and pairing epoch), or null
+     * without a verified partner: equal stamps mean the same pairing (ADR-108 amendment 2, ADR-066). O(1).
+     */
+    @Query(
+        "SELECT identity_hash || ':' || paired_at || ':' || $CURRENT_EPOCH FROM partner " +
+            "WHERE id = 1 AND verification_state = 'Verified'",
+    )
+    fun pairingStamp(): String?
+
     @Upsert
     fun putSetting(setting: SettingEntity)
 

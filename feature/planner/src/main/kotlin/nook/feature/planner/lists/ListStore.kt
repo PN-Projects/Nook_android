@@ -287,7 +287,7 @@ class ListStore(private val engine: SharedEngine, private val limits: ListLimits
     // ---- Plumbing ---------------------------------------------------------------------------------------------------
 
     private suspend fun change(block: SharedWriter.() -> Unit): Outcome<Unit> = try {
-        engine.change(ListCollections.lists, block)
+        engine.change(ListCollections.lists, block = block)
     } catch (stop: Stop) {
         failure(stop.code)
     }

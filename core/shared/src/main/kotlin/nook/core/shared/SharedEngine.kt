@@ -356,11 +356,23 @@ class SharedEngine(
      * bound, STORAGE_LOCKED while locked. PEER_STATE_DIVERGED while a restore's shared hold stands, unless the change
      * only withdraws what this phone itself shared (see [LocalWriter]). On success the partner receives the operations
      * at once when a link is up, otherwise at the next session.
+     *
+     * PEER_NO_PARTNER without a verified partner (ADR-108 amendment 2): an operation written then would wait in the
+     * log, which a new pairing does not clear, and go to whoever is paired next. [guard], when given, runs first inside
+     * the same transaction and a false answer refuses the change with PROTOCOL_INVALID_FIELD, so a feature's check of
+     * what it is about to write cannot go stale between its read and the write (for example the pairing a message
+     * belongs to, compared with [pairingStamp]).
      */
-    suspend fun change(collection: CollectionId, block: SharedWriter.() -> Unit): Outcome<Unit> {
+    suspend fun change(
+        collection: CollectionId,
+        guard: ((SharedTx) -> Boolean)? = null,
+        block: SharedWriter.() -> Unit,
+    ): Outcome<Unit> {
         val type = types[collection.type] ?: return failure(ErrorCode.PROTOCOL_UNKNOWN_TYPE)
         val result = try {
             store.transaction { tx ->
+                if (tx.pairingStamp() == null) throw Refused(ErrorCode.PEER_NO_PARTNER)
+                if (guard != null && !guard(tx)) throw Refused(ErrorCode.PROTOCOL_INVALID_FIELD)
                 val writer = LocalWriter(tx, collection, type)
                 writer.block()
                 writer.finish()
@@ -377,6 +389,13 @@ class SharedEngine(
             is Outcome.Success -> Outcome.Success(Unit)
         }
     }
+
+    /**
+     * The verified partner's pairing as an opaque stamp ([SharedTx.pairingStamp]); null without one. A feature that
+     * checks something of this pairing reads it first and passes `{ it.pairingStamp() == stamp }` to [change], so the
+     * write is refused if the pairing changed in between. O(1).
+     */
+    suspend fun pairingStamp(): Outcome<String?> = store.transaction { it.pairingStamp() }
 
     /** Present items of [collection] in list order (position, then identifier), at most [limit]. */
     fun items(collection: CollectionId, limit: Int = SharedLimits.MAX_ITEMS): Flow<List<CollectionItem>> =

@@ -227,6 +227,15 @@ object SystemLines {
 
     /** ADR-101: as [CAPTURE_SCREENSHOT], for a screen recording that showed Nook. */
     const val CAPTURE_RECORDING = "capture.recording"
+
+    /**
+     * ADR-108: "You pinned a message". Local only, like the restore lines: written by this phone as an own Delivered
+     * row, never sent, and shown only on an own row. It never names or quotes the message.
+     */
+    const val PIN_MINE = "pin.mine"
+
+    /** ADR-108: "[Partner] pinned a message", written by this phone when the partner's pin arrives; local only. */
+    const val PIN_PARTNER = "pin.partner"
 }
 
 /** The current pairing epoch, as SQL (ADR-071 item 2): 0 until the first unpairing. */

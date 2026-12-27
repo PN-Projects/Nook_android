@@ -41,7 +41,7 @@ class WatchCodecTest {
             val bytes = (WatchCodec.encode(message) as Outcome.Success).value
             assertTrue(bytes.size <= ControlCodec.MAX_WATCH_PAYLOAD)
             assertEquals(message, (WatchCodec.decode(bytes) as Outcome.Success).value)
-            val control = ControlCodec.encode(ControlMessage.Watch(bytes))
+            val control = ControlCodec.encode(ControlMessage.Watch(bytes), ProtocolVersion.MINOR)
             val decoded = (ControlCodec.decode(control, ProtocolVersion.MINOR) as Outcome.Success).value
             val back = (decoded as DecodedControl.Message).message as ControlMessage.Watch
             assertTrue(back.payload.contentEquals(bytes))

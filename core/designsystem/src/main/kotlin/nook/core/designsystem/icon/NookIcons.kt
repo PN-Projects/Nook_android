@@ -241,6 +241,12 @@ object NookIcons {
         )
     }
 
+    // ---- ADR-108: pinned and starred messages ---------------------------------------------------------------------
+    val Pin: ImageVector by lazy { line("Pin", "M9 4h6M10 4v5l-3 4h10l-3-4V4M12 13v7") }
+    val Star: ImageVector by lazy { line("Star", STAR_PATH) }
+    val StarFilled: ImageVector by lazy { filled("StarFilled", STAR_PATH) }
+    val Rows: ImageVector by lazy { line("Rows", "M9 7h10.5M9 12h10.5M9 17h10.5M4.5 7h1M4.5 12h1M4.5 17h1") }
+
     private fun line(name: String, path: String): ImageVector =
         ImageVector.Builder(name = name, defaultWidth = SIZE.dp, defaultHeight = SIZE.dp, SIZE, SIZE)
             .addPath(
@@ -256,6 +262,8 @@ object NookIcons {
             .addPath(pathData = addPathNodes(path), fill = SolidColor(Color.Black))
             .build()
 
+    private const val STAR_PATH =
+        "M12 4l2.4 4.9 5.4.8-3.9 3.8.9 5.4L12 16.4l-4.8 2.5.9-5.4-3.9-3.8 5.4-.8z"
     private const val SIZE = 24f
     private const val STROKE = 1.75f
 }

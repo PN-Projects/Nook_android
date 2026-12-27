@@ -13,7 +13,14 @@ import androidx.room.Query
 const val ARCHIVE_EPOCH = -2L
 
 /** When the current pairing began; with no partner, later than any message, so only non-legacy rows qualify. */
-private const val SINCE = "COALESCE((SELECT paired_at FROM partner LIMIT 1), 9223372036854775807)"
+internal const val SINCE = "COALESCE((SELECT paired_at FROM partner LIMIT 1), 9223372036854775807)"
+
+/**
+ * [OF_THIS_PAIRING] for the message table aliased as m, with the pairing time read from the partner row ([SINCE]), as
+ * a boolean expression: for reads that do not run in the chat engine, which knows the pairing (ADR-108 item 5).
+ */
+internal const val M_OF_THIS_PAIRING =
+    "(m.pairing_epoch = $CURRENT_EPOCH AND (m.created_at >= $SINCE OR m.$NOT_LEGACY))"
 
 /**
  * Messages an archive carries (ADR-082 item 4): those the chat of the current pairing shows (the same rule as
@@ -21,7 +28,7 @@ private const val SINCE = "COALESCE((SELECT paired_at FROM partner LIMIT 1), 922
  * once Delivered or Read; text with a body, or media whose file this phone holds (the sticker library's file for a
  * sticker). For the message table aliased as m.
  */
-private const val EXPORTABLE = "((m.pairing_epoch = $CURRENT_EPOCH AND (m.created_at >= $SINCE OR m.$NOT_LEGACY)) " +
+private const val EXPORTABLE = "($M_OF_THIS_PAIRING " +
     "OR m.pairing_epoch = $ARCHIVE_EPOCH) " +
     "AND m.deleted = 0 AND m.view_once = 0 AND m.disappear_after_seconds IS NULL " +
     "AND (m.direction = 'Incoming' OR m.state IN ('Delivered', 'Read')) " +

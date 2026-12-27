@@ -474,7 +474,17 @@ class PeerSessionManager(
      * ended it. Called on the loop: must not block.
      */
     private val cancelledInvitations: (SessionNonce) -> Unit = {},
+    /**
+     * The protocol minor this phone speaks in its handshake, Caps and control codec: always this build's
+     * [ProtocolVersion.MINOR]. Only a test that models an older build passes a lower one (ADR-107); a higher or
+     * negative one is refused here, at wiring time (HandshakeParameters checks it again when a handshake starts).
+     */
+    private val protocolMinor: Int = ProtocolVersion.MINOR,
 ) {
+    init {
+        require(protocolMinor in 0..ProtocolVersion.MINOR) { "Invariant: a phone never claims a newer minor" }
+    }
+
     private sealed interface Event {
         data class Command(val command: UserCommand) : Event
 
@@ -2223,6 +2233,7 @@ class PeerSessionManager(
             current.nonce.bytes.toByteArray(),
             initiatorDtlsFingerprint = if (current.offerer) local else remote,
             responderDtlsFingerprint = if (current.offerer) remote else local,
+            localMinor = protocolMinor,
         )
         val handshake = SessionHandshake(params, random) // Owns params: closing it zeroes their secret copies.
         current.handshake = handshake
@@ -2312,7 +2323,7 @@ class PeerSessionManager(
             }
             is Outcome.Success -> opened.value
         }
-        return when (val decoded = ControlCodec.decode(plaintext, current.partnerMinor)) {
+        return when (val decoded = ControlCodec.decode(plaintext, current.partnerMinor, protocolMinor)) {
             is Outcome.Failure -> {
                 fail(current, decoded.error.code, security = true)
                 null
@@ -2474,8 +2485,15 @@ class PeerSessionManager(
         val status = runCatching { statusFeatures() }.getOrDefault(0L)
         val features = CodecFeatures.encode(engine.videoCodecSupport()) or announcedFeatures or
             statusBits(status)
-        sendControl(current, ControlMessage.Caps(Capabilities(appVersionCode, ProtocolVersion.MINOR, features)))
+        // All 64 bits go to the codec, which writes bits 32 to 63 only for a minor-2 partner (ADR-107, [peerMinor]).
+        sendControl(current, ControlMessage.Caps(Capabilities(appVersionCode, protocolMinor, features)))
     }
+
+    /**
+     * The minor the control codec writes for (ADR-107): the partner's, from the authenticated handshake (TH binds the
+     * initiator's, TH2 the responder's), so it is always known before Ready and Caps; never above this phone's own.
+     */
+    private fun peerMinor(current: Attempt): Int = minOf(current.partnerMinor, protocolMinor)
 
     /** Only the choice bits: SMALL_CHAT never without ALERTS, which it builds on (ADR-086). */
     private fun statusBits(status: Long): Long {
@@ -2766,7 +2784,7 @@ class PeerSessionManager(
         val session = current.session ?: return ChatSend.Closed
         val connection = current.connection ?: return ChatSend.Closed
         if (!connection.canSend(SessionChannel.Control)) return ChatSend.Busy
-        val plaintext = ControlCodec.encode(ControlMessage.Watch(event.payload))
+        val plaintext = ControlCodec.encode(ControlMessage.Watch(event.payload), peerMinor(current))
         val frame = (session.cipher.seal(SessionChannel.Control, plaintext) as? Outcome.Success)?.value
         if (frame != null && connection.send(SessionChannel.Control, frame)) return ChatSend.Sent
         // A sealed frame that did not leave is a counter gap the partner would treat as an attack: stop here.
@@ -2787,7 +2805,7 @@ class PeerSessionManager(
             if (essential) fail(current, ErrorCode.PEER_CONNECTION_FAILED)
             return
         }
-        val sealed = session.cipher.seal(SessionChannel.Control, ControlCodec.encode(message))
+        val sealed = session.cipher.seal(SessionChannel.Control, ControlCodec.encode(message, peerMinor(current)))
         val frame = (sealed as? Outcome.Success)?.value
         val sent = frame != null && connection.send(SessionChannel.Control, frame)
         // A sealed frame that did not leave leaves a counter gap the partner would treat as an attack: stop here.

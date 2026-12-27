@@ -225,7 +225,11 @@ object HandshakeCodec {
     }
 }
 
-/** What the partner's app can do (PROTOCOL.md section 5); later minors may add fields at the end. */
+/**
+ * What the partner's app can do (PROTOCOL.md section 5); later minors may add fields at the end. [features] holds all
+ * 64 feature bits (ProtocolFeatures): bits 0 to 31 travel in every Caps, bits 32 to 63 only in the minor-2 extension
+ * (ADR-107), so a partner on minor 1 or older never announces or learns them.
+ */
 data class Capabilities(val appVersionCode: Long, val protocolMinor: Int, val features: Long)
 
 /** Media state the partner shows in the call UI (camera off, muted). */
@@ -286,15 +290,30 @@ object ControlCodec {
     private const val CAMERA = 2
     private const val U32_MAX = 0xFFFF_FFFFL
 
-    fun encode(message: ControlMessage): ByteArray = when (message) {
+    /**
+     * The protocol minor from which Caps may carry the trailing u32 of feature bits 32 to 63 (ADR-107, PROTOCOL.md
+     * sections 5 and 10).
+     */
+    const val CAPS_EXTENSION_MINOR = 2
+
+    /** Caps without the extension: type, app version code (u32), minor (u8), feature bits 0 to 31 (u32). */
+    const val CAPS_SIZE = 1 + Int.SIZE_BYTES + 1 + Int.SIZE_BYTES
+
+    /** Caps with the extension: [CAPS_SIZE] then feature bits 32 to 63 (u32). */
+    const val CAPS_EXTENDED_SIZE = CAPS_SIZE + Int.SIZE_BYTES
+
+    /**
+     * Encodes [message] for a partner whose authenticated handshake minor is [peerMinor]; the session passes the
+     * lower of the partner's minor and its own, so a phone never writes a form it does not speak itself. Only Caps
+     * depends on it (ADR-107): from [CAPS_EXTENSION_MINOR] on it always carries the extension (feature bits 32 to 63,
+     * zero or not, so its size never depends on which features are on); to an older partner it is the short form,
+     * and bits 32 to 63 are dropped (masked, never clamped), so a partner that cannot know them is never told them.
+     * O(size).
+     */
+    fun encode(message: ControlMessage, peerMinor: Int): ByteArray = when (message) {
         ControlMessage.Ready -> byteArrayOf(READY.toByte())
         ControlMessage.Hangup -> byteArrayOf(HANGUP.toByte())
-        is ControlMessage.Caps -> WireWriter(1 + Int.SIZE_BYTES + 1 + Int.SIZE_BYTES)
-            .u8(CAPS)
-            .u32(message.capabilities.appVersionCode.coerceIn(0, U32_MAX))
-            .u8(message.capabilities.protocolMinor.coerceIn(0, BYTE_MAX))
-            .u32(message.capabilities.features.coerceIn(0, U32_MAX))
-            .toByteArray()
+        is ControlMessage.Caps -> encodeCaps(message.capabilities, extended = peerMinor >= CAPS_EXTENSION_MINOR)
         is ControlMessage.Media -> byteArrayOf(
             MEDIA.toByte(),
             ((if (message.state.microphoneOn) MICROPHONE else 0) or (if (message.state.cameraOn) CAMERA else 0))
@@ -308,21 +327,37 @@ object ControlCodec {
         }
     }
 
+    private fun encodeCaps(capabilities: Capabilities, extended: Boolean): ByteArray {
+        val writer = WireWriter(if (extended) CAPS_EXTENDED_SIZE else CAPS_SIZE)
+            .u8(CAPS)
+            .u32(capabilities.appVersionCode.coerceIn(0, U32_MAX))
+            .u8(capabilities.protocolMinor.coerceIn(0, BYTE_MAX))
+            .u32(capabilities.features and U32_MAX)
+        if (extended) writer.u32(capabilities.features ushr Int.SIZE_BITS)
+        return writer.toByteArray()
+    }
+
     /**
      * Total. From a sender on this minor or older, known types must have exactly their size and defined bits
      * (anything else is rejected). From a newer minor (PROTOCOL.md section 10), known types may carry extra
      * trailing fields and Media extra flag bits, which are ignored, and unknown types are reported, not failed, so
      * old phones keep working. The ignored bytes are skipped, never copied.
+     *
+     * Caps (ADR-107): when both [senderMinor] and [ownMinor] are at least [CAPS_EXTENSION_MINOR], every sender
+     * writes the extension, so its four bytes are required (the short form is PROTOCOL_TRUNCATED: one encoding per
+     * value, and a dropped extension never reads as "bits 32 to 63 off"). From a sender that is not newer anything
+     * beyond is PROTOCOL_TRAILING_BYTES; from a newer sender later fields are skipped. From an older sender only the
+     * short form is valid. [ownMinor] is
+     * this build's minor; only a test that models an older build passes another value. O(size).
      */
-    fun decode(bytes: ByteArray, senderMinor: Int): Outcome<DecodedControl> {
-        val newer = senderMinor > ProtocolVersion.MINOR
+    fun decode(bytes: ByteArray, senderMinor: Int, ownMinor: Int = ProtocolVersion.MINOR): Outcome<DecodedControl> {
+        val newer = senderMinor > ownMinor
+        val extension = senderMinor >= CAPS_EXTENSION_MINOR && ownMinor >= CAPS_EXTENSION_MINOR
         return parseWire(bytes) { reader ->
             val decoded = when (val type = reader.u8()) {
                 READY -> DecodedControl.Message(ControlMessage.Ready)
                 HANGUP -> DecodedControl.Message(ControlMessage.Hangup)
-                CAPS -> DecodedControl.Message(
-                    ControlMessage.Caps(Capabilities(reader.u32(), reader.u8(), reader.u32())),
-                )
+                CAPS -> DecodedControl.Message(ControlMessage.Caps(readCaps(reader, extension)))
                 MEDIA -> {
                     val bits = reader.u8()
                     if (!newer && bits and (MICROPHONE or CAMERA).inv() != 0) throw fieldError()
@@ -340,6 +375,19 @@ object ControlCodec {
             if (newer) reader.skip(reader.remaining)
             decoded
         }
+    }
+
+    /**
+     * The short form, then the extension whenever both minors allow it (missing bytes are PROTOCOL_TRUNCATED, whatever
+     * the sender's minor). Anything left after that is the caller's: trailing bytes from a sender that is not newer
+     * are refused by [parseWire], and skipped from a newer one.
+     */
+    private fun readCaps(reader: WireReader, extension: Boolean): Capabilities {
+        val appVersionCode = reader.u32()
+        val minor = reader.u8()
+        val low = reader.u32()
+        val high = if (extension) reader.u32() else 0L
+        return Capabilities(appVersionCode, minor, (high shl Int.SIZE_BITS) or low)
     }
 
     private const val BYTE_MAX = 0xFF

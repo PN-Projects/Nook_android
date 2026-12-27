@@ -18,6 +18,7 @@ import nook.core.storage.db.SettingEntity
 import nook.core.storage.db.StickerDao
 import nook.core.storage.db.StickerEntity
 import nook.core.storage.db.TransferDao
+import nook.feature.chat.pins.PinCollections
 
 /**
  * One atomic piece of chat storage work, run by the chat engine's single writer. Every call is blocking and runs
@@ -106,6 +107,9 @@ interface ChatTx {
 
     /** Removes a message with its reactions (its attachment row too, by cascade). */
     fun remove(id: String): Boolean
+
+    /** ADR-108 amendment (review L1): message [id] is pinned (present in the pins collection). O(log n). */
+    fun pinned(id: String): Boolean
 
     /** The earliest disappearing deadline, or null. O(log n). */
     fun nextDeadline(): Long?
@@ -271,6 +275,8 @@ private class RoomChatTx(database: NookDatabase) : ChatTx {
     override fun expired(now: Long, limit: Int) = chat.expired(now, limit)
 
     override fun remove(id: String) = chat.remove(id) > 0
+
+    override fun pinned(id: String): Boolean = chat.sharedItemPresent(PinCollections.pins.text, id)
 
     override fun nextDeadline(): Long? = chat.nextDeadline()
 }

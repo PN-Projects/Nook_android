@@ -23,7 +23,7 @@ class ProtocolFeaturesTest {
         features.forEach { (name, value) ->
             assertEquals("$name is a single bit", 1, java.lang.Long.bitCount(value))
             val bit = java.lang.Long.numberOfTrailingZeros(value)
-            assertTrue("$name is a protocol feature bit (16 to 31), not a codec bit", bit in FIRST_BIT..LAST_BIT)
+            assertTrue("$name is a protocol feature bit (16 to 63), not a codec bit", bit in FIRST_BIT..LAST_BIT)
         }
         val shared = features.entries.groupBy({ it.value }, { it.key }).filterValues { it.size > 1 }
         assertTrue("one bit, one meaning: $shared", shared.isEmpty())
@@ -52,8 +52,34 @@ class ProtocolFeaturesTest {
         assertEquals(frozen, features.mapValues { java.lang.Long.numberOfTrailingZeros(it.value) })
     }
 
+    /**
+     * ADR-107: the table covers bits 0 to 63. Bits 0 to 15 are codec bits, 16 to 31 travel in every Caps, 32 to 63
+     * only in the minor-2 extension. A feature on 32 to 63 is added to the frozen table like any other; until then
+     * they are reserved (none is assigned by ADR-107 itself).
+     */
+    @Test
+    fun `every bit from 0 to 63 has at most one meaning`() {
+        val byBit = features.entries.groupBy({ java.lang.Long.numberOfTrailingZeros(it.value) }, { it.key })
+        (0..LAST_BIT).forEach { bit ->
+            val names = byBit[bit].orEmpty()
+            assertTrue("bit $bit has one meaning at most: $names", names.size <= 1)
+            if (bit < FIRST_BIT) assertTrue("bit $bit is a codec bit: $names", names.isEmpty())
+        }
+        assertEquals("the table has no bit outside 0 to 63", features.size, byBit.values.sumOf { it.size })
+    }
+
+    @Test
+    fun `has works on every one of the 64 bits`() {
+        (0..LAST_BIT).forEach { bit ->
+            val feature = 1L shl bit
+            assertTrue("bit $bit", ProtocolFeatures.has(feature or 1L, feature))
+            assertTrue("bit $bit among all", ProtocolFeatures.has(-1L, feature))
+            assertTrue("bit $bit absent", !ProtocolFeatures.has(feature.inv(), feature))
+        }
+    }
+
     private companion object {
         const val FIRST_BIT = 16
-        const val LAST_BIT = 31
+        const val LAST_BIT = 63
     }
 }

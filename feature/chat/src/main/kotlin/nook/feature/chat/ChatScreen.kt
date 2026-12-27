@@ -106,6 +106,16 @@ import nook.core.stickers.ui.StickerCache
 import nook.core.stickers.ui.StickerImage
 import nook.core.storage.db.MessageKind
 import nook.core.storage.db.SystemLines
+import nook.feature.chat.pins.ChatMarksViewModel
+import nook.feature.chat.pins.MarkMenu
+import nook.feature.chat.pins.MarkProblem
+import nook.feature.chat.pins.MarkProblemLine
+import nook.feature.chat.pins.MarksPage
+import nook.feature.chat.pins.PinActions
+import nook.feature.chat.pins.PinnedBar
+import nook.feature.chat.pins.PinnedPage
+import nook.feature.chat.pins.PinnedRow
+import nook.feature.chat.pins.StarredPage
 import nook.feature.chat.voice.HoldToRecordHint
 import nook.feature.chat.voice.HoldToRecordMic
 import nook.feature.chat.voice.LocalVoiceNotes
@@ -134,7 +144,10 @@ class ChatChrome(
     val banners: @Composable () -> Unit = {},
     val menu: List<ChatMenuEntry> = emptyList(),
     val attach: List<ChatMenuEntry> = emptyList(),
-)
+) {
+    /** The same chrome with chat's own [entry] first in the overflow (ADR-108: Starred messages). */
+    fun withMenuEntry(entry: ChatMenuEntry): ChatChrome = ChatChrome(calls, banners, listOf(entry) + menu, attach)
+}
 
 /**
  * The conversation, the app's home (ADR-074, UX_SPEC.md section 3.6): the header with the partner, presence and
@@ -150,6 +163,7 @@ fun ChatScreen(
     stickers: ChatStickers? = null,
     chrome: ChatChrome = ChatChrome(),
     voiceNotes: VoiceNoteViewModel = hiltViewModel(),
+    marks: ChatMarksViewModel = hiltViewModel(),
 ) {
     val items by viewModel.items.collectAsStateWithLifecycle()
     val waiting by viewModel.waiting.collectAsStateWithLifecycle()
@@ -175,6 +189,28 @@ fun ChatScreen(
     AskForNotifications(hidden)
     // ADR-059: a message its sender protected keeps the window secure while it can be on screen.
     if (items.any { it.protectsWindow }) ProtectFromCapture()
+    // ADR-108: pins (both phones) and stars (this phone), the pages over the conversation, and jumps to a message.
+    val pinned by marks.pinned.collectAsStateWithLifecycle()
+    val starredIds by marks.starredIds.collectAsStateWithLifecycle()
+    val markProblem by marks.problem.collectAsStateWithLifecycle()
+    var page by rememberSaveable { mutableStateOf<MarksPage?>(null) }
+    val jump = rememberJump(viewModel)
+    val pinActions = PinActions(
+        onJump = { id ->
+            page = null
+            jump.go(id)
+        },
+        onUnpin = marks::unpin,
+        onShowAll = { page = MarksPage.Pinned },
+    )
+    if (page != null) {
+        MarksPages(page, pinned, pinActions, marks, partnerName) { page = null }
+        return
+    }
+    val markMenu = rememberMarkMenu(pinned, starredIds, marks)
+    val starredEntry = ChatMenuEntry(stringResource(R.string.chat_starred_title), NookIcons.Star) {
+        page = MarksPage.Starred
+    }
     var replyTo by remember { mutableStateOf<ChatItem?>(null) }
     var editing by remember { mutableStateOf<ChatItem?>(null) }
     val flow = remember { StickerFlow() }
@@ -195,8 +231,9 @@ fun ChatScreen(
             .safeDrawingPadding()
             .imePadding(),
     ) {
-        Header(presence, typing, partnerName, onOpenSpace, media, chrome)
+        Header(presence, typing, partnerName, onOpenSpace, media, chrome.withMenuEntry(starredEntry))
         Pinned {
+            PinnedRegion(pinned, pinActions, markProblem, jump.missed, marks::dismissProblem)
             chrome.banners()
             if (alert) Notice(stringResource(R.string.chat_security_alert))
             if (busy) Notice(stringResource(R.string.media_preparing))
@@ -219,6 +256,9 @@ fun ChatScreen(
                 },
                 sticker = sticker,
                 modifier = Modifier.weight(1f),
+                marks = markMenu,
+                jump = jump,
+                partnerName = partnerName,
             )
         }
         if (waiting > 0) Notice(pluralStringResource(R.plurals.chat_waiting, waiting, waiting))
@@ -262,6 +302,70 @@ fun ChatScreen(
     }
     stickers?.let { StickerOverlays(it, flow, media, sendSticker) }
     deleteOffer?.let { DeleteOriginalOffer(it, media) }
+}
+
+/** The page open over the conversation (ADR-108): all pins, or the starred messages. */
+@Composable
+private fun MarksPages(
+    page: MarksPage?,
+    pinned: List<PinnedRow>,
+    actions: PinActions,
+    marks: ChatMarksViewModel,
+    partnerName: String,
+    onBack: () -> Unit,
+) {
+    when (page) {
+        MarksPage.Pinned -> PinnedPage(pinned, actions, onBack)
+        MarksPage.Starred -> {
+            val starred by marks.starred.collectAsStateWithLifecycle()
+            StarredPage(starred, partnerName, actions.onJump, { marks.unstar(it) }, onBack)
+        }
+        null -> Unit
+    }
+}
+
+/**
+ * A request to show one message (ADR-108): it is made part of the loaded window when it is close enough, then the list
+ * scrolls to it ([Messages]). When it is further back than the window can grow, no longer here, or does not appear
+ * within [JUMP_WAIT_MILLIS], [missed] shows a calm line for a few seconds.
+ */
+@Stable
+internal class JumpState {
+    var target by mutableStateOf<String?>(null)
+        private set
+    var missed by mutableStateOf(false)
+
+    fun go(id: String) {
+        missed = false
+        target = id
+    }
+
+    fun done() {
+        target = null
+    }
+
+    fun miss() {
+        target = null
+        missed = true
+    }
+}
+
+@Composable
+private fun rememberJump(viewModel: ChatViewModel): JumpState {
+    val jump = remember { JumpState() }
+    LaunchedEffect(jump.target) {
+        val id = jump.target ?: return@LaunchedEffect
+        if (viewModel.items.value.none { it.id == id } && !viewModel.reveal(id)) return@LaunchedEffect jump.miss()
+        delay(JUMP_WAIT_MILLIS)
+        if (jump.target == id) jump.miss()
+    }
+    LaunchedEffect(jump.missed) {
+        if (jump.missed) {
+            delay(MISSED_LINGER_MILLIS)
+            jump.missed = false
+        }
+    }
+    return jump
 }
 
 /** ADR-086: something the partner wrote apart arrives at the next session. */
@@ -497,6 +601,45 @@ private fun Notice(text: String) {
     }
 }
 
+/**
+ * ADR-108: a pin or a star asked for a message: once it is loaded, [arrive] scrolls to it and lights it as a quote
+ * does. O(n) per window change while a request waits.
+ */
+@Composable
+private fun FollowJump(jump: JumpState, items: List<ChatItem>, arrive: (Int, String) -> Unit) {
+    LaunchedEffect(jump.target, items) {
+        val id = jump.target ?: return@LaunchedEffect
+        val index = items.indexOfFirst { it.id == id }
+        if (index < 0) return@LaunchedEffect
+        jump.done()
+        arrive(index, id)
+    }
+}
+
+/** ADR-108: the pinned bar, a pin or star refusal, and a jump that could not reach its message. */
+@Composable
+private fun PinnedRegion(
+    pinned: List<PinnedRow>,
+    actions: PinActions,
+    problem: MarkProblem?,
+    missed: Boolean,
+    onDismiss: () -> Unit,
+) {
+    PinnedBar(pinned, actions)
+    problem?.let { MarkProblemLine(it, onDismiss) }
+    if (missed) Notice(stringResource(R.string.chat_jump_unavailable))
+}
+
+/** ADR-108: what the action card needs to offer Pin or Unpin and Star or Unstar. O(p) once per pin change. */
+@Composable
+private fun rememberMarkMenu(pinned: List<PinnedRow>, starred: Set<String>, marks: ChatMarksViewModel): MarkMenu =
+    MarkMenu(
+        pinned = remember(pinned) { pinned.mapTo(HashSet()) { it.messageId } },
+        starred = starred,
+        onPin = { id, pin -> if (pin) marks.pin(id) else marks.unpin(id) },
+        onStar = { id, star -> if (star) marks.star(id) else marks.unstar(id) },
+    )
+
 /** Rows of one kind share composition slots as the list scrolls (ADR-085). */
 private fun ChatItem.rowType(): Int = when {
     system -> ROW_SYSTEM
@@ -515,22 +658,29 @@ private fun Messages(
     onEdit: (ChatItem) -> Unit,
     sticker: StickerActions,
     modifier: Modifier,
+    marks: MarkMenu,
+    jump: JumpState,
+    partnerName: String,
 ) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     // A tapped quote scrolls to its original when it is loaded and lights it up briefly. O(n) once, on the tap.
     var flash by remember { mutableStateOf<String?>(null) }
-    val showQuoted: (String) -> Unit = { id ->
-        val index = items.indexOfFirst { it.id == id }
-        if (index >= 0) {
-            scope.launch {
-                list.animateScrollToItem(index)
-                flash = id
-                delay(FLASH_MILLIS)
-                if (flash == id) flash = null
-            }
+    // Runs in the screen's scope, so clearing a jump request does not cancel the scroll.
+    val goTo: (Int, String, Boolean) -> Unit = { index, id, animate ->
+        scope.launch {
+            if (animate) list.animateScrollToItem(index) else list.scrollToItem(index)
+            flash = id
+            delay(FLASH_MILLIS)
+            if (flash == id) flash = null
         }
     }
+    val showQuoted: (String) -> Unit = { id ->
+        val index = items.indexOfFirst { it.id == id }
+        if (index >= 0) goTo(index, id, true)
+    }
+    val reduceMotion = Nook.motion.reduceMotion
+    FollowJump(jump, items) { index, id -> goTo(index, id, !reduceMotion) }
     // Newest first with a reversed layout: the newest message sits at the bottom, next to the composer.
     LaunchedEffect(list, items.size) {
         snapshotFlow { list.firstVisibleItemIndex == 0 }.collect { atNewest -> if (atNewest) viewModel.markRead() }
@@ -576,7 +726,7 @@ private fun Messages(
                 Column {
                     shape.day?.let { DatePill(it) }
                     if (item.system) {
-                        SystemLine(item)
+                        SystemLine(item, partnerName)
                     } else {
                         Bubble(
                             item = item,
@@ -589,6 +739,7 @@ private fun Messages(
                             sticker = sticker,
                             highlighted = flash == item.id,
                             onQuote = showQuoted,
+                            marks = marks,
                         )
                     }
                 }
@@ -674,8 +825,14 @@ private fun JumpToNewest(unread: Int, onClick: () -> Unit, modifier: Modifier) {
  * notices (ADR-101) say whose phone noticed the capture.
  */
 @Composable
-private fun SystemLine(item: ChatItem) {
-    val text = systemLineText(item.body, item.mine)?.let { stringResource(it) } ?: return
+private fun SystemLine(item: ChatItem, partnerName: String) {
+    val text = when (val line = systemLineText(item.body, item.mine)) {
+        null -> return
+        // ADR-108: the partner's name when it is known, never anything of the message.
+        R.string.chat_line_pin_partner -> partnerName.trim().takeIf { it.isNotEmpty() }
+            ?.let { stringResource(line, it) } ?: stringResource(R.string.chat_line_pin_partner_unnamed)
+        else -> stringResource(line)
+    }
     Box(Modifier.fillMaxWidth().padding(vertical = Nook.spacing.xs), contentAlignment = Alignment.Center) {
         Text(
             text = text,
@@ -700,6 +857,9 @@ internal fun systemLineText(body: String?, mine: Boolean): Int? = when (body) {
     SystemLines.RESTORE_CANCELLED -> R.string.chat_line_restore_cancelled.takeIf { mine }
     SystemLines.CAPTURE_SCREENSHOT -> captureLine(mine, recording = false)
     SystemLines.CAPTURE_RECORDING -> captureLine(mine, recording = true)
+    // ADR-108: local lines, only ever written by this phone (own rows); an incoming one shows nothing.
+    SystemLines.PIN_MINE -> R.string.chat_line_pin_mine.takeIf { mine }
+    SystemLines.PIN_PARTNER -> R.string.chat_line_pin_partner.takeIf { mine }
     else -> null
 }
 
@@ -730,6 +890,7 @@ private fun Bubble(
     sticker: StickerActions,
     highlighted: Boolean = false,
     onQuote: (String) -> Unit = {},
+    marks: MarkMenu? = null,
 ) {
     var menu by remember { mutableStateOf(false) }
     var revealed by remember(item.id) { mutableStateOf(false) }
@@ -780,7 +941,8 @@ private fun Bubble(
             onDismiss = { menu = false },
             onReply = onReply,
             onEdit = onEdit,
-            sticker = sticker
+            sticker = sticker,
+            marks = marks,
         )
     }
 }
@@ -838,6 +1000,7 @@ private fun Menu(
     onReply: () -> Unit,
     onEdit: () -> Unit,
     sticker: StickerActions,
+    marks: MarkMenu? = null,
 ) {
     val context = LocalContext.current
     // A card in Nook's surface: the reactions as one pill row, then the actions with icons, delete last in the
@@ -865,6 +1028,7 @@ private fun Menu(
                 SensitiveClipboard.copy(context, item.body.orEmpty()).also { onDismiss() }
             }
         }
+        marks?.let { MarkMenuActions(item, it, onDismiss) }
         StickerMenuActions(item, sticker, onDismiss)
         if (item.mine && item.attachment == null && item.sticker == null) {
             Action(R.string.chat_edit, NookIcons.Edit) { onEdit().also { onDismiss() } }
@@ -897,6 +1061,30 @@ private fun ReactionBar(chosen: String?, onReact: (String) -> Unit) {
                 Text(emoji, style = Nook.type.title)
             }
         }
+    }
+}
+
+/**
+ * ADR-108: Pin or Unpin (a message of the current pairing that is not deleted and not a system line,
+ * [ChatItem.pinnable]; both phones see it), then Star or Unstar (this phone only; never a protected, view-once or
+ * disappearing message, nor one outside the current pairing, [ChatItem.starrable]).
+ */
+@Composable
+private fun MarkMenuActions(item: ChatItem, marks: MarkMenu, onDismiss: () -> Unit) {
+    if (!item.pinnable) return
+    val pinned = item.id in marks.pinned
+    Action(if (pinned) R.string.chat_unpin else R.string.chat_pin, NookIcons.Pin) {
+        marks.onPin(item.id, !pinned)
+        onDismiss()
+    }
+    if (!item.starrable) return
+    val starred = item.id in marks.starred
+    Action(
+        if (starred) R.string.chat_unstar else R.string.chat_star,
+        if (starred) NookIcons.StarFilled else NookIcons.Star,
+    ) {
+        marks.onStar(item.id, !starred)
+        onDismiss()
     }
 }
 
@@ -1309,4 +1497,6 @@ private fun Pinned(content: @Composable () -> Unit) {
 private const val PINNED_SHARE = 0.4f
 
 private const val FLASH_MILLIS = 1_200L
+private const val JUMP_WAIT_MILLIS = 3_000L
+private const val MISSED_LINGER_MILLIS = 4_000L
 private const val DATE_LINGER_MILLIS = 1_000L

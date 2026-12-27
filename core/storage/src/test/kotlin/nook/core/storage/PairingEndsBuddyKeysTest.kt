@@ -42,6 +42,12 @@ class PairingEndsBuddyKeysTest {
     }
 
     @Test
+    fun `resetting a pairing deletes the stars, which would name the next partner as the author`() {
+        // ADR-108 item 9: RestoreDaoTest checks the same on SQLite.
+        assertTrue(body("resetPairingData")!!.contains("deleteStars()"))
+    }
+
+    @Test
     fun `every transaction that deletes the partner row resets the pairing, but the restore swap`() {
         val deleting = Regex("suspend fun (\\w+)\\(").findAll(source).map { it.groupValues[1] }.distinct().filter {
             val body = body(it) ?: return@filter false

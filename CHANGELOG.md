@@ -2,6 +2,40 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## More Room for Feature Bits (2026-12-25)
+
+### Changed
+- **Protocol minor 2** (ADR-107). Caps can now carry 64 feature bits: bits 32 to 63 ride a trailing u32 that is sent only to a partner whose Nook also speaks minor 2, so later features can be switched on per session without running out of bits. Nothing changes for people. For a pair where one phone has an older Nook (minor 1), what is checked is: the control channel in a two-phone session test with one phone modelled as minor 1, and that every message this build sends on any channel passes an older phone's strict checks (the chat, transfer, signaling and pairing formats are unchanged since v0.41.0). Such a phone treats every frame from this build as from a newer version and therefore checks it less strictly; this is stated in ADR-107 and shown not to be relied on.
+- The Caps encoder masks bits it may not send instead of clamping them, so it can never announce features by accident.
+- A partner on the same minor must send Caps in exactly the long form; the short form from it is refused, so one value has one encoding.
+- The session manager refuses a protocol minor above this build's (or below zero) when it is built, not when a handshake starts.
+
+### Added
+- Tests: Caps golden bytes for both forms and for a minor-1 Caps, refusals of wrong lengths and trailing bytes, a 64-bit round-trip property, fuzzing, and a two-phone session test (a minor-1 partner never receives the long form; a minor-2 pair exchanges bits 32 and up); every chat, chat-frame, transfer, control, signaling and pairing type this build sends, with every flag, decoded strictly as from a minor-1 sender; the session manager's minor check.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones, and not against an installed older build or frames recorded from one (the older build is modelled in tests, and only partly: its handshake, Caps and control codec are minor 1, its other channels are this build's code).
+
+## Pinned and Starred Messages (2026-12-25)
+
+### Added
+- **Pinned messages** (ADR-108, COUPLE_FEATURES.md D5). Pin a message from its options and it shows in a slim bar under the chat header on both phones, with "1 of 3" and one line of it; tap to jump to the message, tap again for the next pin, or open the list of all pins. Up to 20 pins; past that Nook asks you to unpin one first. Only the message's identifier (which includes the time it was written) and the time it was pinned travel to your partner's phone, never its words or media. A protected, view-once or disappearing message shows only "Pinned message". A message deleted for both is unpinned on both phones. Pinning adds a quiet line, "You pinned a message", without the message.
+- **Starred messages** (ADR-108). Star a message from its options and find it again under "Starred messages" in the chat's menu, newest first, tap to jump. Stars stay on this phone and your partner is not told. Up to 1,000 stars. Protected, view-once and disappearing messages cannot be starred.
+- Pins work with a partner on an older Nook too: theirs simply waits until they update, and nothing else stops syncing.
+- Database schema 10 adds the starred messages table.
+
+### Security review fixes
+- **Only messages of your current pairing can be pinned or starred.** A message kept from an earlier pairing or brought back from an archive offers neither, and is refused if asked, so its identifier and the time inside it never reach your partner. A pin from your partner naming a message this phone does not hold in this pairing is ignored: it shows nothing and adds no line until the message arrives.
+- **"[Partner] pinned a message" lines are bounded:** only for messages this phone holds, each pin once, and at most three an hour, so pinning and unpinning over and over cannot fill the chat.
+- **Pinning a message that is already pinned adds no "You pinned a message" line.**
+- **A pinned disappearing message is unpinned even if Nook was locked or closed when it disappeared:** the phone notes it when the message goes and unpins it at the next chance.
+- **Stars end with the pairing:** removing your partner deletes every star, and the Starred page never lists an earlier partner's message under your current partner's name.
+- A pin removed and made again is not announced again while this phone remembers it (the docs said otherwise).
+- **Re-review fixes:** a pin is checked against your current pairing in the same step that saves it, so removing your partner at that moment can never leave it waiting for the next one; nothing shared is saved while no partner is verified; pins of messages this phone does not have no longer count toward its 20 (they only show once their message arrives); during a restore, pin changes wait and an unpin noted for a disappeared message is done once the restore finishes.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The instrumented migration test for schema 10 and the instrumented database checks of the pairing filter and the star deletion were not run.
+
 ## Restore of Shared Collections, Scope and Delay (2026-12-25)
 
 ### Added

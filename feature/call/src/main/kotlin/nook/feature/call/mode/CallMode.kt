@@ -148,8 +148,12 @@ object CallModePolicy {
     fun windowSecure(mode: CallMode?, screenshotsAllowed: Boolean, otherProtections: Int): Boolean =
         mode == CallMode.Private || !screenshotsAllowed || otherProtections > 0
 
-    /** A consented snapshot (COUPLE_FEATURES.md H1, not built yet) is never offered in a Private call. */
-    fun snapshotAllowed(state: CallModeState): Boolean = state.active != CallMode.Private
+    /**
+     * A consented snapshot (COUPLE_FEATURES.md H1, ADR-119) is never offered in a Private call, nor in a Sleep call
+     * (audio only, no camera). The call extras' gate (CallExtrasGate) applies the same rule.
+     */
+    fun snapshotAllowed(state: CallModeState): Boolean =
+        state.active != CallMode.Private && state.active != CallMode.Sleep
 
     /**
      * Every call screen, Sleep included, keeps the screen on (security review H-1). A screen timeout stops the

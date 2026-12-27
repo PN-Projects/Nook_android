@@ -13,9 +13,9 @@ import nook.core.protocol.wire.parseWire
  * Feature bits a phone announces in its session capabilities (PROTOCOL.md section 5, Caps), all 64 of them in one
  * Long. Bits 0 to 15 belong to video codec support; protocol features start at bit 16. Bits 0 to 31 travel in every
  * Caps; bits 32 to 63 only in the minor-2 Caps extension (ADR-107), so a partner on minor 1 or older never sees them
- * and a feature on one of them is simply absent there. Bit 32 is on-screen text (ADR-113); 33 to 63 are reserved. A
- * bit is only ever acted on when the partner sent it, so an older partner (which never sets it, and ignores it) is
- * never sent a message type it would refuse.
+ * and a feature on one of them is simply absent there. Bit 32 is on-screen text (ADR-113) and bit 35 the call extras
+ * (ADR-119); 33, 34 and 36 to 63 are reserved. A bit is only ever acted on when the partner sent it, so an older
+ * partner (which never sets it, and ignores it) is never sent a message type it would refuse.
  */
 object ProtocolFeatures {
     /** Shared collections sync (PROTOCOL.md section 12) inside the chat ratchet (ADR-066). */
@@ -104,6 +104,14 @@ object ProtocolFeatures {
      * sends type 2 only to a partner that announced both, and a type 2 from a partner that did not is malformed.
      */
     const val OVERLAY_TEXT = 1L shl 32
+
+    /**
+     * Call extras on the overlay channel (PROTOCOL.md section 9.3, ADR-119): overlay type 3 (the consented snapshot's
+     * ask, answer and cancel, and hold hands) and type 4 (a sticker identity over video). Needs [OVERLAY]. A phone
+     * never sends type 3 or 4 to a partner whose Caps of the session lacked it, and type 3 or 4 from such a partner
+     * is malformed (the overlay goes off for that session). Bits 32 to 63 travel only in the Caps extension (ADR-107).
+     */
+    const val CALL_EXTRAS = 1L shl 35
 
     /** True when every bit of [feature] is set in [features]; works for all 64 bits, the sign bit (63) included. */
     fun has(features: Long, feature: Long): Boolean = features and feature == feature

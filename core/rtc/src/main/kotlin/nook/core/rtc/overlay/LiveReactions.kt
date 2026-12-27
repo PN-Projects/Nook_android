@@ -4,7 +4,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -61,6 +60,10 @@ class LiveReactions(
     private val clock: NookClock,
     private val random: SecureRandomSource,
     scope: CoroutineScope,
+    /** Readers of the other overlay types (ADR-119), each owning its own type bytes; at most a handful. */
+    private val extensions: Set<OverlayExtension> = emptySet(),
+    /** The one refusal record, shared with every [OverlayExtension] (ADR-119 item 3); only this class writes it. */
+    val refusal: OverlayRefusal = OverlayRefusal(),
 ) {
     private val events = MutableSharedFlow<LiveReaction>(
         extraBufferCapacity = EVENT_BUFFER,
@@ -80,8 +83,8 @@ class LiveReactions(
     )
     internal val inboundTexts: SharedFlow<InboundText> = texts.asSharedFlow()
 
-    /** The session whose partner sent a malformed overlay message: no more reactions in it, either way. */
-    private val refusedEpoch = MutableStateFlow<Int?>(null)
+    /** The session whose partner sent a malformed overlay message: nothing more on the overlay in it, either way. */
+    private val refusedEpoch: StateFlow<Int?> = refusal.refusedEpoch
 
     /**
      * Whether a reaction sent now could be seen: a confirmed session whose partner announced the overlay, whose overlay
@@ -162,10 +165,17 @@ class LiveReactions(
         val fresh = link != null && link.epoch == item.epoch && refusedEpoch.value != item.epoch &&
             now - item.receivedAtNanos <= STALE_NANOS
         if (!fresh || !receiveBucket.tryAcquire(now)) return false
+        // ADR-119: a type another reader owns goes to it, after the same checks; O(e) over the few extensions.
+        val type = if (item.payload.isEmpty()) -1 else item.payload[0].toInt() and BYTE_MASK
+        val extension = extensions.firstOrNull { it.owns(type) }
+        if (extension != null) {
+            if (!extension.accept(item.epoch, item.payload)) refuse(item.epoch)
+            return false
+        }
         val message = when (val decoded = OverlayCodec.decode(item.payload)) {
             is Outcome.Success -> decoded.value
             is Outcome.Failure -> {
-                refusedEpoch.value = item.epoch
+                refuse(item.epoch)
                 return false
             }
         }
@@ -182,7 +192,7 @@ class LiveReactions(
     private fun acceptText(epoch: Int, message: OverlayMessage.Text): Boolean {
         val features = transport.partnerFeatures.value
         if (features?.epoch != epoch || !ProtocolFeatures.has(features.features, ProtocolFeatures.OVERLAY_TEXT)) {
-            refusedEpoch.value = epoch
+            refuse(epoch)
             return false
         }
         return texts.tryEmit(InboundText(epoch, message.text))
@@ -191,6 +201,14 @@ class LiveReactions(
     /** O(1): whether the overlay of [link]'s session can carry anything now (for [LiveText]). */
     internal fun usableNow(link: ChatLink): Boolean =
         usable(link, transport.partnerFeatures.value, refusedEpoch.value, transport.overlayClosed.value)
+
+    /**
+     * Malformed input of any type: the overlay is off for [epoch], here, in [LiveText] and in every extension, which
+     * all read the one [refusal] (ADR-090 item 5, ADR-119 item 3). Every refusal path comes through here.
+     */
+    private fun refuse(epoch: Int) {
+        refusal.refuse(epoch)
+    }
 
     /** Somewhere across the middle, so the emoji never clips at an edge. Decoration only. */
     private fun position(): Int =
@@ -206,6 +224,7 @@ class LiveReactions(
         const val STREAM_COUNT = 5
         const val STREAM_SPACING_MILLIS = 200L
         private const val STALE_NANOS = STALE_MILLIS * 1_000_000L
+        private const val BYTE_MASK = 0xFF
         private const val MIN_POSITION = 12
         private const val MAX_POSITION = 88
 

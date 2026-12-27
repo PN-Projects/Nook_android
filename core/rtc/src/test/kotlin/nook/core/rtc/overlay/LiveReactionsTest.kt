@@ -150,6 +150,81 @@ class LiveReactionsTest {
         assertTrue(live.accept(inbound(reaction(ReactionKind.Heart), EPOCH + 1)))
     }
 
+    /** ADR-119: a reader of other overlay types, recording what it was handed and answering as told. */
+    private class RecordingExtension(private val answer: Boolean = true) : OverlayExtension {
+        val accepted = ArrayList<ByteArray>()
+
+        override fun owns(type: Int): Boolean = type == 3 || type == 4
+
+        override fun accept(epoch: Int, payload: ByteArray): Boolean {
+            accepted += payload.copyOf()
+            return answer
+        }
+    }
+
+    @Test
+    fun anExtensionsTypesGoToItAfterTheSameChecksAndNeverFloatAsReactions() = runTest {
+        val transport = FakeOverlay()
+        val extension = RecordingExtension()
+        val live = LiveReactions(transport, clock, SeededRandomSource(), backgroundScope, setOf(extension))
+        runCurrent()
+        assertFalse(live.accept(inbound(byteArrayOf(3, 4, 1))))
+        assertEquals(listOf(listOf<Byte>(3, 4, 1)), extension.accepted.map { it.toList() })
+        assertTrue("an owned type is not malformed", live.available.value)
+        assertFalse("another session's payload never reaches it", live.accept(inbound(byteArrayOf(4, 1), EPOCH + 1)))
+        val stale = inbound(byteArrayOf(3, 4, 1))
+        clock.advanceMillis(LiveReactions.STALE_MILLIS + 1)
+        assertFalse(live.accept(stale))
+        assertEquals("only the fresh, same-session payload went to it", 1, extension.accepted.size)
+        assertTrue("a reaction still floats", live.accept(inbound(reaction(ReactionKind.Heart))))
+    }
+
+    @Test
+    fun theOverlaysLimiterCoversTheExtensionsTypesToo() = runTest {
+        val extension = RecordingExtension()
+        val live = LiveReactions(FakeOverlay(), clock, SeededRandomSource(), backgroundScope, setOf(extension))
+        repeat(FLOOD) { live.accept(inbound(byteArrayOf(3, 4, 1))) }
+        assertEquals(LiveReactions.RECEIVE_BURST, extension.accepted.size)
+    }
+
+    @Test
+    fun anExtensionsRefusalTurnsTheWholeOverlayOffAndAMalformedReactionRefusesForTheExtensionToo() = runTest {
+        val refusing = RecordingExtension(answer = false)
+        val transport = FakeOverlay()
+        val live = LiveReactions(transport, clock, SeededRandomSource(), backgroundScope, setOf(refusing))
+        runCurrent()
+        live.accept(inbound(byteArrayOf(3, 9)))
+        runCurrent()
+        assertFalse(live.available.value)
+        assertEquals(EPOCH, live.refusal.refusedEpoch.value)
+        val listening = RecordingExtension()
+        val other = LiveReactions(FakeOverlay(), clock, SeededRandomSource(), backgroundScope, setOf(listening))
+        other.accept(inbound(byteArrayOf(1, 9, 0)))
+        assertEquals("a malformed reaction refuses the one shared record", EPOCH, other.refusal.refusedEpoch.value)
+        val third = RecordingExtension()
+        val unowned = LiveReactions(FakeOverlay(), clock, SeededRandomSource(), backgroundScope, setOf(third))
+        unowned.accept(inbound(byteArrayOf(2, 1)))
+        assertEquals("a malformed text is refused as before", EPOCH, unowned.refusal.refusedEpoch.value)
+        assertTrue(third.accepted.isEmpty())
+    }
+
+    /**
+     * Security review M3: there is one refusal record. A text from a partner that never announced on-screen text
+     * (ADR-113's own refusal path) refuses the record every extension reads, and nothing more reaches an extension.
+     */
+    @Test
+    fun anUngatedTextRefusesTheSharedRecordTheExtensionsRead() = runTest {
+        val extension = RecordingExtension()
+        val refusal = OverlayRefusal()
+        val live = LiveReactions(FakeOverlay(), clock, SeededRandomSource(), backgroundScope, setOf(extension), refusal)
+        assertTrue(live.refusal === refusal)
+        val text = (OverlayCodec.encode(OverlayMessage.Text("hi")) as Outcome.Success).value
+        assertFalse(live.accept(inbound(text)))
+        assertEquals("the partner's Caps lacked bit 32: the overlay is refused", EPOCH, refusal.refusedEpoch.value)
+        live.accept(inbound(byteArrayOf(3, 4, 1)))
+        assertTrue("nothing more reaches an extension in that session", extension.accepted.isEmpty())
+    }
+
     @Test
     fun aClosedOverlayHidesReactionsForThatSessionOnly() = runTest {
         val transport = FakeOverlay()

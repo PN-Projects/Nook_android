@@ -50,6 +50,8 @@ Priority marks: P0 required for v1, P1 for v1.1, P2 later.
 
 **B5. Hold hands (P1).** On a shared screen, both place a finger on a glowing hand shape at the same time; when both are touching, the screen glows warmly and both phones play a synchronized, gentle haptic. Works only when connected. Releasing fades out. Uses the overlay channel.
 
+Status (2026-12-27, ADR-119): built on the call screen as a heart to press and hold (not a separate shared screen): while both hold, both screens glow and beat a gentle lub-dub through the system's touch feedback; it stops the moment either lets go. Presence pings at most 2 Hz on overlay type 3, behind Caps bit 35. JVM tests only.
+
 **B6. Touch canvas (P1).** A live shared canvas where each finger trace appears and fades on both screens (like drawing on a window). A "keep" button saves the final drawing to the vault. Uses the overlay channel and the shared canvas engine.
 
 **B7. Good morning and good night rituals (P1).** A configurable gentle ritual: a one-tap "Good night" that sends a sticker plus optionally dims the app and starts a Sleep call (see F). An optional, off-by-default streak counter shows consecutive days of both partners doing the ritual.
@@ -134,7 +136,11 @@ Status (ADR-096): Private call and Sleep call are built, with Movie night reacha
 
 **H1. Consented snapshot (P1).** Either partner can propose "Take a photo of us". The partner sees a prompt and accepts, a three-second countdown runs, and a side-by-side image is produced on each phone and saved to the local vault only. Disabled in Private call mode and never available for the partner's video without a fresh acceptance each time. There is no call recording feature, by design.
 
+Status (2026-12-27, ADR-119): built, without the side-by-side composite: after a fresh Accept and the countdown each phone takes one still of its own camera and both are exchanged as protected attachments, kept only in the vault. Never in a Private or Sleep call, while covered or with the camera off. Ask and answer on overlay type 3 behind Caps bit 35, 30-second answer window. JVM tests only.
+
 **H2. Stickers and reactions over video (P1).** Floating reactions and stickers over the call tiles as overlay events.
+
+Status (2026-12-27): reactions are built (ADR-090); stickers over the call are built (ADR-119): overlay type 4 carries only the sticker's identity, the receiver shows it only if it holds it, never sensitive or locked-pack stickers, rate-limited and never kept. JVM tests only.
 
 **H3. Call me when free (P0).** A request that the partner sees as a quiet card and optionally as a neutral notification when connected; it clears when a call starts. *Status (ADR-093): built in Our space; the card's Call starts a voice call; it clears on both phones when a call connects, when taken back, or after 12 hours.*
 

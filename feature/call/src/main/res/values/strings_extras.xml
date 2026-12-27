@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ADR-119: the call extras (consented snapshot, stickers over video, hold hands). Calm copy, no claims beyond fact. -->
+<resources>
+    <string name="call_snapshot_take">Take a photo together</string>
+    <string name="call_snapshot_asked_title">Take a photo together?</string>
+    <string name="call_snapshot_asked_body">Your partner asks. If you accept, after a short countdown each phone takes one photo with its own camera. Both photos go into your conversation and are kept only in Nook\'s vault, never in your gallery. Each phone shows them with screenshots blocked (best effort: another camera can still capture the screen).</string>
+    <string name="call_snapshot_accept">Accept</string>
+    <string name="call_snapshot_decline">Not now</string>
+    <string name="call_snapshot_asking">Asking your partner…</string>
+    <string name="call_snapshot_cancel">Cancel</string>
+    <string name="call_snapshot_stop">Stop</string>
+    <string name="call_snapshot_countdown">Photo in %1$d</string>
+    <string name="call_snapshot_capturing">Taking the photo…</string>
+    <string name="call_snapshot_declined">Your partner said not now.</string>
+    <string name="call_snapshot_no_answer">No answer, so no photo was taken.</string>
+    <string name="call_snapshot_partner_unavailable">Your partner\'s phone can\'t take a photo right now.</string>
+    <string name="call_snapshot_cancelled">The photo was called off.</string>
+    <string name="call_snapshot_not_now">Not now: a photo together needs your camera on and the call screen open, outside a Private or Sleep call, and not covered.</string>
+    <string name="call_snapshot_saved">Your photo is in your conversation and kept only in Nook\'s vault. Your partner\'s phone shows it with screenshots blocked (best effort: another camera can still capture the screen).</string>
+    <string name="call_snapshot_failed">The photo could not be taken. Nothing was saved.</string>
+    <string name="call_snapshot_intro_title">Before your first photo or video</string>
+    <string name="call_snapshot_intro_body">What is protected: no server can read what you send, and Nook never saves it to your gallery or the cloud.\n\nWhat is not: a screenshot or a photo of the screen taken by the other person, harmful apps on either phone, or a copy you already had in your own gallery.\n\nTwo habits matter most: take photos and videos inside Nook, and keep both phones locked, updated and free of apps you do not know.</string>
+    <string name="call_snapshot_intro_ok">I understand</string>
+    <string name="call_stickers_open">Stickers over video</string>
+    <string name="call_stickers_close">Close stickers</string>
+    <string name="call_stickers_send">Send sticker %1$d</string>
+    <string name="call_stickers_empty">Stickers you use show here. Sensitive stickers and locked packs never do.</string>
+    <string name="call_sticker_partner">Your partner sent a sticker</string>
+    <string name="call_sticker_mine">Your sticker</string>
+    <string name="call_hold_hands">Hold hands: press and hold the heart</string>
+    <string name="call_hold_let_go">Let go of the heart</string>
+    <string name="call_hold_partner_waiting">Your partner is holding the heart</string>
+    <string name="call_hold_joined">Holding hands</string>
+</resources>

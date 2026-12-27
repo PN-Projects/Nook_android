@@ -11,10 +11,13 @@ import nook.core.protocol.chat.ChatFrames
 import nook.core.protocol.history.HistoryCodec
 import nook.core.protocol.history.RestoreCodec
 import nook.core.protocol.mailbox.MailboxCodec
+import nook.core.protocol.overlay.CallExtrasCodec
+import nook.core.protocol.overlay.CallExtrasMessage
 import nook.core.protocol.overlay.OverlayCodec
 import nook.core.protocol.overlay.OverlayMessage
 import nook.core.protocol.overlay.OverlayText
 import nook.core.protocol.overlay.ReactionKind
+import nook.core.protocol.overlay.SnapshotReply
 import nook.core.protocol.pairing.Invitation
 import nook.core.protocol.pairing.InvitationCodec
 import nook.core.protocol.pairing.PairingEnvelope
@@ -233,6 +236,20 @@ class ProtocolFuzzTest {
             (OverlayCodec.encode(OverlayMessage.Text(text)) as Outcome.Success).value
         }
         fuzz("overlay", seeds) { input -> OverlayCodec.decode(input) }
+    }
+
+    /** ADR-119: overlay types 3 and 4, the call extras. */
+    @Test
+    fun `call extras parser survives mutation`() {
+        val seeds = listOf(
+            CallExtrasMessage.SnapshotAsk(1L),
+            CallExtrasMessage.SnapshotAnswer(Long.MIN_VALUE, SnapshotReply.Accept),
+            CallExtrasMessage.SnapshotAnswer(2L, SnapshotReply.Unavailable),
+            CallExtrasMessage.SnapshotCancel(-3L),
+            CallExtrasMessage.Hold(true),
+            CallExtrasMessage.Sticker(ByteArray(CallExtrasCodec.HASH_SIZE) { it.toByte() }),
+        ).map(CallExtrasCodec::encode)
+        fuzz("call-extras", seeds) { input -> CallExtrasCodec.decode(input) }
     }
 
     @Test

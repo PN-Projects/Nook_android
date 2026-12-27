@@ -10,6 +10,8 @@ dependencies {
     implementation(project(":core:rtc"))
     implementation(project(":core:signaling"))
     implementation(project(":core:storage"))
+    // ADR-119: the person's own stickers float over the call (never sensitive or locked-pack ones).
+    implementation(project(":core:stickers"))
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.process)

@@ -2,6 +2,17 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Call Extras: Consented Snapshot, Stickers Over Video, Hold Hands (2026-12-25)
+
+### Added
+- **Take a photo together** (ADR-119, COUPLE_FEATURES.md H1). During a video call either of you can ask; the other phone shows a fresh question every time, with Accept and Not now, and nothing happens without that Accept. After a three-second countdown each phone takes one photo with its own camera (never the other's video). Both photos go into your conversation and are kept only in Nook's vault with their metadata stripped, never in the gallery; each phone shows them with screenshots blocked (best effort: another camera can still capture the screen). A question nobody answers lapses after 30 seconds. It is never offered in a Private or Sleep call, while covered or with your camera off, and covering, making the call private, picture in picture or leaving the call screen stops a countdown at once, so the countdown and its Stop are always in sight. Accept works only from 0.6 seconds after the question appears.
+- **Stickers over video** (COUPLE_FEATURES.md H2, FR-STK-16 part). Your own stickers float over your partner's view of you, like reactions. Only the sticker's identity is sent, and your partner sees it only if their phone already holds that sticker. Sensitive stickers and stickers in locked packs never appear in the tray and are never sent. Rate-limited; nothing is kept; reduced motion shows them in place.
+- **Hold hands** (COUPLE_FEATURES.md B5). Press and hold the heart on the call screen; while you both hold, both phones glow softly and beat a gentle heartbeat, following your phone's touch-feedback setting. It stops the moment either of you lets go. TalkBack's activation toggles it.
+- **Protocol.** Caps bit 35 and overlay types 3 and 4 (PROTOCOL.md section 9.3). A phone never sends either to a partner without bit 35, and treats either from such a partner as malformed (the overlay goes off for that call). Every type 3 and 4 payload is padded to 122 bytes, the size of an on-screen text, so a frame's size does not say which extra it is; the overlay's per-message bound stays 128 bytes.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. Taking a frame from a real camera, the photo's encode, the heartbeat haptics, the glow and the screens have not been seen on a device.
+
 ## More Games and Decks (2026-12-25)
 
 ### Added

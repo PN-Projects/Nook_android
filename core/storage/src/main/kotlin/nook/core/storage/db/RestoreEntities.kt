@@ -236,6 +236,25 @@ object SystemLines {
 
     /** ADR-108: "[Partner] pinned a message", written by this phone when the partner's pin arrives; local only. */
     const val PIN_PARTNER = "pin.partner"
+
+    /**
+     * ADR-106 (LOCATION_SHARING.md section 10): live location lines, written by this phone only as own rows and never
+     * sent; they carry no coordinate, no place and no duration. Started and ended name this phone's own share.
+     */
+    const val LOCATION_STARTED = "location.started"
+    const val LOCATION_ENDED = "location.ended"
+
+    /** ADR-106: the partner's share started or ended, as this phone saw it. */
+    const val LOCATION_PARTNER_STARTED = "location.partnerStarted"
+    const val LOCATION_PARTNER_ENDED = "location.partnerEnded"
+
+    /** ADR-106: a one-time snapshot ("Share once") sent by this phone, or received from the partner. */
+    const val LOCATION_SENT_ONCE = "location.sentOnce"
+    const val LOCATION_PARTNER_ONCE = "location.partnerOnce"
+
+    /** ADR-106: this phone asked for the partner's location, or the partner asked for this phone's. */
+    const val LOCATION_ASKED = "location.asked"
+    const val LOCATION_PARTNER_ASKED = "location.partnerAsked"
 }
 
 /** The current pairing epoch, as SQL (ADR-071 item 2): 0 until the first unpairing. */

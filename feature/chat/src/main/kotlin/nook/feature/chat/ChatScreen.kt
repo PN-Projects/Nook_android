@@ -850,6 +850,7 @@ private fun SystemLine(item: ChatItem, partnerName: String) {
  * The text of a System line, or null to show nothing. Restore lines are only ever written by this phone (own rows):
  * an incoming row with a restore code, which only a partner could have made, shows nothing, so a partner can never
  * show a safety-code or restore line here (fail closed, rule 3). Capture lines come from either phone (ADR-101).
+ * Location lines (ADR-106) are own rows too, and carry no coordinate.
  */
 internal fun systemLineText(body: String?, mine: Boolean): Int? = when (body) {
     SystemLines.RESTORE_IDENTITY_CHANGED -> R.string.chat_line_restore_identity_changed.takeIf { mine }
@@ -860,6 +861,15 @@ internal fun systemLineText(body: String?, mine: Boolean): Int? = when (body) {
     // ADR-108: local lines, only ever written by this phone (own rows); an incoming one shows nothing.
     SystemLines.PIN_MINE -> R.string.chat_line_pin_mine.takeIf { mine }
     SystemLines.PIN_PARTNER -> R.string.chat_line_pin_partner.takeIf { mine }
+    // ADR-106: location lines are own rows only, like the restore lines: a partner can never show one here.
+    SystemLines.LOCATION_STARTED -> R.string.chat_line_location_started.takeIf { mine }
+    SystemLines.LOCATION_ENDED -> R.string.chat_line_location_ended.takeIf { mine }
+    SystemLines.LOCATION_PARTNER_STARTED -> R.string.chat_line_location_partner_started.takeIf { mine }
+    SystemLines.LOCATION_PARTNER_ENDED -> R.string.chat_line_location_partner_ended.takeIf { mine }
+    SystemLines.LOCATION_SENT_ONCE -> R.string.chat_line_location_sent_once.takeIf { mine }
+    SystemLines.LOCATION_PARTNER_ONCE -> R.string.chat_line_location_partner_once.takeIf { mine }
+    SystemLines.LOCATION_ASKED -> R.string.chat_line_location_asked.takeIf { mine }
+    SystemLines.LOCATION_PARTNER_ASKED -> R.string.chat_line_location_partner_asked.takeIf { mine }
     else -> null
 }
 

@@ -129,6 +129,12 @@ class FoundationSmokeTest {
             Manifest.permission.FOREGROUND_SERVICE_CAMERA,
             // Call quality (M4A, ADR-063): Wi-Fi and CPU locks held only during a call.
             Manifest.permission.WAKE_LOCK,
+            // Live location, part 1 (ADR-106): while-in-use location asked at the first share, and the typed
+            // permission of the visible location service. This list predates several later permissions (it is
+            // stale against config/manifest/permission-allowlist.txt); refreshing it needs a device run.
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            "android.permission.FOREGROUND_SERVICE_LOCATION",
             "${context.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
         )
         assertEquals(expected, info.requestedPermissions.orEmpty().toSet())

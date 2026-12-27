@@ -7,6 +7,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
 import nook.core.common.error.ErrorCode
+import nook.core.storage.location.LocationKeys
 import nook.core.storage.sharing.SharedItem
 
 /** Complexity targets from DATA_MODEL.md section 2 are stated on each query. */
@@ -310,9 +311,11 @@ interface PairingDao {
         // blob (its sealed transfer key) came from the partner that is going. Here, so every path that ends a
         // pairing (removal, replacement and a rolled-back verification) deletes them (security re-review L2). The
         // partner's whole blob this phone keeps survives a replacement for a while, and goes with an unpairing.
+        // Location (ADR-106): an own share and the grid offset belong to this partner only.
         deleteSettings(
             ChatSettingKeys.PAIRING_SCOPED + SharedSettingKeys.PAIRING_SCOPED + RestoreKeys.PAIRING_SCOPED +
-                TogetherKeys.PAIRING_SCOPED + SharedItem.PAIRING_SCOPED_KEYS + BuddyKeys.ENDS_WITH_PAIRING,
+                TogetherKeys.PAIRING_SCOPED + SharedItem.PAIRING_SCOPED_KEYS + BuddyKeys.ENDS_WITH_PAIRING +
+                LocationKeys.PAIRING_SCOPED,
         )
         upsertSetting(SettingEntity(ChatSettingKeys.CHANGES_SENT_AT, now.toString()))
         deleteSharedOps()

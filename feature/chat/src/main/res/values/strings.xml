@@ -24,6 +24,15 @@
     <string name="chat_line_capture_recording_mine">A screen recording on your phone showed Nook. Nook tries to tell your partner when your phones connect.</string>
     <string name="chat_line_capture_screenshot_partner">Your partner\'s phone noticed a screenshot of Nook</string>
     <string name="chat_line_capture_recording_partner">Your partner\'s phone noticed a screen recording of Nook</string>
+    <!-- ADR-106: live location lines, without coordinates, places or times. -->
+    <string name="chat_line_location_started">You started sharing your location</string>
+    <string name="chat_line_location_ended">Your location sharing ended</string>
+    <string name="chat_line_location_partner_started">Your partner started sharing their location with you</string>
+    <string name="chat_line_location_partner_ended">Your partner\'s location sharing ended</string>
+    <string name="chat_line_location_sent_once">You shared your location once</string>
+    <string name="chat_line_location_partner_once">Your partner shared their location once</string>
+    <string name="chat_line_location_asked">You asked for your partner\'s location</string>
+    <string name="chat_line_location_partner_asked">Your partner asked for your location</string>
     <string name="chat_empty_title">Say hello</string>
     <string name="chat_empty">Nothing here yet. Only your partner\'s phone can read what you write.</string>
     <string name="chat_security_alert">Nook refused a message that did not come from the phone you verified. Your conversation is still end-to-end encrypted. If this keeps happening, check your partner\'s safety words in Settings.</string>

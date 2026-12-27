@@ -6,7 +6,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.runtime.Composable
@@ -76,6 +78,10 @@ import nook.feature.chat.ChatMenuEntry
 import nook.feature.chat.ChatScreen
 import nook.feature.chat.ChatStickers
 import nook.feature.chat.ChatViewModel
+import nook.feature.location.LocationBanner
+import nook.feature.location.LocationIcons
+import nook.feature.location.LocationScreen
+import nook.feature.location.LocationStatusCard
 import nook.feature.lock.AppLockController
 import nook.feature.lock.PanicLock
 import nook.feature.lock.PanicSettings
@@ -311,6 +317,9 @@ private enum class Page(val verified: Boolean = false) {
     Sealed(true),
     Lists(true),
     Play(true),
+
+    /** ADR-106: live location rides the session's location channel with a verified partner only. */
+    Location(true),
 }
 
 /**
@@ -388,6 +397,7 @@ private fun PairedScreens(
         Page.Sealed -> SealedScreen(hiltViewModel(), onBack = pages::close)
         Page.Lists -> ListsScreen(hiltViewModel(), onBack = pages::close)
         Page.Play -> PlayScreen(hiltViewModel(), onBack = pages::close)
+        Page.Location -> LocationScreen(hiltViewModel(), onBack = pages::close)
         Page.Vault ->
             VaultScreen(hiltViewModel(), viewModel.lockFreshness, onBack = pages::close, makeSticker = vaultSticker)
         Page.Settings -> {
@@ -429,6 +439,7 @@ private fun PairedScreens(
                     onSpace = { space = true },
                     onVault = { pages.open(Page.Vault) },
                     onSealed = { pages.open(Page.Sealed) },
+                    onLocation = { pages.open(Page.Location) },
                 ) {
                     pages.open(Page.Settings)
                 },
@@ -465,8 +476,19 @@ private fun OurSpace(
         callPanel = { RoomCallPanel(call, enabled = verified, onMovieNight = startWatch.takeIf { verified }) },
         // Pulses and "Can you talk?" ride the chat ratchet, which runs only with a verified partner. A partner's
         // "call me when you're free" calls through the same entry as the header's voice button (ADR-093).
-        together = { if (verified) TogetherPanel(hiltViewModel(), onCall = rememberVoiceCall(call)) },
-        banners = { Restoring(viewModel) },
+        together = {
+            if (verified) {
+                TogetherPanel(hiltViewModel(), onCall = rememberVoiceCall(call))
+                // ADR-106: what is shared in each direction, and the way to the Location page.
+                Spacer(Modifier.height(Nook.spacing.md))
+                LocationStatusCard(hiltViewModel(), onOpen = { pages.open(Page.Location) })
+            }
+        },
+        banners = {
+            Restoring(viewModel)
+            // ADR-106: while any share runs, in either direction, with this phone's one-tap Stop.
+            if (verified) LocationBanner(hiltViewModel(), onOpen = { pages.open(Page.Location) })
+        },
         countdown = if (verified) {
             { NextCountdownCard(hiltViewModel(), onOpen = { pages.open(Page.Countdowns) }) }
         } else {
@@ -516,6 +538,7 @@ private fun chatChrome(
     onSpace: () -> Unit,
     onVault: () -> Unit,
     onSealed: () -> Unit,
+    onLocation: () -> Unit,
     onSettings: () -> Unit,
 ): ChatChrome {
     var microphoneDenied by rememberSaveable { mutableStateOf(false) }
@@ -525,6 +548,7 @@ private fun chatChrome(
     val vault = stringResource(R.string.home_vault)
     val settings = stringResource(R.string.home_settings)
     val sealed = stringResource(R.string.chat_attach_sealed)
+    val location = stringResource(nook.feature.location.R.string.location_title)
     return ChatChrome(
         calls = {
             CallHeaderButtons(
@@ -538,6 +562,8 @@ private fun chatChrome(
         banners = {
             CallStrip(call, microphoneDenied)
             WatchBanner(watch)
+            // ADR-106: while any share runs, in either direction, with this phone's one-tap Stop.
+            LocationBanner(hiltViewModel(), onOpen = onLocation)
             Restoring(viewModel)
             // One offer at a time (ADR-085): the Companion Link offer waits while a restore banner shows.
             val restoring by viewModel.restore.collectAsStateWithLifecycle()
@@ -546,6 +572,7 @@ private fun chatChrome(
         menu = listOf(
             ChatMenuEntry(watchTogether, NookIcons.Watch, startWatch),
             ChatMenuEntry(space, NookIcons.Heart, onSpace),
+            ChatMenuEntry(location, LocationIcons.Pin, onLocation),
             ChatMenuEntry(vault, NookIcons.Vault, onVault),
             ChatMenuEntry(settings, NookIcons.Settings, onSettings),
         ),

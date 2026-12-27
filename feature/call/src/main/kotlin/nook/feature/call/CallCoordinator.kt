@@ -49,6 +49,8 @@ import nook.core.rtc.ChatInbound
 import nook.core.rtc.ChatLink
 import nook.core.rtc.ChatSend
 import nook.core.rtc.ChatTransport
+import nook.core.rtc.LocationInbound
+import nook.core.rtc.LocationTransport
 import nook.core.rtc.OverlayInbound
 import nook.core.rtc.OverlayTransport
 import nook.core.rtc.PartnerFeatures
@@ -147,7 +149,7 @@ class CallCoordinator(
     /** ADR-084: keeps a session that is up while something is on its way after Nook leaves the screen. */
     private val delivery: DeliveryHold? = null,
 
-) : QualityControls, ChatTransport, TransferTransport, WatchTransport, OverlayTransport {
+) : QualityControls, ChatTransport, TransferTransport, WatchTransport, OverlayTransport, LocationTransport {
     /** The signaling stack of one listening period; everything here is zeroed or closed by [close]. */
     private class Listening(
         val keys: LocalIdentityKeys,
@@ -230,13 +232,13 @@ class CallCoordinator(
         device = device?.state ?: MutableStateFlow(DeviceState()),
         // Shared sync (ADR-066), attachments (ADR-068), stickers (ADR-070), history checks (ADR-071), restore
         // (ADR-072), restored media (ADR-073), Watch Together in both modes (ADR-075, ADR-076), together signals
-        // (ADR-087), live reactions (ADR-090), capture notices (ADR-101), restored shared collections (ADR-103) and
-        // buddy backup (ADR-104): all ride the session's own channels.
+        // (ADR-087), live reactions (ADR-090), capture notices (ADR-101), restored shared collections (ADR-103),
+        // buddy backup (ADR-104) and live location (ADR-106): all ride the session's own channels.
         localFeatures = ProtocolFeatures.SHARED_SYNC or ProtocolFeatures.ATTACHMENTS or ProtocolFeatures.STICKERS or
             ProtocolFeatures.HISTORY or ProtocolFeatures.RESTORE or ProtocolFeatures.RESTORE_MEDIA or
             ProtocolFeatures.WATCH or ProtocolFeatures.WATCH_STREAM or ProtocolFeatures.TOGETHER or
             ProtocolFeatures.OVERLAY or ProtocolFeatures.CAPTURE_NOTICE or ProtocolFeatures.RESTORE_SHARED or
-            ProtocolFeatures.BUDDY,
+            ProtocolFeatures.BUDDY or ProtocolFeatures.LOCATION,
         statusFeatures = {
             when {
                 !alertsOn() -> 0L
@@ -388,6 +390,12 @@ class CallCoordinator(
     override val overlayClosed: StateFlow<Int?> get() = manager.overlayClosed
 
     override suspend fun sendOverlay(epoch: Int, payload: ByteArray): ChatSend = manager.sendOverlay(epoch, payload)
+
+    override val locationInbound: Flow<LocationInbound> get() = manager.locationInbound
+
+    override val locationClosed: StateFlow<Int?> get() = manager.locationClosed
+
+    override suspend fun sendLocation(epoch: Int, payload: ByteArray): ChatSend = manager.sendLocation(epoch, payload)
 
     override fun setStreaming(active: Boolean) = manager.setStreaming(active)
 

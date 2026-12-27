@@ -2,6 +2,34 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Live Location, Part 1 (2026-12-25)
+
+### Added
+- **Share your location live** (ADR-106, M9E). For 15 minutes, 1 hour, 4 hours, 8 hours, 24 hours, until midnight, or a custom length, never more than 24 hours. Extend it, change how precise it is, or stop it with one tap at any time.
+- **Choose how precise.** Exact; Approximate, a point within about 600 m that stays the same while you stay in one area (your partner can see when you move into another area, a little after you do); or City only, within about 16 km.
+- **Share once and ask.** Send a single snapshot, or ask for your partner's location. They choose how long and how precisely, or decline. "Never accept location requests" and "Pause location features" are on the Location screen; "Pause all sharing" pauses location too.
+- **Always visible.** While you share, a notification says who sees your location and when it ends, with Stop. Discreet mode shortens it to "Location sharing is on" but never hides it. Both phones show a banner while any share runs, and Our space shows a location card.
+- **Seeing your partner.** A radar shows how far away and in which direction (when you turn on "Use my position for distance", which never leaves your phone), how precise and how fresh the position is, and says when their location went quiet. There are no maps and no map downloads; "Open in another maps app" is there if you want it, after a warning.
+- **Ends on time on both phones.** Each phone ends the share at its end time by itself, and your partner's phone then deletes the position and the short trail it kept in memory. A share survives Nook being closed by the system until its end. Chat shows when sharing started and ended, never where.
+- Location is read through Android's own location service only, slower when you are still or your battery is below 15 percent (and both phones show that), and only while the notification shows. Nook never asks for location all the time. Updates travel only while both phones are connected (Caps bit 31, the location channel); nothing is kept on a server, and a relay, if your connection uses one, passes on only encrypted bytes.
+
+### Fixed (security re-review, before release)
+- **Nothing restarts by itself.** If Android closes Nook while you share, sharing does not come back on its own: Nook shows "Your location sharing was interrupted. Resume sharing?" with Resume and Stop, and nothing is shared until you tap Resume. If you force-stop Nook, sharing simply ends.
+- **A stop holds even if saving fails.** If Nook cannot save that you stopped, it erases what it had saved instead, so an older record can never bring a share back.
+- **Precision that is the same every time.** Approximate now puts a place in the same area whatever route led there, with area edges in places only your two phones' pairing decides, and shows a change of area a little after you cross it. It is within about 600 m; City only within about 16 km. Approximate and City send at one steady pace whether you are still or moving.
+- **Stops get through.** A stop is sent again each time your phones connect until the share would have ended, and your partner stopping it also ends a share that was interrupted.
+- Share once stops looking for your position as soon as you leave the Location screen.
+
+### Fixed (security review, before release)
+- **A stop is final.** A share you stopped while Nook was locked could come back after Android closed Nook. Stopping now records it, even while Nook is locked, before anything else, and a share is only resumed if that record says it is still running.
+- **No sharing without the notification.** Sharing now checks every second, and before every update, that its notification is really on screen. It does not start, and it stops and tells you why, if notifications or the location channel are turned off for Nook. If you swipe the notification away (Android 14 and later), it comes back at once, and nothing is sent until it does.
+- **Ends on time even in deep sleep.** Both phones check the end time against a clock that keeps running while the phone sleeps, so nothing is sent after the end and an ended share cannot be extended back to life.
+- **Stops get through.** A stop that could not be sent is retried, keeps across Nook being closed, and goes out at the next connection; "Stop seeing" works the same way and the share is not shown again.
+- A share that resumes after Android closed Nook while it was locked no longer goes quiet on your partner's phone, a moved clock does not lengthen a share that resumes, and the share sheet says that your partner sees when your battery is low.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones.
+
 ## More Room for Feature Bits (2026-12-25)
 
 ### Changed

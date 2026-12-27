@@ -139,6 +139,15 @@ enum class DomainLabel(val value: String) {
 
     /** The owner's buddy backup key at rest, sealed under the vault key for periodic refresh (ADR-104). */
     VaultBuddyKey("nook/v1/vault/buddy-key"),
+
+    /** The location grid's offsets, HKDF over the pairing's grid seed (ADR-106 amendment). */
+    LocationGridOffset("nook/v1/location/grid-offset"),
+
+    /** The location grid's secret switching margin for one ordered pair of cells, HKDF over the seed (ADR-106). */
+    LocationGridEdge("nook/v1/location/grid-edge"),
+
+    /** Location's stop ledger, outside the database, wrapped under its own no-auth Keystore key (ADR-106 amendment). */
+    WrapLocationLedger("nook/v1/wrap/location-ledger"),
     ;
 
     val bytes: ByteArray get() = value.toByteArray(Charsets.UTF_8)

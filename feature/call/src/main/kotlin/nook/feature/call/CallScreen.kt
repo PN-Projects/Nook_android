@@ -381,7 +381,6 @@ private fun BoxScope.CallOverVideo(
         }
         Spacer(Modifier.weight(1f))
         if (view.covered) Message(stringResource(R.string.call_covered), Nook.colors.onMedia)
-        val veiled by viewModel.veiled.collectAsStateWithLifecycle()
         if (veiled && !view.covered) Message(stringResource(R.string.call_veiled), Nook.colors.onMedia)
         Spacer(Modifier.height(Nook.spacing.md))
         // ADR-114: "Note" only in a running Standard call; the editor closes itself if the call stops offering it.

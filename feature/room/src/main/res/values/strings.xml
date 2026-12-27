@@ -19,4 +19,6 @@
     <string name="room_plans_hint">Dates together and your story so far</string>
     <string name="room_play">Play</string>
     <string name="room_play_hint">Tic-tac-toe and Would you rather, at your own pace</string>
+    <string name="room_doodle">Doodle</string>
+    <string name="room_doodle_hint">Boards you both draw on</string>
 </resources>

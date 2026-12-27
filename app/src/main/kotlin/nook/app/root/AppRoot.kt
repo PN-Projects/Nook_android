@@ -99,6 +99,7 @@ import nook.feature.pairing.ui.PairingRoute
 import nook.feature.planner.countdown.CountdownScreen
 import nook.feature.planner.countdown.NextCountdownCard
 import nook.feature.planner.dates.DateAction
+import nook.feature.planner.doodle.DoodleScreen
 import nook.feature.planner.lists.ListsScreen
 import nook.feature.planner.plans.PlansScreen
 import nook.feature.play.daily.DailyQuestionCard
@@ -337,6 +338,7 @@ private enum class Page(val verified: Boolean = false) {
     Plans(true),
     /** Intimacy Mode, "Just us" (ADR-109): its own lock, pages and secure window inside the page. */
     JustUs(true),
+    Doodle(true),
 }
 
 /**
@@ -423,6 +425,7 @@ private fun PairedScreens(
             onAction = rememberDateStarter(call, watch, onStarted = pages::close),
         )
         Page.JustUs -> JustUsScreen(onBack = pages::close)
+        Page.Doodle -> DoodleScreen(hiltViewModel(), onBack = pages::close)
         Page.Vault ->
             VaultScreen(hiltViewModel(), viewModel.lockFreshness, onBack = pages::close, makeSticker = vaultSticker)
         Page.Settings -> {
@@ -504,6 +507,8 @@ private fun OurSpace(
         onPlans = if (verified) ({ pages.open(Page.Plans) }) else null,
         // ADR-099: games ride the shared engine (chat ratchet), so only with a verified partner.
         onPlay = if (verified) ({ pages.open(Page.Play) }) else null,
+        // ADR-115: doodle boards ride the shared engine (chat ratchet), so only with a verified partner.
+        onDoodle = if (verified) ({ pages.open(Page.Doodle) }) else null,
         // ADR-096: the call modes' Movie night opens Watch together.
         callPanel = { RoomCallPanel(call, enabled = verified, onMovieNight = startWatch.takeIf { verified }) },
         // Pulses and "Can you talk?" ride the chat ratchet, which runs only with a verified partner. A partner's

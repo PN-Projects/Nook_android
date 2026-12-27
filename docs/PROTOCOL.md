@@ -712,6 +712,7 @@ Each feature registers its types from its own Hilt module (ADR-088). Identifiers
 | `0x0203` | feature:chat pinned messages (ADR-108), one singleton collection, one item per pinned message | 1: pin | below |
 | `0x0204` | feature:planner dates (ADR-110), one singleton collection | 1: date, 2: a date's proposal register | below |
 | `0x0205` | feature:planner Our story (ADR-110), one singleton collection | 1: milestone | below |
+| `0x0206` | feature:planner doodle boards (ADR-115), one collection per board in ten fixed places | 1: board header, 2: stroke | below |
 | `0x0601` | feature:intimacy key registers (ADR-109), one register per author, in the clear | 1: this phone's Intimacy public key | below |
 | `0x0602` | feature:intimacy activity (ADR-109), co-edited, sealed under the pair key | 1: session, 2: card position | below |
 | `0x0603` | feature:intimacy stances (ADR-109), one register per author, sealed | 1: heat level and stance | below |
@@ -762,6 +763,20 @@ A value that breaks any of these rules, or has another version, is skipped by th
 - **Frozen item types:** {1, 2}.
 
 **Milestone value (type 0x0205, item type 1, ADR-110).** Big-endian, version 1, nothing may follow, at most 1,386 bytes: version (u8, 1), flags (u8: bit 0 a note follows the title, bit 1 a photo reference follows; other bits zero), source (u8: 0 the person, 1 first message, 2 first call, 3 100 hours on calls, set only when that suggestion was accepted), day (year u16 1900 to 2200, month u8, day u8), title length (u8, 1 to 240) and title (1 to 60 characters), then with bit 0 note length (u16, 1 to 1,120) and note (1 to 280 characters, line feeds allowed), then with bit 1 the photo's vault item identifier (16 bytes; a reference only, the media never travels with it). A phone refuses its own add at 1,000 present milestones and reads at most 2,000. Frozen item types: {1}.
+
+**Doodle board values (type 0x0206, ADR-115).** Board `p` (1 to 10) is the instance of sixteen bytes, all zero but the last, which is `p`; no other instance is read. Items have no position; identifier order is drawing order.
+
+| Item type | Identifier | Value |
+|-----------|------------|-------|
+| 1, board header | all zero | version (u8, 1), exactly 1 byte |
+| 2, stroke | fresh (creation time first) | version (u8, 1), style (u8: bits 0 to 2 ink 0 to 7, bits 3 and 4 width 0 Fine, 1 Medium, 2 Bold; bits 5 to 7 zero), count (varint, 1 to 512), x (varint, 0 to 3071), y (varint, 0 to 4095), then count − 1 steps of zigzag varint dx and dy; at most 2,048 bytes |
+
+- Varints are unsigned LEB128 and must be minimal; every point, the first and each one a step reaches, lies inside the 3,072 × 4,096 unit sheet; nothing may follow. Errors are typed: PROTOCOL_OVERSIZE, PROTOCOL_TRUNCATED, PROTOCOL_UNSUPPORTED_VERSION, PROTOCOL_INVALID_FIELD, PROTOCOL_MALFORMED (a non-minimal varint), PROTOCOL_TRAILING_BYTES. A stroke that breaks a rule is skipped (never shown) but counts toward the bounds.
+- **The author is never on the wire:** the engine's authenticated author of the value tells "mine" from "the partner's"; Undo removes only this phone's own newest stroke.
+- Add-wins set: strokes are added once and never edited. Clear and Delete board are ordinary Removes of what the phone holds (in batches of 64); a stroke added concurrently stays. Drawing re-adds a missing header.
+- **Bounds:** a phone refuses its own stroke once 2,000 strokes are present on the board or their values take 512 KiB, and an eleventh board; it reads the header and at most 4,000 strokes, the first in identifier order, the same on both phones.
+- **Older partner:** a build that does not register 0x0206 never lists it, so it is never sent board operations; boards wait on the drawing phone.
+- **Frozen item types:** {1, 2}, as for 0x5E01 below.
 
 **Sealed letter value (type 0x5E01, item type 1).** The SetValue register of one letter (COUPLE_FEATURES.md C1). Big-endian, nothing may follow, at most 2,013 bytes:
 

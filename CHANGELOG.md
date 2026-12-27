@@ -2,6 +2,19 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Shared Doodle Board (2026-12-25)
+
+### Added
+- **Doodle in Our space** (ADR-115, COUPLE_FEATURES.md D6). Up to 10 boards you both draw on, with three pen widths and eight inks from the Nook palette. Strokes drawn apart reach the other phone the next time you are both online, and both phones end up with the same drawing.
+- **Undo** removes your own last stroke, never your partner's. **Clear board** removes every stroke from both phones after you confirm. **Delete board** frees its place for a new one.
+- Each stroke is simplified (Ramer–Douglas–Peucker, 4 units, about 1.4 pixels) and stored as quantized, delta-encoded points: at most 512 points and 2 KiB a stroke, at most 2,000 strokes and 512 KiB a board. A full board says so calmly and stops taking strokes.
+- Drawing stays smooth on large boards: finished strokes are baked into a cached bitmap and only new strokes are drawn; your stroke stays on screen while it is saved.
+- Boards ride the shared collections engine inside the chat ratchet (shared collection type 0x0206). Who drew a stroke comes from the engine, never from the stroke's bytes.
+- TalkBack reads the board as "Board with 42 strokes"; every pen control is a 48 dp named radio button; reduce motion is honoured.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones, so drawing feel and frame times on devices are not measured.
+
 ## Home Screen Widget and Call Notes (2026-12-25)
 
 ### Added

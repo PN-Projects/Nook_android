@@ -87,7 +87,7 @@ Tamper-evidence: the reveal uses both wall-clock and monotonic checks; if the sy
 **D5. Starred and pinned messages (P1).** Star messages; pin a few to the top of chat ("Our little notes").
 Status (ADR-108): built. Pins are shared (at most 20, a pinned bar under the chat header), and protected, view-once and disappearing messages show no text in them; stars stay on this phone (at most 1,000, a Starred page from the chat's menu). Stars do not yet feed "On this day" (D4).
 
-**D6. Shared doodle and notes board (P1).** A freeform board for drawings, photos and notes both can add to; saved in the encrypted store.
+**D6. Shared doodle and notes board (P1).** A freeform board for drawings, photos and notes both can add to; saved in the encrypted store. Status (ADR-115): drawing boards are built (shared collection 0x0206, up to 10 boards of 2,000 strokes, Undo, Clear, Delete); photos and notes on a board are not.
 
 **D7. Photo widget "Latest from [partner]" (P2).** Opt-in widget showing the latest item the partner marks as widget-safe; sensitive items never appear; shown only when the device is unlocked.
 

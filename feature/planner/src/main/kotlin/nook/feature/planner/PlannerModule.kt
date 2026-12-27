@@ -132,6 +132,7 @@ object PlannerModule {
 
     private val TAG = LogTag.of("Plans")
     private val FAULT = LogEvent.of("plans.scopeFault")
+
     /**
      * The privacy-safe countdown widget (ADR-114), one for the process; injected at launch so it follows the lock and
      * discreet mode whenever Nook runs. It reads countdowns only while content shows. Faults are logged without

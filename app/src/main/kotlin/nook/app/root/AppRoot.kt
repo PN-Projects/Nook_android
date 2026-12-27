@@ -64,12 +64,12 @@ import nook.core.storage.sharing.SharedItem
 import nook.core.update.UpdateState
 import nook.feature.call.CallHeaderButtons
 import nook.feature.call.CallPill
-import nook.feature.call.PartnerVideoBubble
 import nook.feature.call.CallPresence
 import nook.feature.call.CallScreen
 import nook.feature.call.CallStrip
 import nook.feature.call.CallViewModel
 import nook.feature.call.ConnectionSection
+import nook.feature.call.PartnerVideoBubble
 import nook.feature.call.RoomCallPanel
 import nook.feature.call.companion.CompanionOffer
 import nook.feature.call.mode.CallModeOption
@@ -336,6 +336,7 @@ private enum class Page(val verified: Boolean = false) {
     /** ADR-106: live location rides the session's location channel with a verified partner only. */
     Location(true),
     Plans(true),
+
     /** Intimacy Mode, "Just us" (ADR-109): its own lock, pages and secure window inside the page. */
     JustUs(true),
     Doodle(true),

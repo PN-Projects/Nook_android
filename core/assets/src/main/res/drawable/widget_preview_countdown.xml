@@ -3,8 +3,8 @@
      the countdown ring three-quarters full and two quiet bars where the title and "days to go" sit. It shows no
      personal content: no name, no title, no number. Drawn for Nook; Original-Nook in assets/LICENSES.tsv. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="220dp"
-    android:height="96dp"
+    android:width="200dp"
+    android:height="87dp"
     android:viewportWidth="220"
     android:viewportHeight="96">
     <!-- The card: surface with a hairline edge, radius 20. -->

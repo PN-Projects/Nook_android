@@ -476,11 +476,15 @@ class PeerSessionManager(
     private val cancelledInvitations: (SessionNonce) -> Unit = {},
     /**
      * The protocol minor this phone speaks in its handshake, Caps and control codec: always this build's
-     * [ProtocolVersion.MINOR]. Only a test that models an older build passes a lower one (ADR-107); a higher one is
-     * refused when the handshake starts.
+     * [ProtocolVersion.MINOR]. Only a test that models an older build passes a lower one (ADR-107); a higher or
+     * negative one is refused here, at wiring time (HandshakeParameters checks it again when a handshake starts).
      */
     private val protocolMinor: Int = ProtocolVersion.MINOR,
 ) {
+    init {
+        require(protocolMinor in 0..ProtocolVersion.MINOR) { "Invariant: a phone never claims a newer minor" }
+    }
+
     private sealed interface Event {
         data class Command(val command: UserCommand) : Event
 

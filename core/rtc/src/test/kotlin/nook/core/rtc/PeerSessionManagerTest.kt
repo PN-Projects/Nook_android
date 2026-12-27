@@ -622,6 +622,20 @@ class PeerSessionManagerTest {
         }
     }
 
+    @Test
+    fun aMinorAboveThisBuildsOrBelowZeroIsRefusedWhenTheManagerIsBuilt() = runTest {
+        // ADR-107 item 7: the minor seam only ever models an older build; a misconfiguration fails at wiring time,
+        // not halfway through a handshake on the session loop.
+        val (signaling, _) = FakeSignaling.pair()
+        listOf(-1, ProtocolVersion.MINOR + 1).forEach { minor ->
+            val refused = runCatching { Phone(backgroundScope, this, signaling, FakeNetwork(), 1, 2, minor = minor) }
+            assertTrue("minor $minor", refused.exceptionOrNull() is IllegalArgumentException)
+        }
+        (0..ProtocolVersion.MINOR).forEach { minor ->
+            assertNotNull(Phone(backgroundScope, this, signaling, FakeNetwork(), 1, 2, minor = minor).manager)
+        }
+    }
+
     /** The sizes of each sender's sealed control frames, in order; frames pass unchanged. */
     private fun recordSealedControl(world: World): Map<FakeRtcEngine, List<Int>> {
         val sealed = HashMap<FakeRtcEngine, MutableList<Int>>()

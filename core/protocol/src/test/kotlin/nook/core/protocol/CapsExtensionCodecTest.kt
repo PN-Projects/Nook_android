@@ -58,8 +58,10 @@ class CapsExtensionCodecTest {
         val old = MINOR_ONE_HEX.fromHex()
         val expected = Capabilities(41, 1, ProtocolFeatures.SHARED_SYNC or ProtocolFeatures.BUDDY)
         assertEquals(expected, ControlCodec.decode(old, senderMinor = 1).caps())
-        // A minor-2 phone may also send the short form (the extension is optional on receipt).
-        assertEquals(expected, ControlCodec.decode(old, senderMinor = 2).caps())
+        // A newer minor may send the short form (it reads as bits 32 to 63 off) ...
+        assertEquals(expected, ControlCodec.decode(old, senderMinor = 3).caps())
+        // ... but a minor-2 sender always writes the extension: the short form from it is not a second encoding.
+        assertEquals(ErrorCode.PROTOCOL_TRUNCATED, ControlCodec.decode(old, senderMinor = 2).code())
     }
 
     @Test
@@ -76,19 +78,18 @@ class CapsExtensionCodecTest {
         // From a minor-1 sender only the short form is valid.
         assertEquals(ErrorCode.PROTOCOL_TRAILING_BYTES, ControlCodec.decode(long, senderMinor = 1).code())
         assertEquals(ErrorCode.PROTOCOL_TRAILING_BYTES, ControlCodec.decode(short + 0, senderMinor = 1).code())
-        // From a minor-2 sender: 10 or 14 bytes and nothing else.
-        (1 until ControlCodec.CAPS_SIZE).forEach { size ->
+        // From a minor-2 sender: exactly 14 bytes. Every shorter cut, the short form included, is truncated.
+        (1 until ControlCodec.CAPS_EXTENDED_SIZE).forEach { size ->
             assertEquals("size $size", ErrorCode.PROTOCOL_TRUNCATED, ControlCodec.decode(long.copyOf(size), 2).code())
         }
-        (ControlCodec.CAPS_SIZE + 1 until ControlCodec.CAPS_EXTENDED_SIZE).forEach { size ->
-            val partial = long.copyOf(size)
-            assertEquals("size $size", ErrorCode.PROTOCOL_TRAILING_BYTES, ControlCodec.decode(partial, 2).code())
-        }
+        assertEquals(ErrorCode.PROTOCOL_TRUNCATED, ControlCodec.decode(short, senderMinor = 2).code())
         listOf(byteArrayOf(0), ByteArray(4), ByteArray(40)).forEach { garbage ->
             assertEquals(ErrorCode.PROTOCOL_TRAILING_BYTES, ControlCodec.decode(long + garbage, 2).code())
         }
-        // From a newer minor, fields after the extension are skipped, as for every control type.
+        // From a newer minor, fields after the extension are skipped, as for every control type, and a short form
+        // (or one with fewer than four bytes after it) reads as bits 32 to 63 off.
         assertEquals(SAMPLE, ControlCodec.decode(long + ByteArray(5) { 9 }, senderMinor = 3).caps())
+        assertEquals(SAMPLE.features and U32, ControlCodec.decode(short, 3).caps().features)
         assertEquals(SAMPLE.features and U32, ControlCodec.decode(short + byteArrayOf(1, 2), 3).caps().features)
     }
 

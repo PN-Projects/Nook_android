@@ -104,8 +104,15 @@ class MemoryMarkStore : MarkStore {
         return Outcome.Success(result)
     }
 
+    /** Runs after each read of [messages]: a test makes something happen between a check and a write. */
+    var afterRead: () -> Unit = {}
+
     override suspend fun messages(ids: List<String>): Outcome<List<MarkedMessage>> =
-        if (locked) failure(ErrorCode.STORAGE_LOCKED) else Outcome.Success(ids.mapNotNull { messages.value[it] })
+        if (locked) {
+            failure(ErrorCode.STORAGE_LOCKED)
+        } else {
+            Outcome.Success(ids.mapNotNull { messages.value[it] }).also { afterRead() }
+        }
 
     override fun observe(ids: List<String>): Flow<List<MarkedMessage>> =
         messages.map { all -> ids.mapNotNull { all[it] } }

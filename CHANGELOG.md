@@ -17,6 +17,7 @@ All notable changes, one section per milestone (docs/ROADMAP.md). Generated code
 - **A pinned disappearing message is unpinned even if Nook was locked or closed when it disappeared:** the phone notes it when the message goes and unpins it at the next chance.
 - **Stars end with the pairing:** removing your partner deletes every star, and the Starred page never lists an earlier partner's message under your current partner's name.
 - A pin removed and made again is not announced again while this phone remembers it (the docs said otherwise).
+- **Re-review fixes:** a pin is checked against your current pairing in the same step that saves it, so removing your partner at that moment can never leave it waiting for the next one; nothing shared is saved while no partner is verified; pins of messages this phone does not have no longer count toward its 20 (they only show once their message arrives); during a restore, pin changes wait and an unpin noted for a disappeared message is done once the restore finishes.
 
 ### Not verified
 - Checked in JVM tests only; not on emulators or real phones. The instrumented migration test for schema 10 and the instrumented database checks of the pairing filter and the star deletion were not run.

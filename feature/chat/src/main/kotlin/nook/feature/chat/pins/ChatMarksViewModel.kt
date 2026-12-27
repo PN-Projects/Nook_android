@@ -37,21 +37,25 @@ class PinnedRow(
 
     companion object {
         /**
-         * Pins with their messages, in the listing's order (newest pin first). A pin whose message reads as deleted
-         * is left out at once (the keeper unpins it); so is one whose message is not held in this pairing
-         * ([MarkPreview.Missing]): it is ignored, and shows once its message arrives. O(p) with a hash map for
-         * p ≤ [PinLimits.MAX_PINS].
+         * The newest [PinLimits.MAX_PINS] pins whose message this phone holds in the current pairing, in the
+         * listing's order (newest pin first). A pin whose message reads as deleted is left out at once (the keeper
+         * unpins it); so is one whose message is not held in this pairing ([MarkPreview.Missing]): it is ignored,
+         * takes no place among the shown pins, and shows once its message arrives. O(p) with a hash map for
+         * p ≤ [PinLimits.READ].
          */
         fun of(listing: PinListing, messages: List<MarkedMessage>): List<PinnedRow> {
             val byId = messages.associateBy { it.id }
-            return listing.shown.mapNotNull { pin ->
+            return listing.ordered.asSequence().mapNotNull { pin ->
                 val message = byId[pin.messageId]
                 when (val preview = MarkRules.preview(message)) {
                     MarkPreview.Deleted, MarkPreview.Missing -> null
                     else -> PinnedRow(pin.messageId, preview, message?.direction == Direction.Outgoing, pin.byPartner)
                 }
-            }
+            }.take(PinLimits.MAX_PINS).toList()
         }
+
+        /** How many of [listing]'s pins this phone holds in the current pairing: what its bound counts. O(p). */
+        fun heldCount(listing: PinListing, messages: List<MarkedMessage>): Int = of(listing, messages).size
     }
 }
 
@@ -118,7 +122,7 @@ class ChatMarksViewModel @Inject constructor(
 
         internal fun pinnedRows(listing: Flow<PinListing>, marks: MarkStore): Flow<List<PinnedRow>> =
             listing.flatMapLatest { pins ->
-                marks.observe(pins.shown.map { it.messageId }).map { rows -> PinnedRow.of(pins, rows) }
+                marks.observe(pins.ordered.map { it.messageId }).map { rows -> PinnedRow.of(pins, rows) }
             }
 
         internal fun problemOf(code: ErrorCode, full: MarkProblem): MarkProblem = when (code) {

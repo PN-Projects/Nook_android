@@ -83,28 +83,30 @@ class Pin(val messageId: String, val pinnedAtMillis: Long, val byPartner: Boolea
 }
 
 /**
- * What the pinned bar and list read: the [shown] pins, newest pin first (at most [PinLimits.MAX_PINS]), and
- * [present], every present item read (unreadable ones too), which is what pinning checks against the bound.
+ * Every pin read ([ordered], newest pin first, at most [PinLimits.READ]) and [present], every present item read
+ * (unreadable ones too). What this phone shows and counts against its bound are the pins of messages it holds in the
+ * current pairing, worked out with the messages ([PinnedRow.of], [PinStore.pin]); [shown] is the newest
+ * [PinLimits.MAX_PINS] of all of them, the same on both phones once they hold the same items.
  */
-class PinListing(val shown: List<Pin>, val present: Int) {
-    val canPin: Boolean get() = present < PinLimits.MAX_PINS
+class PinListing(val ordered: List<Pin>, val present: Int) {
+    val shown: List<Pin> get() = ordered.take(PinLimits.MAX_PINS)
 
     /** The partner's pins, for the "[Partner] pinned a message" lines. */
-    val partnerPins: List<String> get() = shown.filter { it.byPartner }.map { it.messageId }
+    val partnerPins: List<String> get() = ordered.filter { it.byPartner }.map { it.messageId }
 
     companion object {
         val EMPTY = PinListing(emptyList(), 0)
 
         /**
-         * The newest [PinLimits.MAX_PINS] of [items] by pin time, then message identifier (both descending): the same
-         * on both phones once they hold the same items. O(n log n) for n ≤ [PinLimits.READ].
+         * [items] by pin time, then message identifier (both descending): the same on both phones once they hold the
+         * same items. O(n log n) for n ≤ [PinLimits.READ].
          */
         fun of(items: List<CollectionItem>): PinListing {
             val pins = items.asSequence()
                 .filter { it.type == PinCollections.ITEM_PIN }
                 .map { Pin(it.id.text, PinCodec.decode(it.value) ?: 0L, it.valueByPartner) }
                 .sortedWith(compareByDescending<Pin> { it.pinnedAtMillis }.thenByDescending { it.messageId })
-                .take(PinLimits.MAX_PINS)
+                .take(PinLimits.READ)
                 .toList()
             return PinListing(pins, items.size)
         }

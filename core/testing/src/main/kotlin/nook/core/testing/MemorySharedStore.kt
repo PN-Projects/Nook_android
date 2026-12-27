@@ -30,6 +30,13 @@ class MemorySharedStore : SharedStore {
     private val changes = MutableStateFlow(0)
     var locked = false
 
+    /**
+     * What [SharedTx.pairingStamp] reads: the verified partner's pairing, null without one. A test changes it to stand
+     * for an unpairing (null) or a new pairing.
+     */
+    @Volatile
+    var pairing: String? = "verified-partner"
+
     /** Transactions run (committed or not): lets tests bound the engine's work. */
     var transactions = 0
         private set
@@ -140,6 +147,8 @@ class MemorySharedStore : SharedStore {
             .minOfOrNull { it.position!! }
 
         override fun setting(key: String) = settings[key]
+
+        override fun pairingStamp(): String? = pairing
 
         override fun putSetting(key: String, value: String) {
             settings[key] = value

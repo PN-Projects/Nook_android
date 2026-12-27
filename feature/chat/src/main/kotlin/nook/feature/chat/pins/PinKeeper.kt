@@ -7,6 +7,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -25,6 +26,10 @@ import nook.core.common.result.Outcome
  *   unpinned at once by the chat engine's callback; this covers the rest;
  * - a pinned message removed when its disappearing time came is unpinned from the record the sweep wrote in the same
  *   transaction ([PinForget], review L1), retried with backoff and again on unlock until the unpin went through.
+ *
+ * While a restore holds shared state (ADR-103) pins are co-edited, so every unpin is refused (PEER_STATE_DIVERGED): the
+ * record stays as it is, and both the record and the deleted pins are tried again when the hold is released
+ * ([PinStore.writable]).
  *
  * Both phones do the same, and removing twice is harmless, so the pins converge. Cost: per change of the pins, one
  * O(n log n) listing (n ≤ [PinLimits.READ]); per change of the message table while pins exist, two primary-key reads
@@ -46,15 +51,19 @@ class PinKeeper(
                 .collect { ids -> if (ids.isNotEmpty()) announce(ids) }
         }
         launch {
-            pins.listing.map { listing -> listing.shown.map { it.messageId } }
+            pins.listing.map { listing -> listing.ordered.map { it.messageId } }
                 .distinctUntilChanged()
                 .flatMapLatest { ids -> marks.observe(ids) }
                 .map { rows -> rows.filter { MarkRules.preview(it) == MarkPreview.Deleted }.map { it.id } }
                 .distinctUntilChanged()
+                // Tried again when a restore's hold is released: the hold refuses the unpin (ADR-103).
+                .combine(pins.writable) { gone, _ -> gone }
                 .collect { gone -> if (gone.isNotEmpty()) pins.unpinAll(gone) }
         }
         launch {
-            marks.toForget().distinctUntilChanged().collectLatest { ids -> if (ids.isNotEmpty()) forget(ids) }
+            marks.toForget().distinctUntilChanged()
+                .combine(pins.writable) { ids, _ -> ids }
+                .collectLatest { ids -> if (ids.isNotEmpty()) forget(ids) }
         }
     }
 

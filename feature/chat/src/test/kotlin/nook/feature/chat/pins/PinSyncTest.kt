@@ -12,6 +12,7 @@ import nook.core.protocol.shared.OpKind
 import nook.core.shared.SharedSet
 import nook.core.shared.ValueCodec
 import nook.core.storage.db.MessageKind
+import nook.core.storage.db.RestoreKeys
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -119,7 +120,9 @@ class PinSyncTest {
         assertEquals(PinLimits.MAX_PINS, a.listing().shown.size)
         assertEquals(a.pinnedIds(), b.pinnedIds())
         assertEquals(2 * PinLimits.MAX_PINS, a.listing().present)
-        assertFalse(a.listing().canPin)
+        val extra = messageId(random)
+        both(a, b, extra)
+        assertEquals(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED, a.pins.pin(extra).code())
         // The newest pins are B's: they were made later.
         assertEquals(forB.toSet(), a.pinnedIds().toSet())
     }
@@ -319,6 +322,80 @@ class PinSyncTest {
         settle()
         assertEquals(listOf(ids[2]), a.pinnedIds())
         assertEquals(listOf(ids[2]), stars.starred.first().map { it.message.id })
+    }
+
+    @Test
+    fun `an unpairing between the check and the write leaves nothing for the next partner`() = runTest {
+        // Re-review L1: the pin's write re-checks the pairing in its own transaction.
+        val (a, _, _) = phones(SEED)
+        val random = Random(17)
+        val id = messageId(random)
+        a.marks.put(marked(id))
+        // The check reads the message; then the pairing ends and a new one begins before the write.
+        a.marks.afterRead = { a.store.pairing = "the next partner" }
+        assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, a.pins.pin(id).code())
+        assertTrue("no operation waits in the log", a.store.allOps(PinCollections.pins.text).isEmpty())
+        // No verified partner at all: nothing is written either.
+        a.marks.afterRead = {}
+        a.store.pairing = null
+        assertEquals(ErrorCode.PEER_NO_PARTNER, a.pins.pin(id).code())
+        assertEquals(ErrorCode.PEER_NO_PARTNER, a.pins.unpin(id).code())
+        assertTrue(a.store.allOps(PinCollections.pins.text).isEmpty())
+    }
+
+    @Test
+    fun `pins of messages not here neither show nor count toward this phone's bound`() = runTest {
+        // Re-review L2: B cannot unpin what it cannot see, so those pins must not block B either.
+        val (a, b, wire) = phones(SEED)
+        val random = Random(18)
+        val notOnB = List(PinLimits.MAX_PINS) { messageId(random) }
+        notOnB.forEach { a.marks.put(marked(it)) }
+        val bOwn = List(2) { messageId(random, timeMillis = 1_600_000_000_000) }
+        bOwn.forEach { both(a, b, it) }
+        wire.connect()
+        notOnB.forEach { assertTrue(a.pins.pin(it).isSuccess) }
+        settle()
+        assertEquals(PinLimits.MAX_PINS, b.listing().present)
+        assertTrue(ChatMarksViewModel.pinnedRows(b.pins.listing, b.marks).first().isEmpty())
+        // B holds none of them: its own pin goes through, and is the one B shows, though A's are newer.
+        assertEquals(true, (b.pins.pin(bOwn[0]) as Outcome.Success).value)
+        settle()
+        val shownOnB = ChatMarksViewModel.pinnedRows(b.pins.listing, b.marks).first().map { it.messageId }
+        assertEquals(listOf(bOwn[0]), shownOnB)
+        // A holds all of them: its bound counts them, so A is full.
+        assertEquals(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED, a.pins.pin(bOwn[1]).code())
+    }
+
+    @Test
+    fun `a restore's hold refuses pins and keeps the forget note until it is released`() = runTest {
+        // ADR-103: pins are co-edited, so the hold refuses every pin write; the note survives and is drained later.
+        val (a, b, wire) = phones(SEED)
+        val random = Random(19)
+        val gone = messageId(random)
+        val other = messageId(random)
+        both(a, b, gone)
+        both(a, b, other)
+        wire.connect()
+        assertTrue(a.pins.pin(gone).isSuccess)
+        settle()
+        wire.disconnect()
+        a.store.transaction { it.putSetting(RestoreKeys.SHARED_HOLD, RestoreKeys.HOLD_REQUESTER) }
+        assertEquals(ErrorCode.PEER_STATE_DIVERGED, a.pins.pin(other).code())
+        a.marks.remove(gone)
+        a.marks.forgetRecord.value = PinForget.add(null, gone)
+        backgroundScope.launch { PinKeeper(a.pins, a.marks) { }.run() }
+        settle()
+        settle()
+        assertEquals("held: the note stays", listOf(gone), PinForget.decode(a.marks.forgetRecord.value))
+        assertEquals(listOf(gone), a.pinnedIds())
+        a.store.transaction { it.deleteSetting(RestoreKeys.SHARED_HOLD) }
+        a.engine.holdReleased()
+        settle()
+        assertEquals(null, a.marks.forgetRecord.value)
+        assertTrue(a.pinnedIds().isEmpty())
+        wire.connect()
+        settle()
+        assertTrue(b.pinnedIds().isEmpty())
     }
 
     @Test

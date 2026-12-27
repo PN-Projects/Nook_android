@@ -20,12 +20,14 @@ import nook.core.shared.SharedLimits
  * ([MarkRules]). Pinning re-asserts presence, so a pin concurrent with the partner's unpin keeps the pin; two pins of
  * one message keep the later time. Operations ride the chat ratchet (rule 19); nothing here talks to the partner.
  *
- * Bound (ADR-108 item 3): this phone refuses to pin once [PinLimits.MAX_PINS] pins are present (both phones' together),
- * with PLATFORM_RESOURCE_EXHAUSTED, rather than unpinning anything on its own. Two phones apart may each pin up to
- * the bound, so up to twice as many can be present; both phones then show the same newest [PinLimits.MAX_PINS].
+ * Bound (ADR-108 item 3 and its amendment): this phone refuses to pin once it holds [PinLimits.MAX_PINS] pinned
+ * messages of the current pairing (both phones' pins together), with PLATFORM_RESOURCE_EXHAUSTED, rather than unpinning
+ * anything on its own. Two phones apart may each pin up to the bound, so up to twice as many can be present; each
+ * phone then shows the newest [PinLimits.MAX_PINS] it holds, the same on both when both hold the same messages.
  *
- * Cost: reading is one bounded query of at most [PinLimits.READ] items and an O(n log n) sort; a write is one engine
- * transaction. Local writes are serialized, so the count check before a pin holds.
+ * Cost: reading is one bounded query of at most [PinLimits.READ] items and an O(n log n) sort; a pin adds one
+ * primary-key read of at most [PinLimits.READ] messages; a write is one engine transaction. Local writes are
+ * serialized, so the count check before a pin holds.
  */
 class PinStore(
     private val engine: SharedEngine,
@@ -34,35 +36,55 @@ class PinStore(
 ) {
     private val writes = Mutex()
 
-    /** The pins this phone shows, newest pin first. */
+    /** Every pin read, newest pin first; what shows is worked out with the messages ([PinnedRow.of]). */
     val listing: Flow<PinListing> = engine.items(PinCollections.pins, PinLimits.READ).map(PinListing::of)
+
+    /** Changes when a restore's shared hold is released (ADR-103): writes the hold refused are tried again. */
+    val writable: Flow<Long> = engine.holdReleases
 
     /**
      * Pins message [id]; true when a pin was written, false when the message was pinned already (nothing is written, so
      * no "You pinned a message" line either: ADR-108 item 2, security review L3). PROTOCOL_INVALID_FIELD for an
-     * identifier that is not a message identifier or a message that may not be pinned (a system line, deleted, an
+     * identifier that is not a message identifier, a message that may not be pinned (a system line, deleted, an
      * imported archive row, or **one kept from an earlier pairing**, whose identifier would tell the partner when it
-     * was written: security review H1); STORAGE_NOT_FOUND when it is not on this phone; PLATFORM_RESOURCE_EXHAUSTED at
-     * the bound; STORAGE_LOCKED while locked; STORAGE_IO when storage does not answer in time (a retry is safe).
+     * was written: security review H1), or a pairing that changed while pinning; PEER_NO_PARTNER without a verified
+     * partner; STORAGE_NOT_FOUND when it is not on this phone; PLATFORM_RESOURCE_EXHAUSTED at the bound;
+     * PEER_STATE_DIVERGED while a restore holds shared state; STORAGE_LOCKED while locked; STORAGE_IO when storage
+     * does not answer in time (a retry is safe).
      *
-     * The pin write is the only way a message identifier enters this phone's outgoing pin operations, so the pairing
-     * check is made here, under the write lock, immediately before the write: it fails closed.
+     * The pin write is the only way a message identifier enters this phone's outgoing pin operations, so it fails
+     * closed: the pairing is read first, the message is checked against it, and the write's own transaction refuses
+     * the change unless the pairing is still the same (re-review L1: an unpairing between the check and the write
+     * would otherwise leave the old message's identifier in the log for the next partner).
+     *
+     * The bound counts the pins this phone holds in the current pairing (re-review L2): a partner's pin of a message
+     * not here neither shows nor blocks this phone. Pins past [PinLimits.READ] are never read, so that many present
+     * items refuse a new pin whatever they name.
      */
     suspend fun pin(id: String): Outcome<Boolean> = bounded {
         val target = MessageId.parse(id)?.takeIf { it.text == id }
             ?: return@bounded failure(ErrorCode.PROTOCOL_INVALID_FIELD)
         writes.withLock {
+            val stamp = when (val read = engine.pairingStamp()) {
+                is Outcome.Failure -> return@withLock failure(read.error.code)
+                is Outcome.Success -> read.value ?: return@withLock failure(ErrorCode.PEER_NO_PARTNER)
+            }
             val message = when (val found = marks.messages(listOf(id))) {
                 is Outcome.Failure -> return@withLock failure(found.error.code)
                 is Outcome.Success -> found.value.firstOrNull { it.id == id }
                     ?: return@withLock failure(ErrorCode.STORAGE_NOT_FOUND)
             }
             if (!MarkRules.pinnable(message)) return@withLock failure(ErrorCode.PROTOCOL_INVALID_FIELD)
-            val full = !listing.first().canPin
+            val pins = listing.first()
+            val held = when (val rows = marks.messages(pins.ordered.map { it.messageId })) {
+                is Outcome.Failure -> return@withLock failure(rows.error.code)
+                is Outcome.Success -> PinnedRow.heldCount(pins, rows.value)
+            }
+            val full = held >= PinLimits.MAX_PINS || pins.present >= PinLimits.READ
             val value = PinCodec.encode(now().coerceAtLeast(0))
             var refused = false
             var wrote = false
-            val written = engine.change(PinCollections.pins) {
+            val written = engine.change(PinCollections.pins, guard = { tx -> tx.pairingStamp() == stamp }) {
                 when {
                     item(target) != null -> Unit
                     full -> refused = true

@@ -72,6 +72,12 @@ interface SharedTx {
 
     fun deleteSetting(key: String)
 
+    /**
+     * The verified partner's pairing as an opaque stamp; null without a verified partner. Two equal stamps mean the
+     * same pairing: a new pairing has a new pairing time, and an unpairing advances the epoch. O(1).
+     */
+    fun pairingStamp(): String?
+
     /** A restore's export (ADR-103): items after [after] in identifier order, deleted ones too. O(limit + log n). */
     fun itemsAfter(collection: String, after: String, limit: Int): List<SharedItemEntity>
 
@@ -167,6 +173,8 @@ private class RoomSharedTx(database: NookDatabase) : SharedTx {
     override fun positionAfter(collection: String, after: String) = dao.positionAfter(collection, after)
 
     override fun setting(key: String) = dao.setting(key)
+
+    override fun pairingStamp(): String? = dao.pairingStamp()
 
     override fun putSetting(key: String, value: String) = dao.putSetting(SettingEntity(key, value))
 

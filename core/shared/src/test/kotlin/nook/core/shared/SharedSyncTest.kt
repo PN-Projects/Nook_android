@@ -299,6 +299,26 @@ class SharedSyncTest {
     private fun Outcome<Unit>.code() = (this as? Outcome.Failure)?.error?.code
 
     @Test
+    fun `no local change without a verified partner, and a guard is checked in the write's transaction`() = runTest {
+        // ADR-108 amendment 2 (pins re-review L1): an operation written then would wait for whoever is paired next.
+        val (a, _) = phones(SEED)
+        val id = a.engine.newItemId()
+        a.store.pairing = null
+        assertEquals(ErrorCode.PEER_NO_PARTNER, a.engine.change(set) { add(id, TestTypes.ENTRY) }.code())
+        assertEquals(null, (a.engine.pairingStamp() as Outcome.Success).value)
+        a.store.pairing = "first"
+        val stamp = (a.engine.pairingStamp() as Outcome.Success).value
+        // The pairing changed between the feature's check and its write: nothing is written.
+        a.store.pairing = "second"
+        val stale = a.engine.change(set, guard = { it.pairingStamp() == stamp }) { add(id, TestTypes.ENTRY) }
+        assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, stale.code())
+        assertTrue(a.store.allOps(set.text).isEmpty())
+        a.store.pairing = "first"
+        assertTrue(a.engine.change(set, guard = { it.pairingStamp() == stamp }) { add(id, TestTypes.ENTRY) }.isSuccess)
+        assertEquals(1, a.store.allOps(set.text).size)
+    }
+
+    @Test
     fun `concurrent add and remove of one member keeps it, and the later value write wins`() = runTest {
         val (a, b) = phones(SEED)
         val wire = TestWire(a, b)

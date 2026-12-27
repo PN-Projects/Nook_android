@@ -61,7 +61,7 @@ class PinModelTest {
         val listing = PinListing.of(items)
         assertEquals(PinLimits.MAX_PINS, listing.shown.size)
         assertEquals(PinLimits.READ, listing.present)
-        assertTrue(!listing.canPin)
+        assertEquals(PinLimits.READ, listing.ordered.size)
         val expected = items.sortedWith(
             compareByDescending<CollectionItem> { PinCodec.decode(it.value) }.thenByDescending { it.id.text },
         ).take(PinLimits.MAX_PINS).map { it.id.text }

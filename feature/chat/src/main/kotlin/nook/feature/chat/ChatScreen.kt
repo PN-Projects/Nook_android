@@ -1065,8 +1065,9 @@ private fun ReactionBar(chosen: String?, onReact: (String) -> Unit) {
 }
 
 /**
- * ADR-108: Pin or Unpin (any message that is not deleted; both phones see it), then Star or Unstar (this phone only;
- * never a protected, view-once or disappearing message).
+ * ADR-108: Pin or Unpin (a message of the current pairing that is not deleted and not a system line,
+ * [ChatItem.pinnable]; both phones see it), then Star or Unstar (this phone only; never a protected, view-once or
+ * disappearing message, nor one outside the current pairing, [ChatItem.starrable]).
  */
 @Composable
 private fun MarkMenuActions(item: ChatItem, marks: MarkMenu, onDismiss: () -> Unit) {

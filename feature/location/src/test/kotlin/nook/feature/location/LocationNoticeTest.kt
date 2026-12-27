@@ -11,6 +11,7 @@ class LocationNoticeTest {
         title = "Sharing your location with your partner",
         discreetTitle = "Location sharing is on",
         until = "Until %1\$s",
+        confirm = "Reminder: still sharing. Tap Keep sharing by %1\$s, or it ends then.",
     )
 
     @Test
@@ -28,5 +29,14 @@ class LocationNoticeTest {
         assertEquals("Until 18:30", text.text)
         assertEquals(NotificationCompat.VISIBILITY_SECRET, text.visibility)
         assertFalse(text.title.contains("partner"))
+    }
+
+    @Test
+    fun theDailyReminderAsksForTheConfirmationWithATimeOnly() {
+        val text = LocationNotice.text(discreet = false, endsAt = "Fri 18:30", words = words, confirmBy = "Tue 09:00")
+        assertEquals("Reminder: still sharing. Tap Keep sharing by Tue 09:00, or it ends then.", text.text)
+        val discreet = LocationNotice.text(discreet = true, endsAt = "Fri 18:30", words = words, confirmBy = "09:00")
+        assertEquals("Location sharing is on", discreet.title)
+        assertEquals(NotificationCompat.VISIBILITY_SECRET, discreet.visibility)
     }
 }

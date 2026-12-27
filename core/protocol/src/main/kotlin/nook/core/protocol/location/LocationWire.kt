@@ -9,10 +9,14 @@ import nook.core.protocol.wire.WireReader
 import nook.core.protocol.wire.WireWriter
 import nook.core.protocol.wire.parseWire
 
-/** How a share runs (LOCATION_SHARING.md section 2): continuous updates, or one snapshot ("Here I am"). */
+/**
+ * How a share runs (LOCATION_SHARING.md section 2): continuous updates, one snapshot ("Here I am"), or Find each other
+ * (ADR-117: both phones share Exact at a high rate for at most [LocationCodec.MAX_FIND_MILLIS], after both agreed).
+ */
 enum class ShareMode(val id: Int) {
     Live(1),
     Once(2),
+    Find(3),
     ;
 
     companion object {
@@ -143,24 +147,43 @@ sealed interface LocationMessage {
 
     /** Ends [share] for good: sent by its sharer, or by the viewer asking the sharer to stop. */
     data class Stop(val share: LocationId, val reason: StopReason) : LocationMessage
+
+    /**
+     * Asks the partner to find each other (ADR-117): both phones would share Exact for [durationMillis] (at most
+     * [LocationCodec.MAX_FIND_MILLIS]). The asker's own consent; nothing is shared until the partner agrees too.
+     */
+    data class FindInvite(val find: LocationId, val durationMillis: Long) : LocationMessage
+
+    /**
+     * The partner's answer to [find]: [share] names the Find share the agreement started on the answering phone,
+     * [LocationId.ZERO] exactly when declined.
+     */
+    data class FindAnswer(val find: LocationId, val answer: RequestAnswer, val share: LocationId) : LocationMessage
 }
 
 /**
- * Location channel codec (PROTOCOL.md section 15.1, ADR-106). The type byte, then exactly the body; the message is
- * then padded to exactly [PADDED_SIZE] bytes (u16 length, the message, zeros that must be zero), so a frame's size
- * never tells an observer which message it carries. Total: every input yields a message or a typed error. Nothing is
- * allocated from a length on the wire. O(1) per message.
+ * Location channel codec (PROTOCOL.md sections 15.1 and 15.2, ADR-106, ADR-117). The type byte, then exactly the
+ * body; the message is then padded to exactly [PADDED_SIZE] bytes (u16 length, the message, zeros that must be zero),
+ * so a frame's size never tells an observer which message it carries. Total: every input yields a message or a typed
+ * error. Nothing is allocated from a length on the wire. O(1) per message.
  */
 object LocationCodec {
     const val UPDATE = 1
     const val REQUEST = 2
     const val ANSWER = 3
     const val STOP = 4
+    const val FIND_INVITE = 5
+    const val FIND_ANSWER = 6
 
     const val UPDATE_SIZE = 38
     const val REQUEST_SIZE = 14
     const val ANSWER_SIZE = 18
     const val STOP_SIZE = 10
+    const val FIND_INVITE_SIZE = 13
+    const val FIND_ANSWER_SIZE = 18
+
+    /** The longest Find each other (ADR-117, FR-LOC-8): a short window for meeting up. */
+    const val MAX_FIND_MILLIS = 15L * 60 * 1_000
 
     /** Every location payload is exactly this long once padded. */
     const val PADDED_SIZE = 64
@@ -208,6 +231,13 @@ object LocationCodec {
             is LocationMessage.Stop -> WireWriter(STOP_SIZE).u8(STOP)
                 .bytes(message.share.toByteArray())
                 .u8(message.reason.id)
+            is LocationMessage.FindInvite -> WireWriter(FIND_INVITE_SIZE).u8(FIND_INVITE)
+                .bytes(message.find.toByteArray())
+                .u32(message.durationMillis)
+            is LocationMessage.FindAnswer -> WireWriter(FIND_ANSWER_SIZE).u8(FIND_ANSWER)
+                .bytes(message.find.toByteArray())
+                .u8(message.answer.id)
+                .bytes(message.share.toByteArray())
         }.toByteArray()
         return try {
             padding.pad(body)
@@ -252,6 +282,12 @@ object LocationCodec {
                 share = id(reader),
             )
             STOP -> LocationMessage.Stop(share = id(reader), reason = StopReason.fromId(reader.u8()) ?: invalid())
+            FIND_INVITE -> LocationMessage.FindInvite(find = id(reader), durationMillis = reader.u32())
+            FIND_ANSWER -> LocationMessage.FindAnswer(
+                find = id(reader),
+                answer = RequestAnswer.fromId(reader.u8()) ?: invalid(),
+                share = id(reader),
+            )
             else -> throw WireException(ErrorCode.PROTOCOL_UNKNOWN_TYPE)
         }
         if (!valid(message)) invalid()
@@ -297,14 +333,24 @@ object LocationCodec {
                 message.windowSeconds in 1..MAX_WINDOW_SECONDS &&
                 message.latitudeE7 in -MAX_LATITUDE_E7..MAX_LATITUDE_E7 &&
                 message.longitudeE7 in -MAX_LONGITUDE_E7..MAX_LONGITUDE_E7 &&
-                message.accuracyMeters in 1..MAX_ACCURACY_METERS
+                message.accuracyMeters in 1..MAX_ACCURACY_METERS &&
+                validFind(message)
         is LocationMessage.Request ->
             !message.request.isZero && message.durationMillis in 1..MAX_SHARE_MILLIS
         is LocationMessage.Answer ->
             !message.request.isZero &&
                 (message.answer == RequestAnswer.Accepted) == !message.share.isZero
         is LocationMessage.Stop -> !message.share.isZero
+        is LocationMessage.FindInvite -> !message.find.isZero && message.durationMillis in 1..MAX_FIND_MILLIS
+        is LocationMessage.FindAnswer ->
+            !message.find.isZero &&
+                (message.answer == RequestAnswer.Accepted) == !message.share.isZero
     }
+
+    /** A Find update (ADR-117) is always Exact and never runs past [MAX_FIND_MILLIS]; other modes are unaffected. */
+    private fun validFind(update: LocationMessage.Update): Boolean =
+        update.mode != ShareMode.Find ||
+            (update.precision == SharePrecision.Exact && update.remainingMillis <= MAX_FIND_MILLIS)
 
     private fun id(reader: WireReader): LocationId = checkNotNull(LocationId.of(reader.fixed(LocationId.SIZE)))
 

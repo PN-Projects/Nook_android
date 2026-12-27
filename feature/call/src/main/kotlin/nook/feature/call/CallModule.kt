@@ -36,6 +36,7 @@ import nook.core.crypto.keystore.AndroidKeystoreKeyWrapper
 import nook.core.crypto.keystore.WrappingPolicy
 import nook.core.designsystem.secure.ScreenCapture
 import nook.core.rtc.ChatTransport
+import nook.core.rtc.LocationMailbox
 import nook.core.rtc.LocationTransport
 import nook.core.rtc.OverlayTransport
 import nook.core.rtc.TransferTransport
@@ -61,6 +62,7 @@ import nook.core.storage.sharing.SharingSettings
 import nook.feature.call.companion.CompanionSettings
 import nook.feature.call.companion.CompanionState
 import nook.feature.call.companion.KeystoreMailboxVault
+import nook.feature.call.companion.MailboxLocationLink
 import nook.feature.call.extras.CallExtras
 import nook.feature.call.mode.CallModeControls
 import nook.feature.call.mode.CallModes
@@ -106,6 +108,14 @@ object CallModule {
     /** Live location's pipe, the same session's location channel (ADR-106); feature:location takes it from here. */
     @Provides
     fun locationTransport(coordinator: CallCoordinator): LocationTransport = coordinator
+
+    /** Location's mailbox path (ADR-117): fed by the Companion Link's inbox; feature:location publishes on it. */
+    @Provides
+    @Singleton
+    fun mailboxLocationLink(mailbox: Mailbox): MailboxLocationLink = MailboxLocationLink(mailbox)
+
+    @Provides
+    fun locationMailbox(link: MailboxLocationLink): LocationMailbox = link
 
     /**
      * Live reactions for every screen that floats them (ADR-090): the call and the player share one source, so

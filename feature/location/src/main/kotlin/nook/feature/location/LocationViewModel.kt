@@ -46,6 +46,7 @@ class LocationViewModel @Inject constructor(
     val paused: StateFlow<Boolean> get() = settings.paused
     val neverAccept: StateFlow<Boolean> get() = settings.neverAccept
     val ownPosition: StateFlow<Boolean> get() = settings.ownPosition
+    val mailbox: StateFlow<Boolean> get() = settings.mailbox
 
     /** The last action's problem, for one calm banner; null when there is nothing to say. */
     val problem: StateFlow<LocationProblem?> = problemState.asStateFlow()
@@ -69,6 +70,9 @@ class LocationViewModel @Inject constructor(
 
     fun access(): SourceAccess = source.access().also { accessChecks.value++ }
 
+    /** What this phone allows Nook now, read when a screen needs it (the engine no longer reads it every second). */
+    fun accessNow(): SourceAccess = source.access()
+
     fun startShare(durationMillis: Long, precision: SharePrecision) =
         act { engine.startShare(durationMillis, precision) }
 
@@ -77,6 +81,24 @@ class LocationViewModel @Inject constructor(
         preset.durationMillis(clock.nowEpochMillis(), ZoneId.systemDefault())
 
     fun extend(byMillis: Long) = act { engine.extend(byMillis) }
+
+    /** The daily confirmation tap on a share longer than a day (ADR-117). */
+    fun confirmShare() = act { engine.confirmShare() }
+
+    /** Find each other (ADR-117): this person's consent, then the partner's. */
+    fun inviteFind() = act { engine.inviteFind() }
+
+    fun answerFind(accept: Boolean) = act { engine.answerFind(accept) }
+
+    fun stopFind() = act {
+        engine.stopFind()
+        null
+    }
+
+    fun dismissFind() = act {
+        engine.dismissFind()
+        null
+    }
 
     fun setPrecision(precision: SharePrecision) = act { engine.setPrecision(precision) }
 
@@ -130,6 +152,8 @@ class LocationViewModel @Inject constructor(
     fun setNeverAccept(on: Boolean) = save { settings.setNeverAccept(on) }
 
     fun setOwnPosition(on: Boolean) = save { settings.setOwnPosition(on) }
+
+    fun setMailbox(on: Boolean) = save { settings.setMailbox(on) }
 
     /** A screen tells of a problem it found itself (notifications off, permission refused). */
     fun report(problem: LocationProblem) {

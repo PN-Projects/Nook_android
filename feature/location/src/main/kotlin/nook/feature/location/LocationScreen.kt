@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -70,6 +71,7 @@ fun LocationScreen(viewModel: LocationViewModel, onBack: () -> Unit) {
             state.notice?.let { ProblemBanner(it, viewModel::dismissNotice) }
             state.interrupted?.let { InterruptedCard(it, viewModel) }
             OwnSection(state, viewModel, open = gate)
+            FindSection(state, viewModel)
             state.incoming?.let {
                 IncomingCard(
                     onAccept = { gate(SheetMode.Answer) },
@@ -113,8 +115,11 @@ private fun OwnSection(state: LocationState, viewModel: LocationViewModel, open:
                 },
                 onClick = if (asking == AskState.Waiting) null else ({ open(SheetMode.Ask) }),
             )
-        } else {
+        } else if (own.mode != ShareMode.Find) {
             OwnShareRows(own, viewModel, onChangePrecision = { open(SheetMode.Precision) })
+        } else {
+            // Find each other has its own section below, with its Stop for both (ADR-117).
+            NookListRow(title = stringResource(R.string.location_find_banner), icon = LocationIcons.Pin)
         }
     }
 }
@@ -134,8 +139,14 @@ private fun OwnShareRows(own: OwnView, viewModel: LocationViewModel, onChangePre
     ) {
         if (own.lowBattery) Note(stringResource(R.string.location_low_battery))
         if (own.locationOff) Note(stringResource(R.string.location_off_own))
-        if (!own.reaching) Note(stringResource(R.string.location_not_reaching))
+        when {
+            own.reaching -> Unit
+            own.viaMailbox -> Note(stringResource(R.string.location_via_mailbox))
+            else -> Note(stringResource(R.string.location_not_reaching))
+        }
         if (!own.canExtend) Note(stringResource(R.string.location_max_reached))
+        own.confirmByMillis?.let { Note(stringResource(R.string.location_confirm_by, timeText(it))) }
+        if (own.confirmDue) NookCompactButton(stringResource(R.string.location_confirm), viewModel::confirmShare)
         Row(horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
             NookCompactButton(
                 stringResource(R.string.location_extend_15),
@@ -174,6 +185,8 @@ private fun PartnerSection(
     onOpenMaps: () -> Unit,
 ) {
     val ownPosition by viewModel.ownPosition.collectAsStateWithLifecycle()
+    // Read on demand, again with every new state (re-review L-c: the engine does not poll it).
+    val access = remember(state) { viewModel.accessNow() }
     NookGroup(header = stringResource(R.string.location_partner)) {
         when (val partner = state.partner) {
             null -> NookListRow(title = stringResource(R.string.location_partner_none))
@@ -186,7 +199,7 @@ private fun PartnerSection(
             is PartnerView.Sharing -> {
                 val why = when {
                     !ownPosition -> stringResource(R.string.location_radar_no_own)
-                    state.access == SourceAccess.Denied || state.access == SourceAccess.Off ->
+                    access == SourceAccess.Denied || access == SourceAccess.Off ->
                         stringResource(R.string.location_radar_no_access)
                     me == null -> stringResource(R.string.location_radar_waiting)
                     else -> null
@@ -220,7 +233,7 @@ private fun PartnerRows(partner: PartnerView.Sharing) {
             distanceText(share.accuracyMeters.toDouble()),
         ),
     )
-    NookListRow(title = freshnessText(partner.ageMillis))
+    NookListRow(title = freshnessText(partner.ageMillis, lastSeen = share.viaMailbox))
     Column(
         Modifier.padding(horizontal = Nook.spacing.md),
         verticalArrangement = Arrangement.spacedBy(Nook.spacing.xs),
@@ -235,6 +248,7 @@ private fun SettingsSection(viewModel: LocationViewModel) {
     val paused by viewModel.paused.collectAsStateWithLifecycle()
     val neverAccept by viewModel.neverAccept.collectAsStateWithLifecycle()
     val ownPosition by viewModel.ownPosition.collectAsStateWithLifecycle()
+    val mailbox by viewModel.mailbox.collectAsStateWithLifecycle()
     NookGroup(header = stringResource(R.string.location_settings)) {
         NookSwitchRow(
             title = stringResource(R.string.location_setting_pause),
@@ -253,6 +267,12 @@ private fun SettingsSection(viewModel: LocationViewModel) {
             supporting = stringResource(R.string.location_setting_own_hint),
             checked = ownPosition,
             onCheckedChange = viewModel::setOwnPosition,
+        )
+        NookSwitchRow(
+            title = stringResource(R.string.location_setting_mailbox),
+            supporting = stringResource(R.string.location_setting_mailbox_hint),
+            checked = mailbox,
+            onCheckedChange = viewModel::setMailbox,
         )
     }
 }
@@ -282,12 +302,24 @@ private fun endedText(ended: PartnerView.Ended): String = stringResource(
     },
 )
 
+/** "Updated 12 seconds ago" on the live path; "Last seen 4 minutes ago" for an update from the mailbox (ADR-117). */
 @Composable
-private fun freshnessText(ageMillis: Long): String = when (val fresh = LocationDisplay.freshness(ageMillis)) {
-    Freshness.JustNow -> stringResource(R.string.location_freshness_now)
-    is Freshness.Seconds -> pluralStringResource(R.plurals.location_freshness_seconds, fresh.count, fresh.count)
-    is Freshness.Minutes -> pluralStringResource(R.plurals.location_freshness_minutes, fresh.count, fresh.count)
-    is Freshness.Hours -> pluralStringResource(R.plurals.location_freshness_hours, fresh.count, fresh.count)
+private fun freshnessText(ageMillis: Long, lastSeen: Boolean): String {
+    val fresh = LocationDisplay.freshness(ageMillis)
+    if (lastSeen) {
+        return when (fresh) {
+            Freshness.JustNow -> stringResource(R.string.location_freshness_last_seen_now)
+            is Freshness.Seconds -> pluralStringResource(R.plurals.location_last_seen_seconds, fresh.count, fresh.count)
+            is Freshness.Minutes -> pluralStringResource(R.plurals.location_last_seen_minutes, fresh.count, fresh.count)
+            is Freshness.Hours -> pluralStringResource(R.plurals.location_last_seen_hours, fresh.count, fresh.count)
+        }
+    }
+    return when (fresh) {
+        Freshness.JustNow -> stringResource(R.string.location_freshness_now)
+        is Freshness.Seconds -> pluralStringResource(R.plurals.location_freshness_seconds, fresh.count, fresh.count)
+        is Freshness.Minutes -> pluralStringResource(R.plurals.location_freshness_minutes, fresh.count, fresh.count)
+        is Freshness.Hours -> pluralStringResource(R.plurals.location_freshness_hours, fresh.count, fresh.count)
+    }
 }
 
 @Composable
@@ -315,6 +347,9 @@ private fun problemText(problem: LocationProblem): String = stringResource(
         LocationProblem.Notifications -> R.string.location_problem_notifications
         LocationProblem.Service -> R.string.location_problem_service
         LocationProblem.NoIndicator -> R.string.location_problem_no_indicator
+        LocationProblem.NotConfirmed -> R.string.location_problem_not_confirmed
+        LocationProblem.FindUnavailable -> R.string.location_problem_find_unavailable
+        LocationProblem.FindEnded -> R.string.location_problem_find_ended
     },
 )
 

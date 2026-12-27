@@ -41,6 +41,7 @@ import nook.feature.call.notes.CallNotes
 import nook.feature.call.presence
 import nook.feature.chat.ChatNotifier
 import nook.feature.chat.TransferEngine
+import nook.feature.location.LocationEngine
 import nook.feature.lock.AppLockController
 import nook.feature.lock.LauncherIcon
 import nook.feature.planner.dates.PlanReminders
@@ -108,6 +109,15 @@ class NookApplication : Application() {
     /** ADR-099: created at launch so a game pick is revealed as soon as both partners have committed. */
     @Inject
     lateinit var games: Lazy<Games>
+
+    /**
+     * ADR-117 amendment 2 (security re-review N1, checklist item 21): created at every process start, not only when a
+     * screen asks for it, so a retained location update an earlier process still owed a clear for is cleared now. It
+     * reads only its own ledger (a no-auth Keystore key, so it works while Nook and the phone are locked) and retries
+     * with backoff, bounded by each message's own expiry. Created off the main thread (ADR-111).
+     */
+    @Inject
+    lateinit var locationEngine: Lazy<LocationEngine>
 
     /** ADR-112: a plain-icon switch cut short by a crash is finished at the next start. */
     @Inject
@@ -236,6 +246,8 @@ class NookApplication : Application() {
             skyPublisher.get()
             dailyQuestions.get()
             games.get()
+            // Owed retained-location clears are re-armed from the ledger at once (ADR-117 amendment 2).
+            locationEngine.get()
         }
     }
 

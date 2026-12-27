@@ -10,7 +10,6 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
-import android.text.format.DateFormat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import dagger.hilt.android.AndroidEntryPoint
@@ -25,7 +24,7 @@ import kotlinx.coroutines.launch
 import nook.core.designsystem.secure.DiscreetMode
 import nook.core.designsystem.secure.DiscreetNotice
 import nook.core.designsystem.secure.OwnedNotice
-import java.util.Date
+import nook.core.protocol.location.ShareMode
 import javax.inject.Inject
 
 /**
@@ -42,7 +41,10 @@ import javax.inject.Inject
  * - No coordinate, no name, no content in the notification ([LocationNotice]).
  * - Discreet mode: posted again in place with the discreet wording, never withdrawn ([OwnedNotice], ADR-102).
  *
- * Security: not exported (manifest); the Stop action is an explicit, immutable pending intent to this service.
+ * Security: not exported (manifest); the Stop action is an explicit, immutable pending intent to this service. The
+ * daily reminder's "Keep sharing" adds a day of sharing, so it never confirms from the notification: it opens Nook,
+ * which asks for its lock (and Android for the phone's) before the banner's Keep sharing can confirm (security review:
+ * no extension from a lock screen). Stop stays one tap from anywhere, because it only reduces sharing.
  */
 @AndroidEntryPoint
 class LocationService : Service() {
@@ -55,6 +57,9 @@ class LocationService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var watch: Job? = null
     private var shownEnd: Long? = null
+
+    /** The confirmation deadline shown while the daily reminder is due (ADR-117); null otherwise. */
+    private var shownConfirm: Long? = null
 
     /** Main thread only: whether the notification shows, and in which form (ADR-102). */
     private val notice = OwnedNotice(NOTIFICATION_ID)
@@ -74,12 +79,14 @@ class LocationService : Service() {
         }
         if (intent?.action == ACTION_STOP) {
             // One tap, final: the engine ends the share and tells the partner; the watch then removes the notice.
-            scope.launch { engine.stop() }
+            // A Find share's Stop ends Find each other for both (ADR-117).
+            scope.launch { if (engine.state.value.own?.mode == ShareMode.Find) engine.stopFind() else engine.stop() }
             if (!notice.isShowing) stopSelfResult(startId)
             return START_NOT_STICKY
         }
         // Started for the foreground: promote even if the share ended meanwhile (or Android ends the app), then stop.
         shownEnd = engine.state.value.own?.endsAtMillis
+        shownConfirm = engine.state.value.own?.takeIf { it.confirmDue }?.confirmByMillis
         if (!promote()) {
             stop()
             return START_NOT_STICKY
@@ -87,14 +94,17 @@ class LocationService : Service() {
         presence.started(::post)
         if (watch?.isActive != true) {
             watch = scope.launch {
-                engine.state.map { it.own?.endsAtMillis }.distinctUntilChanged().collect { end ->
-                    if (end == null) {
-                        stop()
-                    } else if (end != shownEnd) {
-                        shownEnd = end
-                        post()
+                engine.state.map { state -> state.own?.let { own -> own.endsAtMillis to dueConfirm(own) } }
+                    .distinctUntilChanged()
+                    .collect { shown ->
+                        if (shown == null) {
+                            stop()
+                        } else if (shown.first != shownEnd || shown.second != shownConfirm) {
+                            shownEnd = shown.first
+                            shownConfirm = shown.second
+                            post()
+                        }
                     }
-                }
             }
         }
         return START_NOT_STICKY
@@ -180,10 +190,13 @@ class LocationService : Service() {
             title = getString(R.string.location_notice_title),
             discreetTitle = getString(R.string.location_notice_title_discreet),
             until = getString(R.string.location_notice_until),
+            confirm = getString(R.string.location_notice_confirm),
         )
-        val endsAt = shownEnd?.let { DateFormat.getTimeFormat(this).format(Date(it)) }
-        val text = LocationNotice.text(discreet, endsAt, words)
-        return NotificationCompat.Builder(this, LocationNotices.CHANNEL_ID)
+        val now = System.currentTimeMillis()
+        val endsAt = shownEnd?.let { endText(this, it, now) }
+        val confirmBy = shownConfirm?.let { endText(this, it, now) }
+        val text = LocationNotice.text(discreet, endsAt, words, confirmBy)
+        val builder = NotificationCompat.Builder(this, LocationNotices.CHANNEL_ID)
             .setSmallIcon(nook.core.assets.R.drawable.ic_launcher_monochrome)
             .setContentTitle(text.title)
             .setContentText(text.text)
@@ -200,8 +213,17 @@ class LocationService : Service() {
             .setDeleteIntent(dismissedIntent())
             // Shown at once, not after Android's 10-second deferral: a share is always visible.
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .build()
+        // The daily reminder (ADR-117): beside Stop, an action that opens Nook behind its lock, where the banner
+        // confirms. Never a confirmation from the notification itself, which a locked phone's lock screen can show.
+        val open = openApp()
+        if (confirmBy != null && open != null) {
+            builder.addAction(0, getString(R.string.location_confirm_open), open)
+        }
+        return builder.build()
     }
+
+    /** The confirmation deadline while the daily reminder is due (ADR-117), else null. */
+    private fun dueConfirm(own: OwnView): Long? = own.confirmByMillis.takeIf { own.confirmDue }
 
     /** Explicit and immutable: only this service, and nothing another app can fill in. */
     private fun stopIntent(): PendingIntent = PendingIntent.getService(

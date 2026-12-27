@@ -13,8 +13,10 @@ import kotlinx.coroutines.launch
 import nook.core.common.error.ErrorCode
 import nook.core.common.result.Outcome
 import nook.core.common.result.failure
+import nook.core.common.result.map
 import nook.core.signaling.Broker
 import nook.core.signaling.InboundFrame
+import nook.core.signaling.Retention
 import nook.core.signaling.SignalingTransport
 import nook.core.signaling.Topic
 import java.util.Random
@@ -63,6 +65,17 @@ class InMemorySignalingHub(
     /** Every (topic, payload) accepted for publishing, in order. Bounded to the most recent [RECORD_LIMIT]. */
     val published: MutableList<Pair<Topic, ByteArray>> = java.util.Collections.synchronizedList(ArrayList())
 
+    /** Whether this broker keeps retained messages (ADR-117); one that does not publishes them like any other. */
+    @Volatile
+    var retainSupported: Boolean = true
+
+    private val retainedMessages = HashMap<Topic, ByteArray>()
+
+    /** The retained message of each topic, as a broker holds it (the latest; cleared by an empty one). */
+    fun retained(): Map<Topic, ByteArray> = synchronized(retainedMessages) {
+        retainedMessages.mapValues { it.value.copyOf() }
+    }
+
     fun transport(id: String): SignalingTransport = Endpoint(id).also { synchronized(endpoints) { endpoints += it } }
 
     /** This hub as a fan-out broker: every connection is a fresh endpoint, as with a real broker. */
@@ -99,6 +112,14 @@ class InMemorySignalingHub(
         }
     }
 
+    /** A new subscriber gets each topic's retained message, as an MQTT broker hands it on subscribe. */
+    private fun handRetained(target: Endpoint, topics: Set<Topic>) {
+        val held = synchronized(retainedMessages) {
+            topics.mapNotNull { topic -> retainedMessages[topic]?.let { topic to it } }
+        }
+        held.forEach { (topic, payload) -> scope.launch { target.deliver(topic, payload.copyOf()) } }
+    }
+
     private fun chance(rate: Double): Boolean = rate > 0 && synchronized(random) { random.nextDouble() } < rate
 
     private fun nextLong(bound: Long): Long = synchronized(random) { Math.floorMod(random.nextLong(), bound) }
@@ -119,6 +140,7 @@ class InMemorySignalingHub(
 
         override suspend fun subscribe(topics: Set<Topic>): Outcome<Unit> = whileUp {
             synchronized(subscribed) { subscribed += topics }
+            handRetained(this, topics)
         }
 
         override suspend fun unsubscribe(topics: Set<Topic>): Outcome<Unit> = whileUp {
@@ -131,6 +153,36 @@ class InMemorySignalingHub(
                 if (published.size > RECORD_LIMIT) published.removeAt(0)
             }
             route(this, topic, payload)
+        }
+
+        override suspend fun publishRetained(
+            topic: Topic,
+            payload: ByteArray,
+            expirySeconds: Long,
+        ): Outcome<Retention> {
+            if (!retainSupported) {
+                return if (payload.isEmpty()) {
+                    whileUp {}.map { Retention.NotRetained }
+                } else {
+                    publish(topic, payload).map { Retention.NotRetained }
+                }
+            }
+            return whileUp {
+                synchronized(retainedMessages) {
+                    if (payload.isEmpty()) {
+                        retainedMessages.remove(topic)
+                    } else {
+                        retainedMessages[topic] = payload.copyOf()
+                    }
+                }
+                if (payload.isNotEmpty()) {
+                    synchronized(published) {
+                        published += topic to payload.copyOf()
+                        if (published.size > RECORD_LIMIT) published.removeAt(0)
+                    }
+                    route(this, topic, payload)
+                }
+            }.map { Retention.Kept }
         }
 
         override suspend fun disconnect() = drop()

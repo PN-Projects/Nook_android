@@ -50,6 +50,7 @@ class ProtocolFeaturesTest {
             "BUDDY" to 30,
             "LOCATION" to 31,
             "OVERLAY_TEXT" to 32,
+            "LOCATION_MAILBOX" to 33,
             "LISTEN_VIEW" to 34,
             "CALL_EXTRAS" to 35,
         )

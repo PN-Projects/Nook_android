@@ -2,6 +2,22 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Live Location, Part 2 (2026-12-25)
+
+### Added
+- **Keep updating when not connected** (ADR-117, FR-LOC-5). A new switch on the Location screen, off by default. With it on, while your phones are not connected, your share goes through the public relays as encrypted messages of one fixed size, sealed with the mailbox ratchet (a new key for every update), every 30 to 60 seconds while you move and every 3 to 5 minutes when you are still (Approximate every 3 minutes and City every 5, whatever you do), and only while your phone is unlocked. Only the latest one waits on a relay, and only until the share ends; it is cleared when you stop or the share ends. Your partner sees it as "Last seen 4 minutes ago", if their "Ring when Nook is closed" is on. It goes only to a partner whose Nook supports it (Caps bit 33, mailbox kind 14).
+- **Shares up to 7 days** (LOCATION_SHARING.md section 2.1). New 3-day and 7-day choices and a custom length up to 7 days. Past a day, Nook asks you every day to keep sharing: from 12 hours after the start or your last answer, the notification and the banner show "Keep sharing", and the share ends if you do not tap it within the day. Restarting Nook or the phone does not reset that day.
+- **Find each other** (FR-LOC-8). For meeting up: one of you asks, the other agrees, and then you both share your exact location for up to 15 minutes. The screen shows an arrow, the distance, and "Getting closer" or "Getting farther", with a gentle vibration for each change (none with reduce motion). Either of you can stop it for both, and it ends for both when the time runs out or the connection drops.
+
+### Fixed (security re-review, ADR-117 amendment 2)
+- **Clearing a relay's copy survives a restart.** If a relay was unreachable when your share ended and Nook was closed before it came back, its copy of your last update could stay until it expired by itself (up to a day). Nook now notes, before each update goes, which relays may keep a copy (no location, only the relay and the topic name it used), and clears it the next time Nook runs, on any later day and even while your phone is locked. It never forgets one early when the clock changes, and an update still on its way when you stop is waited for, so the clear always comes last.
+- **The clearing starts as soon as Nook's process starts**, even if nobody opens the app and the phone stays locked, rather than waiting for the Location screen. A relay list you edited no longer sends a clear to the wrong relay, and the stop message still reaches your partner when its copy on the relay could not be recorded.
+- **Nook does nothing in the background for location while nothing is shared**: it no longer wakes every second, and it checks your location permission only when a screen needs it. If its small location record cannot be read or written for a moment, Nook tries again by itself rather than waiting for you to open the app.
+- **An ended share stays ended on your partner's side after a restart.** A copy of an old update that arrives late through the relays is no longer shown as "Last seen" once that share stopped, expired or you stopped seeing it, even after Nook restarted.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones, and not against the real public relays' retained messages.
+
 ## Call Quality: Objective Metrics, Audio Processing List and Ring Light (2026-12-25)
 
 ### Added

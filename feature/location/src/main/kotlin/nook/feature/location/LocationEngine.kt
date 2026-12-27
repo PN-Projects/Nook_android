@@ -42,6 +42,7 @@ import nook.core.location.LocationFix
 import nook.core.location.LocationSource
 import nook.core.location.PrecisionTransform
 import nook.core.location.SamplingInput
+import nook.core.location.SamplingPath
 import nook.core.location.SamplingPlan
 import nook.core.location.SamplingPolicy
 import nook.core.location.SamplingPrecision
@@ -58,7 +59,11 @@ import nook.core.protocol.location.StopReason
 import nook.core.protocol.shared.ProtocolFeatures
 import nook.core.rtc.ChatSend
 import nook.core.rtc.LocationInbound
+import nook.core.rtc.LocationMailbox
 import nook.core.rtc.LocationTransport
+import nook.core.rtc.MailboxLocationInbound
+import nook.core.rtc.PartnerFeatures
+import nook.core.rtc.RetainedClear
 import nook.core.storage.db.SystemLines
 import nook.core.storage.location.LocationKeys
 import kotlin.math.ceil
@@ -84,10 +89,31 @@ import kotlin.math.ceil
  * - **Nothing on disk but the own share's identity and times.** The partner's points, trail and requests live in
  *   memory and are wiped at the end; no coordinate reaches a log, a line or a notification (acceptance test 7).
  *
+ * Part 2 (ADR-117) adds three things, each keeping every guarantee above:
+ *
+ * - **The mailbox path.** With no session, the person's "Keep updating when not connected" on, and a partner whose
+ *   last session announced Caps bits 31, 33 and 24, updates go to the partner's mailbox ([LocationMailbox]: the
+ *   mailbox ratchet, one fixed frame size, the latest retained) at the plan's low rate; the retained update is cleared
+ *   at every end ([MailboxRoute]), after any update already on the wire, and what is owed a clear is kept in the ledger
+ *   so it is cleared after a process death too. The partner's mailbox updates are taken only from a partner that
+ *   announced bit 33, measured from their send time, and dropped once past their end or when their share ended here
+ *   (kept in the ledger, so also after a restart); ones that arrive while storage is locked wait in memory (at most
+ *   [HELD_MAILBOX]) until the pairing can be checked.
+ * - **Long shares.** Up to seven days; past a day the share ends unless the person confirms it with a tap
+ *   ([confirmShare], in Nook's banner behind its lock; the notification only reminds and opens Nook) at least every
+ *   [ShareLimits.CONFIRM_EVERY_MILLIS], asked for [ShareLimits.REMIND_EVERY_MILLIS] after the last confirmation.
+ *   The confirmation deadline is on the boot clock and in the ledger, so no restart resets it, and the partner is
+ *   never told a later end than it.
+ * - **Find each other.** Both phones agree ([inviteFind], [answerFind]); each then runs its own Exact Find share of at
+ *   most 15 minutes over the live path only; either Stop, either end, or the connection dropping ends both.
+ *
+ * A one-second tick runs only while something needs it (a share, a request, Find, an owed Stop to a session, a ledger
+ * to read or write again); otherwise it sleeps until then or until an owed clear is due (security re-review L-c).
+ *
  * Every state change runs under [lock]; sends happen outside it. Memory is bounded: one own share, one partner share
  * with a trail of [PartnerShareTracker.TRAIL_CAPACITY] points, the last [PartnerShareTracker.ENDED_CAPACITY] ended
- * ids, one request each way, and a ledger of at most [LedgerState.MAX_OWED] owed Stops and
- * [LedgerState.MAX_REFUSED] refused ids.
+ * ids, one request each way, and a ledger of at most [LedgerState.MAX_OWED] owed Stops, [LedgerState.MAX_REFUSED]
+ * refused ids, [LedgerState.MAX_CLEARS] owed clears and [LedgerState.MAX_ENDED] ended partner shares.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 // One state machine with distinct collaborators; splitting it would spread the lock across classes.
@@ -112,6 +138,14 @@ class LocationEngine(
     private val unlocked: Flow<Boolean>,
     /** The partner is paired and verified; null while unknown (storage locked). */
     private val paired: Flow<Boolean?>,
+    /** The mailbox path (ADR-117); null where there is none (part 1's behaviour). */
+    private val mailbox: LocationMailbox? = null,
+    /**
+     * Whether this phone is locked now (its lock screen shows); true when unknown (fail closed). Read before every
+     * mailbox send and every confirmation: on Android 8 the sending tier's Keystore key does not by itself need an
+     * unlocked device, so this is what keeps "only while this phone is unlocked" true there (security review).
+     */
+    private val deviceLocked: () -> Boolean = { true },
 ) {
     private val lock = Mutex()
     private val stateFlow = MutableStateFlow(LocationState())
@@ -151,6 +185,31 @@ class LocationEngine(
     private var incoming: IncomingRequest? = null
     private var book = LedgerState()
     private var bookLoaded = false
+
+    /**
+     * The last ledger write held: what [book] says is on disk (a failed write erased it, or a stop was kept in memory
+     * while the ledger could not be read). While false the tick writes [book] again, with backoff (re-review L-b).
+     */
+    private var ledgerSynced = true
+
+    /** An unpairing happened while the ledger could not be read: once read, only its owed clears are kept. */
+    private var resetPending = false
+
+    /** When the ledger is next read or written again after a failure (boot clock), and the wait after that. */
+    private var ledgerRetryAt = 0L
+    private var ledgerBackoff = LEDGER_RETRY_MIN_MILLIS
+
+    /**
+     * Something needs the one-second tick (security re-review L-c): a share either way, an interrupted share, Find,
+     * a request, a Stop owed to a connected session, or a ledger not yet read or not yet written. Otherwise the tick
+     * sleeps, waking only for the mailbox route's next owed clear.
+     */
+    private val busy = MutableStateFlow(true)
+
+    /** Ticks run so far; tests check the engine does no periodic work when nothing happens. */
+    @Volatile
+    internal var ticks = 0L
+        private set
     private var stopRetryAt = 0L
     private var stopBackoff = STOP_RETRY_MIN_MILLIS
     private var notice: LocationProblem? = null
@@ -158,6 +217,59 @@ class LocationEngine(
     private var pairedNow = false
     private var refusedEpoch: Int? = null
     private val ownActive = MutableStateFlow<LocationId?>(null)
+
+    /** The own share's confirmation deadline on the boot clock (ADR-117): it ends there unless confirmed. */
+    @Volatile
+    private var confirmDeadline = Long.MAX_VALUE
+
+    /** Storage is open now (Nook's own lock is not engaged): a confirmation needs it (security review). */
+    @Volatile
+    private var storageOpen = false
+
+    /** The own share's mode, read without the lock by the sampling flow. */
+    @Volatile
+    private var ownMode = ShareMode.Live
+
+    /**
+     * The ledger as the mailbox route's journal of owed clears (ADR-117 amendment 2, security re-review M1): what a
+     * retained send may leave on a broker is kept before it goes, and what a clear leaves owed after it, so a process
+     * death never forgets a clear. Topics, broker ids and times only. Takes [lock]; the route never holds it.
+     */
+    private val clearJournal = object : ClearJournal {
+        override suspend fun planned(clears: List<RetainedClear>): Boolean = lock.withLock {
+            // More than the ledger keeps: the send is refused, never a clear dropped (security re-review N2).
+            if (clears.size > LedgerState.MAX_CLEARS) return@withLock false
+            when (val next = ClearLedger.planned(book.clears, clears, clock.nowEpochMillis(), now())) {
+                // Already kept, as long as the last write held; after one that failed it is written again first.
+                null -> bookLoaded && (ledgerSynced || record(book))
+                else -> record(book.copy(clears = next))
+            }
+        }
+
+        override suspend fun settled(clears: List<RetainedClear>) {
+            lock.withLock {
+                val next = ClearLedger.settled(book.clears, clears, clock.nowEpochMillis(), now())
+                // Nothing new, but the last write failed: written again now (security re-review L-b).
+                if (next != null) record(book.copy(clears = next)) else if (!ledgerSynced) record(book)
+            }
+        }
+    }
+
+    private val mailboxRoute = MailboxRoute(mailbox, clock, clearJournal)
+
+    /** What the partner's last session announced about the mailbox path; null until known (ADR-117). */
+    private val reach = MutableStateFlow<PartnerReach?>(null)
+
+    /** Mailbox location messages that arrived before the pairing and the partner's bits could be checked. Bounded. */
+    private val heldMailbox = ArrayDeque<MailboxLocationInbound>()
+    private val findRules = FindRules()
+    private var findDeclined = false
+    private var findOwnPoint: GeoPoint? = null
+    private var findAnchor: Double? = null
+    private var findTrend = FindTrend.Steady
+    private var findReading = 0
+    private var findDistance: Double? = null
+    private var findBearing: Double? = null
 
     /** What every location screen shows. */
     val state: StateFlow<LocationState> = stateFlow.asStateFlow()
@@ -173,10 +285,43 @@ class LocationEngine(
         }
     }.distinctUntilChanged().stateIn(scope, SharingStarted.Eagerly, null)
 
+    /**
+     * Whether the own share may go through the mailbox now (ADR-117): no session at all, the person's switch on, and
+     * the partner's last session announced it listens. A session whose location channel is closed (misuse, ADR-106)
+     * or whose Caps have not arrived yet pauses the share; it never moves it to the public brokers (security review).
+     * The device lock is checked again as each update goes ([sendFix]).
+     */
+    private val mailboxReady: StateFlow<Boolean> = combine(
+        transport.link,
+        reach,
+        settings.mailbox,
+    ) { link, partner, on ->
+        link == null && on && partner == PartnerReach.Listens && mailboxRoute.present
+    }.distinctUntilChanged().stateIn(scope, SharingStarted.Eagerly, false)
+
+    /** Where the own share's updates go: the session's channel, or the mailbox. */
+    private sealed interface Path {
+        data class Live(val epoch: Int) : Path
+
+        data object Mailbox : Path
+    }
+
     fun start() {
         scope.launch { transport.locationInbound.collect { accept(it) } }
+        mailbox?.let { port -> scope.launch { port.inbound.collect { acceptMailbox(it) } } }
+        scope.launch { transport.partnerFeatures.collect { features -> onPartnerFeatures(features) } }
+        scope.launch {
+            // The person turned "Keep updating when not connected" off: nothing more goes (no update taken before this
+            // is sent, one on the wire is waited for), and what is retained goes.
+            settings.mailbox.collect { on -> if (!on) mailboxRoute.end() }
+        }
         scope.launch { usableEpoch.collect { epoch -> onLink(epoch) } }
-        scope.launch { unlocked.collect { open -> if (open) restore() } }
+        scope.launch {
+            unlocked.collect { open ->
+                storageOpen = open
+                if (open) restore()
+            }
+        }
         scope.launch { paired.collect { onPaired(it) } }
         scope.launch {
             settings.pauseRequested.collect { pause ->
@@ -187,12 +332,18 @@ class LocationEngine(
             }
         }
         scope.launch {
-            combine(ownActive, usableEpoch, presence.shown) { id, epoch, shown ->
-                // Never for a share past its deadline, even before the tick ends it (re-review L-F).
-                epoch.takeIf { id != null && shown && ownDeadline > now() }
+            combine(ownActive, usableEpoch, mailboxReady, presence.shown) { id, epoch, mail, shown ->
+                // Never for a share past its deadline, even before the tick ends it (re-review L-F). Find each other
+                // runs over the live path only.
+                when {
+                    id == null || !shown || endOfOwn() <= now() -> null
+                    epoch != null -> Path.Live(epoch)
+                    mail && ownMode != ShareMode.Find -> Path.Mailbox
+                    else -> null
+                }
             }
                 .distinctUntilChanged()
-                .collectLatest { epoch -> if (epoch != null) sampleWhile(epoch) }
+                .collectLatest { path -> if (path != null) sampleWhile(path) }
         }
         scope.launch {
             lock.withLock { ensureBook() }
@@ -200,22 +351,71 @@ class LocationEngine(
         }
         scope.launch {
             while (isActive) {
-                delay(TICK_MILLIS)
-                lock.withLock { lapseRequests() }
-                // Every tick, against the boot clock: the deadlines (a delay that paused in deep sleep ends late, this
-                // check does not), the indicator, and any Stop still owed.
-                checkDeadlines()
-                checkIndicator()
-                retryOwedStops()
-                publish()
+                if (busy.value) delay(TICK_MILLIS) else idle()
+                tick()
             }
         }
+    }
+
+    /**
+     * One tick, against the boot clock: requests that lapsed, the ledger read or written again after a failure, the
+     * deadlines (a delay that paused in deep sleep ends late, this check does not), the indicator, any Stop still owed
+     * and any clear still owed.
+     */
+    private suspend fun tick() {
+        ticks++
+        lock.withLock {
+            lapseRequests()
+            repairLedger()
+        }
+        checkDeadlines()
+        checkIndicator()
+        retryOwedStops()
+        mailboxRoute.clearIfOwed()
+        publish()
+    }
+
+    /**
+     * Nothing needs the tick (re-review L-c): sleeps until something does, until the mailbox route owes a clear it did
+     * not before, or until its next owed clear is due (at least a tick away). No timer runs otherwise.
+     */
+    private suspend fun idle() {
+        val seen = mailboxRoute.changes.value
+        val wait = mailboxRoute.nextClearIn()?.coerceAtLeast(TICK_MILLIS)
+        val wake = combine(busy, mailboxRoute.changes) { needed, changes -> needed || changes != seen }
+        if (wait == null) wake.first { it } else withTimeoutOrNull(wait) { wake.first { it } }
+    }
+
+    /**
+     * A ledger that could not be read is read again, and one whose last write failed is written again, with backoff
+     * from [LEDGER_RETRY_MIN_MILLIS] doubling to [LEDGER_RETRY_MAX_MILLIS] (security re-review L-a, L-b), so neither
+     * waits for an unlock or a session. Under [lock].
+     */
+    private suspend fun repairLedger() {
+        if ((bookLoaded && ledgerSynced) || now() < ledgerRetryAt) return
+        val repaired = ensureBook() && (ledgerSynced || writeOrErase(book))
+        if (repaired) {
+            ledgerBackoff = LEDGER_RETRY_MIN_MILLIS
+            ledgerRetryAt = 0L
+        } else {
+            ledgerRetryAt = now() + ledgerBackoff
+            ledgerBackoff = (ledgerBackoff * 2).coerceAtMost(LEDGER_RETRY_MAX_MILLIS)
+        }
+        refreshBusy()
+    }
+
+    /** Whether the tick is needed now (re-review L-c). Under [lock]. */
+    private fun refreshBusy() {
+        val owedToSession = book.owed.isNotEmpty() && usableEpoch.value != null
+        busy.value = own != null || interrupted != null || tracker.current != null || findRules.stage != null ||
+            asking != null || incoming != null || owedToSession || !bookLoaded || !ledgerSynced
     }
 
     // ---- Own share -------------------------------------------------------------------------------------------------
 
     /**
-     * Starts a live share for [durationMillis] (clamped to this part's 1 minute to 24 hours) at [precision]. Refused
+     * Starts a live share for [durationMillis] (clamped to 1 minute to 7 days; past a day it needs a confirmation tap
+     * every day, ADR-117) at [precision]. Refused
      * while paused, without permission, without a verified partner, when no notification can be shown, or when the
      * share cannot be recorded in both the database and the ledger (it must survive a process death, so it never runs
      * unrecorded). The caller is a visible screen, which also shows the persistent notification
@@ -266,27 +466,73 @@ class LocationEngine(
             return LocationProblem.StorageLocked
         }
         val boot = clock.bootElapsedMillis()
-        val live = LiveEntry(share.id, share.sequenceReserved, boot + length, boot)
+        // A day from the start whatever the length: a shorter share ends first, and one extended past a day ends
+        // there unless the person confirms it (ADR-117).
+        val confirm = ShareLimits.CONFIRM_EVERY_MILLIS
+        val live = LiveEntry(share.id, share.sequenceReserved, boot + length, boot, boot + confirm, now + confirm)
         if (!record(book.copy(live = live))) {
             // Without its live mark the share could not survive a process death, so it does not start.
             book = book.copy(live = null)
             rows.delete(LocationKeys.OWN_SHARE)
             return LocationProblem.Busy
         }
-        activate(share, boot + length, firstSequence = 1)
+        activate(share, boot + length, firstSequence = 1, confirmAt = boot + confirm)
         return null
     }
 
-    /** Adds [byMillis], never past 24 hours from the start (this part has no daily re-confirmation). */
+    /**
+     * The person's confirmation tap on a share longer than a day (ADR-117): "Keep sharing" in Nook's banner, behind
+     * Nook's lock (the notification's action only opens Nook). Confirming adds a day of sharing, so it needs what
+     * opening Nook needs: refused (StorageLocked) while Nook is locked or the phone is locked, so nobody holding a
+     * locked phone extends a share from its lock screen (security review). It also goes through the same visible
+     * indicator as a start: refused unless the notification is verified on screen now, and kept only once the ledger
+     * holds the new deadline, so a restart never loses it. Moves the deadline to a day from now, never past the
+     * share's end. Stop needs none of this: it only ever reduces sharing.
+     */
+    suspend fun confirmShare(): LocationProblem? {
+        var expired = false
+        val problem = lock.withLock {
+            val share = own ?: return@withLock LocationProblem.NotConnected
+            val boot = now()
+            if (endOfOwn() <= boot) {
+                expired = true
+                return@withLock null
+            }
+            if (!storageOpen || deviceLocked()) return@withLock LocationProblem.StorageLocked
+            if (presence.verify() != IndicatorCheck.Visible) return@withLock LocationProblem.Notifications
+            val next = minOf(boot + ShareLimits.CONFIRM_EVERY_MILLIS, ownDeadline)
+            val live = book.live?.takeIf { it.id == share.id } ?: return@withLock LocationProblem.Busy
+            val wall = clock.nowEpochMillis() + (next - boot)
+            if (!record(book.copy(live = live.copy(confirmBoot = next, confirmWall = wall)))) {
+                return@withLock LocationProblem.Busy
+            }
+            confirmDeadline = next
+            armExpiry()
+            null
+        }
+        if (expired) {
+            checkDeadlines()
+            return null
+        }
+        publish()
+        return problem
+    }
+
+    /** The own share's effective end on the boot clock: its deadline, or its confirmation deadline if earlier. */
+    private fun endOfOwn(): Long = minOf(ownDeadline, confirmDeadline)
+
+    /** Adds [byMillis], never past 7 days from the start; past a day the daily confirmation applies (ADR-117). */
     suspend fun extend(byMillis: Long): LocationProblem? {
         var expired = false
         val problem = lock.withLock {
             val share = own ?: return@withLock LocationProblem.NotConnected
             // An ended share is never brought back by extending it (security review M: deep sleep).
-            if (ownDeadline <= now()) {
+            if (endOfOwn() <= now()) {
                 expired = true
                 return@withLock null
             }
+            // Find each other lasts its 15 minutes at most (ADR-117).
+            if (share.mode == ShareMode.Find) return@withLock LocationProblem.Busy
             val end = minOf(share.endsAtMillis + byMillis, share.startedAtMillis + ShareLimits.MAX_SHARE_MILLIS)
             if (end <= share.endsAtMillis) return@withLock LocationProblem.Busy
             val updated = share.copy(endsAtMillis = end)
@@ -295,6 +541,7 @@ class LocationEngine(
             }
             ownDeadline += end - share.endsAtMillis
             own = updated
+            // The confirmation deadline stays where it is: a share extended past a day ends there unless confirmed.
             book.live?.takeIf { it.id == share.id }?.let { live ->
                 // Best effort: if this is not kept, the ledger holds no live mark and the share does not resume.
                 record(book.copy(live = live.copy(bootDeadline = ownDeadline, bootWritten = now())))
@@ -315,10 +562,12 @@ class LocationEngine(
         var expired = false
         val problem = lock.withLock {
             val share = own ?: return@withLock LocationProblem.NotConnected
-            if (ownDeadline <= now()) {
+            if (endOfOwn() <= now()) {
                 expired = true
                 return@withLock null
             }
+            // Find each other is always Exact (ADR-117).
+            if (share.mode == ShareMode.Find) return@withLock LocationProblem.Busy
             val updated = share.copy(precision = allowed(precision, source.access()))
             if (rows.write(LocationKeys.OWN_SHARE, OwnShareCodec.encode(updated)) !is Outcome.Success) {
                 return@withLock LocationProblem.StorageLocked
@@ -401,29 +650,57 @@ class LocationEngine(
      * row is then deleted at the next unlock). [why] is shown in the app when the engine ended it by itself.
      */
     private suspend fun endOwn(reason: StopReason, why: LocationProblem? = null) {
-        lock.withLock {
+        val share = lock.withLock {
             val share = own ?: return@withLock null
             remember(share.id)
             own = null
             ownActive.value = null
+            ownMode = ShareMode.Live
+            confirmDeadline = Long.MAX_VALUE
             expiry?.cancel()
             hold = null
             lowBattery = false
             locationOff = false
             if (why != null) notice = why
-            recordStop(book.copy(live = null).owing(LocationMessage.Stop(share.id, reason), until(share)))
-            rows.delete(LocationKeys.OWN_SHARE)
+            recordStop(book.copy(live = null).owing(LocationMessage.Stop(share.id, reason), until(share)), share.id)
+            // Find shares are never written to the row (ADR-117); a live one is deleted.
+            if (share.mode != ShareMode.Find) rows.delete(LocationKeys.OWN_SHARE)
             share
         } ?: return
         publish()
         lines.add(SystemLines.LOCATION_ENDED)
         logger.debug(TAG, ENDED)
         retryOwedStops(now = true)
+        endByMailbox(LocationMessage.Stop(share.id, reason))
+        // Either side's Stop, or either end, ends Find each other for both (ADR-117).
+        if (share.mode == ShareMode.Find) endFind(LocationProblem.FindEnded)
     }
 
-    private fun activate(share: OwnShare, deadline: Long, firstSequence: Long) {
+    /**
+     * After the own share ended (ADR-117): with no session at all and this phone unlocked, the Stop also goes to the
+     * partner's mailbox once (best effort; the owed Stop of the live path and the partner's own deadline remain), as
+     * the retained message in place of the update, so a broker that misses the clear hands out the Stop, never a stale
+     * position. Then the retained message is cleared, retried until every broker that may hold it took the clear,
+     * across a process death too (the ledger keeps what is owed).
+     */
+    private suspend fun endByMailbox(stop: LocationMessage.Stop) {
+        if (!mailboxRoute.present) return
+        // No update of this share goes from here on, and one on the wire is waited for (security re-review L2).
+        mailboxRoute.end(stop.takeIf { mailboxStopMayGo() })
+    }
+
+    /** The mailbox Stop may go: no session at all, the partner listens, the switch on, and this phone unlocked. */
+    private fun mailboxStopMayGo(): Boolean {
+        val apart = transport.link.value == null
+        val listens = reach.value == PartnerReach.Listens
+        return apart && listens && settings.mailbox.value && !deviceLocked()
+    }
+
+    private fun activate(share: OwnShare, deadline: Long, firstSequence: Long, confirmAt: Long = Long.MAX_VALUE) {
         own = share
+        ownMode = share.mode
         ownDeadline = deadline
+        confirmDeadline = confirmAt
         nextSequence = firstSequence
         hold = holdFor(share.precision)
         notice = null
@@ -435,7 +712,7 @@ class LocationEngine(
     /** Wakes at the deadline while the phone is awake; [checkDeadlines] on every tick and fix covers deep sleep. */
     private fun armExpiry() {
         expiry?.cancel()
-        val wait = (ownDeadline - clock.bootElapsedMillis()).coerceAtLeast(0L)
+        val wait = (endOfOwn() - clock.bootElapsedMillis()).coerceAtLeast(0L)
         expiry = scope.launch {
             delay(wait)
             // endOwn cancels [expiry], which is this job: the ending must still finish (lines, Stop to the partner).
@@ -454,6 +731,7 @@ class LocationEngine(
         val ended = lock.withLock {
             ensureBook()
             ensureGrid()
+            loadReach()
             val read = rows.read(LocationKeys.OWN_SHARE) as? Outcome.Success ?: return@withLock false
             val text = read.value
             val stored = OwnShareCodec.decode(text)
@@ -461,13 +739,20 @@ class LocationEngine(
             val live = book.live
             when {
                 current != null -> {
-                    // The running share is the truth; a row that does not match it is replaced.
-                    if (stored?.id != current.id) rows.write(LocationKeys.OWN_SHARE, OwnShareCodec.encode(current))
+                    // The running share is the truth; a row that does not match it is replaced. A Find share is never
+                    // written down (ADR-117).
+                    if (current.mode != ShareMode.Find && stored?.id != current.id) {
+                        rows.write(LocationKeys.OWN_SHARE, OwnShareCodec.encode(current))
+                    }
                     false
                 }
                 interrupted != null -> false
                 text == null -> {
-                    if (bookLoaded && live != null) record(book.copy(live = null))
+                    if (bookLoaded && live != null) {
+                        record(book.copy(live = null))
+                        // Its updates may have been retained before the row went (security re-review M1).
+                        oweAfterDeath()
+                    }
                     false
                 }
                 stored == null -> {
@@ -480,8 +765,10 @@ class LocationEngine(
                     // Stopped while storage was locked, or its mark could not be kept: never run again (fail closed).
                     rows.delete(LocationKeys.OWN_SHARE)
                     if (book.owed.none { it.stop.share == stored.id }) {
-                        recordStop(book.owing(LocationMessage.Stop(stored.id, StopReason.Unavailable), until(stored)))
+                        val stop = LocationMessage.Stop(stored.id, StopReason.Unavailable)
+                        recordStop(book.owing(stop, until(stored)), stored.id)
                     }
+                    oweAfterDeath()
                     false
                 }
                 else -> interrupt(stored, live)
@@ -490,6 +777,7 @@ class LocationEngine(
         if (ended) lines.add(SystemLines.LOCATION_ENDED)
         publish()
         retryOwedStops()
+        drainHeldMailbox()
     }
 
     /**
@@ -500,10 +788,18 @@ class LocationEngine(
      */
     private suspend fun interrupt(stored: OwnShare, live: LiveEntry): Boolean {
         val boot = clock.bootElapsedMillis()
-        val wallLeft = stored.endsAtMillis - clock.nowEpochMillis()
-        val bootLeft = if (boot >= live.bootWritten) live.bootDeadline - boot else Long.MAX_VALUE
+        val wall = clock.nowEpochMillis()
+        val sameBoot = boot >= live.bootWritten
+        val wallLeft = stored.endsAtMillis - wall
+        val bootLeft = if (sameBoot) live.bootDeadline - boot else Long.MAX_VALUE
         val left = minOf(wallLeft, bootLeft, stored.endsAtMillis - stored.startedAtMillis)
-        if (left <= 0) {
+        // The daily confirmation survives the restart (ADR-117): never more than a day from the last one.
+        val confirmLeft = minOf(
+            live.confirmWall.let { if (it == LiveEntry.NO_CONFIRM) Long.MAX_VALUE else it - wall },
+            if (sameBoot) live.confirmBoot - boot else Long.MAX_VALUE,
+            ShareLimits.CONFIRM_EVERY_MILLIS,
+        )
+        if (left <= 0 || confirmLeft <= 0) {
             endUnrun(stored, StopReason.Expired)
             return true
         }
@@ -513,7 +809,7 @@ class LocationEngine(
             endUnrun(stored, StopReason.Stopped)
             return true
         }
-        interrupted = Interrupted(stored, live, boot + left)
+        interrupted = Interrupted(stored, live, boot + left, boot + confirmLeft)
         return false
     }
 
@@ -537,7 +833,9 @@ class LocationEngine(
                 else -> null
             }
             if (refused != null) return@withLock refused
-            if (held.share.id in stoppedIds || held.deadline <= now()) return@withLock LocationProblem.Busy
+            if (held.share.id in stoppedIds || minOf(held.deadline, held.confirm) <= now()) {
+                return@withLock LocationProblem.Busy
+            }
             resume(held)
         }
         if (problem != null) {
@@ -571,14 +869,15 @@ class LocationEngine(
         val used = maxOf(held.share.sequenceReserved, held.live.reserved)
         val reserved = used + ShareLimits.SEQUENCE_BLOCK
         val share = held.share.copy(sequenceReserved = reserved)
-        if (reserved > LocationCodec.MAX_SEQUENCE ||
-            !record(book.copy(live = LiveEntry(share.id, reserved, held.deadline, boot)))
-        ) {
+        val wallConfirm = clock.nowEpochMillis() + (held.confirm - boot)
+        val live = LiveEntry(share.id, reserved, held.deadline, boot, held.confirm, wallConfirm)
+        if (reserved > LocationCodec.MAX_SEQUENCE || !record(book.copy(live = live))) {
             // Sequences above the used ones cannot be reserved: the share does not run unrecorded.
             return LocationProblem.Busy
         }
         rows.write(LocationKeys.OWN_SHARE, OwnShareCodec.encode(share))
-        activate(share, held.deadline, firstSequence = used + 1)
+        // Resuming is not a confirmation: the daily deadline from the ledger stays (ADR-117).
+        activate(share, held.deadline, firstSequence = used + 1, confirmAt = held.confirm)
         return null
     }
 
@@ -586,12 +885,26 @@ class LocationEngine(
     private suspend fun endUnrun(stored: OwnShare, reason: StopReason) {
         remember(stored.id)
         if (interrupted?.share?.id == stored.id) interrupted = null
-        recordStop(book.copy(live = null).owing(LocationMessage.Stop(stored.id, reason), until(stored)))
+        recordStop(book.copy(live = null).owing(LocationMessage.Stop(stored.id, reason), until(stored)), stored.id)
         rows.delete(LocationKeys.OWN_SHARE)
+        oweAfterDeath()
     }
 
-    /** An own share that was running when the process died, with its boot-clock [deadline]. */
-    private class Interrupted(val share: OwnShare, val live: LiveEntry, val deadline: Long)
+    /**
+     * A share that ran in an earlier process may have left a retained update on a broker (ADR-117): cleared from the
+     * next tick on. The ledger's own list ([ensureBook]) names each topic and broker; this also clears today's topics
+     * on every broker, for an update the list could not name. Only towards a partner that listens (nothing is sent to
+     * one that does not). Under [lock]; never suspends.
+     */
+    private fun oweAfterDeath() {
+        if (reach.value == PartnerReach.Listens && mailboxRoute.present) mailboxRoute.owe()
+    }
+
+    /**
+     * An own share that was running when the process died, with its boot-clock [deadline] and its confirmation
+     * deadline [confirm] (ADR-117); it ends at the earlier of the two unless resumed.
+     */
+    private class Interrupted(val share: OwnShare, val live: LiveEntry, val deadline: Long, val confirm: Long)
 
     /**
      * Ends whichever share passed its deadline, against the boot clock (which keeps counting in deep sleep, unlike a
@@ -602,21 +915,29 @@ class LocationEngine(
         val now = now()
         var ownOver = false
         var heldOver = false
+        var unconfirmed = false
+        var findOver = false
         val partnerOver = lock.withLock {
-            ownOver = own != null && ownDeadline <= now
-            interrupted?.takeIf { it.deadline <= now }?.let {
+            ownOver = own != null && endOfOwn() <= now
+            unconfirmed = ownOver && confirmDeadline < ownDeadline
+            interrupted?.takeIf { minOf(it.deadline, it.confirm) <= now }?.let {
                 // Never resumed: it ends at its deadline, and nothing was read or sent.
                 endUnrun(it.share, StopReason.Expired)
                 heldOver = true
             }
+            val partner = tracker.current?.id
             tracker.expire(now).also { expired ->
                 if (expired) {
+                    partner?.let { noteEnded(it) }
                     partnerExpiry?.cancel()
                     partnerEnded = PartnerView.Ended(StopReason.Expired, byMe = false)
+                    findOver = partner != null && partner == findRules.partnerShare
                 }
             }
         }
-        if (ownOver) endOwn(StopReason.Expired)
+        // Not confirmed within a day: the share ends, and the screen says why (ADR-117).
+        if (ownOver) endOwn(StopReason.Expired, if (unconfirmed) LocationProblem.NotConfirmed else null)
+        if (findOver) endFind(LocationProblem.FindEnded)
         if (heldOver) {
             lines.add(SystemLines.LOCATION_ENDED)
             publish()
@@ -641,8 +962,8 @@ class LocationEngine(
      * the plan's interval and sends the newest fix not older than [LocationCodec.MAX_FIX_AGE_MILLIS]. The next send
      * always comes within the window the previous update announced. O(1) per fix.
      */
-    private suspend fun sampleWhile(epoch: Int) = coroutineScope {
-        if (ownDeadline <= now()) return@coroutineScope
+    private suspend fun sampleWhile(path: Path) = coroutineScope {
+        if (endOfOwn() <= now()) return@coroutineScope
         val filter = JitterFilter()
         val still = StationaryTracker()
         val interval = MutableStateFlow(SamplingPolicy.FAST_INTERVAL_MILLIS)
@@ -654,11 +975,13 @@ class LocationEngine(
                 when (event) {
                     is SourceEvent.Fix -> {
                         // A fix wakes the phone even from deep sleep: the deadline is checked here too.
-                        if (ownDeadline <= now()) scope.launch { checkDeadlines() }
+                        if (endOfOwn() <= now()) scope.launch { checkDeadlines() }
                         val first = latest == null
                         latest = filter.accept(event.fix).also { stationary = still.update(it) }
                         locationOff = false
                         if (first) wake.trySend(Unit)
+                        // Find each other guides from this phone's own position, which it shares anyway (ADR-117).
+                        if (ownMode == ShareMode.Find) onOwnFindFix(latest.point)
                     }
                     SourceEvent.Off -> locationOff = true
                     SourceEvent.On -> locationOff = false
@@ -671,7 +994,14 @@ class LocationEngine(
             withTimeoutOrNull(wait) { wake.receive() }
             val fix = latest
             val plan = SamplingPolicy.plan(
-                SamplingInput(fix?.speedMetersPerSecond, stationary, battery.read(), samplingPrecision()),
+                SamplingInput(
+                    fix?.speedMetersPerSecond,
+                    stationary,
+                    battery.read(),
+                    samplingPrecision(),
+                    samplingPath(path),
+                    mailboxRoute.sentToday(),
+                ),
             )
             interval.value = plan.intervalMillis
             wait = plan.intervalMillis
@@ -679,8 +1009,14 @@ class LocationEngine(
                 lowBattery = plan.lowBattery
                 publish()
             }
-            if (fix != null && sendable(fix)) sendFix(epoch, fix, plan)
+            if (fix != null && sendable(fix)) sendFix(path, fix, plan)
         }
+    }
+
+    private fun samplingPath(path: Path): SamplingPath = when {
+        ownMode == ShareMode.Find -> SamplingPath.Find
+        path is Path.Mailbox -> SamplingPath.Mailbox
+        else -> SamplingPath.Live
     }
 
     /**
@@ -690,28 +1026,42 @@ class LocationEngine(
     private fun sendable(fix: LocationFix): Boolean =
         !locationOff && ageOf(fix) <= LocationCodec.MAX_FIX_AGE_MILLIS && presence.verify() == IndicatorCheck.Visible
 
-    private suspend fun sendFix(epoch: Int, fix: LocationFix, plan: SamplingPlan) {
-        val update = lock.withLock { buildUpdate(fix, plan) } ?: return
-        send(epoch, update)
+    private suspend fun sendFix(path: Path, fix: LocationFix, plan: SamplingPlan) {
+        when (path) {
+            is Path.Live -> lock.withLock { buildUpdate(fix, plan) }?.let { update -> send(path.epoch, update) }
+            Path.Mailbox -> {
+                // Taken before the checks and the update (security re-review L2): a share's end, or the switch turned
+                // off, after this point refuses it, and one already on the wire is waited for before the clear.
+                val ticket = mailboxRoute.open(ownActive.value ?: return)
+                // Checked again as each update goes: the switch (read at its source), the session and the partner
+                // may have changed, and nothing goes while this phone is locked, whatever its Keystore enforces.
+                if (!mailboxReady.value || !settings.mailbox.value || deviceLocked()) return
+                val update = lock.withLock { buildUpdate(fix, plan) } ?: return
+                mailboxRoute.publish(update, ticket)
+            }
+        }
     }
 
     private suspend fun buildUpdate(fix: LocationFix, plan: SamplingPlan): LocationMessage.Update? {
         val share = own ?: return null
         val key = grid ?: return null
-        // Checked before every send: nothing goes out after the end, whatever a timer did.
-        val remaining = ownDeadline - clock.bootElapsedMillis()
+        // Checked before every send: nothing goes out after the end, whatever a timer did. The partner is never told a
+        // later end than the confirmation deadline (ADR-117).
+        val remaining = endOfOwn() - clock.bootElapsedMillis()
         if (remaining <= 0) return null
         val sequence = nextSequence
         // A sequence is used only once it is recorded; if it cannot be, nothing more is sent (fail closed).
         if (sequence > share.sequenceReserved && !reserveMore(share)) return null
         nextSequence++
         val shared = transform(fix, share.precision, key.key, hold)
+        val find = share.mode == ShareMode.Find
+        val longest = if (find) LocationCodec.MAX_FIND_MILLIS else LocationCodec.MAX_SHARE_MILLIS
         return LocationMessage.Update(
             share = share.id,
             sequence = sequence,
-            mode = ShareMode.Live,
+            mode = share.mode,
             precision = share.precision,
-            remainingMillis = remaining.coerceAtMost(LocationCodec.MAX_SHARE_MILLIS),
+            remainingMillis = remaining.coerceAtMost(longest),
             ageMillis = sentAge(fix, share.precision),
             windowSeconds = ceil(plan.intervalMillis / MILLIS_PER_SECOND).toInt()
                 .coerceIn(1, LocationCodec.MAX_WINDOW_SECONDS),
@@ -782,7 +1132,11 @@ class LocationEngine(
 
     private suspend fun onLink(epoch: Int?) {
         publish()
-        if (epoch == null) return
+        if (epoch == null) {
+            // Find each other runs over the live path only: a dropped connection ends it on both phones (ADR-117).
+            if (lock.withLock { findRules.stage != null }) endFind(LocationProblem.FindEnded)
+            return
+        }
         checkDeadlines()
         retryOwedStops(now = true)
     }
@@ -838,8 +1192,17 @@ class LocationEngine(
     }
 
     private suspend fun onMessage(epoch: Int, message: LocationMessage) {
+        // Find each other needs Caps bit 33 from the partner (ADR-117): otherwise location ends for this session.
+        val find = message is LocationMessage.FindInvite || message is LocationMessage.FindAnswer ||
+            (message as? LocationMessage.Update)?.mode == ShareMode.Find
+        if (find && !partnerSpeaksPartTwo(epoch)) {
+            refusedEpoch = epoch
+            return
+        }
         when (message) {
             is LocationMessage.Update -> onUpdate(message)
+            is LocationMessage.FindInvite -> onFindInvite(epoch, message)
+            is LocationMessage.FindAnswer -> onFindAnswer(message)
             is LocationMessage.Request -> onRequest(epoch, message)
             is LocationMessage.Answer -> lock.withLock {
                 if (asking?.first == message.request) {
@@ -852,19 +1215,40 @@ class LocationEngine(
         publish()
     }
 
-    private suspend fun onUpdate(update: LocationMessage.Update) {
+    private fun partnerSpeaksPartTwo(epoch: Int): Boolean = transport.partnerFeatures.value?.let { features ->
+        features.epoch == epoch && ProtocolFeatures.has(features.features, ProtocolFeatures.LOCATION_MAILBOX)
+    } == true
+
+    /**
+     * One update from the partner, from the session ([delayMillis] null) or from the mailbox ([delayMillis] how long
+     * ago it was sent, ADR-117). A Find update is taken only from the partner's agreed Find share.
+     */
+    private suspend fun onUpdate(update: LocationMessage.Update, delayMillis: Long? = null) {
         val started = lock.withLock {
             if (!pairedNow) return@withLock false
+            if (update.mode == ShareMode.Find && !findRules.acceptsUpdate(update.share)) return@withLock false
             // The refused ids must be known before the first update is taken, and are checked here too (re-review L-B).
             // While the ledger cannot be read, only the share already shown is taken: a share this person stopped
             // seeing must not come back just because its refusal is unknown for now (third review, Low 1).
             if (!ensureBook() && tracker.current?.id != update.share) return@withLock false
-            if (update.share in book.refused) return@withLock false
-            val verdict = tracker.onUpdate(update, clock.bootElapsedMillis(), clock.monotonicNanos())
+            // Ended here (a Stop from either path, expiry, "Stop seeing") is kept in the ledger, so a late or withheld
+            // mailbox update for it is refused after a restart too (security re-review M2).
+            if (update.share in book.refused || book.hasEnded(update.share)) return@withLock false
+            val previous = tracker.current?.id
+            val verdict = tracker.onUpdate(
+                update,
+                clock.bootElapsedMillis(),
+                clock.monotonicNanos(),
+                delayMillis = delayMillis ?: 0L,
+                viaMailbox = delayMillis != null,
+            )
             if (verdict !is Verdict.Accepted) return@withLock false
+            // A new share from the partner replaced the one shown: that one has ended.
+            if (previous != null && previous != update.share) noteEnded(previous)
             partnerEnded = null
             askAnswer = null
             armPartnerExpiry()
+            if (update.mode == ShareMode.Find) refreshFindGuide()
             verdict.started
         }
         if (started) {
@@ -893,11 +1277,13 @@ class LocationEngine(
     }
 
     private suspend fun onStop(stop: LocationMessage.Stop) {
+        val findEnds = lock.withLock { findRules.partnerShare == stop.share }
         val outcome = lock.withLock {
             ensureBook()
             when {
                 tracker.current?.id == stop.share -> {
                     tracker.stop(stop.share)
+                    noteEnded(stop.share)
                     partnerExpiry?.cancel()
                     partnerEnded = PartnerView.Ended(stop.reason, byMe = false)
                     StopOutcome.PartnerEnded
@@ -908,12 +1294,13 @@ class LocationEngine(
                 interrupted?.share?.id == stop.share || book.live?.id == stop.share -> {
                     remember(stop.share)
                     interrupted = null
-                    recordStop(book.copy(live = null))
+                    recordStop(book.copy(live = null), stop.share)
                     rows.delete(LocationKeys.OWN_SHARE)
                     StopOutcome.EndedHere
                 }
                 else -> {
                     tracker.stop(stop.share)
+                    noteEnded(stop.share)
                     StopOutcome.Nothing
                 }
             }
@@ -925,6 +1312,8 @@ class LocationEngine(
             StopOutcome.EndedHere -> lines.add(SystemLines.LOCATION_ENDED)
             StopOutcome.Nothing -> Unit
         }
+        // The partner stopped its Find share: Find each other ends here too (ADR-117).
+        if (findEnds) endFind(LocationProblem.FindEnded)
     }
 
     private enum class StopOutcome { PartnerEnded, OwnEnds, EndedHere, Nothing }
@@ -945,6 +1334,7 @@ class LocationEngine(
      * after a restart.
      */
     suspend fun stopViewing() {
+        val find = lock.withLock { tracker.current?.id?.let { it == findRules.partnerShare } == true }
         lock.withLock {
             val share = tracker.current ?: return
             ensureBook()
@@ -952,11 +1342,13 @@ class LocationEngine(
             partnerExpiry?.cancel()
             partnerEnded = PartnerView.Ended(StopReason.Stopped, byMe = true)
             val until = until(clock.nowEpochMillis() + (share.endsAtMillis - now()).coerceAtLeast(0L))
-            recordStop(book.owing(LocationMessage.Stop(share.id, StopReason.Stopped), until).refusing(share.id))
+            val ended = book.owing(LocationMessage.Stop(share.id, StopReason.Stopped), until).refusing(share.id)
+            recordStop(ended.ending(share.id, clock.nowEpochMillis()))
         }
         publish()
         lines.add(SystemLines.LOCATION_PARTNER_ENDED)
         retryOwedStops(now = true)
+        if (find) endFind(LocationProblem.FindEnded)
     }
 
     /** Hides the note about a share this phone ended by itself. */
@@ -1022,8 +1414,329 @@ class LocationEngine(
 
     private fun lapseRequests() {
         val now = now()
+        findRules.lapse(now)
         if (asking?.let { now - it.second > ShareLimits.REQUEST_LIFETIME_MILLIS } == true) asking = null
         if (incoming?.let { now - it.receivedAtMillis > ShareLimits.REQUEST_LIFETIME_MILLIS } == true) incoming = null
+    }
+
+    // ---- Mailbox path (ADR-117) -----------------------------------------------------------------------------------
+
+    /**
+     * What a session's partner announced, remembered for the mailbox path: the last session's word counts, kept in a
+     * setting row for after a restart (a write that fails while storage is locked is tried at the next session).
+     */
+    private suspend fun onPartnerFeatures(features: PartnerFeatures?) {
+        if (features == null || transport.link.value?.epoch != features.epoch) return
+        val next = PartnerReach.of(features.features)
+        if (reach.value == next) return
+        reach.value = next
+        rows.write(LocationKeys.PARTNER_MAILBOX, next.stored)
+        publish()
+        drainHeldMailbox()
+    }
+
+    /** Reads the remembered partner bits once storage is open. Under [lock]. */
+    private suspend fun loadReach() {
+        if (reach.value != null) return
+        val read = rows.read(LocationKeys.PARTNER_MAILBOX) as? Outcome.Success ?: return
+        reach.value = PartnerReach.parse(read.value)
+    }
+
+    /**
+     * One location message from the partner's mailbox (ADR-117); zeroed once read, whatever became of it. Until the
+     * pairing and the partner's bits are known (storage locked), at most [HELD_MAILBOX] wait in memory, oldest dropped.
+     */
+    internal suspend fun acceptMailbox(item: MailboxLocationInbound) {
+        try {
+            val ready = lock.withLock {
+                val known = pairedNow && reach.value != null
+                if (!known) {
+                    if (heldMailbox.size == HELD_MAILBOX) heldMailbox.removeFirst().payload.fill(0)
+                    heldMailbox.addLast(MailboxLocationInbound(item.sentAtMillis, item.payload))
+                }
+                known
+            }
+            if (ready) openMailbox(item)
+        } finally {
+            item.payload.fill(0)
+        }
+    }
+
+    /**
+     * The receiver's rules for the mailbox path: only from a partner whose last session announced bit 33; a Live
+     * update measured from when it was sent and dropped once past its end; a Stop ends the share. Older sequences,
+     * ended and refused shares are dropped as on the live path.
+     */
+    private suspend fun openMailbox(item: MailboxLocationInbound) {
+        if (reach.value?.accepts != true) return
+        val message = (LocationCodec.decode(item.payload) as? Outcome.Success)?.value ?: return
+        when (message) {
+            is LocationMessage.Update -> {
+                if (message.mode != ShareMode.Live) return
+                // Measured on the sender's clock; a clock ahead of this one counts as no delay.
+                val age = (clock.nowEpochMillis() - item.sentAtMillis).coerceAtLeast(0L)
+                if (age >= message.remainingMillis) return
+                onUpdate(message, delayMillis = age)
+            }
+            is LocationMessage.Stop -> onStop(message)
+            else -> return
+        }
+        publish()
+    }
+
+    private suspend fun drainHeldMailbox() {
+        val held = lock.withLock {
+            if (!pairedNow || reach.value == null) return
+            heldMailbox.toList().also { heldMailbox.clear() }
+        }
+        held.forEach { item ->
+            try {
+                openMailbox(item)
+            } finally {
+                item.payload.fill(0)
+            }
+        }
+    }
+
+    // ---- Find each other (ADR-117) ---------------------------------------------------------------------------------
+
+    /**
+     * Asks the partner to find each other: this person's consent. Nothing is shared until the partner agrees; then
+     * both phones share Exact for at most [ShareLimits.FIND_MILLIS]. Needs a session whose partner announced bit 33,
+     * precise location, a notification that can show, and no share running on this phone.
+     */
+    suspend fun inviteFind(): LocationProblem? {
+        val epoch = usableEpoch.value
+        val access = source.access()
+        val find = lock.withLock {
+            val problem = when {
+                !pairedNow -> LocationProblem.NotPaired
+                settings.pausedNow() -> LocationProblem.Paused
+                epoch == null -> LocationProblem.NotConnected
+                !partnerSpeaksPartTwo(epoch) || access != SourceAccess.Precise -> LocationProblem.FindUnavailable
+                own != null || interrupted != null || findRules.stage != null -> LocationProblem.AlreadySharing
+                !presence.canShow() -> LocationProblem.Notifications
+                else -> null
+            }
+            if (problem != null) return problem
+            findDeclined = false
+            newId().also { findRules.asking(it, now()) }
+        }
+        val invite = LocationMessage.FindInvite(find, ShareLimits.FIND_MILLIS)
+        if (epoch == null || send(epoch, invite) != ChatSend.Sent) {
+            lock.withLock { if (findRules.stage?.find == find) findRules.end() }
+            publish()
+            return LocationProblem.Busy
+        }
+        publish()
+        return null
+    }
+
+    /**
+     * The person's answer to the partner's invitation. Agreeing starts this phone's own Find share through the same
+     * checks and the same visible notification as any share, then tells the partner which share it is.
+     */
+    suspend fun answerFind(accept: Boolean): LocationProblem? {
+        val epoch = usableEpoch.value
+        val asked = lock.withLock { findRules.stage as? FindStage.Asked } ?: return LocationProblem.Busy
+        val problem = when {
+            !accept -> null
+            epoch == null -> LocationProblem.NotConnected
+            else -> startFind(asked.find, asked.durationMillis, partnerShare = null)
+        }
+        if (!accept || problem != null) {
+            lock.withLock { if (findRules.stage == asked) findRules.end() }
+            epoch?.let { send(it, LocationMessage.FindAnswer(asked.find, RequestAnswer.Declined, LocationId.ZERO)) }
+            publish()
+            return problem
+        }
+        val share = lock.withLock { own?.takeIf { it.mode == ShareMode.Find }?.id }
+        val told = share != null && epoch != null &&
+            send(epoch, LocationMessage.FindAnswer(asked.find, RequestAnswer.Accepted, share)) == ChatSend.Sent
+        if (!told) {
+            endFind(LocationProblem.FindEnded)
+            return LocationProblem.Busy
+        }
+        return null
+    }
+
+    /** "Stop" on Find each other, at any stage: final, and it ends on both phones. */
+    suspend fun stopFind() = endFind(why = null)
+
+    /** Hides the note that the partner declined. */
+    suspend fun dismissFind() {
+        lock.withLock { findDeclined = false }
+        publish()
+    }
+
+    private suspend fun onFindInvite(epoch: Int, invite: LocationMessage.FindInvite) {
+        val decline = lock.withLock {
+            if (!pairedNow || !requestBucket.tryAcquire(clock.monotonicNanos())) return
+            if (findRules.stage?.find == invite.find) return
+            // Paused, "Never accept location requests", or a share running: declined, as a person's answer looks.
+            val busy = settings.declineRequests() || own != null || interrupted != null
+            busy || !findRules.asked(invite.find, invite.durationMillis, now())
+        }
+        if (decline) send(epoch, LocationMessage.FindAnswer(invite.find, RequestAnswer.Declined, LocationId.ZERO))
+        lines.add(SystemLines.LOCATION_PARTNER_ASKED)
+    }
+
+    private suspend fun onFindAnswer(answer: LocationMessage.FindAnswer) {
+        val accepted = answer.answer == RequestAnswer.Accepted
+        val asking = lock.withLock {
+            val current = findRules.stage as? FindStage.Asking
+            when {
+                current?.find != answer.find -> null
+                !accepted -> {
+                    findRules.end()
+                    findDeclined = true
+                    null
+                }
+                else -> current
+            }
+        }
+        if (asking == null) {
+            // An agreement to something this phone no longer asks (stopped, lapsed): its share is asked to stop.
+            if (accepted) stopPartnerFind(answer.share)
+            publish()
+            return
+        }
+        val problem = startFind(asking.find, ShareLimits.FIND_MILLIS, partnerShare = answer.share)
+        if (problem != null) {
+            lock.withLock { notice = problem }
+            stopPartnerFind(answer.share)
+            endFind(why = null)
+        }
+        publish()
+    }
+
+    /**
+     * Starts this phone's own Find share for [find] (Exact, at most [ShareLimits.FIND_MILLIS]) once both agreed. Never
+     * written to the row or the live mark: it never resumes after a process death. Shows the persistent notification
+     * like every share; null when it runs.
+     */
+    private suspend fun startFind(find: LocationId, durationMillis: Long, partnerShare: LocationId?): LocationProblem? {
+        val access = source.access()
+        val problem = lock.withLock {
+            val refused = when {
+                !pairedNow -> LocationProblem.NotPaired
+                settings.pausedNow() -> LocationProblem.Paused
+                access != SourceAccess.Precise -> LocationProblem.FindUnavailable
+                own != null || interrupted != null -> LocationProblem.AlreadySharing
+                !presence.canShow() -> LocationProblem.Notifications
+                !ensureBook() -> LocationProblem.Busy
+                else -> null
+            }
+            if (refused != null) return@withLock refused
+            val agreed = if (partnerShare == null) {
+                findRules.agreed(find)
+            } else {
+                findRules.answered(find, accepted = true, partnerShare = partnerShare)
+            }
+            if (!agreed) return@withLock LocationProblem.Busy
+            val length = durationMillis.coerceIn(ShareLimits.MIN_SHARE_MILLIS, ShareLimits.FIND_MILLIS)
+            val wall = clock.nowEpochMillis()
+            val share = OwnShare(
+                id = newId(),
+                precision = SharePrecision.Exact,
+                startedAtMillis = wall,
+                endsAtMillis = wall + length,
+                sequenceReserved = LocationCodec.MAX_SEQUENCE,
+                mode = ShareMode.Find,
+            )
+            activate(share, now() + length, firstSequence = 1)
+            null
+        }
+        if (problem != null) return problem
+        val shown = presence.show()
+        lines.add(SystemLines.LOCATION_STARTED)
+        logger.debug(TAG, STARTED)
+        publish()
+        if (!shown) {
+            endFind(LocationProblem.Service)
+            return LocationProblem.Service
+        }
+        return null
+    }
+
+    /**
+     * Ends Find each other on this phone at whatever stage (ADR-117): the own Find share stops (its Stop owed), and the
+     * partner's Find share is asked to stop and wiped here, so either side's Stop ends it for both. Idempotent.
+     */
+    private suspend fun endFind(why: LocationProblem?) {
+        val ended = lock.withLock {
+            val stage = findRules.end() ?: return
+            findOwnPoint = null
+            findAnchor = null
+            findDistance = null
+            findBearing = null
+            findTrend = FindTrend.Steady
+            if (why != null && stage is FindStage.Active) notice = why
+            stage
+        }
+        val ownFind = lock.withLock { own?.mode == ShareMode.Find }
+        if (ownFind) endOwn(StopReason.Stopped)
+        (ended as? FindStage.Active)?.partnerShare?.let { stopPartnerFind(it) }
+        publish()
+    }
+
+    /** Asks the partner to stop its Find share [share] and refuses it here (owed and kept like "Stop seeing"). */
+    private suspend fun stopPartnerFind(share: LocationId) {
+        val wiped = lock.withLock {
+            ensureBook()
+            val current = tracker.current?.id == share
+            tracker.stop(share)
+            if (current) {
+                partnerExpiry?.cancel()
+                partnerEnded = PartnerView.Ended(StopReason.Stopped, byMe = true)
+            }
+            val until = until(clock.nowEpochMillis() + ShareLimits.FIND_MILLIS)
+            recordStop(book.owing(LocationMessage.Stop(share, StopReason.Stopped), until).refusing(share))
+            current
+        }
+        if (wiped) lines.add(SystemLines.LOCATION_PARTNER_ENDED)
+        retryOwedStops(now = true)
+    }
+
+    /** This phone's own fix during Find each other: the guide's distance, direction and trend. */
+    private suspend fun onOwnFindFix(point: GeoPoint) {
+        lock.withLock {
+            findOwnPoint = point
+            refreshFindGuide()
+        }
+        publish()
+    }
+
+    /**
+     * Distance and direction from this phone to the partner's Find share, and warmer or colder once the distance moved
+     * by [FindGuide.TREND_METERS] since the last haptic. Under [lock]. O(1).
+     */
+    private fun refreshFindGuide() {
+        val me = findOwnPoint ?: return
+        val partner = tracker.current?.takeIf { it.id == findRules.partnerShare }?.point ?: return
+        val distance = FindGuide.distance(me, partner)
+        val trend = FindGuide.trend(findAnchor, distance)
+        if (findAnchor == null || trend != FindTrend.Steady) findAnchor = distance
+        if (trend != FindTrend.Steady) {
+            findTrend = trend
+            findReading++
+        }
+        findDistance = distance
+        findBearing = FindGuide.bearing(me, partner)
+    }
+
+    private fun findView(): FindView? = when (val stage = findRules.stage) {
+        is FindStage.Asking -> FindView(FindView.Stage.Asking)
+        is FindStage.Asked -> FindView(FindView.Stage.Asked)
+        is FindStage.Active -> FindView(
+            stage = FindView.Stage.Active,
+            endsAtMillis = own?.takeIf { it.mode == ShareMode.Find }?.endsAtMillis,
+            distanceMeters = findDistance,
+            bearingDegrees = findBearing,
+            trend = findTrend,
+            reading = findReading,
+        )
+        null -> if (findDeclined) FindView(FindView.Stage.Declined) else null
     }
 
     // ---- Pairing, grid and state -----------------------------------------------------------------------------------
@@ -1031,18 +1744,26 @@ class LocationEngine(
     private suspend fun onPaired(now: Boolean?) {
         if (now == null) return
         val was = lock.withLock { pairedNow.also { pairedNow = now } }
+        if (now) drainHeldMailbox()
         if (was && !now) {
             endOwn(StopReason.Unavailable)
             endInterrupted(StopReason.Unavailable)
+            endFind(why = null)
             lock.withLock {
+                heldMailbox.forEach { it.payload.fill(0) }
+                heldMailbox.clear()
+                reach.value = null
                 tracker.wipe()
                 partnerExpiry?.cancel()
                 partnerEnded = null
                 asking = null
                 askAnswer = null
                 incoming = null
-                // Nothing is owed to, or refused from, a pairing that ended.
-                recordStop(LedgerState())
+                // Nothing is owed to, or refused from, a pairing that ended; what may still be retained on a broker
+                // is still cleared (only topics, never a key).
+                // Read later if it cannot be read now: only its owed clears are kept then (re-review L-a).
+                if (!bookLoaded) resetPending = true
+                recordStop(LedgerState(clears = book.clears))
                 sentOn.clear()
                 stopRetryAt = 0L
                 grid?.close()
@@ -1082,13 +1803,43 @@ class LocationEngine(
     private suspend fun ensureBook(): Boolean {
         if (bookLoaded) return true
         when (val read = ledger.read()) {
-            is LedgerRead.Loaded -> book = read.state.merged(book, stoppedIds)
+            is LedgerRead.Loaded -> {
+                // What this process kept in memory meanwhile (a stop, ended or refused shares) is merged in, and
+                // written by the next tick (re-review L-a); after an unpairing only the owed clears stay.
+                val disk = if (resetPending) LedgerState(clears = read.state.clears) else read.state
+                book = disk.merged(book, stoppedIds)
+                resetPending = false
+            }
             LedgerRead.Damaged -> ledger.erase()
-            LedgerRead.Unreadable -> return false
+            LedgerRead.Unreadable -> {
+                refreshBusy()
+                return false
+            }
         }
         bookLoaded = true
         book.refused.forEach { tracker.stop(it) }
+        book.ended.forEach { tracker.stop(it.id) }
+        // Clears an earlier process still owed are owed again (security re-review M1), whatever day they are from.
+        if (book.clears.isNotEmpty() && mailbox != null) {
+            mailbox.oweClears(ClearLedger.toPort(book.clears, clock.nowEpochMillis(), now()))
+            mailboxRoute.owe()
+        }
+        refreshBusy()
         return true
+    }
+
+    /**
+     * The partner's share [id] ended here (its Stop by either path, its expiry, or a new share replacing it): kept in
+     * the ledger, bounded (security re-review M2). While the ledger cannot be read it is kept in memory and merged in
+     * once it can. Under [lock].
+     */
+    private suspend fun noteEnded(id: LocationId) {
+        if (book.hasEnded(id)) return
+        val next = book.ending(id, clock.nowEpochMillis())
+        if (!record(next) && !bookLoaded) {
+            book = next
+            ledgerSynced = false
+        }
     }
 
     /**
@@ -1102,13 +1853,23 @@ class LocationEngine(
     }
 
     /**
-     * Keeps [state] for a stop, whatever happens (re-review M-A): over a ledger that cannot be read, it is erased first
-     * (the stop wins over keeping what cannot be read); and a write that fails erases what was kept, so an older live
-     * mark never survives a stop. The in-process [stoppedIds] refuse the share either way. Under [lock].
+     * Keeps [state] for a stop, whatever happens (re-review M-A), and a write that fails erases what was kept, so an
+     * older live mark never survives a stop. Over a ledger that cannot be read now:
+     * - when the stop ends this phone's own share [own] (its live mark may be in that ledger), the ledger is erased
+     *   first: the stop wins over keeping what cannot be read;
+     * - otherwise (the partner's share, a lapse, an unpairing: no own live mark at stake) nothing is erased, since the
+     *   ledger may hold owed clears and ended shares this process has not read (security re-review L-a); [state] waits
+     *   in memory, is merged in once a read succeeds and is then written by the tick.
+     * The in-process [stoppedIds] refuse the share either way. Under [lock].
      */
-    private suspend fun recordStop(state: LedgerState) {
+    private suspend fun recordStop(state: LedgerState, own: LocationId? = null) {
         book = state
         if (!ensureBook()) {
+            if (own == null) {
+                ledgerSynced = false
+                refreshBusy()
+                return
+            }
             ledger.erase()
             bookLoaded = true
         }
@@ -1118,6 +1879,8 @@ class LocationEngine(
     private suspend fun writeOrErase(state: LedgerState): Boolean {
         val kept = runCatching { ledger.write(state) }.getOrDefault(false)
         if (!kept) ledger.erase()
+        ledgerSynced = kept
+        refreshBusy()
         return kept
     }
 
@@ -1145,17 +1908,7 @@ class LocationEngine(
         val share = own
         val partner = tracker.current
         stateFlow.value = LocationState(
-            own = share?.let {
-                OwnView(
-                    precision = it.precision,
-                    startedAtMillis = it.startedAtMillis,
-                    endsAtMillis = it.endsAtMillis,
-                    lowBattery = lowBattery,
-                    locationOff = locationOff,
-                    reaching = usableEpoch.value != null && presence.shown.value,
-                    canExtend = it.endsAtMillis < it.startedAtMillis + ShareLimits.MAX_SHARE_MILLIS,
-                )
-            },
+            own = share?.let { ownView(it, now) },
             // Past this phone's deadline the point is not shown, even before the wipe runs.
             partner = partner?.takeIf { now < it.endsAtMillis }?.let {
                 PartnerView.Sharing(
@@ -1168,9 +1921,30 @@ class LocationEngine(
             asking = if (asking != null) AskState.Waiting else askAnswer,
             incoming = incoming,
             reachable = usableEpoch.value != null,
-            access = source.access(),
             notice = notice,
             interrupted = interrupted?.let { InterruptedView(it.share.precision, it.share.endsAtMillis) },
+            find = findView(),
+            partnerMailbox = reach.value?.accepts == true,
+        )
+        refreshBusy()
+    }
+
+    /** The own share as shown: no coordinate, ever. */
+    private fun ownView(share: OwnShare, now: Long): OwnView {
+        val confirms = confirmDeadline < ownDeadline
+        return OwnView(
+            precision = share.precision,
+            startedAtMillis = share.startedAtMillis,
+            endsAtMillis = share.endsAtMillis,
+            lowBattery = lowBattery,
+            locationOff = locationOff,
+            reaching = usableEpoch.value != null && presence.shown.value,
+            canExtend = share.mode != ShareMode.Find &&
+                share.endsAtMillis < share.startedAtMillis + ShareLimits.MAX_SHARE_MILLIS,
+            viaMailbox = usableEpoch.value == null && mailboxReady.value && presence.shown.value,
+            confirmByMillis = if (confirms) clock.nowEpochMillis() + (confirmDeadline - now) else null,
+            confirmDue = confirms && confirmDeadline - now <= ShareLimits.REMIND_EVERY_MILLIS,
+            mode = share.mode,
         )
     }
 
@@ -1214,12 +1988,17 @@ class LocationEngine(
         val STARTED = LogEvent.of("location.started")
         val ENDED = LogEvent.of("location.ended")
         const val TICK_MILLIS = 1_000L
+        const val LEDGER_RETRY_MIN_MILLIS = 1_000L
+        const val LEDGER_RETRY_MAX_MILLIS = 60_000L
         const val STOP_RETRY_MIN_MILLIS = 1_000L
         const val STOP_RETRY_MAX_MILLIS = 32_000L
         const val HOLD_WINDOWS = 3
         const val OWED_GRACE_MILLIS = 10 * 60_000L
         const val STOPPED_MEMORY = 16
         const val SENT_MEMORY = 32
+
+        /** Mailbox location messages kept while the pairing cannot be checked yet (ADR-117). */
+        const val HELD_MAILBOX = 4
 
         /** The grid seed's size in bytes (the setting row holds it as hex). */
         const val GRID_SEED_SIZE = 16

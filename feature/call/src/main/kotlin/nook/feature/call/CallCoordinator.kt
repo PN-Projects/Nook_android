@@ -267,15 +267,16 @@ class CallCoordinator(
         // Shared sync (ADR-066), attachments (ADR-068), stickers (ADR-070), history checks (ADR-071), restore
         // (ADR-072), restored media (ADR-073), Watch Together in both modes (ADR-075, ADR-076), together signals
         // (ADR-087), live reactions (ADR-090), capture notices (ADR-101), restored shared collections (ADR-103),
-        // buddy backup (ADR-104), live location (ADR-106), on-screen text over a film (ADR-113, bit 32: minor-2
-        // partners only), listen and look together (ADR-118, bit 34) and the call extras (ADR-119, bit 35): all ride
-        // the session's own channels.
+        // buddy backup (ADR-104), live location (ADR-106; part 2's mailbox path and Find each other, ADR-117, bit 33,
+        // the mailbox path riding the mailbox), on-screen text over a film (ADR-113, bit 32: minor-2 partners only),
+        // listen and look together (ADR-118, bit 34) and the call extras (ADR-119, bit 35): all ride the session's
+        // own channels.
         localFeatures = ProtocolFeatures.SHARED_SYNC or ProtocolFeatures.ATTACHMENTS or ProtocolFeatures.STICKERS or
             ProtocolFeatures.HISTORY or ProtocolFeatures.RESTORE or ProtocolFeatures.RESTORE_MEDIA or
             ProtocolFeatures.WATCH or ProtocolFeatures.WATCH_STREAM or ProtocolFeatures.TOGETHER or
             ProtocolFeatures.OVERLAY or ProtocolFeatures.CAPTURE_NOTICE or ProtocolFeatures.RESTORE_SHARED or
-            ProtocolFeatures.BUDDY or ProtocolFeatures.LOCATION or ProtocolFeatures.OVERLAY_TEXT or
-            ProtocolFeatures.LISTEN_VIEW or ProtocolFeatures.CALL_EXTRAS,
+            ProtocolFeatures.BUDDY or ProtocolFeatures.LOCATION or ProtocolFeatures.LOCATION_MAILBOX or
+            ProtocolFeatures.OVERLAY_TEXT or ProtocolFeatures.LISTEN_VIEW or ProtocolFeatures.CALL_EXTRAS,
         statusFeatures = {
             when {
                 !alertsOn() -> 0L

@@ -93,7 +93,7 @@ private fun DrawScope.place(fraction: Float, bearing: Float, outer: Float): Offs
 }
 
 @Composable
-private fun compassText(point: Int): String = stringResource(COMPASS.getOrElse(point) { COMPASS.first() })
+internal fun compassText(point: Int): String = stringResource(COMPASS.getOrElse(point) { COMPASS.first() })
 
 /** The eight compass points, in [LocationDisplay.compassPoint]'s order. */
 private val COMPASS = listOf(

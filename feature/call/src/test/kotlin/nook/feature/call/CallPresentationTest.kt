@@ -16,6 +16,18 @@ import org.junit.Test
 /** What the room and call screens say for each session outcome, and the connection settings' invariants. */
 class CallPresentationTest {
     @Test
+    fun theMeetingPointCardShowsOnlyWhereACallCouldBePlaced() {
+        val idle = CallView()
+        assertTrue(showsMeetingPoint(enabled = true, unreachable = true, notice = null, view = idle))
+        assertTrue(showsMeetingPoint(enabled = true, unreachable = false, notice = CallNotice.Unreachable, view = idle))
+        // Review round 2, L-4: locked, or no partner who may call, shows no card whose button would do nothing.
+        assertFalse(showsMeetingPoint(enabled = false, unreachable = true, notice = CallNotice.Unreachable, idle))
+        assertFalse(showsMeetingPoint(enabled = true, unreachable = false, notice = null, view = idle))
+        assertFalse(showsMeetingPoint(true, true, null, CallView(state = PeerState.Signaling)))
+        assertFalse(showsMeetingPoint(true, true, null, CallView(incomingCall = true)))
+    }
+
+    @Test
     fun anActiveCallShowsNoNoticeAndCountsAsInCall() {
         for (state in PeerState.entries.filter { it != PeerState.Idle && it != PeerState.Failed }) {
             val view = CallView(state = state, lastEnd = CallEnd.PartnerDeclined, securityAlert = true)

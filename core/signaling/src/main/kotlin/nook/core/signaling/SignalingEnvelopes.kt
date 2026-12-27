@@ -122,11 +122,22 @@ class SignalingOpener(
      */
     private val failedSalts = BoundedRecentSet<WireBytes>(FAILED_SALT_CAPACITY)
 
+    /**
+     * The partner's clock offset learned from accepted frames (their timestamp minus this phone's clock), within the
+     * skew bound: positive when the partner's clock is ahead. Read by the call by hand's ordering check (ADR-116).
+     */
+    val learnedSkewMillis: Long get() = skew.skewMillis
+
     // Each step of the PROTOCOL.md 2.6 receive order fails closed with its own typed error; splitting it would
     // hide the order.
+    /**
+     * Opens one frame. [observeSkew] false (ADR-116, review L-3b): a code read by hand may be up to two minutes old
+     * when it is read, so its timestamp says nothing about the partner's clock and must not bend the learned skew;
+     * every check, the freshness window with the skew already learned included, is the same.
+     */
     @Suppress("ReturnCount", "CyclomaticComplexMethod")
     @Synchronized
-    fun open(frame: ByteArray): Outcome<VerifiedSignal> {
+    fun open(frame: ByteArray, observeSkew: Boolean = true): Outcome<VerifiedSignal> {
         val parsed = SignalingEnvelope.parse(frame).orReturn { return it }
         val header = parsed.header
         val now = clock.nowEpochMillis()
@@ -169,7 +180,7 @@ class SignalingOpener(
         } finally {
             plaintext.fill(0)
         }
-        skew.observe(header.timestampMillis, now)
+        if (observeSkew) skew.observe(header.timestampMillis, now)
         return Outcome.Success(
             VerifiedSignal(opened.signal, SessionNonce.of(opened.sessionNonce), opened.counter, header.timestampMillis),
         )

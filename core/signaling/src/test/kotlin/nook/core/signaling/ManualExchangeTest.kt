@@ -48,7 +48,11 @@ class ManualExchangeTest {
         private val keyring = if (alice) couple.aliceKeyring() else couple.bobKeyring()
         val opener = SignalingOpener(keyring, clock)
         val sealer = SignalingSealer(keyring, SeededRandomSource(if (alice) 11 else 12))
-        val exchange = ManualExchange(sealer, opener, clock, test.backgroundScope, offerer)
+
+        /** What the exchange counted in the listening statistics (review L-5). */
+        val refusals = ArrayList<ErrorCode>()
+        val exchange =
+            ManualExchange(sealer, opener, clock, test.backgroundScope, offerer, rejected = { refusals += it })
     }
 
     private val nonce = SessionNonce.random(SeededRandomSource(5))
@@ -255,5 +259,40 @@ class ManualExchangeTest {
         bob.exchange.close()
         assertEquals(ErrorCode.SIGNALING_ALL_BROKERS_DOWN, bob.exchange.open(text).code())
         assertTrue(bob.exchange.stage(SignalingMessage.Answer(description()), nonce) is Outcome.Failure)
+    }
+
+    @Test
+    fun `a code read by hand does not bend the learned skew`() = runTest {
+        val alice = Side(this, alice = true, offerer = true)
+        val bob = Side(this, alice = false, offerer = false)
+        val text = offerCode(alice)
+        // Read 90 seconds after it was sealed: still fresh, but its age says nothing about Alice's clock (L-3b).
+        advanceTimeBy(90_000)
+        bob.exchange.open(text).value()
+        assertEquals(0L, bob.opener.learnedSkewMillis)
+        // The same delay on a broker frame is learned, as before.
+        val frame = alice.sealer.seal(SignalingMessage.Nudge, nonce, alice.clock.nowEpochMillis()).value()
+        advanceTimeBy(90_000)
+        bob.opener.open(frame).value()
+        assertTrue("${bob.opener.learnedSkewMillis}", bob.opener.learnedSkewMillis < 0)
+    }
+
+    @Test
+    fun `only the parser's and the opener's refusals are counted`() = runTest {
+        val alice = Side(this, alice = true, offerer = true)
+        val bob = Side(this, alice = false, offerer = false)
+        val text = offerCode(alice)
+        val flipped = text.substring(0, 200) + (if (text[200] == 'A') 'B' else 'A') + text.substring(201)
+        assertEquals(ErrorCode.PROTOCOL_MALFORMED, bob.exchange.open(flipped).code())
+        bob.exchange.open(text).value()
+        assertEquals(ErrorCode.SIGNALING_REPLAY_REJECTED, bob.exchange.open(text).code())
+        assertEquals(listOf(ErrorCode.PROTOCOL_MALFORMED, ErrorCode.SIGNALING_REPLAY_REJECTED), bob.refusals)
+        // A verified code of another step is no refused frame, and neither is a read after the exchange closed.
+        val wrong = Side(this, alice = false, offerer = true)
+        assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, wrong.exchange.open(offerCode(Side(this, true, true))).code())
+        assertEquals(emptyList<ErrorCode>(), wrong.refusals)
+        bob.exchange.close()
+        assertEquals(ErrorCode.SIGNALING_ALL_BROKERS_DOWN, bob.exchange.open(flipped).code())
+        assertEquals(2, bob.refusals.size)
     }
 }

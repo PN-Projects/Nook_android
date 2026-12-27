@@ -168,13 +168,20 @@ fun RoomCallPanel(viewModel: CallViewModel, enabled: Boolean, onMovieNight: (() 
         notice?.let { CallNoticeCard(it, onClose = viewModel::dismissNotice) }
         // ADR-116: with no broker in reach, the codes by hand are the way to connect.
         val unreachable by viewModel.meetingPointUnreachable.collectAsStateWithLifecycle()
-        val stuck = unreachable || notice == CallNotice.Unreachable
-        if (stuck && !view.state.isActive() && !view.incomingCall) {
+        if (showsMeetingPoint(enabled, unreachable, notice, view)) {
             Spacer(Modifier.height(Nook.spacing.md))
             MeetingPointCard(onConnectByHand = { if (enabled) byHand() })
         }
     }
 }
+
+/**
+ * Whether the room's call area offers "Connect by hand" (ADR-116): only where a call could be placed now ([enabled]:
+ * unlocked, a verified partner who may call; review round 2, L-4), with no broker in reach or the last call ended
+ * unreachable, and nothing ringing or under way.
+ */
+internal fun showsMeetingPoint(enabled: Boolean, unreachable: Boolean, notice: CallNotice?, view: CallView): Boolean =
+    enabled && (unreachable || notice == CallNotice.Unreachable) && !view.state.isActive() && !view.incomingCall
 
 @Composable
 internal fun IncomingCall(onJoin: () -> Unit, onDecline: () -> Unit) {

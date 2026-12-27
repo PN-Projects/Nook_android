@@ -40,4 +40,5 @@
     <string name="byhand_problem_wrong_step">That code is for another step. Read the newest code on your partner\'s screen.</string>
     <string name="byhand_problem_unsafe">That code came from your partner\'s phone but couldn\'t be opened safely. Cancel and connect by hand again.</string>
     <string name="byhand_problem_unavailable">Connect by hand has ended. Start it again.</string>
+    <string name="byhand_problem_checking">Your phone is still checking that code. You don\'t need to read it again: this screen moves on by itself once it\'s taken. If nothing changes in a minute, ask your partner for a fresh code.</string>
 </resources>

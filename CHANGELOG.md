@@ -12,6 +12,14 @@ All notable changes, one section per milestone (docs/ROADMAP.md). Generated code
 - Nook's own QR scanner on CameraX for codes; the system camera app is never launched, and frames stay in memory.
 - Tests: the codec (round trip, parts in any order, typing errors, bounds, fuzzing), the candidate folding (placement, injection refusal, bounds as a property), the exchange through the real sealer and opener between two parties (round trip, tampered, replayed, stale, foreign and misdirected codes, size bounds), and two in-process phones connecting by hand with no broker, which derive the very same session keys as a broker call between the same phones.
 
+### Fixed (review round 2, ADR-116 amendment)
+- A tap on Connect by hand that the call did not answer within 5 seconds no longer leaves a dead exchange behind: the next tap starts fresh.
+- A code is reported as read only when the call actually moved on with it; a code the call answers for late says "still checking" instead of a refusal, and is marked read if it is taken.
+- The check that ignores Hellos older than the tap accounts for a partner clock that runs ahead; codes read by hand no longer change the clock offset learned from brokers.
+- The "Can't reach the meeting point" card shows only when a call could be placed now.
+- Only real code refusals are counted in the connection statistics, in the listening period they belong to.
+- Tests: ManualCode text, code bytes, QR parts and the assembler in the protocol fuzz suite; the skew and statistics rules of the exchange; taken and not-taken codes and a partner clock ahead in two-phone calls by hand; the late-answer feedback and the meeting-point condition.
+
 ### Not verified
 - Checked in JVM tests only; not on emulators or real phones. The scanner, the turning QR parts, Share and Copy have not been seen on a device, and whether libwebrtc keeps the answerer's checks alive while the offerer reads the Answer is untested.
 - A call by hand cannot restart ICE without a broker: after a network change it ends after the reconnect budget.

@@ -100,8 +100,10 @@ import nook.core.storage.partner.PartnerCapability
 import nook.core.storage.partner.PartnerRecords
 import nook.core.storage.partner.PartnerStatus
 import nook.core.storage.partner.PartnerTrust
+import nook.feature.call.byhand.answerFor
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /** What the diagnostics screen shows (UX_SPEC.md section 3.8): counts and states only, never an address. */
@@ -198,6 +200,9 @@ class CallCoordinator(
             val exchange = byHandExchange.value ?: return failure(ErrorCode.SIGNALING_ALL_BROKERS_DOWN)
             return exchange.stage(message, nonce)
         }
+
+        /** The partner's clock lead this listening period's opener learned (review round 2, L-3a); else 0. */
+        override val partnerAheadMillis: Long get() = listening?.opener?.learnedSkewMillis ?: 0L
     }
 
     private val mutex = Mutex()
@@ -426,8 +431,13 @@ class CallCoordinator(
      *
      * One exchange per call by hand (review L-1): it is made under the listening mutex, so it never belongs to a
      * listening period that is closing; a second tap while one exists keeps it (and any code it already staged); and
-     * when the session manager does not start a call by hand (a ringing or confirmed call, a refused partner), the
-     * exchange it was made for is closed at once instead of waiting for listening to close.
+     * when the session manager does not start a call by hand (a ringing or confirmed call, a refused partner) or does
+     * not answer within [BY_HAND_ANSWER] (review round 2, L-1), the exchange it was made for is closed at once instead
+     * of waiting for listening to close, so the next tap makes a fresh one. A call by hand the manager started after
+     * that wait finds no exchange for its code and fails, which the call screen shows.
+     *
+     * Refused codes are counted in the statistics of the listening period whose opener reads them, and only the code
+     * parser's and the opener's own refusals (review round 2, L-5).
      */
     fun connectByHand(): Boolean {
         if (listening == null) return false
@@ -435,13 +445,20 @@ class CallCoordinator(
             val exchange = mutex.withLock {
                 val current = listening ?: return@withLock null
                 if (byHandExchange.value != null) return@withLock null
-                ManualExchange(current.sealer, current.opener, clock, scope, current.offerer).also {
+                ManualExchange(
+                    current.sealer,
+                    current.opener,
+                    clock,
+                    scope,
+                    current.offerer,
+                    rejected = current.channel::recordRejected,
+                ).also {
                     byHandExchange.value = it
                     partnerCodeRead.value = false
                 }
             } ?: return@launch
             val started = withTimeoutOrNull(BY_HAND_ANSWER) { manager.connectByHand().await() }
-            if (started == false) closeByHand(exchange)
+            if (started != true) closeByHand(exchange)
         }
         return true
     }
@@ -449,8 +466,10 @@ class CallCoordinator(
     /**
      * Reads the partner's code, from pasted text ([text]) or a scanned envelope ([envelope]); null when the call by
      * hand took it, else why it was refused: the opener's own error (signature, freshness, replay; or a malformed
-     * code), counted in the listening channel's statistics as a broker frame's would be (review L-3), or
-     * PROTOCOL_INVALID_FIELD for a verified code this call by hand did not take (another step, an ended attempt).
+     * code), counted by the exchange in its listening channel's statistics as a broker frame's would be (review L-3,
+     * L-5), or PROTOCOL_INVALID_FIELD for a verified code this call by hand did not take (another step, an ended
+     * attempt), or SIGNALING_WAIT_TIMEOUT when the session has not answered yet: the code is then still being
+     * checked, and marked read if it is taken later ([answerFor], review round 2, L-2).
      * Call it off the main thread: opening a code is CPU work (Base32, HKDF, Ed25519, AEAD) under the opener's lock.
      */
     suspend fun readCode(text: CharSequence? = null, envelope: ByteArray? = null): ErrorCode? {
@@ -461,14 +480,11 @@ class CallCoordinator(
             else -> return ErrorCode.PROTOCOL_MALFORMED
         }
         return when (opened) {
-            is Outcome.Failure -> opened.error.code.also { code -> listening?.channel?.recordRejected(code) }
+            is Outcome.Failure -> opened.error.code
             is Outcome.Success -> {
-                val taken = withTimeoutOrNull(BY_HAND_ANSWER) { manager.acceptByHand(opened.value).await() } == true
-                if (taken && byHandExchange.value === exchange) {
-                    partnerCodeRead.value = true
-                    null
-                } else {
-                    ErrorCode.PROTOCOL_INVALID_FIELD
+                val taken = manager.acceptByHand(opened.value)
+                answerFor(taken, scope, BY_HAND_ANSWER, BY_HAND_LATE) {
+                    (byHandExchange.value === exchange).also { current -> if (current) partnerCodeRead.value = true }
                 }
             }
         }
@@ -941,6 +957,9 @@ class CallCoordinator(
 
         /** The session loop answers a by-hand step within one turn; past this something is wrong (ADR-116). */
         val BY_HAND_ANSWER = 5.seconds
+
+        /** A code whose answer is late is still awaited this long, then forgotten (review round 2, L-2). */
+        val BY_HAND_LATE = 1.minutes
 
         /**
          * How long a mailbox invitation lives after it was sent: the caller waits until then (at most

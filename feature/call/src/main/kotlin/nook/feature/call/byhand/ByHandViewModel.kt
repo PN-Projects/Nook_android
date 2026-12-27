@@ -43,6 +43,12 @@ enum class CodeProblem {
 
     /** Nook is locked or the call by hand ended. */
     Unavailable,
+
+    /**
+     * Read and verified, but the call has not answered yet (review round 2, L-2): not a refusal. Reading it again
+     * could only say "already used", so the person is asked to wait; the screen moves on by itself if it is taken.
+     */
+    StillChecking,
     ;
 
     companion object {
@@ -55,6 +61,7 @@ enum class CodeProblem {
             -> Damaged
             ErrorCode.PROTOCOL_INVALID_FIELD -> WrongStep
             ErrorCode.SIGNALING_AUTHENTICATED_FRAME_INVALID -> Unsafe
+            ErrorCode.SIGNALING_WAIT_TIMEOUT -> StillChecking
             else -> Unavailable
         }
     }
@@ -92,6 +99,8 @@ class ByHandViewModel @Inject constructor(
                     problemState.value = null
                     scanState.value = null
                 }
+                // A code taken after "still checking" (review round 2, L-2): nothing is left to wait for.
+                if (view?.partnerCodeRead == true) problemState.compareAndSet(CodeProblem.StillChecking, null)
             }
         }
     }
@@ -129,6 +138,10 @@ class ByHandViewModel @Inject constructor(
     private fun read(open: suspend () -> ErrorCode?) {
         viewModelScope.launch(dispatchers.default) {
             problemState.value = open()?.let(CodeProblem::of)
+            // Taken in the moment between "still checking" and this write: the collector above has already run.
+            if (coordinator.byHand.value?.partnerCodeRead == true) {
+                problemState.compareAndSet(CodeProblem.StillChecking, null)
+            }
         }
     }
 

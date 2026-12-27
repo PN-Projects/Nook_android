@@ -3,6 +3,7 @@ package nook.core.protocol
 import io.kotest.property.RandomSource
 import nook.core.common.error.ErrorFamily
 import nook.core.common.result.Outcome
+import nook.core.common.result.failure
 import nook.core.protocol.chat.ChatCodec
 import nook.core.protocol.chat.ChatEnvelope
 import nook.core.protocol.chat.ChatFrame
@@ -28,6 +29,8 @@ import nook.core.protocol.session.HandshakeCodec
 import nook.core.protocol.session.HandshakeMessage
 import nook.core.protocol.session.SessionChannel
 import nook.core.protocol.shared.SharedCodec
+import nook.core.protocol.signaling.ManualCode
+import nook.core.protocol.signaling.ManualCodeAssembler
 import nook.core.protocol.signaling.SignalingBodies
 import nook.core.protocol.signaling.SignalingEnvelope
 import nook.core.protocol.signaling.SignalingHeader
@@ -66,6 +69,27 @@ class ProtocolFuzzTest {
             (SignalingBodies.encodePlaintext(nonce, index + 1L, message) as Outcome.Success).value
         }
         fuzz("plaintexts", corpus) { input -> SignalingBodies.decodePlaintext(input, minorFor(input)) }
+    }
+
+    @Test
+    fun `manual code parsers survive mutation`() {
+        // ADR-116: the text form, the code bytes, the QR parts and the stateful assembler. Text is mutated as bytes
+        // read as Latin-1 characters, so separators, case and stray symbols all occur.
+        val envelopes = envelopeSeeds()
+        val latin1 = Charsets.ISO_8859_1
+        val texts = envelopes.map { ManualCode.toText(it).toByteArray(latin1) }
+        fuzz("manual-code-text", texts) { input -> ManualCode.parseText(String(input, latin1)) }
+        fuzz("manual-code-bytes", envelopes.map(ManualCode::encode)) { ManualCode.fromCodeBytes(it) }
+        val parts = envelopes.flatMap(ManualCode::qrTexts).filter(ManualCode::isPart).map { it.toByteArray(latin1) }
+        fuzz("manual-code-part", parts) { input -> ManualCode.parsePart(String(input, latin1)) }
+        // One assembler fed mutated parts and whole codes in turn, as a camera would: never a throw, never unbounded.
+        val assembler = ManualCodeAssembler()
+        fuzz("manual-code-assembler", parts + texts) { input ->
+            when (val result = assembler.offer(String(input, latin1))) {
+                is ManualCodeAssembler.Result.Ignored -> failure(result.code)
+                else -> Outcome.Success(Unit)
+            }
+        }
     }
 
     @Test

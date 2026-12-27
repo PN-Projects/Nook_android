@@ -273,6 +273,29 @@ class StorageSession(
      */
     val contentShown: StateFlow<Boolean> = shownFlow.asStateFlow()
 
+    private val shownUntilFlow = MutableStateFlow<Long?>(null)
+    private val wipedFlow = MutableStateFlow(false)
+
+    /**
+     * The boot-elapsed time (SystemClock.elapsedRealtime) after which [contentShown] must be read as false even if
+     * the lock has not run yet; null while Nook is in front (ADR-114). The app lock sets it when Nook leaves with a
+     * lock delay (the departure plus the delay, or what is left of a picker trip) and clears it on return. A coroutine
+     * delay counts neither deep sleep nor a frozen process, so a surface drawn outside Nook (the home screen widget)
+     * checks this bound itself on the boot clock and arms its own alarm for it. Feature-neutral: a time, no content.
+     */
+    val contentShownUntil: StateFlow<Long?> = shownUntilFlow.asStateFlow()
+
+    /** Sets or clears [contentShownUntil]; called by the app lock only. O(1). */
+    fun showUntil(bootElapsedMillis: Long?) {
+        shownUntilFlow.value = bootElapsedMillis
+    }
+
+    /**
+     * True once "Wipe this phone" started in this process (never false again): a surface drawn outside Nook redraws
+     * its neutral form and stops reading anything it kept, so no trace of Nook stays on the home screen (ADR-114).
+     */
+    val isWiped: StateFlow<Boolean> = wipedFlow.asStateFlow()
+
     /** ADR-084: the screen locked while storage stays open for a delivery hold; [contentShown] goes false. */
     @Synchronized
     fun veil(on: Boolean) {
@@ -377,6 +400,8 @@ class StorageSession(
     internal suspend fun <T> wipe(block: suspend () -> T): T = withContext(NonCancellable) {
         transitions.withLock {
             wiped = true
+            wipedFlow.value = true
+            shownUntilFlow.value = null
             if (lockLocked()) shredTemporary()
             block()
         }

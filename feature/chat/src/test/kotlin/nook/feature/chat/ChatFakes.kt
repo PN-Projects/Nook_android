@@ -65,6 +65,10 @@ class MemoryChatStore : ChatStore {
     /** Message ids the pins collection holds (ADR-108 amendment): what [ChatTx.pinned] reads. */
     val pinned: MutableSet<String> = HashSet()
 
+    /** Call notes (ADR-114) by identifier, in creation order, with their chat line once tied (as CallNoteDao). */
+    var callNotes = LinkedHashMap<String, String?>()
+        private set
+
     override suspend fun <T> transaction(block: (ChatTx) -> T): Outcome<T> = mutex.withLock {
         if (locked) return@withLock failure(ErrorCode.STORAGE_LOCKED)
         val saved = Snapshot(
@@ -75,6 +79,7 @@ class MemoryChatStore : ChatStore {
             HashMap(attachments),
             HashMap(stickers),
             HashMap(stickerTags),
+            LinkedHashMap(callNotes),
         )
         try {
             Outcome.Success(block(Tx()))
@@ -86,6 +91,7 @@ class MemoryChatStore : ChatStore {
             attachments = saved.attachments
             stickers = saved.stickers
             stickerTags = saved.stickerTags
+            callNotes = saved.callNotes
             throw error
         }
     }
@@ -105,6 +111,7 @@ class MemoryChatStore : ChatStore {
         val attachments: HashMap<String, AttachmentEntity>,
         val stickers: HashMap<String, StickerEntity>,
         val stickerTags: HashMap<String, List<String>>,
+        val callNotes: LinkedHashMap<String, String?>,
     )
 
     @Suppress("TooManyFunctions")
@@ -268,12 +275,23 @@ class MemoryChatStore : ChatStore {
             // The foreign keys cascade.
             reactions.keys.removeAll { it.first == id }
             attachments.values.removeAll { it.messageId == id }
+            callNotes.values.removeAll { it == id }
             return true
         }
 
         override fun nextDeadline(): Long? = messages.values.mapNotNull { it.disappearDeadline }.minOrNull()
 
         override fun pinned(id: String): Boolean = id in this@MemoryChatStore.pinned
+
+        override fun unlinkedCallNotes(limit: Int): List<String> =
+            callNotes.filterValues { it == null }.keys.take(limit)
+
+        override fun linkCallNote(noteId: String, lineId: String): Boolean {
+            if (!callNotes.containsKey(noteId) || callNotes[noteId] != null) return false
+            check(messages.containsKey(lineId)) { "foreign key" }
+            callNotes[noteId] = lineId
+            return true
+        }
 
         private fun update(id: String, change: (MessageEntity) -> MessageEntity) {
             messages[id]?.let { messages[id] = change(it) }

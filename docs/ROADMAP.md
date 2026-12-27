@@ -273,6 +273,8 @@ Status (2026-12-25, ADR-110): the date planner (dual time zones, weekly recurren
 Deliverables: Date Modes (Movie night, Sleep call and Private call as P0; Cook, Dinner, Study, Workout, Walk with me as P1); hold hands; touch canvas; listen together; photo viewing together; consented snapshot; stickers over video; call notes; home screen widgets with privacy-safe content.
 Acceptance: Private call mode disables snapshots and hides notifications; consented snapshot never occurs without a fresh acceptance; listen together meets the Watch sync bounds.
 
+Status (2026-12-27, ADR-114): call notes and the home screen countdown widget are built. A note is written during a Standard call (never Private or Sleep), kept in the encrypted database on this phone only (2,000 characters, the newest 200 notes, schema 11) and never sent; the chat's local "Call note" line opens it and Delete removes it. The widget shows the next countdown's title and days only while Nook is unlocked and discreet mode is off, the number only in discreet mode, the last number or "Nook" while locked, and reads nothing while locked. Checked in JVM tests only; the instrumented DAO and migration tests were compiled, not run, and the widget was not tried on a launcher.
+
 Status (2026-12-25, ADR-096): Private and Sleep calls are built. In a Private call the secure flag is held and no Nook notifier posts (NotificationQuiet); notices already posted are not withdrawn, and a separate cover gesture is not built (Cover is one tap on every call screen). Checked in JVM tests only.
 
 ## M9E — Live Location and Safety

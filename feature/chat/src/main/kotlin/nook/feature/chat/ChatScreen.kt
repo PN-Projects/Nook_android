@@ -109,6 +109,9 @@ import nook.core.stickers.ui.StickerCache
 import nook.core.stickers.ui.StickerImage
 import nook.core.storage.db.MessageKind
 import nook.core.storage.db.SystemLines
+import nook.feature.chat.callnote.CallNoteDialog
+import nook.feature.chat.callnote.CallNoteViewModel
+import nook.feature.chat.callnote.LocalCallNoteOpener
 import nook.feature.chat.pins.ChatMarksViewModel
 import nook.feature.chat.pins.MarkMenu
 import nook.feature.chat.pins.MarkProblem
@@ -167,6 +170,7 @@ fun ChatScreen(
     chrome: ChatChrome = ChatChrome(),
     voiceNotes: VoiceNoteViewModel = hiltViewModel(),
     marks: ChatMarksViewModel = hiltViewModel(),
+    callNotes: CallNoteViewModel = hiltViewModel(),
 ) {
     val items by viewModel.items.collectAsStateWithLifecycle()
     // ADR-111: an unlocked start is fully drawn once the first window of messages is on screen (reportFullyDrawn).
@@ -221,6 +225,8 @@ fun ChatScreen(
     }
     var replyTo by remember { mutableStateOf<ChatItem?>(null) }
     var editing by remember { mutableStateOf<ChatItem?>(null) }
+    // ADR-114: the call note behind a "Call note" line, by the line's id.
+    var openNote by rememberSaveable { mutableStateOf<String?>(null) }
     val flow = remember { StickerFlow() }
     val sticker = StickerActions(
         cache = viewModel.stickerCache,
@@ -256,6 +262,7 @@ fun ChatScreen(
         CompositionLocalProvider(
             LocalVoiceNotes provides voice,
             LocalThumbnailMemory provides thumbnails,
+            LocalCallNoteOpener provides { line: String -> openNote = line },
         ) {
             Messages(
                 items = items,
@@ -318,6 +325,7 @@ fun ChatScreen(
     }
     stickers?.let { StickerOverlays(it, flow, media, sendSticker) }
     deleteOffer?.let { DeleteOriginalOffer(it, media) }
+    CallNoteDialog(openNote, callNotes, onClose = { openNote = null })
 }
 
 /** The page open over the conversation (ADR-108): all pins, or the starred messages. */
@@ -849,18 +857,38 @@ private fun SystemLine(item: ChatItem, partnerName: String) {
             ?.let { stringResource(line, it) } ?: stringResource(R.string.chat_line_pin_partner_unnamed)
         else -> stringResource(line)
     }
+    // ADR-114: a "Call note" line opens its note; it is a button of at least the minimum touch target.
+    val opener = LocalCallNoteOpener.current?.takeIf { opensCallNote(item.body, item.mine) }
+    val openLabel = stringResource(R.string.call_note_open)
     Box(Modifier.fillMaxWidth().padding(vertical = Nook.spacing.xs), contentAlignment = Alignment.Center) {
-        Text(
-            text = text,
-            style = Nook.type.caption,
-            color = Nook.colors.textSecondary,
-            textAlign = TextAlign.Center,
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
-                .background(Nook.colors.surface, Nook.shapes.card)
+                .clip(Nook.shapes.card)
+                .background(Nook.colors.surface)
+                .then(
+                    if (opener == null) {
+                        Modifier
+                    } else {
+                        Modifier
+                            .heightIn(min = Nook.spacing.minTouchTarget)
+                            .clickable(role = Role.Button, onClickLabel = openLabel) { opener(item.id) }
+                    },
+                )
                 .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.xs),
-        )
+        ) {
+            Text(
+                text = text,
+                style = Nook.type.caption,
+                color = if (opener != null) Nook.colors.textPrimary else Nook.colors.textSecondary,
+                textAlign = TextAlign.Center,
+            )
+        }
     }
 }
+
+/** ADR-114: whether a line opens a call note: only an own "Call note" line (a partner can never make one). */
+internal fun opensCallNote(body: String?, mine: Boolean): Boolean = mine && body == SystemLines.CALL_NOTE
 
 /**
  * The text of a System line, or null to show nothing. Restore lines are only ever written by this phone (own rows):
@@ -886,6 +914,8 @@ internal fun systemLineText(body: String?, mine: Boolean): Int? = when (body) {
     SystemLines.LOCATION_PARTNER_ONCE -> R.string.chat_line_location_partner_once.takeIf { mine }
     SystemLines.LOCATION_ASKED -> R.string.chat_line_location_asked.takeIf { mine }
     SystemLines.LOCATION_PARTNER_ASKED -> R.string.chat_line_location_partner_asked.takeIf { mine }
+    // ADR-114: a local line, only ever written by this phone; it never shows the note's text.
+    SystemLines.CALL_NOTE -> R.string.chat_line_call_note.takeIf { mine }
     else -> null
 }
 

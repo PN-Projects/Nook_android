@@ -37,6 +37,7 @@ import nook.feature.call.CallLifecycle
 import nook.feature.call.CallPresence
 import nook.feature.call.companion.CompanionLink
 import nook.feature.call.companion.CompanionSettings
+import nook.feature.call.notes.CallNotes
 import nook.feature.call.presence
 import nook.feature.chat.ChatNotifier
 import nook.feature.chat.TransferEngine
@@ -44,6 +45,7 @@ import nook.feature.lock.AppLockController
 import nook.feature.lock.LauncherIcon
 import nook.feature.planner.dates.PlanReminders
 import nook.feature.play.daily.DailyQuestions
+import nook.feature.planner.widget.CountdownWidgets
 import nook.feature.play.games.Games
 import nook.feature.restore.RestoreDelayNotice
 import nook.feature.sealed.SealedReveals
@@ -110,6 +112,14 @@ class NookApplication : Application() {
     /** ADR-112: a plain-icon switch cut short by a crash is finished at the next start. */
     @Inject
     lateinit var launcherIcon: LauncherIcon
+
+    /** ADR-114: injected at launch so a finished call's note gets its chat line whenever Nook is unlocked. */
+    @Inject
+    lateinit var callNotes: CallNotes
+
+    /** ADR-114: injected at launch so the home screen widget follows the lock and discreet mode whenever Nook runs. */
+    @Inject
+    lateinit var countdownWidgets: CountdownWidgets
 
     override fun attachBaseContext(base: Context) {
         // F9: logging and Netty's leak detector off before content providers or any Netty class can load, so no

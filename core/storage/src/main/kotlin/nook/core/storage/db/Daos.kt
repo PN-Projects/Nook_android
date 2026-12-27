@@ -355,6 +355,10 @@ interface PairingDao {
         // Stars (ADR-108 item 9): the messages stay in the chat, but the Starred page would name the next partner as
         // the author of the earlier partner's messages. A star is this phone's own bookmark, so nothing is sent.
         deleteStars()
+        // Call notes (ADR-114): this person's own notes about calls with the partner who is going. Their chat lines
+        // go first (only own call-note System rows), then any note whose call never got a line.
+        deleteCallNoteLines()
+        deleteCallNotes()
     }
 
     @Query(
@@ -382,6 +386,17 @@ interface PairingDao {
     /** Every star (ADR-108 item 9). O(s) for s ≤ 1,000 stars. */
     @Query("DELETE FROM starred_message")
     suspend fun deleteStars()
+
+    /** The chat lines of every call note (ADR-114); their notes go by cascade. O(c log n) for c ≤ 200 notes. */
+    @Query(
+        "DELETE FROM message WHERE kind = 'System' AND direction = 'Outgoing' AND body = '${SystemLines.CALL_NOTE}' " +
+            "AND id IN (SELECT line_id FROM call_note WHERE line_id IS NOT NULL)",
+    )
+    suspend fun deleteCallNoteLines()
+
+    /** Every call note left (ADR-114). O(c) for c ≤ 200. */
+    @Query("DELETE FROM call_note")
+    suspend fun deleteCallNotes()
 
     /** O(q + log n) on the state index. */
     @Query(

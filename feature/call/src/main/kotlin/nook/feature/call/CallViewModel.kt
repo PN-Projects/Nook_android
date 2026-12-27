@@ -23,6 +23,8 @@ import nook.feature.call.mode.CallModeOption
 import nook.feature.call.mode.CallModeState
 import nook.feature.call.mode.CallModes
 import nook.feature.call.mode.SleepTimerOption
+import nook.feature.call.notes.CallNoteActions
+import nook.feature.call.notes.CallNotes
 import javax.inject.Inject
 
 /** What the room shows about the call: nothing, an incoming call, the call itself, or how the last one ended. */
@@ -79,6 +81,7 @@ class CallViewModel @Inject constructor(
     val video: CallVideo,
     private val live: LiveReactions,
     private val modes: CallModes,
+    private val notes: CallNotes,
 ) : ViewModel() {
     val view: StateFlow<CallView> = coordinator.view
 
@@ -125,6 +128,9 @@ class CallViewModel @Inject constructor(
     fun makePrivate() = modes.makePrivate()
 
     fun setSleepTimer(option: SleepTimerOption) = modes.setSleepTimer(option)
+
+    /** ADR-114: the call note editor's actions; "Note" is offered in a running Standard call only. */
+    val noteActions: CallNoteActions get() = notes
 
     /** Milliseconds left on the Sleep timer, or null without one. */
     fun sleepRemaining(): Long? = modes.sleepRemaining()

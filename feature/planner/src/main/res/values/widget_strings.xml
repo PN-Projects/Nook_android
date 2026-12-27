@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The countdown widget (ADR-114). Every word is fixed here; only a countdown's title ever comes from data. -->
+<resources>
+    <string name="widget_brand">Nook</string>
+    <string name="widget_today">Today</string>
+    <plurals name="widget_days_to_go">
+        <item quantity="one">%1$s day to go</item>
+        <item quantity="other">%1$s days to go</item>
+    </plurals>
+    <!-- The picker's label and description: neutral, nothing personal. -->
+    <string name="widget_label">Countdown</string>
+    <string name="widget_description">Days to your next countdown. Shows only a number when Nook is locked or in discreet mode.</string>
+</resources>

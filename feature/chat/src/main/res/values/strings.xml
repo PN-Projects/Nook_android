@@ -204,4 +204,15 @@
     <string name="chat_problem_marks_locked">Unlock Nook to change pins and stars.</string>
     <string name="chat_problem_marks_not_allowed">This message cannot be pinned or starred.</string>
     <string name="chat_problem_marks_other">That did not go through. Please try again in a moment.</string>
+    <!-- ADR-114: call notes. The line never shows or quotes the note. -->
+    <string name="chat_line_call_note">You wrote a note during this call</string>
+    <string name="call_note_open">Open the call note</string>
+    <string name="call_note_title">Call note</string>
+    <string name="call_note_private">Only on this phone. Never sent.</string>
+    <string name="call_note_delete">Delete note</string>
+    <string name="call_note_keep">Keep it</string>
+    <string name="call_note_close">Close</string>
+    <string name="call_note_delete_title">Delete this note?</string>
+    <string name="call_note_delete_body">It is removed from this phone. Your partner never had it.</string>
+    <string name="call_note_delete_failed">The note couldn\'t be deleted. Unlock Nook and try again.</string>
 </resources>

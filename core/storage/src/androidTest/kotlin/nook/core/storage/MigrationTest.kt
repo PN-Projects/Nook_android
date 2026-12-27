@@ -42,8 +42,9 @@ class MigrationTest {
 
     // 1 -> 2 adds the M3 pairing tables; 2 -> 3 the M5 ratchet records and two message columns; 3 -> 4 the M5A
     // shared collection tables; 4 -> 5 attachments; 5 -> 6 stickers; 6 -> 7 the history digests; 7 -> 8 the
-    // restored-items index; 8 -> 9 the archived flag; 9 -> 10 the starred messages (ADR-108).
-    private val historicVersions = listOf(1, 2, 3, 4, 5, 6, 7, 8, 9)
+    // restored-items index; 8 -> 9 the archived flag; 9 -> 10 the starred messages (ADR-108); 10 -> 11 the call
+    // notes (ADR-114).
+    private val historicVersions = listOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
 
     @After
     fun tearDown() {
@@ -186,6 +187,40 @@ class MigrationTest {
             database.close()
         }
     }
+
+    /**
+     * ADR-114: schema 11 adds an empty call note table and keeps the chat. A note follows its chat line: removing the
+     * line removes the note by cascade, a note naming a line that does not exist is refused, and two notes cannot share
+     * one line.
+     */
+    @Test
+    fun theCallNoteMigrationKeepsTheChatAndNotesFollowTheirLine() {
+        context.deleteDatabase(name)
+        val line = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+        helper.createDatabase(name, 10).use { db -> db.execSQL(insertMessage(line)) }
+        helper.runMigrationsAndValidate(name, 11, true, *NookDatabase.MIGRATIONS).use { db ->
+            assertEquals(1, count(db, "SELECT COUNT(*) FROM message"))
+            assertEquals(0, count(db, "SELECT COUNT(*) FROM call_note"))
+        }
+        val database = (DatabaseOpener.openVerified(context, key, name) as Outcome.Success).value
+        try {
+            val db = database.openHelper.writableDatabase
+            db.execSQL(insertNote("a", line))
+            db.execSQL(insertNote("b", null))
+            assertEquals(2, count(db, "SELECT COUNT(*) FROM call_note"))
+            val orphan = runCatching { db.execSQL(insertNote("c", "01BX5ZZKBKACTAV9WEVGEMMVRZ")) }
+            assertTrue("a note needs its line", orphan.isFailure)
+            assertTrue("one note per line", runCatching { db.execSQL(insertNote("d", line)) }.isFailure)
+            db.execSQL("DELETE FROM message WHERE id = '$line'")
+            assertEquals(1, count(db, "SELECT COUNT(*) FROM call_note"))
+        } finally {
+            database.close()
+        }
+    }
+
+    private fun insertNote(id: String, line: String?) =
+        "INSERT INTO call_note (id, created_at, updated_at, line_id, body) VALUES ('$id', 1, 1, " +
+            (line?.let { "'$it'" } ?: "NULL") + ", 'note')"
 
     private fun insertMessage(id: String) =
         "INSERT INTO message (id, direction, kind, body, reply_to, state, failure_code, created_at, sent_at, " +

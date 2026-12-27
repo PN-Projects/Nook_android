@@ -31,6 +31,12 @@ Settings the chat keeps: `chat.readMarker`, `chat.readMarkerSent`, `chat.changes
 ### StarredMessage (schema 10, ADR-108)
 This phone only, never sent, mirrored or restored. Message identifier (primary key, foreign key to Message with ON DELETE CASCADE) and star time. At most 1,000 rows: a new star past that is refused (PLATFORM_RESOURCE_EXHAUSTED). A message deleted for both is unstarred by the chat; a row removed outright takes its star by the cascade. Protected, view-once and disappearing messages, and messages outside the current pairing, are never starred. Stars end with the pairing: resetting the pairing deletes every row (ADR-108 amendment). The Starred page joins it to Message (not deleted, of the current pairing), newest message first.
 
+### CallNote (schema 11, ADR-114)
+This phone only, never sent, mirrored, restored, backed up or exported. Identifier (32 random hex characters, primary key), created time, updated time, line identifier (the chat's local "Call note" line, an own System row with body `call.note`; foreign key to Message with ON DELETE CASCADE, unique index), body (at most 2,000 code points). Index (created time, identifier). At most 200 rows: a new note removes the oldest beyond 200 together with their chat lines, in the same transaction. Deleting a note removes its line; removing the line removes the note. An unpairing deletes every note and its line. Access: by primary key while the call runs, by the unique line index from the chat, and the notes without a line (bounded, 20 per pass) after a call; O(log n) each.
+
+### Widget memory (not in the database, ADR-114)
+App-private preferences file `nook_widget`: the number the countdown widget last showed and the local day it was true for. Nothing else (no title, date or identifier). Cleared when no countdown is ahead and when the last widget is removed.
+
 ### Chat pins (shared collection 0x0203, ADR-108)
 Not a table of their own: SharedItem rows of collection type 0x0203, one per pinned message, item identifier = message identifier, value = version and pin time (9 bytes), no position. At most 20 held by this phone's writes (counting only pins whose message this phone holds in the current pairing, ADR-108 amendment 2); at most 64 read, and the newest 20 of the held ones shown. What a pin shows is read from Message by primary key on each phone and never stored with the pin. Only a message of the current pairing (current epoch, created since the pairing or restored, not archived) may be pinned, and a pin naming any other message is ignored on receipt (ADR-108 amendment).
 
@@ -216,6 +222,8 @@ Both are crypto-shredded when the partner is removed or unverified and on wipe; 
 Schema 3 (M5) adds RatchetRecord, the message capture-protected flag and edited time, the message (edited time), (direction, created time, identifier) and (state, direction, identifier) indexes (the last replacing (state)) and the reaction (author, time) index, in one migration from schema 2.
 
 Schema 4 (M5A) adds the shared collection tables (ADR-066). Schema 5 (M6) rebuilds the attachment table with the transfer columns above (vault file name and wrapped key become nullable) and adds the transfer index (ADR-068). Schema 6 (M6A) adds StickerPack, Sticker, StickerMembership and StickerTag (ADR-070); the message and attachment kinds gain Sticker. Schema 10 (ADR-108) adds StarredMessage (`starred_message`) and nothing else; its migration test builds schema 9 with representative data and checks the chat, the foreign key refusal and the cascade.
+
+Schema 11 (M9D, ADR-114) adds the CallNote table and its two indexes; no row changes.
 
 Every schema change increments the version, ships an explicit migration, and is covered by a migration test that opens a database built at each previous version with representative data. Destructive fallback migration is forbidden.
 

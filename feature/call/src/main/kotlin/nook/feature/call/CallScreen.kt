@@ -90,6 +90,7 @@ import nook.core.rtc.PeerState
 import nook.core.rtc.webrtc.CallVideo
 import nook.core.rtc.webrtc.CallVideoViews
 import nook.feature.call.mode.CallMode
+import nook.feature.call.notes.CallNoteEditor
 import kotlin.math.roundToInt
 
 /**
@@ -310,13 +311,18 @@ private fun BoxScope.CallOverVideo(
         Spacer(Modifier.weight(1f))
         if (view.covered) Message(stringResource(R.string.call_covered), Nook.colors.onMedia)
         Spacer(Modifier.height(Nook.spacing.md))
+        // ADR-114: "Note" only in a running Standard call; the editor closes itself if the call stops offering it.
+        val notes by viewModel.noteActions.notesAvailable.collectAsStateWithLifecycle()
+        var noting by rememberSaveable { mutableStateOf(false) }
         Controls(
             view,
             viewModel,
             chrome.shown,
             onQuality = onQuality,
             onMakePrivate = if (privateCall) null else viewModel::makePrivate,
+            onNote = if (notes) ({ noting = true }) else null,
         )
+        if (noting) CallNoteEditor(viewModel.noteActions, onClose = { noting = false })
     }
 }
 
@@ -519,6 +525,7 @@ private fun Controls(
     shown: Boolean,
     onQuality: (() -> Unit)?,
     onMakePrivate: (() -> Unit)?,
+    onNote: (() -> Unit)?,
 ) {
     val reactions by viewModel.reactionsAvailable.collectAsStateWithLifecycle()
     var tray by rememberSaveable { mutableStateOf(false) }
@@ -547,6 +554,7 @@ private fun Controls(
                 )
                 onQuality?.let { Chip(R.string.call_quality, active = false, onClick = it) }
                 onMakePrivate?.let { Chip(R.string.call_make_private, active = false, onClick = it) }
+                onNote?.let { Chip(R.string.call_notepad_open, active = false, onClick = it) }
             }
         }
         // Cover is large and unmistakable (UX_SPEC.md 3.4), and never hides with the rest (FR-CALL-4: one tap).

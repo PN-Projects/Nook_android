@@ -41,6 +41,12 @@ interface LockableStorage {
     /** ADR-084: behind the lock screen of a hold, plaintext temporary files are shredded at once. */
     suspend fun shredWhileVeiled() = Unit
 
+    /**
+     * ADR-114: the boot-elapsed time after which content counts as hidden even if the lock is late (a coroutine delay
+     * counts neither deep sleep nor a frozen process); null while Nook is in front. StorageSession.contentShownUntil.
+     */
+    fun showUntil(bootElapsedMillis: Long?) = Unit
+
     /** Runs once per process after the first unlock (startup sweeper, FR-MEDIA-18). Failures do not block unlock. */
     suspend fun afterFirstUnlock()
 
@@ -342,6 +348,9 @@ class AppLockController(
         val since = backgroundedAt ?: now
         backgroundedAt = since
         cancelPendingLock()
+        // Published before the timer starts, on the boot clock: whatever happens to the timer, a surface outside
+        // Nook stops showing content at this time (ADR-114).
+        storage.showUntil(since + effectiveDelay(since))
         val wait = (effectiveDelay(since) - (now - since)).coerceAtLeast(0)
         if (wait == 0L) {
             lockLocked(holdStorage = true)
@@ -361,6 +370,7 @@ class AppLockController(
         val since = backgroundedAt ?: return
         if (mutableState.value != LockState.Unlocked) return
         cancelPendingLock()
+        storage.showUntil(since + lockDelay.millis)
         val wait = (lockDelay.millis - (clock.bootElapsedMillis() - since)).coerceAtLeast(0)
         if (wait == 0L) lockLocked(holdStorage = true) else scheduleLock(wait)
     }
@@ -381,6 +391,7 @@ class AppLockController(
         cancelPendingLock()
         val expired = delayElapsed()
         backgroundedAt = null
+        storage.showUntil(null)
         // One trip only: whichever way the person came back, the next departure locks as chosen.
         pickerUntil = null
         when {
@@ -400,6 +411,7 @@ class AppLockController(
         pickerUntil = null
         // Authentication happens in front: no departure is pending, so the next one is measured afresh.
         backgroundedAt = null
+        storage.showUntil(null)
         inPictureInPicture = false
 
         // Veiled before storage opens: StorageSession publishes contentShown as storage opens, and the unlock sweeps

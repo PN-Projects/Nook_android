@@ -255,6 +255,13 @@ object SystemLines {
     /** ADR-106: this phone asked for the partner's location, or the partner asked for this phone's. */
     const val LOCATION_ASKED = "location.asked"
     const val LOCATION_PARTNER_ASKED = "location.partnerAsked"
+
+    /**
+     * ADR-114: "You made a note during this call". Local only, like the pin lines: written by this phone as an own
+     * Delivered row once a call with a note ended, never sent, shown only on an own row. It opens the note (call_note,
+     * linked by the line's id); it never shows or quotes the note's text.
+     */
+    const val CALL_NOTE = "call.note"
 }
 
 /** The current pairing epoch, as SQL (ADR-071 item 2): 0 until the first unpairing. */

@@ -113,6 +113,12 @@ interface ChatTx {
 
     /** The earliest disappearing deadline, or null. O(log n). */
     fun nextDeadline(): Long?
+
+    /** ADR-114: call notes whose call has no chat line yet, oldest first, at most [limit]. O(limit + log n). */
+    fun unlinkedCallNotes(limit: Int): List<String>
+
+    /** ADR-114: ties call note [noteId] to its chat line [lineId], once. False when it has one or is gone. O(log n). */
+    fun linkCallNote(noteId: String, lineId: String): Boolean
 }
 
 /** The attachment table as the chat and transfer engines use it (ADR-068); see TransferDao for each rule. */
@@ -198,6 +204,7 @@ class RoomChatStore(private val session: StorageSession, private val dispatchers
 private class RoomChatTx(database: NookDatabase) : ChatTx {
     private val chat = database.chatDao()
     private val reactions = database.reactionDao()
+    private val callNotes = database.callNoteDao()
     override val records: RatchetRecords = RoomRatchetRecords(database.ratchetDao())
     override val transfers: TransferTx = RoomTransferTx(database.transferDao())
     override val stickers: StickerTx = RoomStickerTx(database.stickerDao())
@@ -279,6 +286,10 @@ private class RoomChatTx(database: NookDatabase) : ChatTx {
     override fun pinned(id: String): Boolean = chat.sharedItemPresent(PinCollections.pins.text, id)
 
     override fun nextDeadline(): Long? = chat.nextDeadline()
+
+    override fun unlinkedCallNotes(limit: Int): List<String> = callNotes.unlinked(limit)
+
+    override fun linkCallNote(noteId: String, lineId: String): Boolean = callNotes.link(noteId, lineId) > 0
 }
 
 // Mirrors TransferTx one to one.

@@ -2,6 +2,16 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Home Screen Widget and Call Notes (2026-12-25)
+
+### Added
+- **Countdown widget** (ADR-114, COUPLE_FEATURES.md A5). A home screen widget shows the next countdown's title and the days left while Nook is unlocked, only the number in discreet mode, and only the last number (or "Nook") while Nook is locked. Nothing is read while Nook is locked, and it never shows a name, a message, a place, intimacy content or anything from the vault. A tap opens Nook as from its icon, carrying no data. The receiver is not exported, updates need no exact alarm and no new permission, and the picker preview is new original artwork.
+- **Call notes** (ADR-114). During an ordinary call, "Note" opens a private note for that call, up to 2,000 characters, kept in the encrypted database on this phone only and never sent. After the call a "You wrote a note during this call" line in the chat opens it; Delete removes it. Not offered in Private or Sleep calls. At most 200 notes are kept. Database schema 11.
+- Tests: the widget's content rules (examples and a seeded property: a title appears only unlocked with discreet mode off, nothing else personal ever does), discreet and locked output, the widget's updates with a fake home screen, its manifest entry, words and colours; call notes' availability, bounds and lifecycle; the chat's call note lines over the real engine; an instrumented call note DAO test and the schema 11 migration test (compiled only).
+
+### Not verified
+- Checked in JVM tests only; not on emulators, real phones or launchers. The instrumented DAO and migration tests were compiled, not run.
+
 ## Watch Together: On-Screen Text and Partner Bubble (2026-12-25)
 
 ### Added

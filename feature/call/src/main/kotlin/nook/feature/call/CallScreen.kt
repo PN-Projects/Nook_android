@@ -89,6 +89,9 @@ import nook.core.rtc.PathKind
 import nook.core.rtc.PeerState
 import nook.core.rtc.webrtc.CallVideo
 import nook.core.rtc.webrtc.CallVideoViews
+import nook.feature.call.byhand.ByHandPanel
+import nook.feature.call.byhand.MeetingPointCard
+import nook.feature.call.byhand.showsByHand
 import nook.feature.call.mode.CallMode
 import nook.feature.call.notes.CallNoteEditor
 import kotlin.math.roundToInt
@@ -126,6 +129,13 @@ fun RoomCallPanel(viewModel: CallViewModel, enabled: Boolean, onMovieNight: (() 
         },
         onDenied = { microphoneDenied = true },
     )
+    val byHand = rememberCallPermissions(
+        onReady = { camera ->
+            microphoneDenied = false
+            viewModel.connectByHand(camera)
+        },
+        onDenied = { microphoneDenied = true },
+    )
     val modes = rememberCallModes(
         viewModel,
         onMovieNight,
@@ -156,6 +166,13 @@ fun RoomCallPanel(viewModel: CallViewModel, enabled: Boolean, onMovieNight: (() 
         }
         if (microphoneDenied) Message(stringResource(R.string.call_permission_microphone), Nook.colors.warning)
         notice?.let { CallNoticeCard(it, onClose = viewModel::dismissNotice) }
+        // ADR-116: with no broker in reach, the codes by hand are the way to connect.
+        val unreachable by viewModel.meetingPointUnreachable.collectAsStateWithLifecycle()
+        val stuck = unreachable || notice == CallNotice.Unreachable
+        if (stuck && !view.state.isActive() && !view.incomingCall) {
+            Spacer(Modifier.height(Nook.spacing.md))
+            MeetingPointCard(onConnectByHand = { if (enabled) byHand() })
+        }
     }
 }
 
@@ -239,6 +256,11 @@ fun CallScreen(viewModel: CallViewModel, quality: (@Composable (onClose: () -> U
     val view by viewModel.view.collectAsStateWithLifecycle()
     var showQuality by rememberSaveable { mutableStateOf(false) }
     KeepScreenOn()
+    // ADR-116: until a call by hand connects, the screen is the code exchange (it has its own Cancel).
+    if (view.showsByHand() && !LocalPictureInPicture.current) {
+        ByHandPanel(view)
+        return
+    }
     val partnerVideo = view.state == PeerState.Connected && view.partner?.cameraOn == true
     // Over the partner's video the controls step aside after a few quiet seconds (ADR-085); never while covered, with
     // the Quality Lab open, without video, or for a TalkBack user. Cover itself never hides (FR-CALL-4: one tap).
@@ -264,6 +286,7 @@ fun CallScreen(viewModel: CallViewModel, quality: (@Composable (onClose: () -> U
                 privateCall,
                 onQuality = quality?.let { { showQuality = true } },
             )
+            MeetingPointOverCall(view, viewModel)
             // The Quality Lab (feature:qualitylab, provided by the app) over the call; End stays one tap away.
             if (showQuality && quality != null) {
                 Box(
@@ -273,6 +296,28 @@ fun CallScreen(viewModel: CallViewModel, quality: (@Composable (onClose: () -> U
             }
         }
     }
+}
+
+/**
+ * ADR-116: a call still waiting for the partner while no broker can be reached offers Connect by hand, which ends this
+ * attempt and starts the code exchange. The permissions were granted when this call started.
+ */
+@Composable
+private fun BoxScope.MeetingPointOverCall(view: CallView, viewModel: CallViewModel) {
+    val unreachable by viewModel.meetingPointUnreachable.collectAsStateWithLifecycle()
+    if (!unreachable || view.byHand || view.state != PeerState.Signaling) return
+    val context = LocalContext.current
+    MeetingPointCard(
+        onConnectByHand = {
+            val camera = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+            viewModel.connectByHand(camera)
+        },
+        modifier = Modifier
+            .align(Alignment.Center)
+            .safeDrawingPadding()
+            .padding(Nook.spacing.md),
+    )
 }
 
 /** Everything over the partner's video: the self bubble, reactions, the status pill and the controls. */

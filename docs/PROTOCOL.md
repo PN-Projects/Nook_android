@@ -22,7 +22,7 @@ Natural-language specification of every message that crosses a boundary between 
 
 ### 2.2 Transport Abstraction
 
-The Signaling Transport interface offers: connect, publish a sealed frame to a topic, subscribe to a topic, and health status. Implementations: MQTT over TLS (v1 primary, several brokers in parallel), Manual (two-code exchange, v1.1). The multi-transport fan-out publishes every frame to all healthy transports. On receive it de-duplicates exact frame bytes before any checks, recording a frame only once it is delivered; after authentication the counter window rejects replays (ADR-039).
+The Signaling Transport interface offers: connect, publish a sealed frame to a topic, subscribe to a topic, and health status. Implementations: MQTT over TLS (v1 primary, several brokers in parallel), Manual (two-code exchange, section 2.9, ADR-116). The multi-transport fan-out publishes every frame to all healthy transports. On receive it de-duplicates exact frame bytes before any checks, recording a frame only once it is delivered; after authentication the counter window rejects replays (ADR-039).
 
 ### 2.3 Signaling Message Types
 
@@ -198,6 +198,18 @@ A phone that fails locally (storage, Keystore) sends PairAbort(Cancelled), not F
   - only a phone with a Verified partner creates one, after a fresh device credential or biometric prompt;
   - only a phone with no partner at all joins one (PEER_ALREADY_PAIRED otherwise).
 
+### 2.9 Manual Signaling Codes (ADR-116)
+
+A transport for the Offer and the Answer when no broker can be reached. It carries the section 2.6 envelope unchanged; the receiver runs the full section 2.6 receive order with the same opener (replay window and skew) as its broker channel, so every check, error and fail-closed rule applies as for a broker frame.
+
+- **Code bytes:** the envelope, then a 4-byte checksum: bytes 0 to 3 of SHA-256(L(`nook/v1/signaling/manual-code`), envelope), L being the 4-byte big-endian length then the label. It detects copying errors only.
+- **Text:** `NOOKS1:` and the code bytes as upper-case RFC 4648 base32 without padding.
+  - Parsing: input over 32,768 characters is refused; the prefix is found case-insensitively anywhere; spaces, line breaks, tabs and hyphens are skipped; the first 72 characters decode to the 45-byte header, whose sealed length gives the frame size (it must be 109 plus a padding bucket plus 40); exactly as many characters as the code needs are taken (what follows is ignored); trailing bits must be zero; then the checksum is verified. Every failure is PROTOCOL_MALFORMED (PROTOCOL_OVERSIZE for the length bound).
+  - Sizes: 409 to 12,441 code bytes; at most 19,913 characters.
+- **QR:** a code whose text is at most 1,000 characters is one QR code of that text. A longer one is split into parts of 512 code bytes (the last 1 to 512), at most 32 (25 for the largest envelope). Part text: `NOOKP1:` and base32 of index u8, count u8 (2 to 32), the code's 4-byte checksum as its id, and the chunk; at most 837 characters, refused over 2,048. A reader joins the chunks by index once every part of one id and count is read (a part of another id or count starts over), then checks the joined code as above. All QR content is alphanumeric mode.
+- **What travels:** only the first Offer (offerer) and the first Answer (answerer) of a session, never a restart, never on its own a Hello, Candidate, CandidateEnd or Bye. Trickle is replaced by gathering first: the description is sealed when gathering completes or after 5 seconds, with up to 16 of its candidates as `a=candidate:` lines at the end of their media section (by mid, else m-line index), never past the 10,240-byte description bound. Only lines starting `candidate:` with no line break and at most 512 bytes are taken.
+- **Freshness:** a code is accepted for about two minutes after it was made (the timestamp window plus the learned skew, at most 180 seconds). A code read twice is a replay.
+
 ## 3. Session Establishment
 
 Implemented by the Peer Session Manager (core:rtc, ADR-060). Only a partner whose verification allows calls (PartnerCapability.Calls) can start or join a session. A Hello from a partner who is not allowed to call never rings, and pressing Call fails with PEER_UNVERIFIED without sending anything. If the trust state changes while a call is ringing, pressing Join fails the same way and sends Bye (Failure), so the caller stops waiting.
@@ -229,6 +241,8 @@ A phone listens for signaling only while Nook is in the foreground and unlocked,
 8. **Key confirmation.** Each side's first sealed frame is Ready. A side counts the session as Connected only after it has opened the partner's Ready. Before that, any other sealed message ends the session.
    - **Media gating.** Until confirmation, the microphone and camera tracks are disabled (the camera is not even capturing), and received audio and video are not played. A transport whose DTLS certificate does not match therefore never carries media. A path that ICE connected but whose DTLS then failed is reported as CRYPTO_FINGERPRINT_MISMATCH with a security notice.
 9. **After confirmation:** Caps and Media are exchanged, the call timer starts, and the path (Direct or Relayed) is shown. Clock sync and presence follow in later milestones.
+
+**Calls by hand (ADR-116, section 2.9).** When no broker can be reached, each person taps Connect by hand. The trust policy applies as for any call. The offerer (by the glare rule) makes its Offer at once under a fresh nonce, without a Hello: each person's tap is their consent and the partner's code is the join. The answerer waits for the partner's code under an all-zero placeholder nonce that is never sent; the first Offer read from a code on this phone (never one from a broker) names the session's nonce. The rest is steps 5 to 9. Both the signaling wait and the answerer's ICE wait are 5 minutes, since the path can come up only once the offerer has read the Answer; an answerer that reads no code ends with SIGNALING_WAIT_TIMEOUT and sends nothing. A partner Hello arriving over a broker during the wait ends it and rings. Restarts go to the brokers (best effort), so a call by hand that loses its path ends after the reconnect budget.
 
 Timeouts, each with its own error code:
 - signaling wait: 45 seconds (SIGNALING_WAIT_TIMEOUT);

@@ -95,6 +95,18 @@ class SignalingIntegrationTest {
     }
 
     @Test
+    fun `a refusal recorded for a code read by hand counts as a broker frame's would`() = runTest {
+        val pair = pair(ChaosProfile.Normal, seed = 5)
+        pair.bob.channel.recordRejected(ErrorCode.SIGNALING_REPLAY_REJECTED)
+        pair.bob.channel.recordRejected(ErrorCode.SIGNALING_AUTHENTICATED_FRAME_INVALID)
+        val stats = pair.bob.channel.stats.value
+        assertEquals(1L, stats.rejected[ErrorCode.SIGNALING_REPLAY_REJECTED])
+        assertEquals(1L, stats.rejected[ErrorCode.SIGNALING_AUTHENTICATED_FRAME_INVALID])
+        // ADR-116 review L-3: a partner-signed code that fails to open is a security event, as on a broker.
+        assertEquals(1L, stats.securityEvents)
+    }
+
+    @Test
     fun `normal and slow networks deliver everything exactly once`() = runTest {
         listOf(ChaosProfile.Normal, ChaosProfile.Slow).forEachIndexed { i, profile ->
             val pair = pair(profile, seed = 10L + i)

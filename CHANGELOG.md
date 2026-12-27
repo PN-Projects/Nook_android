@@ -2,6 +2,20 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Manual Signaling Fallback (2026-12-25)
+
+### Added
+- **Connect by hand** (ADR-116, FR-CONN-5). When no rendezvous broker can be reached for 20 seconds, or a call ended unreachable, Nook says "Can't reach the meeting point" and offers "Connect by hand". Each person taps it; the phone that goes first shows its code, the partner reads it with Nook's own scanner or pastes it, then shows their code back. Two codes, then the call connects as usual.
+- A code is exactly the signed and sealed signaling envelope a broker would carry, checked by the same opener: a tampered, replayed, stale (older than about two minutes) or foreign code is refused, as it would be on a broker. There is no weaker path.
+- Text codes (`NOOKS1:`, base32 with a checksum, self-delimiting inside a longer message) and QR codes that turn through up to 25 parts (`NOOKP1:`), read in any order (PROTOCOL.md section 2.9).
+- No trickle by hand: candidates are gathered first (up to 5 seconds) and folded into the description, at most 16, within the description bound, and never a line break.
+- Nook's own QR scanner on CameraX for codes; the system camera app is never launched, and frames stay in memory.
+- Tests: the codec (round trip, parts in any order, typing errors, bounds, fuzzing), the candidate folding (placement, injection refusal, bounds as a property), the exchange through the real sealer and opener between two parties (round trip, tampered, replayed, stale, foreign and misdirected codes, size bounds), and two in-process phones connecting by hand with no broker, which derive the very same session keys as a broker call between the same phones.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The scanner, the turning QR parts, Share and Copy have not been seen on a device, and whether libwebrtc keeps the answerer's checks alive while the offerer reads the Answer is untested.
+- A call by hand cannot restart ICE without a broker: after a network change it ends after the reconnect budget.
+
 ## Shared Doodle Board (2026-12-25)
 
 ### Added

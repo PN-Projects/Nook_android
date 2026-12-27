@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Connect by hand (ADR-116, UX_SPEC.md section 3.4). Calm copy; no claims beyond SECURITY_AND_THREAT_MODEL.md 13. -->
+<resources>
+    <string name="byhand_meeting_point_title">Can\'t reach the meeting point</string>
+    <string name="byhand_meeting_point_body">This network blocks the helpers Nook uses to find your partner. You can still connect by swapping two codes, in person or through any messenger.</string>
+    <string name="byhand_connect">Connect by hand</string>
+    <string name="byhand_title">Connect by hand</string>
+    <string name="byhand_intro_first">Your phone goes first. Show your partner this code, then read theirs.</string>
+    <string name="byhand_intro_second">Your partner\'s phone goes first. Read their code, then show them yours.</string>
+    <string name="byhand_preparing">Getting your code ready…</string>
+    <string name="byhand_step_show">Show this to your partner</string>
+    <string name="byhand_step_read">Read your partner\'s code</string>
+    <string name="byhand_step_read_then">Then read your partner\'s code</string>
+    <string name="byhand_fresh_hint">A code works for about two minutes. Each one is signed and sealed for your partner\'s phone alone.</string>
+    <string name="byhand_qr_description">Your code as a QR code. Tap to pause or resume.</string>
+    <string name="byhand_qr_paused">paused</string>
+    <string name="byhand_copy">Copy</string>
+    <string name="byhand_copied">Copied. It clears from the clipboard in a minute.</string>
+    <string name="byhand_share">Share</string>
+    <string name="byhand_scan">Scan their code</string>
+    <string name="byhand_paste">Paste their code</string>
+    <string name="byhand_paste_field">Your partner\'s code</string>
+    <string name="byhand_paste_use">Use this code</string>
+    <string name="byhand_waiting_partner">Waiting for your partner to read your code…</string>
+    <string name="byhand_connecting">Connecting…</string>
+    <string name="byhand_cancel">Cancel</string>
+    <string name="byhand_failed">Your code couldn\'t be made. Cancel and start again.</string>
+    <string name="byhand_scan_title">Point the camera at your partner\'s code</string>
+    <plurals name="byhand_scan_progress">
+        <item quantity="one">Read %1$d of %2$d part. Keep holding still.</item>
+        <item quantity="other">Read %1$d of %2$d parts. Keep holding still.</item>
+    </plurals>
+    <string name="byhand_scan_close">Close the scanner</string>
+    <string name="byhand_camera_denied">Nook needs the camera to read the code. You can paste it instead, or allow the camera in Android settings.</string>
+    <string name="byhand_camera_failed">The camera didn\'t start. Paste the code instead.</string>
+    <string name="byhand_problem_too_old">That code is too old. Ask your partner for a fresh one (they can cancel and connect by hand again).</string>
+    <string name="byhand_problem_used">That code was already used. Ask your partner for a fresh one.</string>
+    <string name="byhand_problem_not_partner">That code isn\'t from your partner\'s phone.</string>
+    <string name="byhand_problem_damaged">That isn\'t a whole Nook code. Check that all of it was copied.</string>
+    <string name="byhand_problem_wrong_step">That code is for another step. Read the newest code on your partner\'s screen.</string>
+    <string name="byhand_problem_unsafe">That code came from your partner\'s phone but couldn\'t be opened safely. Cancel and connect by hand again.</string>
+    <string name="byhand_problem_unavailable">Connect by hand has ended. Start it again.</string>
+</resources>

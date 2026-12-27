@@ -50,6 +50,9 @@ import nook.core.media.watch.WatchPhase
 import nook.core.protocol.overlay.ReactionKind
 import nook.core.rtc.overlay.LiveReaction
 import nook.core.rtc.overlay.LiveReactions
+import nook.core.rtc.overlay.LiveText
+import nook.core.rtc.overlay.OnScreenText
+import nook.core.rtc.overlay.TextSend
 import javax.inject.Inject
 
 /** The screens' handle on the app-wide [WatchCoordinator]. */
@@ -57,6 +60,7 @@ import javax.inject.Inject
 class WatchViewModel @Inject constructor(
     internal val coordinator: WatchCoordinator,
     private val live: LiveReactions,
+    private val liveText: LiveText,
 ) : ViewModel() {
     val ui: StateFlow<WatchUi> get() = coordinator.ui
 
@@ -65,6 +69,17 @@ class WatchViewModel @Inject constructor(
 
     /** Whether the partner can see a reaction sent now; the tray shows only then. */
     val reactionsAvailable: StateFlow<Boolean> get() = live.available
+
+    /** On-screen lines over the film (ADR-113): mine as they leave, the partner's as they arrive; never stored. */
+    val texts: SharedFlow<OnScreenText> get() = liveText.texts
+
+    /** Whether the partner's phone can show a line sent now; the button shows only then. */
+    val textAvailable: StateFlow<Boolean> get() = liveText.available
+
+    /** Sends one line (cleaned and bounded by [LiveText]); [onResult] runs on the main thread with what happened. */
+    fun sendText(typed: String, onResult: (TextSend) -> Unit) {
+        viewModelScope.launch { onResult(liveText.send(typed)) }
+    }
 
     /** At most one press-and-hold stream at a time; a new one replaces it. */
     private var stream: Job? = null

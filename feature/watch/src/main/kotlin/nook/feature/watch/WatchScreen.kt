@@ -46,6 +46,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,12 +108,19 @@ internal enum class PictureSize(val label: Int) { Fit(
  * gestures people already know from media players: tap to show or hide, double-tap a side to skip ten seconds,
  * drag sideways to seek with a preview, drag up or down on the left for brightness and on the right for volume, and
  * a lock that ignores everything but itself. Transport actions go through the shared session, so both phones follow.
- * [overlay] is the app's slot for a call pill when a call is running.
+ * [overlay] is the app's slot for a call pill when a call is running. [callVideo] and [partnerVideo] are the app's
+ * slot for the partner's camera bubble during a video call (ADR-113): the call's state and its renderer, so this
+ * feature never imports feature:call. Null when no call runs.
  */
 @OptIn(UnstableApi::class)
 @Composable
 @Suppress("LongMethod", "CyclomaticComplexMethod")
-fun WatchScreen(viewModel: WatchViewModel, overlay: @Composable BoxScope.() -> Unit = {}) {
+fun WatchScreen(
+    viewModel: WatchViewModel,
+    callVideo: WatchCallVideo? = null,
+    partnerVideo: @Composable (Modifier) -> Unit = {},
+    overlay: @Composable BoxScope.() -> Unit = {},
+) {
     val coordinator = viewModel.coordinator
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     var confirmLeave by remember { mutableStateOf(false) }
@@ -155,7 +163,10 @@ fun WatchScreen(viewModel: WatchViewModel, overlay: @Composable BoxScope.() -> U
                 onAction = coordinator::dismiss,
                 busy = false,
             )
-            else -> Player(viewModel, ui, onLeave = { confirmLeave = true })
+            else -> {
+                val call = remember(callVideo, partnerVideo) { CallBubble(callVideo, partnerVideo) }
+                Player(viewModel, ui, call, onLeave = { confirmLeave = true })
+            }
         }
         // ADR-097: picture in picture shows the film alone; the call pill stays on the full screen.
         if (!pip) overlay()
@@ -165,7 +176,7 @@ fun WatchScreen(viewModel: WatchViewModel, overlay: @Composable BoxScope.() -> U
 @OptIn(UnstableApi::class)
 @Composable
 @Suppress("LongMethod", "CyclomaticComplexMethod")
-private fun Player(viewModel: WatchViewModel, ui: WatchUi, onLeave: () -> Unit) {
+private fun Player(viewModel: WatchViewModel, ui: WatchUi, call: CallBubble, onLeave: () -> Unit) {
     val coordinator = viewModel.coordinator
     val context = LocalContext.current
     val player = coordinator.currentPlayer
@@ -217,6 +228,21 @@ private fun Player(viewModel: WatchViewModel, ui: WatchUi, onLeave: () -> Unit) 
     val reactions by viewModel.reactionsAvailable.collectAsStateWithLifecycle()
     var tray by remember { mutableStateOf(false) }
     LaunchedEffect(controls, locked, reactions) { if (!controls || locked || !reactions) tray = false }
+    // On-screen text (ADR-113): the field closes with picture in picture, the lock, or a partner who cannot see it.
+    val textAvailable by viewModel.textAvailable.collectAsStateWithLifecycle()
+    var composing by remember { mutableStateOf(false) }
+    LaunchedEffect(pip, locked, textAvailable) { if (pip || locked || !textAvailable) composing = false }
+    var board by remember { mutableStateOf(TextBoard()) }
+    LaunchedEffect(viewModel) { viewModel.texts.collect { board = board.add(it.text, it.mine, uiNowMillis()) } }
+    LaunchedEffect(board.nextExpiryMillis) {
+        val next = board.nextExpiryMillis ?: return@LaunchedEffect
+        delay((next - uiNowMillis()).coerceAtLeast(0))
+        board = board.prune(uiNowMillis())
+    }
+    // The partner's camera bubble (ADR-113): its rules are one pure function; a swipe hides it until reopened.
+    var bubbleHidden by rememberSaveable { mutableStateOf(false) }
+    val bubbleShown = PartnerBubbleRules.shown(call.state, pip, bubbleHidden)
+    val bubbleReopen = PartnerBubbleRules.reopenOffered(call.state, pip, bubbleHidden)
     LaunchedEffect(pip) {
         if (pip) {
             controls = false
@@ -378,6 +404,9 @@ private fun Player(viewModel: WatchViewModel, ui: WatchUi, onLeave: () -> Unit) 
 
         StatusCenter(ui, Modifier.align(Alignment.Center))
 
+        if (bubbleShown) PartnerBubble(interactive = !locked, onHide = { bubbleHidden = true }, video = call.video)
+        if (!pip) OnScreenTextLayer(board)
+
         // Stream mode, as the guest: the link is slower than the film (ARCHITECTURE.md section 6.2).
         AnimatedVisibility(
             ui.tooSlow && !pip,
@@ -470,6 +499,30 @@ private fun Player(viewModel: WatchViewModel, ui: WatchUi, onLeave: () -> Unit) 
                         } else {
                             null
                         },
+                        extras = {
+                            if (bubbleReopen) {
+                                NookIconButton(
+                                    NookIcons.Video,
+                                    stringResource(R.string.watch_bubble_show),
+                                    {
+                                        bubbleHidden = false
+                                        touch()
+                                    },
+                                    tint = Nook.colors.onMedia,
+                                )
+                            }
+                            if (textAvailable) {
+                                NookIconButton(
+                                    NookIcons.Chat,
+                                    stringResource(R.string.watch_text_open),
+                                    {
+                                        composing = true
+                                        controls = false
+                                    },
+                                    tint = Nook.colors.onMedia,
+                                )
+                            }
+                        },
                         onRotate = {
                             landscape = !landscape
                             context.findActivity()?.requestedOrientation = if (landscape) {
@@ -501,6 +554,7 @@ private fun Player(viewModel: WatchViewModel, ui: WatchUi, onLeave: () -> Unit) 
             }
         }
     }
+    if (!pip) TextComposer(open = composing, onSend = viewModel::sendText, onClose = { composing = false })
     if (tracks && player != null && !pip) {
         val choices = OwnSubtitleChoices(
             ui = own,
@@ -524,6 +578,9 @@ private fun Player(viewModel: WatchViewModel, ui: WatchUi, onLeave: () -> Unit) 
         )
     }
 }
+
+/** The app's slot for the partner's camera bubble (ADR-113): the call's state (null without a call) and renderer. */
+private class CallBubble(val state: WatchCallVideo?, val video: @Composable (Modifier) -> Unit)
 
 /** What the player shows while a gesture runs (ADR-085). */
 private sealed interface Hud {
@@ -680,6 +737,7 @@ private fun Controls(
     onSpeed: () -> Unit,
     onRotate: () -> Unit,
     reactionsToggle: (@Composable () -> Unit)? = null,
+    extras: @Composable () -> Unit = {},
 ) {
     Box(Modifier.fillMaxSize()) {
         // Top: leave, title and sync state, tracks.
@@ -771,6 +829,7 @@ private fun Controls(
                     color = Nook.colors.onMedia.copy(alpha = DIM),
                 )
                 Spacer(Modifier.weight(1f))
+                extras()
                 Text(
                     stringResource(R.string.watch_speed_value, speedText(ui.speedPermille)),
                     style = Nook.type.label,

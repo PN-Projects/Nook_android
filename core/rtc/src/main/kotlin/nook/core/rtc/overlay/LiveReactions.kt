@@ -29,12 +29,21 @@ import nook.core.rtc.PartnerFeatures
 /** One reaction to float: [mine] when this phone sent it; [position] 1 to 100 percent across, or 0 for "any". */
 data class LiveReaction(val kind: ReactionKind, val mine: Boolean, val position: Int)
 
+/**
+ * A partner's text on its way to [LiveText], with the session it arrived in so [LiveText] checks it again when it
+ * takes it (it may have waited while the session ended). [toString] never shows the text.
+ */
+internal class InboundText(val epoch: Int, val text: String) {
+    override fun toString(): String = "InboundText(epoch=$epoch, length=${text.length})"
+}
+
 /** What happened to one tap. Throttled: too many too fast (try in a moment). Unavailable: no partner to see it. */
 enum class ReactionSend { Sent, Throttled, Unavailable }
 
 /**
  * Live reactions over a call or a film (PROTOCOL.md section 9, ADR-090), shared by every screen that floats them so
- * feature:call and feature:watch never import each other. Live only: nothing is stored, logged or put in the chat
+ * feature:call and feature:watch never import each other. It is also the overlay's one reader: on-screen texts
+ * (ADR-113) are decoded here and handed to [LiveText]. Live only: nothing is stored, logged or put in the chat
  * history; a screen that is not collecting [reactions] simply misses them.
  *
  * Bounds (all O(1) per event, memory O(1)):
@@ -60,6 +69,16 @@ class LiveReactions(
 
     /** Mine as they leave, the partner's as they arrive. Hot; nothing is replayed to a late screen. */
     val reactions: SharedFlow<LiveReaction> = events.asSharedFlow()
+
+    /**
+     * The partner's on-screen texts (ADR-113), decoded here because one collector reads the overlay and zeroes each
+     * payload; [LiveText] takes them from this flow. At most [LiveText.VISIBLE] wait; the oldest is dropped.
+     */
+    private val texts = MutableSharedFlow<InboundText>(
+        extraBufferCapacity = LiveText.VISIBLE,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    internal val inboundTexts: SharedFlow<InboundText> = texts.asSharedFlow()
 
     /** The session whose partner sent a malformed overlay message: no more reactions in it, either way. */
     private val refusedEpoch = MutableStateFlow<Int?>(null)
@@ -126,9 +145,10 @@ class LiveReactions(
     }
 
     /**
-     * One opened overlay payload; true when it became a reaction on screen. O(1): every check before the decode is
-     * constant time, and the decode reads at most [OverlayCodec.REACTION_SIZE] bytes of a refused-if-longer input.
-     * The payload is zeroed once read, whatever became of it (security review L2).
+     * One opened overlay payload; true when it became a reaction on screen (or a text queued for [LiveText]). O(n)
+     * with n at most [OverlayCodec.TEXT_MAX_SIZE] (122): every check before the decode is constant time, a reaction
+     * decodes in O(1), and a text runs strict UTF-8 decoding and [nook.core.protocol.overlay.OverlayText.isText] over
+     * its bounded body. The payload is zeroed once read, whatever became of it (security review L2).
      */
     internal fun accept(item: OverlayInbound): Boolean = try {
         decodeAndFloat(item)
@@ -151,8 +171,26 @@ class LiveReactions(
         }
         return when (message) {
             is OverlayMessage.Reaction -> events.tryEmit(LiveReaction(message.kind, false, message.position))
+            is OverlayMessage.Text -> acceptText(item.epoch, message)
         }
     }
+
+    /**
+     * ADR-113: a text from a partner whose Caps of this session did not announce on-screen text had no right to send
+     * it, so it is malformed and turns the overlay off for the session, like any other malformed payload.
+     */
+    private fun acceptText(epoch: Int, message: OverlayMessage.Text): Boolean {
+        val features = transport.partnerFeatures.value
+        if (features?.epoch != epoch || !ProtocolFeatures.has(features.features, ProtocolFeatures.OVERLAY_TEXT)) {
+            refusedEpoch.value = epoch
+            return false
+        }
+        return texts.tryEmit(InboundText(epoch, message.text))
+    }
+
+    /** O(1): whether the overlay of [link]'s session can carry anything now (for [LiveText]). */
+    internal fun usableNow(link: ChatLink): Boolean =
+        usable(link, transport.partnerFeatures.value, refusedEpoch.value, transport.overlayClosed.value)
 
     /** Somewhere across the middle, so the emoji never clips at an edge. Decoration only. */
     private fun position(): Int =

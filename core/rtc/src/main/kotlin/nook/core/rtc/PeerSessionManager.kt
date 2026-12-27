@@ -2708,10 +2708,10 @@ class PeerSessionManager(
     }
 
     /**
-     * Bounded to [OverlayTransport.OVERLAY_PAYLOAD_MAX], far above every message this build defines: a longer payload
-     * from the authenticated partner is malformed and turns the overlay off for this session (PROTOCOL.md 9.1), before
-     * any copy is made. Every plaintext copy is zeroed once handed on or dropped (security review L2). A full inbound
-     * queue drops the newest.
+     * Bounded to [OverlayTransport.OVERLAY_PAYLOAD_MAX], at least every message this build defines (the longest is
+     * OverlayCodec.TEXT_MAX_SIZE, 122 bytes): a longer payload from the authenticated partner is malformed and turns
+     * the overlay off for this session (PROTOCOL.md 9.1), before any copy is made. Every plaintext copy is zeroed once
+     * handed on or dropped (security review L2). A full inbound queue drops the newest.
      */
     private fun deliverOverlay(current: Attempt, plaintext: ByteArray) {
         if (plaintext.size > OverlayTransport.OVERLAY_PAYLOAD_MAX) {

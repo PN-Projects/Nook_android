@@ -39,6 +39,14 @@ interface CallVideo {
     fun attachLocal(sink: VideoSink?)
 
     fun attachRemote(sink: VideoSink?)
+
+    /**
+     * Detaches [sink] only while it is still the one attached, so a renderer that leaves the screen never blanks the
+     * one that replaced it (the film's partner bubble and the call screen swap renderers, ADR-113). Main thread.
+     */
+    fun detachLocal(sink: VideoSink)
+
+    fun detachRemote(sink: VideoSink)
 }
 
 /** A frame's width and height in pixels, as displayed (rotation applied). */
@@ -60,6 +68,11 @@ internal class ProxySink : VideoSink {
         val known = size.value
         if (known == null || known.width != width || known.height != height) size.value = VideoFrameSize(width, height)
         target?.onFrame(frame)
+    }
+
+    /** Clears [sink] only while it is the target (see [CallVideo.detachRemote]). O(1). */
+    fun detach(sink: VideoSink) {
+        if (target === sink) target = null
     }
 
     /** A new connection: the last call's size no longer says anything. */
@@ -93,6 +106,10 @@ class WebRtcEngine(context: Context) : RtcEngine, CallVideo {
     override fun attachRemote(sink: VideoSink?) {
         remote.target = sink
     }
+
+    override fun detachLocal(sink: VideoSink) = local.detach(sink)
+
+    override fun detachRemote(sink: VideoSink) = remote.detach(sink)
 
     /**
      * The codecs the library's own hardware factories would use (CALL_QUALITY.md section 4.2): what a call actually

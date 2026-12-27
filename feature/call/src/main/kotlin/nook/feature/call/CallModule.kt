@@ -41,6 +41,7 @@ import nook.core.rtc.OverlayTransport
 import nook.core.rtc.TransferTransport
 import nook.core.rtc.WatchTransport
 import nook.core.rtc.overlay.LiveReactions
+import nook.core.rtc.overlay.LiveText
 import nook.core.rtc.quality.AudioProfile
 import nook.core.rtc.quality.QualityControls
 import nook.core.rtc.webrtc.CallVideo
@@ -117,6 +118,25 @@ object CallModule {
             SupervisorJob() + dispatchers.default + CoroutineExceptionHandler { _, _ -> logger.debug(TAG, FAULT) },
         )
         return LiveReactions(overlay, clock, random, scope)
+    }
+
+    /**
+     * On-screen text over a film (ADR-113): rides the same overlay as live reactions, which reads it for both, so
+     * feature:watch takes it from here without importing this feature. Its faults are dropped quietly (no details).
+     */
+    @Provides
+    @Singleton
+    fun liveText(
+        reactions: LiveReactions,
+        overlay: OverlayTransport,
+        clock: NookClock,
+        dispatchers: DispatcherProvider,
+        logger: NookLogger,
+    ): LiveText {
+        val scope = CoroutineScope(
+            SupervisorJob() + dispatchers.default + CoroutineExceptionHandler { _, _ -> logger.debug(TAG, FAULT) },
+        )
+        return LiveText(reactions, overlay, clock, scope)
     }
 
     @Provides

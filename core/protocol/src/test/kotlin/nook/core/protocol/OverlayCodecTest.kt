@@ -80,7 +80,8 @@ class OverlayCodecTest {
             assertEquals(ErrorCode.PROTOCOL_TRUNCATED, OverlayCodec.decode(valid.copyOf(length)).code())
         }
         assertEquals(ErrorCode.PROTOCOL_TRAILING_BYTES, OverlayCodec.decode(valid + 0).code())
-        assertEquals(ErrorCode.PROTOCOL_UNKNOWN_TYPE, OverlayCodec.decode(byteArrayOf(2, 1, 0)).code())
+        // Type 2 is on-screen text since ADR-113; 3 is the first unassigned type.
+        assertEquals(ErrorCode.PROTOCOL_UNKNOWN_TYPE, OverlayCodec.decode(byteArrayOf(3, 1, 0)).code())
         assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, OverlayCodec.decode(byteArrayOf(1, 7, 0)).code())
         assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, OverlayCodec.decode(byteArrayOf(1, 0, 0)).code())
         assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, OverlayCodec.decode(byteArrayOf(1, 1, 101)).code())

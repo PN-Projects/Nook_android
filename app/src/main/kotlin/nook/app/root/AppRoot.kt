@@ -64,6 +64,7 @@ import nook.core.storage.sharing.SharedItem
 import nook.core.update.UpdateState
 import nook.feature.call.CallHeaderButtons
 import nook.feature.call.CallPill
+import nook.feature.call.PartnerVideoBubble
 import nook.feature.call.CallPresence
 import nook.feature.call.CallScreen
 import nook.feature.call.CallStrip
@@ -274,7 +275,13 @@ private fun RootContent(
                     .fillMaxSize()
                     .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false) } },
             )
-            WatchScreen(watch) {
+            // ADR-113: during a video call the partner's camera floats over the film as a bubble (the call's own
+            // renderer; never covered, private or in picture in picture, which the watch screen's rules check).
+            WatchScreen(
+                watch,
+                callVideo = rememberWatchCallVideo(call, inCall),
+                partnerVideo = { modifier -> PartnerVideoBubble(call, modifier) },
+            ) {
                 if (inCall) {
                     CallPill(
                         call,

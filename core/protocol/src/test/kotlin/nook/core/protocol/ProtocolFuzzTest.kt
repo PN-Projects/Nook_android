@@ -12,6 +12,7 @@ import nook.core.protocol.history.RestoreCodec
 import nook.core.protocol.mailbox.MailboxCodec
 import nook.core.protocol.overlay.OverlayCodec
 import nook.core.protocol.overlay.OverlayMessage
+import nook.core.protocol.overlay.OverlayText
 import nook.core.protocol.overlay.ReactionKind
 import nook.core.protocol.pairing.Invitation
 import nook.core.protocol.pairing.InvitationCodec
@@ -203,6 +204,9 @@ class ProtocolFuzzTest {
             listOf(0, 1, 50, OverlayCodec.MAX_POSITION).map { position ->
                 (OverlayCodec.encode(OverlayMessage.Reaction(kind, position)) as Outcome.Success).value
             }
+        } + listOf("Hi", "ok \uD83D\uDC4D", "a".repeat(OverlayText.MAX_BYTES), "\u00E9t\u00E9").map { text ->
+            // On-screen text (ADR-113): short, emoji, the longest, and two-byte characters.
+            (OverlayCodec.encode(OverlayMessage.Text(text)) as Outcome.Success).value
         }
         fuzz("overlay", seeds) { input -> OverlayCodec.decode(input) }
     }

@@ -112,4 +112,18 @@
     <string name="watch_keep_positions">Keep</string>
     <string name="watch_forget_done">Watch positions forgotten.</string>
     <string name="watch_forget_failed">Nook could not forget watch positions right now. Try again after unlocking Nook.</string>
+    <!-- On-screen text and the partner bubble (ADR-113) -->
+    <string name="watch_text_open">Write on screen</string>
+    <string name="watch_text_field">Say something on screen</string>
+    <string name="watch_text_send">Send</string>
+    <string name="watch_text_close">Close</string>
+    <string name="watch_text_wait">One moment before the next one.</string>
+    <string name="watch_text_unavailable">Your partner can\'t see this right now.</string>
+    <string name="watch_text_from_partner">Your partner wrote: %1$s</string>
+    <string name="watch_text_mine">You wrote: %1$s</string>
+    <string name="watch_bubble_label">Your partner\'s video. Double-tap to make it bigger or smaller, or swipe it off the screen to hide it.</string>
+    <string name="watch_bubble_bigger">Make bigger</string>
+    <string name="watch_bubble_smaller">Make smaller</string>
+    <string name="watch_bubble_hide">Hide your partner\'s video</string>
+    <string name="watch_bubble_show">Show your partner\'s video</string>
 </resources>

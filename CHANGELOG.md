@@ -2,6 +2,20 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Watch Together: On-Screen Text and Partner Bubble (2026-12-25)
+
+### Added
+- **On-screen text over a film** (ADR-113, FR-WATCH-8). "Write on screen" in the player opens a one-line field with the chat composer's keyboard privacy; Send shows the line as a pill near the lower third on both screens for six seconds. At most 120 bytes, cleaned of control and direction characters, at most one every two seconds (three at once), at most three on screen. Live only: never stored, never in the chat history or a notification. TalkBack reads the partner's lines politely, at most every two seconds; reduce motion shows them in place.
+- **Overlay type 2 and Caps bit 32** (PROTOCOL.md sections 5 and 9.2): the first feature on the minor-2 extension. A phone with an older Nook keeps reactions and is never sent a line; a line from a partner that did not announce the bit turns the overlay off for that session.
+- **The partner's camera bubble** during a video call over a film: a round, draggable bubble of the partner's video; double-tap to enlarge, swipe it off the screen to hide, bring it back from the controls. Never while the call is covered, during a Private call or in picture in picture; this phone's own camera is not shown. It is drawn inside the window, so the screenshot setting covers it like the rest of the screen.
+- `NookLineField` (core:designsystem), a one-line private composer field; `CallVideo.detachLocal`/`detachRemote`, so a renderer leaving the screen never blanks the one that replaced it.
+
+### Changed
+- The session's overlay payload bound is 128 bytes (was 16), enough for the longest line.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The bubble's TextureView renderer, the keyboard flags and TalkBack announcements need a device.
+
 ## Intimacy Mode, Part 1 (2026-12-25)
 
 ### Added

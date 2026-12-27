@@ -243,6 +243,8 @@ Status (2026-12-24, ADR-076): Stream mode is built and tested in JVM tests over 
 Deliverables: reactions tray and animations; on-screen text bubbles; partner camera bubble; haptics; rate limiting and flood tests; scrubber partner marker; polish of countdown and sync chips.
 Acceptance: overlay flood test shows no frame drops beyond threshold; accessibility announcements work; reduce-motion honored.
 
+Status (2026-12-25, ADR-090, ADR-113): reactions tray and animations, haptics, rate limiting and flood tests, and the scrubber's partner marker are built (ADR-090). On-screen text (overlay type 2, Caps bit 32) and the partner's camera bubble during a video call are built (ADR-113) and checked in JVM tests only (codec, limits, gating, the text board and the bubble's visibility rule); not yet on emulators or real phones, and the overlay flood test's frame-drop threshold is not measured on a phone.
+
 ## M9A — Together Basics
 
 Deliverables: presence extensions with granular sharing controls; Two Skies hero; overlap finder; Can you talk ping; call me when free; shared countdowns; anniversaries and special dates; check-in cards; thinking-of-you pulse with haptic patterns; couple theme system, per-partner accents and the Us motif.

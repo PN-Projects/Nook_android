@@ -17,7 +17,7 @@ class OverlayInbound(val epoch: Int, payload: ByteArray, val receivedAtNanos: Lo
 /**
  * The overlay channel of the confirmed session, quiet or call (ADR-090): unordered, unreliable, lossy by design. Used
  * only when both phones announced ProtocolFeatures.OVERLAY in [partnerFeatures] for the same epoch. It carries live
- * reactions only; nothing on it is stored or shown in the chat history.
+ * reactions and on-screen text (ADR-113) only; nothing on it is stored or shown in the chat history.
  */
 interface OverlayTransport {
     val link: StateFlow<ChatLink?>
@@ -44,11 +44,12 @@ interface OverlayTransport {
 
     companion object {
         /**
-         * The session's own ceiling for one overlay payload, either way: above every message this build defines (a
-         * reaction is [OverlayCodec.REACTION_SIZE] bytes) and far below the wire's [OverlayCodec.MAX_PAYLOAD], so the
-         * inbound queue holds at most 32 x 16 bytes of partner-chosen plaintext (security review L2).
+         * The session's own ceiling for one overlay payload, either way: at least every message this build defines (a
+         * reaction is [OverlayCodec.REACTION_SIZE] bytes, the longest on-screen text [OverlayCodec.TEXT_MAX_SIZE],
+         * ADR-113) and far below the wire's [OverlayCodec.MAX_PAYLOAD], so the inbound queue holds at most 32 x 128
+         * bytes (4 KiB) of partner-chosen plaintext (security review L2). It was 16 before ADR-113.
          */
-        const val OVERLAY_PAYLOAD_MAX = 16
+        const val OVERLAY_PAYLOAD_MAX = 128
 
         /** A reaction is shown for at most 2 seconds: 32 waiting is more than a screen can show. */
         const val OVERLAY_INBOUND_CAPACITY = 32

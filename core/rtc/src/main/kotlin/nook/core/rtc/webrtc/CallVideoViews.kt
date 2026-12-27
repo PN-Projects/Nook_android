@@ -28,7 +28,26 @@ object CallVideoViews {
         }
 
     fun release(view: View, video: CallVideo, local: Boolean) {
-        if (local) video.attachLocal(null) else video.attachRemote(null)
-        (view as? SurfaceViewRenderer)?.release()
+        val renderer = view as? SurfaceViewRenderer ?: return
+        if (local) video.detachLocal(renderer) else video.detachRemote(renderer)
+        renderer.release()
+    }
+
+    /**
+     * The partner's video for the round bubble over a film (ADR-113). A TextureView, unlike the call's SurfaceView, is
+     * drawn inside the window: it can be clipped to a circle, it sits above the film's own SurfaceView without any
+     * z-order flag, and the window's secure flag (ScreenCapture, ADR-059) covers it like every other pixel of the
+     * window. Release with [releaseBubble].
+     */
+    fun createBubble(context: Context, video: CallVideo): View =
+        BubbleVideoView(context).apply {
+            init(video.eglContext)
+            video.attachRemote(this)
+        }
+
+    fun releaseBubble(view: View, video: CallVideo) {
+        val renderer = view as? BubbleVideoView ?: return
+        video.detachRemote(renderer)
+        renderer.release()
     }
 }

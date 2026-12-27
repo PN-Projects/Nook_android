@@ -105,6 +105,12 @@ enum class ErrorCode(val family: ErrorFamily, val stableId: Int, val retryable: 
     /** A Nook archive of a newer format version than this app reads: update Nook (protocol review M8). */
     STORAGE_ARCHIVE_UNSUPPORTED(ErrorFamily.Storage, 4011, retryable = false),
 
+    /**
+     * A short, latency-critical write (an Intimacy Mode consent stance, ADR-109 item 5) did not finish within its own
+     * deadline, so its lock was released rather than held behind a stuck read.
+     */
+    STORAGE_TIMEOUT(ErrorFamily.Storage, 4012, retryable = true),
+
     // Protocol (wire format)
     PROTOCOL_MALFORMED(ErrorFamily.Protocol, 5000, retryable = false),
     PROTOCOL_TRUNCATED(ErrorFamily.Protocol, 5001, retryable = false),

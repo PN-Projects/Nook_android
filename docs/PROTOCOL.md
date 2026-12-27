@@ -694,6 +694,11 @@ Each feature registers its types from its own Hilt module (ADR-088). Identifiers
 | `0x0203` | feature:chat pinned messages (ADR-108), one singleton collection, one item per pinned message | 1: pin | below |
 | `0x0204` | feature:planner dates (ADR-110), one singleton collection | 1: date, 2: a date's proposal register | below |
 | `0x0205` | feature:planner Our story (ADR-110), one singleton collection | 1: milestone | below |
+| `0x0601` | feature:intimacy key registers (ADR-109), one register per author, in the clear | 1: this phone's Intimacy public key | below |
+| `0x0602` | feature:intimacy activity (ADR-109), co-edited, sealed under the pair key | 1: session, 2: card position | below |
+| `0x0603` | feature:intimacy stances (ADR-109), one register per author, sealed | 1: heat level and stance | below |
+| `0x0604` | feature:intimacy boundaries exchange (ADR-109), one register per author, sealed | 1: mutual-match rounds | below |
+| `0x0605` | feature:intimacy sparks, notes and invitations (ADR-109), add-wins set, sealed | 1: note, 2: reply | below |
 
 **Countdown value** (version 1, big-endian, nothing may follow, at most 317 bytes):
 - version (u8, 1), kind (u8: 1 At, 2 OnDay, 3 Yearly), flags (u8: bit 0 a zone follows the title, At only; other bits zero);
@@ -804,6 +809,25 @@ A value that breaks any of these rules, or has another version, is skipped by th
 - **Rematch.** Of several headers naming the same finished game, the smallest identifier is the rematch on both phones; its creator removes any other.
 - **Bounds.** A phone reads at most 4,096 items, considers the newest 32 headers by identifier, refuses to start a ninth unfinished game or one while 32 headers are present (readable or not), keeps the newest 12 finished games and removes older ones (headers first, then moves), and removes moves whose header is absent (never while its read was capped).
 - **Extension rule (frozen item types).** The item-type set is frozen at {1, 2}; changes use the version byte or a new kind.
+
+**Intimacy Mode values (types 0x0601 to 0x0605, ADR-109).** The range 0x0601 to 0x060F is reserved for Intimacy Mode. Every collection is a singleton and its item-type set is frozen as listed above. Big-endian, version 1, nothing may follow; a value that breaks a rule is skipped, never shown.
+- **0x0601, key register** (in the clear, 33 bytes): version (u8, 1), the X25519 public key of the author's Intimacy tier (32 bytes, not all zero). Present only while that person shares Just us; its presence is the invitation.
+- **Sealed values (0x0602 to 0x0605).** `version (u8, 1) || XChaCha20-Poly1305(K, plaintext, AD)` with a random 24-byte nonce first, where K = HKDF-SHA256(X25519(mine, theirs), salt = lo || hi, info = `nook/v1/intimacy/pair-key`, 32) over the two 0x0601 keys in unsigned byte order, and AD = `L("nook/v1/intimacy/value") || type (u16) || item type (u8) || the author's public key` (the author is the engine's authenticated writer). A value that does not open is skipped. Plaintexts:
+
+| Type, item | Plaintext | Size |
+|------------|-----------|------|
+| 0x0602, 1 session (fixed id `00..01`) | version, session id (16), kind (u8: 1 question cards), level (u8: 1 Romantic, 2 Flirty, 3 Sensual, 4 Spicy), seed (16) | 35 |
+| 0x0602, 2 position (fixed id `00..02`) | version, session id (16), card position (u16) | 19 |
+| 0x0603, 1 stance | version, heat level (u8, 1 to 4), session tag (16: the first 16 bytes of SHA-256 over the session's whole 0x0602 item 1 plaintext; zeros for none), flags (u8: bit 0 joined, bit 1 paused, bit 2 stopped; others zero) | 19 |
+| 0x0604, 1 boundaries | version, run id (16), count (u8, 24), 24 round-1 values (32 each), has reply (u8, 0 or 1), then with a reply: the partner run it answers (16), count (u8, 24), 24 round-2 values (32 each) | at most 1,572 |
+| 0x0605, 1 note | version, kind (u8: 1 spark, 2 note, 3 invitation), spark line (u8: 1 to 8 for a spark, else 0), plan (u8: 1 tonight, 2 tomorrow, 3 weekend for an invitation, else 0), text length (u16, at most 1,120), text (strict UTF-8; a note 1 to 280 characters, at most 10 lines, no control other than line feed, direction-override, isolate or separator; empty for a spark; optional for an invitation), then zero padding | exactly 1,126 |
+| 0x0605, 2 reply | version, invitation item id (16), answer (u8: 1 yes, 2 not tonight, 3 another time), then zero padding | exactly 1,126 |
+
+- Every 0x0605 plaintext is zero-padded to exactly 1,126 bytes before sealing (a value of any other length, or with a non-zero padding byte, is skipped), so its sealed size does not show its kind or length.
+- A round-1 value is `X25519(a, H(t))` for a topic marked Yes or Maybe and a dummy `X25519(r, 9)` (a fresh scalar times the base point) otherwise. `H(t)` is the first `SHA-256(L("nook/v1/intimacy/match") || u16 t || u8 c)`, c = 0, 1, ..., with its top bit cleared, that is the u-coordinate of a point on curve25519 itself (below p and u^3 + 486662 u^2 + u a square mod p), never its twist; so every round-1 value is a point of the same prime-order subgroup. A partner run with any round-1 value off the curve is void (never answered, shown as "could not verify"). A round-2 value is the answering phone's scalar over the partner's round-1 value at the same position. Topic i is mutual when the two double-blinded values at i are equal.
+- A stance counts only for the session whose tag it carries, so a session rewritten under the same id (another level) is joined again by both. A phone shows cards at the lower of the session's level and the level both currently agree to.
+- The phase of an activity follows both stances (ADR-109 item 5): consent is never co-edited. Each phone keeps at most one stance, boundaries and key register of its own, at most 32 of its own notes, and one reply per invitation.
+- A phone whose mode is off writes nothing here except removals and the withdrawal of its own key register.
 
 ## 13. Sticker Messages and Pack Sharing
 

@@ -7,6 +7,8 @@ import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.IntoSet
 import nook.core.stickers.ui.StickerCache
 import nook.feature.call.CallCoordinator
+import nook.feature.intimacy.IntimacySpace
+import nook.feature.lock.BeforeStorageCloses
 import nook.feature.lock.PanicParticipant
 import nook.feature.lock.PanicStage
 import nook.feature.watch.WatchCoordinator
@@ -22,6 +24,26 @@ object PanicWiring {
     @Provides
     @IntoSet
     fun coverCall(calls: CallCoordinator): PanicParticipant = participant(PanicStage.Cover) { calls.setCovered(true) }
+
+    /**
+     * Intimacy Mode locks in the first stage (INTIMACY_MODE.md section 4: "panic lock locks the section first",
+     * ADR-109 item 9): its keys close synchronously in the Cover stage, before the Media and Memory stages and before
+     * the app lock hides content. Within the stage its order relative to the call's cover is not defined (a set).
+     */
+    @Provides
+    @IntoSet
+    fun lockIntimacy(space: IntimacySpace): PanicParticipant = participant(PanicStage.Cover, space::lockNow)
+
+    /**
+     * Every app lock that closes storage (Cover, the timeout, panic, an explicit lock, the end of a delivery hold)
+     * gives Intimacy Mode its last write after content is hidden and before storage refuses writes: the section locks
+     * and a running, proposed or partner-paused activity is paused for the partner (ADR-109 item 5). The app lock
+     * waits for it at most BEFORE_CLOSE_MILLIS and closes storage regardless.
+     */
+    @Provides
+    @IntoSet
+    fun pauseIntimacyBeforeClose(space: IntimacySpace): BeforeStorageCloses =
+        BeforeStorageCloses { space.pauseBeforeStorageCloses() }
 
     /** A film pauses (for both phones, as any pause does). Recordings stop when the lock hides content. */
     @Provides

@@ -1,0 +1,164 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Intimacy Mode, shown as "Just us" (INTIMACY_MODE.md, ADR-109). Calm, kind copy; no pressure; no claims of
+         perfect security (CLAUDE.md rule 20). Built-in wording stays non-graphic. -->
+    <string name="justus_title">Just us</string>
+    <string name="justus_back">Back</string>
+    <string name="justus_lock_now">Lock now</string>
+
+    <!-- Our space tile and the invitation card. -->
+    <string name="justus_tile_hint">Your private space, with its own lock</string>
+    <string name="justus_tile_invited">Your partner sent you an invitation</string>
+    <string name="justus_tile_invited_hint">Turn on Just us in Settings to see it, or ignore it. Nothing is sent either way.</string>
+    <string name="justus_tile_settings">Settings</string>
+    <string name="justus_tile_dismiss">Not now</string>
+
+    <!-- Settings. -->
+    <string name="justus_settings_title">Just us</string>
+    <string name="justus_settings_off">Off. A separate, locked space for the two of you.</string>
+    <string name="justus_settings_on">On. It opens with your fingerprint, face or screen lock every time.</string>
+    <string name="justus_settings_invited">Your partner sent you an invitation.</string>
+    <string name="justus_settings_footer">Just us has its own key. Turning it off destroys everything in it on this phone.</string>
+    <string name="justus_enable_title">Turn on Just us?</string>
+    <string name="justus_enable_body">Just us is a separate space for two consenting adults: question cards, private notes, a boundaries map and comfort tools. It has its own key and its own lock, never appears in notifications, and blocks screenshots. Nothing is shared with your partner until you choose to invite them.</string>
+    <string name="justus_enable_adult">We are both adults and this is our choice</string>
+    <string name="justus_enable_confirm">Turn on</string>
+    <string name="justus_enable_cancel">Not now</string>
+    <string name="justus_enable_prompt">Confirm it\'s you to turn on Just us</string>
+    <string name="justus_disable_title">Turn off Just us?</string>
+    <string name="justus_disable_body">Everything in Just us is destroyed on this phone, and what you shared is removed from your partner\'s phone as soon as your phones connect. This cannot be undone.</string>
+    <string name="justus_disable_confirm">Turn off and destroy</string>
+    <string name="justus_disable_cancel">Keep it</string>
+
+    <!-- The lock. -->
+    <string name="justus_locked_title">Just us is locked</string>
+    <string name="justus_locked_body">It opens with your fingerprint, face or screen lock every time, and locks again when you leave.</string>
+    <string name="justus_unlock">Unlock</string>
+    <string name="justus_unlock_prompt">Unlock Just us</string>
+    <string name="justus_off_body">Just us is off on this phone. You can turn it on in Settings.</string>
+    <string name="justus_secure_note">Screenshots are blocked here. Another camera can still see the screen.</string>
+
+    <!-- Mutual enablement. -->
+    <string name="justus_invite_title">Invite your partner</string>
+    <string name="justus_invite_body">They see a quiet invitation they can accept or ignore. Nothing here opens until you have both joined.</string>
+    <string name="justus_invite_action">Send invitation</string>
+    <string name="justus_invited_title">Your partner invited you</string>
+    <string name="justus_invited_body">Join to share this space. Either of you can stop sharing at any time.</string>
+    <string name="justus_join">Join</string>
+    <string name="justus_waiting_title">Invitation sent</string>
+    <string name="justus_waiting_body">Things open here once your partner joins.</string>
+    <string name="justus_withdraw">Withdraw</string>
+    <string name="justus_leave">Stop sharing</string>
+    <string name="justus_leave_title">Stop sharing Just us?</string>
+    <string name="justus_leave_body">What you shared here is removed from both phones. Just us stays on, and you can invite your partner again later.</string>
+    <string name="justus_leave_confirm">Stop sharing</string>
+    <string name="justus_leave_cancel">Keep sharing</string>
+
+    <!-- Home. -->
+    <string name="justus_cards">Question cards</string>
+    <string name="justus_cards_hint">From romantic to spicy, never graphic</string>
+    <string name="justus_notes">Sparks and notes</string>
+    <string name="justus_notes_hint">Small private nudges and invitations</string>
+    <string name="justus_boundaries">Boundaries map</string>
+    <string name="justus_boundaries_hint">Only what you both said yes or maybe to is shown</string>
+    <string name="justus_comfort">Comfort</string>
+    <string name="justus_comfort_hint">How warm things may get</string>
+
+    <!-- Heat levels. -->
+    <string name="justus_heat_romantic">Romantic</string>
+    <string name="justus_heat_flirty">Flirty</string>
+    <string name="justus_heat_sensual">Sensual</string>
+    <string name="justus_heat_spicy">Spicy</string>
+    <string name="justus_comfort_body">Choose how warm things may get. Activities always use the gentler of your two choices.</string>
+    <string name="justus_agreed">Together you agreed on: %1$s</string>
+
+    <!-- Pause and stop. -->
+    <string name="justus_pause">Pause</string>
+    <string name="justus_resume">Resume</string>
+    <string name="justus_stop">Stop</string>
+    <string name="justus_paused_title">Paused</string>
+    <string name="justus_paused_me">Take all the time you need. Nothing continues until you resume.</string>
+    <string name="justus_paused_partner">Your partner paused. Take a breath; nothing continues until they resume.</string>
+    <string name="justus_ended">Ended. Thank you for being kind to each other.</string>
+
+    <!-- Question cards. -->
+    <string name="justus_cards_start">Start question cards</string>
+    <string name="justus_cards_level">Level</string>
+    <string name="justus_cards_waiting">Waiting for your partner to join</string>
+    <string name="justus_cards_invite">Your partner would like to play question cards, up to %1$s</string>
+    <string name="justus_cards_join">Join</string>
+    <string name="justus_cards_decline">Not now</string>
+    <string name="justus_cards_next">Next card</string>
+    <string name="justus_cards_none">No cards at this level.</string>
+
+    <!-- Sparks, notes and invitations. -->
+    <string name="justus_spark_send">Send a spark</string>
+    <string name="justus_spark_label">Spark</string>
+    <string name="justus_note_field">A private note</string>
+    <string name="justus_note_send">Send note</string>
+    <string name="justus_invitation_send">Send invitation</string>
+    <string name="justus_invitation_label">Invitation: %1$s</string>
+    <string name="justus_plan_tonight">Tonight</string>
+    <string name="justus_plan_tomorrow">Tomorrow night</string>
+    <string name="justus_plan_weekend">This weekend</string>
+    <string name="justus_note_tap">A note for you, tap to open</string>
+    <string name="justus_from_you">You</string>
+    <string name="justus_from_partner">Your partner</string>
+    <string name="justus_reply_yes">Yes, I\'d love to</string>
+    <string name="justus_reply_not_tonight">Not tonight, love you</string>
+    <string name="justus_reply_another">Another time?</string>
+    <string name="justus_reply_mine">You answered: %1$s</string>
+    <string name="justus_reply_partner">They answered: %1$s</string>
+    <string name="justus_notes_empty">Nothing here yet. A spark is a nice start.</string>
+    <string-array name="justus_sparks">
+        <item>Thinking about you, in that way.</item>
+        <item>Saving a kiss for later.</item>
+        <item>You looked so good today.</item>
+        <item>Counting the hours until I see you.</item>
+        <item>I can\'t stop smiling because of you.</item>
+        <item>Missing your arms around me.</item>
+        <item>You are on my mind, all day.</item>
+        <item>Tonight, just us?</item>
+    </string-array>
+
+    <!-- Boundaries map. -->
+    <string name="justus_boundaries_body">Mark each idea yes, maybe or no. Your answers stay on this phone. When you share, you both see only the ideas you both marked yes or maybe. If you said yes to something that does not appear, your partner did not. Changing an answer takes your map back until you share it again.</string>
+    <string name="justus_answer_yes">Yes</string>
+    <string name="justus_answer_maybe">Maybe</string>
+    <string name="justus_answer_no">No</string>
+    <string name="justus_boundaries_share">Share my map</string>
+    <string name="justus_boundaries_waiting">Waiting for your partner\'s map</string>
+    <string name="justus_boundaries_mutual">You both said yes or maybe to</string>
+    <string name="justus_boundaries_none">Nothing in common yet, and that\'s okay.</string>
+    <string name="justus_boundaries_unverified">Could not verify your partner\'s map. Ask them to share it again.</string>
+    <string-array name="justus_topics">
+        <item>Long slow kisses on a video call</item>
+        <item>Flirty texts during the day</item>
+        <item>Voice notes before sleep</item>
+        <item>Sharing a fantasy in words</item>
+        <item>Dressing up for a video date</item>
+        <item>Candlelight video dates</item>
+        <item>Sending a photo of an outfit</item>
+        <item>Playful dares on a call</item>
+        <item>Whispering on a call</item>
+        <item>Planning a weekend away</item>
+        <item>Trying a new idea together</item>
+        <item>Compliments about our bodies</item>
+        <item>Talking about what feels good</item>
+        <item>Slow dancing on a call</item>
+        <item>Writing each other love letters</item>
+        <item>Role-play as strangers meeting</item>
+        <item>Teasing countdowns before a visit</item>
+        <item>Falling asleep on a call together</item>
+        <item>One of us taking the lead</item>
+        <item>Taking things very slowly</item>
+        <item>Massage plans for the next visit</item>
+        <item>A bath or shower together next visit</item>
+        <item>Matching outfits for a date</item>
+        <item>Saying what we want out loud</item>
+    </string-array>
+
+    <!-- Problems. -->
+    <string name="justus_problem">That did not work. Please try again.</string>
+    <string name="justus_problem_auth">Confirm it\'s you to continue.</string>
+</resources>

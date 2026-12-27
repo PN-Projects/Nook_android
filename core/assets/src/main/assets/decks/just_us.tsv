@@ -1,0 +1,51 @@
+# Nook "Just us" question cards, edition 1 (ADR-109). Original work written for Nook; see assets/LICENSES.tsv.
+# Schema (core:games DeckFormat): id<TAB>category<TAB>text, where category is a heat level: romantic, flirty,
+# sensual or spicy. Built-in cards stay non-graphic (INTIMACY_MODE.md section 1). Identifiers are stable forever.
+1	romantic	What moment with me do you replay when you miss me most?
+2	romantic	Describe the first time you knew you wanted to be close to me.
+3	romantic	Which song would you play for our first evening together again?
+4	romantic	What is a small thing I do that makes you feel loved?
+5	romantic	Plan our perfect slow morning together, minute by minute.
+6	romantic	Where would you take me for a candlelit dinner, and what would we talk about?
+7	romantic	What do you want to whisper to me the next time we fall asleep together?
+8	romantic	Which photo of us do you look at when you want to feel close?
+9	romantic	What does home feel like when I am there with you?
+10	romantic	Tell me one promise you want to keep for our next visit.
+11	romantic	What is your favourite way for me to say goodnight?
+12	romantic	If tonight were a love letter, what would its first line be?
+13	flirty	What did I wear that you still think about?
+14	flirty	Which of my smiles is your favourite, and when do I use it?
+15	flirty	Send me three words that describe how I make you feel right now.
+16	flirty	What is something I say that always makes you blush?
+17	flirty	If you could steal me away for one hour tonight, where would we go?
+18	flirty	What would you do to distract me during a long video call?
+19	flirty	Which part of our goodbye at the station do you want to redo?
+20	flirty	Describe the outfit you would pick for me for our next date night.
+21	flirty	What is the most charming thing I have ever done without noticing?
+22	flirty	Give me a compliment you have been saving for the right moment.
+23	flirty	What text from me would instantly make your day better?
+24	flirty	How would you flirt with me if we met tonight as strangers?
+25	sensual	Describe how you would like to be held after a long day apart.
+26	sensual	What kind of touch makes you feel most cared for?
+27	sensual	Which scent reminds you of being close to me?
+28	sensual	Describe your ideal slow evening together, with candles and music.
+29	sensual	Where would you like a long, unhurried kiss to begin?
+30	sensual	What makes you feel most wanted when we are together?
+31	sensual	Tell me about a moment when time seemed to slow down between us.
+32	sensual	What would you like us to try for a relaxing evening at home?
+33	sensual	How should I greet you the moment we are finally in the same room?
+34	sensual	What sound or word from me makes you feel closest?
+35	sensual	Describe the perfect lazy morning in bed, with breakfast or without.
+36	sensual	What helps you feel relaxed and safe when we are close?
+37	spicy	What is one fantasy you would like to tell me about, in your own words, when you feel ready?
+38	spicy	What is something you have wanted to ask me for but have not yet?
+39	spicy	Which of our past evenings together would you like to repeat, and why?
+40	spicy	What makes you feel bold around me?
+41	spicy	What is a playful idea you would like to plan for our next visit?
+42	spicy	How do you like to be teased, and how do you like to tease?
+43	spicy	What does a perfect night together look like from start to finish?
+44	spicy	What is one boundary you want me to always remember?
+45	spicy	What is something new you would be curious to try together, at your own pace?
+46	spicy	Which compliment about your body would you like to hear more often?
+47	spicy	What makes you feel most desired, and what makes you feel most respected?
+48	spicy	How can I check in with you during intimate moments in a way that feels good?

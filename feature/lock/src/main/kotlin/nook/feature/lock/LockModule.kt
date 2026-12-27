@@ -30,12 +30,14 @@ object LockModule {
         clock: NookClock,
         dispatchers: DispatcherProvider,
         delivery: DeliveryHold,
+        beforeClose: Provider<Set<@JvmSuppressWildcards BeforeStorageCloses>>,
     ): AppLockController = AppLockController(
         StorageSessionLockable(session),
         AndroidDeviceSecurity(context),
         clock,
         dispatchers,
         delivery,
+        { beforeClose.get() },
     )
 
     /** Features announce picker trips; the app lock is the only one that acts on them (ADR-077). */
@@ -72,6 +74,10 @@ object LockModule {
 interface PanicParticipantsModule {
     @Multibinds
     fun participants(): Set<PanicParticipant>
+
+    /** An empty set is valid too: a lock then closes storage right after hiding content, as before. */
+    @Multibinds
+    fun beforeStorageCloses(): Set<BeforeStorageCloses>
 }
 
 /** The plain launcher icon's Android parts (ADR-112). */

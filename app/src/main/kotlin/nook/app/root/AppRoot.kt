@@ -79,6 +79,9 @@ import nook.feature.chat.ChatMenuEntry
 import nook.feature.chat.ChatScreen
 import nook.feature.chat.ChatStickers
 import nook.feature.chat.ChatViewModel
+import nook.feature.intimacy.ui.JustUsScreen
+import nook.feature.intimacy.ui.JustUsSettingsSection
+import nook.feature.intimacy.ui.JustUsTile
 import nook.feature.location.LocationBanner
 import nook.feature.location.LocationIcons
 import nook.feature.location.LocationScreen
@@ -325,6 +328,8 @@ private enum class Page(val verified: Boolean = false) {
     /** ADR-106: live location rides the session's location channel with a verified partner only. */
     Location(true),
     Plans(true),
+    /** Intimacy Mode, "Just us" (ADR-109): its own lock, pages and secure window inside the page. */
+    JustUs(true),
 }
 
 /**
@@ -410,6 +415,7 @@ private fun PairedScreens(
             onBack = pages::close,
             onAction = rememberDateStarter(call, watch, onStarted = pages::close),
         )
+        Page.JustUs -> JustUsScreen(onBack = pages::close)
         Page.Vault ->
             VaultScreen(hiltViewModel(), viewModel.lockFreshness, onBack = pages::close, makeSticker = vaultSticker)
         Page.Settings -> {
@@ -426,7 +432,11 @@ private fun PairedScreens(
                 onBack = pages::close,
                 helpRestore = { viewModel.helpRestore(context, reauthTitle) },
                 archive = { pages.open(Page.Archive) },
-                quickLock = { PanicSettingsSection(viewModel.panicSettings) },
+                quickLock = {
+                    PanicSettingsSection(viewModel.panicSettings)
+                    // ADR-109: Settings, Privacy, "Just us" (Intimacy Mode), off by default.
+                    JustUsSettingsSection()
+                },
                 watch = { WatchSettingsSection(hiltViewModel()) },
                 about = { AboutSection(hiltViewModel()) },
                 restoreDelay = RestoreDelaySetting(
@@ -517,6 +527,12 @@ private fun OurSpace(
         },
         // ADR-095: the daily question rides the chat ratchet too, so only with a verified partner.
         dailyQuestion = if (verified) ({ DailyQuestionCard(hiltViewModel()) }) else null,
+        // ADR-109: the small "Just us" tile; mutual content rides the shared engine, so only once verified.
+        justUs = if (verified) {
+            { JustUsTile(onOpen = { pages.open(Page.JustUs) }, onOpenSettings = { pages.open(Page.Settings) }) }
+        } else {
+            null
+        },
     )
 }
 

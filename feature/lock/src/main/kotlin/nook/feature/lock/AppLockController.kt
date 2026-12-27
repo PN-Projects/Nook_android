@@ -1,17 +1,22 @@
 package nook.feature.lock
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import nook.core.common.platform.DeliveryHold
 import nook.core.common.platform.DispatcherProvider
 import nook.core.common.platform.NookClock
@@ -47,6 +52,16 @@ interface LockableStorage {
 }
 
 /**
+ * A last write that must reach storage after content is hidden and before a lock closes storage (ADR-109 item 5: an
+ * Intimacy Mode activity is paused for the partner). Supplied by the app module, which joins the features; feature:lock
+ * never imports them. [run] gets at most [AppLockController.BEFORE_CLOSE_MILLIS] in all and is never waited for longer:
+ * a hook that fails, hangs or blocks its thread cannot keep storage open (the lock always wins).
+ */
+fun interface BeforeStorageCloses {
+    suspend fun run()
+}
+
+/**
  * App lock policy (FR-SEC-1, FR-MEDIA-10; SECURITY_AND_THREAT_MODEL.md sections 4.5 and 5; ADR-037).
  *
  * - The process starts locked. Content exists only in [LockState.Unlocked].
@@ -65,6 +80,9 @@ interface LockableStorage {
  *   storage only when the [DeliveryHold] ends (ADR-084): at most [DeliveryHold.GRACE_MILLIS] later, and only while
  *   something is on its way. An explicit lock, panic, wipe or a removed screen lock ends the hold and closes storage
  *   at once; returning to Nook ends it too, so a person who comes back meets the lock as before.
+ * - Between hiding content and closing storage, the [BeforeStorageCloses] hooks run, bounded to
+ *   [BEFORE_CLOSE_MILLIS] together, in the controller's own scope; storage closes when they finish or the bound passes,
+ *   whichever is first, and whatever they throw.
  *
  * Process events are started undispatched on the caller's thread and serialized by a fair (FIFO) mutex, so they take
  * effect in the order they happened. Thread-safe.
@@ -76,6 +94,8 @@ class AppLockController(
     dispatchers: DispatcherProvider,
     /** ADR-084: keeps storage open behind the lock screen while something is on its way; null: never. */
     private val delivery: DeliveryHold? = null,
+    /** Asked for at each lock that closes storage (lazily: the app's hooks may depend on storage themselves). */
+    private val beforeClose: () -> Collection<BeforeStorageCloses> = { emptyList() },
 ) : PickerTrips, PanicTarget {
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.default)
     private val transitions = Mutex()
@@ -455,7 +475,44 @@ class AppLockController(
         deferredClose?.cancel()
         deferredClose = null
         delivery?.end()
-        storage.lock()
+        // Security review: storage closes whatever the hooks do, an Error from the hook provider included.
+        try {
+            beforeStorageCloses()
+        } finally {
+            storage.lock()
+        }
+    }
+
+    /**
+     * Caller holds [transitions]; content is already hidden. Runs every [BeforeStorageCloses] hook in the controller's
+     * own scope and waits for them at most [BEFORE_CLOSE_MILLIS], in a context nothing cancels, so the caller's
+     * cancellation cannot skip the lock that follows. Hooks still running then are cancelled; one that blocks its
+     * thread is left to finish on its own, without holding the lock back. A hook's failure is dropped (fail closed:
+     * storage closes regardless). No suspension at all when there is no hook.
+     */
+    @Suppress("TooGenericExceptionCaught") // A hook path must never stop or delay the lock past its bound.
+    private suspend fun beforeStorageCloses() {
+        val hooks = try {
+            beforeClose()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            return
+        }
+        if (hooks.isEmpty()) return
+        val running = hooks.map { hook ->
+            scope.launch {
+                try {
+                    hook.run()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    // Nothing to report and nothing to undo: the lock goes ahead (an Error included).
+                }
+            }
+        }
+        withContext(NonCancellable) { withTimeoutOrNull(BEFORE_CLOSE_MILLIS) { running.joinAll() } }
+        running.forEach { it.cancel() }
     }
 
     /** Caller holds [transitions]. */
@@ -466,7 +523,14 @@ class AppLockController(
             transitions.withLock {
                 deferredClose = null
                 // Reopened meanwhile (the person unlocked within the hold): storage stays open, as it should.
-                if (mutableState.value != LockState.Unlocked) storage.lock()
+                if (mutableState.value != LockState.Unlocked) {
+                    // Security review: storage closes whatever the hooks do, an Error from the hook provider included.
+                    try {
+                        beforeStorageCloses()
+                    } finally {
+                        storage.lock()
+                    }
+                }
             }
         }
     }
@@ -489,6 +553,11 @@ class AppLockController(
 
     private fun initialState(): LockState =
         if (deviceSecurity.isDeviceSecure()) LockState.Locked else LockState.DeviceNotSecure
+
+    companion object {
+        /** The most a lock waits for [BeforeStorageCloses] hooks before it closes storage. */
+        const val BEFORE_CLOSE_MILLIS = 400L
+    }
 }
 
 enum class AuthenticationResult { Success, Cancelled, LockedOut, Error }

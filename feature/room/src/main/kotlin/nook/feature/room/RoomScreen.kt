@@ -68,6 +68,8 @@ fun RoomScreen(
 
     /** The daily question card (ADR-095), from feature:play through the app; nothing when not given. */
     dailyQuestion: (@Composable () -> Unit)? = null,
+    /** The small "Just us" tile (ADR-109), from feature:intimacy through the app; nothing when not given. */
+    justUs: (@Composable () -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier
@@ -156,6 +158,10 @@ fun RoomScreen(
                         SpaceRow(NookIcons.Vault, R.string.room_vault, R.string.room_vault_hint, onClick = it)
                     }
                     SpaceRow(NookIcons.Settings, R.string.room_settings, R.string.room_settings_hint, onOpenSettings)
+                }
+                justUs?.let {
+                    Spacer(Modifier.height(Nook.spacing.md))
+                    it()
                 }
             }
         }

@@ -244,6 +244,7 @@ dependencies {
     implementation(project(":core:update"))
     implementation(project(":feature:call"))
     implementation(project(":feature:chat"))
+    implementation(project(":feature:intimacy"))
     implementation(project(":feature:location"))
     implementation(project(":feature:lock"))
     implementation(project(":feature:onboarding"))

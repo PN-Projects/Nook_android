@@ -2,6 +2,30 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Intimacy Mode, Part 1 (2026-12-25)
+
+### Added
+- **Just us** (Intimacy Mode, ADR-109): an optional, separate space for two consenting adults, off by default and turned on in Settings, under Privacy, after a plain explanation, an adult confirmation and your fingerprint, face or screen lock.
+- **Its own key and lock.** Everything in it is sealed under its own key, which opens only with a fresh fingerprint, face or screen lock. It locks again when you leave it, when Nook locks, and with Cover and the panic lock. Screenshots are always blocked inside it, and it never appears in notifications.
+- **Both of you, or nothing.** Turning it on shares nothing. Invite your partner when you want; they see a quiet invitation they can ignore. Nothing inside opens until you have both joined, and either of you can stop sharing or turn it off at once, which removes what was shared from both phones. Turning it off destroys its key.
+- **Pause and Stop** on every page during an activity, honoured on both phones at once. Only the person who paused resumes their pause.
+- **Heat levels** (Romantic, Flirty, Sensual, Spicy): activities use the gentler of your two choices.
+- **Boundaries map.** Mark ideas yes, maybe or no; your answers stay on your phone, and you both see only what you both marked yes or maybe.
+- **Sparks, notes and invitations** ("Tonight", "Tomorrow night", "This weekend"), with kind answers such as "Not tonight, love you".
+- **Question cards**: 48 original cards from romantic to spicy, never graphic.
+
+### Security (re-review of this part, ADR-109 amendment)
+- **Locking pauses for your partner at once.** When Cover, the timeout, the panic lock, "Lock now" or a lock held for a delivery closes Just us during an activity, your partner sees "Your partner paused" right away, instead of only when you came back. The app lock gives this last write at most 0.4 seconds before it closes storage, and locks regardless. A pause that could not be sent is tried again for about two minutes while Nook's storage is open, and again when it next opens.
+- **Nothing in flight undoes a pause.** A Join or Resume still being saved as Just us locks is followed by a pause, so the activity never runs while you are away.
+- **A withdrawn map stays withdrawn.** If taking your map back fails (for example, storage was busy), it is tried again while Just us is open.
+- **Locking also pauses what is waiting.** An activity you proposed and your partner has not joined yet, or one only your partner paused, is paused too, so it never runs while you are away.
+- **Changing an answer takes your map back.** Editing a yes, maybe or no that counts withdraws your shared map on both phones; it is shared again only when you tap "Share my map", so your partner cannot watch matches come and go while you decide.
+- **Pause and Stop cannot get stuck.** Each consent write has its own 4-second limit (error E4012), so one stuck write never holds back the next Pause or Stop.
+- **No unlock in the background.** If Nook goes to the background just as your fingerprint or screen lock succeeds, Just us stays locked.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The Keystore key's authentication window, the fingerprint and screen-lock prompts, the blank recents thumbnail and the screens' appearance have not been seen on a device.
+
 ## Release Readiness (2026-12-25)
 
 ### Added

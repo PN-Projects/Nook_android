@@ -52,6 +52,16 @@ class IntimacyPhone(val rank: Int, test: TestScope, seed: Long, dir: File) {
 
     /** Whether storage is open (StorageSession.isUnlocked); the app lock hides content before it closes storage. */
     val storageOpen = MutableStateFlow(true)
+
+    /** This phone's call, as feature:call would answer through the app (ADR-121 item 1). */
+    val call = FakeCallPort()
+
+    /** "Pause incoming media" as the chat's stored setting would answer it through the app (FR-MEDIA-6). */
+    @Volatile
+    var mediaPaused = false
+    private val media = object : nook.feature.intimacy.media.IntimacyMediaPort {
+        override suspend fun incomingPaused(): Boolean = mediaPaused
+    }
     val space = IntimacySpace(
         engine,
         vault,
@@ -60,6 +70,8 @@ class IntimacyPhone(val rank: Int, test: TestScope, seed: Long, dir: File) {
         SeededRandomSource(seed + SPACE_SEED),
         test.backgroundScope,
         StandardTestDispatcher(test.testScheduler),
+        callPort = call,
+        mediaPort = media,
     ).also { it.start() }
 
     internal val view: OpenView get() = (space.state.value as SpaceState.Open).view
@@ -136,4 +148,75 @@ class IntimacyLink(private val a: IntimacyPhone, private val b: IntimacyPhone) {
 fun TestScope.settle(time: Duration = 30.seconds) {
     advanceTimeBy(time)
     runCurrent()
+}
+
+/**
+ * A call as Intimacy Call Mode sees it: [inCall] is driven by the test (or by [start] when [connects]); the veil and
+ * the unrecorded holds are counted like feature:call's CallConsentGate.
+ */
+class FakeCallPort(var connects: Boolean = true) : nook.feature.intimacy.call.IntimacyCallPort {
+    private val active = MutableStateFlow(false)
+    override val inCall: kotlinx.coroutines.flow.StateFlow<Boolean> = active
+
+    var starts = 0
+        private set
+    var ends = 0
+        private set
+    var lastCamera: Boolean? = null
+        private set
+    var lightsLow: Boolean? = null
+        private set
+    var veils = 0
+        private set
+    var unrecorded = 0
+        private set
+
+    /** Whether this phone's camera is on: off whenever the call is veiled. */
+    var cameraOn = false
+        private set
+
+    val veiled: Boolean get() = veils > 0
+
+    override fun start(cameraOn: Boolean, lightsLow: Boolean) {
+        starts++
+        lastCamera = cameraOn
+        this.lightsLow = lightsLow
+        this.cameraOn = cameraOn && !veiled
+        if (connects) active.value = true
+    }
+
+    override fun lightsLow(on: Boolean) {
+        lightsLow = on
+    }
+
+    override fun holdVeil(): AutoCloseable {
+        veils++
+        cameraOn = false
+        return once { veils-- }
+    }
+
+    override fun holdUnrecorded(): AutoCloseable {
+        unrecorded++
+        return once { unrecorded-- }
+    }
+
+    override fun end() {
+        ends++
+        active.value = false
+    }
+
+    /** The partner hung up, or the link failed. */
+    fun drop() {
+        active.value = false
+    }
+
+    private fun once(release: () -> Unit): AutoCloseable {
+        var closed = false
+        return AutoCloseable {
+            if (!closed) {
+                closed = true
+                release()
+            }
+        }
+    }
 }

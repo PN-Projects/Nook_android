@@ -24,6 +24,7 @@ import nook.core.designsystem.secure.SensitiveClipboard
 import nook.core.designsystem.theme.NookTheme
 import nook.core.rtc.webrtc.CallVideo
 import nook.feature.call.CallCoordinator
+import nook.feature.call.mode.CallConsentGate
 import nook.feature.call.mode.CallModes
 import nook.feature.lock.AppLockController
 import nook.feature.lock.BiometricAuthenticator
@@ -69,6 +70,9 @@ class MainActivity : FragmentActivity() {
     lateinit var callModes: CallModes
 
     @Inject
+    lateinit var callConsent: CallConsentGate
+
+    @Inject
     lateinit var callVideo: CallVideo
 
     @Inject
@@ -97,7 +101,7 @@ class MainActivity : FragmentActivity() {
         lifecycleScope.launch {
             lockController.state.collect { state -> if (state == LockState.Unlocked) recentsGuard.release() }
         }
-        val pip = PipHost(this, lockController, callCoordinator, callModes, callVideo, watchCoordinator)
+        val pip = PipHost(this, lockController, callCoordinator, callModes, callVideo, watchCoordinator, callConsent)
         pip.start()
         setContent {
             // ADR-122: the system's "Remove animations" reaches every screen through Nook.motion.reduceMotion.

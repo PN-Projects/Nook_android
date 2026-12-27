@@ -28,6 +28,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import nook.core.designsystem.component.NookCompactButton
 import nook.core.designsystem.component.NookPrimaryButton
@@ -38,9 +39,11 @@ import nook.core.designsystem.theme.Nook
 import nook.feature.intimacy.BoundaryStatus
 import nook.feature.intimacy.NoteView
 import nook.feature.intimacy.OpenView
+import nook.feature.intimacy.OurDeck
 import nook.feature.intimacy.Phase
 import nook.feature.intimacy.R
 import nook.feature.intimacy.store.Answer
+import nook.feature.intimacy.wire.ActivityKind
 import nook.feature.intimacy.wire.HeatLevel
 import nook.feature.intimacy.wire.IntimacyWire
 import nook.feature.intimacy.wire.NoteKind
@@ -49,11 +52,23 @@ import nook.feature.intimacy.wire.ReplyAnswer
 
 /** Question cards (ADR-109 item 8): proposed, joined by both, paused or stopped by either. */
 @Composable
-internal fun CardsPage(viewModel: JustUsViewModel, view: OpenView) {
+internal fun CardsPage(
+    viewModel: JustUsViewModel,
+    view: OpenView,
+    ours: JustUsCardsViewModel = hiltViewModel(),
+) {
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val deck by viewModel.deck.collectAsStateWithLifecycle()
+    val ourCards by ours.cards.collectAsStateWithLifecycle()
     val activity = view.activity
+    val kind = activity.session?.kind
+    val live = activity.phase !is Phase.Idle && activity.phase !is Phase.Ended
     Column(verticalArrangement = Arrangement.spacedBy(Nook.spacing.sm)) {
+        // ADR-121: one activity at a time; a private call is joined from its own page, with its own choices.
+        if (live && kind == ActivityKind.Call) {
+            Quiet(stringResource(R.string.justus_cards_call_on))
+            return@Column
+        }
         when (val phase = activity.phase) {
             Phase.Idle, is Phase.Ended -> {
                 if (phase is Phase.Ended) Quiet(stringResource(R.string.justus_ended))
@@ -71,7 +86,9 @@ internal fun CardsPage(viewModel: JustUsViewModel, view: OpenView) {
             } else {
                 // The level the cards will use, shown before joining: the session's, capped at the agreed level.
                 val offered = activity.session?.level?.takeIf { it.ordinal < view.agreed.ordinal } ?: view.agreed
-                Quiet(stringResource(R.string.justus_cards_invite, heatName(offered)))
+                val ours = kind == ActivityKind.OurCards
+                val invite = if (ours) R.string.justus_our_cards_invite else R.string.justus_cards_invite
+                Quiet(stringResource(invite, heatName(offered)))
                 Row(horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
                     NookQuietButton(
                         stringResource(R.string.justus_cards_decline),
@@ -87,14 +104,16 @@ internal fun CardsPage(viewModel: JustUsViewModel, view: OpenView) {
             is Phase.Paused -> PausedCard(phase)
             Phase.Running -> {
                 val session = activity.session
-                val card = if (session != null && deck != null) {
-                    viewModel.cardFor(session, activity.position, view.agreed)
-                } else {
-                    null
+                val card = when {
+                    session == null -> null
+                    session.kind == ActivityKind.OurCards ->
+                        OurDeck.cardAt(session, activity.position, view.agreed, ourCards)?.text
+                    deck != null -> viewModel.cardFor(session, activity.position, view.agreed)?.text
+                    else -> null
                 }
                 Panel {
                     Text(
-                        card?.text ?: stringResource(R.string.justus_cards_none),
+                        card ?: stringResource(R.string.justus_cards_none),
                         style = Nook.type.title,
                         color = Nook.colors.textPrimary,
                     )
@@ -107,7 +126,7 @@ internal fun CardsPage(viewModel: JustUsViewModel, view: OpenView) {
 
 /** The calm pause state on both phones: nothing of the activity shows while either has paused. */
 @Composable
-private fun PausedCard(phase: Phase.Paused) {
+internal fun PausedCard(phase: Phase.Paused) {
     Panel {
         Text(stringResource(R.string.justus_paused_title), style = Nook.type.title, color = Nook.colors.textPrimary)
         Text(
@@ -130,7 +149,7 @@ internal fun ComfortPage(viewModel: JustUsViewModel, view: OpenView) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HeatChoice(selected: HeatLevel, upTo: HeatLevel, onSelect: (HeatLevel) -> Unit) {
+internal fun HeatChoice(selected: HeatLevel, upTo: HeatLevel, onSelect: (HeatLevel) -> Unit) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
         HeatLevel.entries.filter { it.ordinal <= upTo.ordinal }.forEach { level ->
             Chip(heatName(level), selected = level == selected) { onSelect(level) }
@@ -139,7 +158,7 @@ private fun HeatChoice(selected: HeatLevel, upTo: HeatLevel, onSelect: (HeatLeve
 }
 
 @Composable
-private fun heatName(level: HeatLevel): String = stringResource(
+internal fun heatName(level: HeatLevel): String = stringResource(
     when (level) {
         HeatLevel.Romantic -> R.string.justus_heat_romantic
         HeatLevel.Flirty -> R.string.justus_heat_flirty
@@ -319,7 +338,7 @@ private fun TopicRow(topic: String, answer: Answer, onAnswer: (Answer) -> Unit) 
 
 /** A selectable pill, at least 48 dp tall, announced as a radio choice. */
 @Composable
-private fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
+internal fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
     val container = if (selected) Nook.colors.us else Nook.colors.surface
     val content: Color = if (selected) Nook.colors.onAccent else Nook.colors.textPrimary
     Row(
@@ -336,7 +355,7 @@ private fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun Panel(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+internal fun Panel(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Column(
         modifier
             .fillMaxWidth()
@@ -350,12 +369,12 @@ private fun Panel(modifier: Modifier = Modifier, content: @Composable () -> Unit
 }
 
 @Composable
-private fun Small(text: String) {
+internal fun Small(text: String) {
     Text(text, style = Nook.type.caption, color = Nook.colors.textSecondary)
 }
 
 @Composable
-private fun Quiet(text: String) {
+internal fun Quiet(text: String) {
     Text(text, style = Nook.type.body, color = Nook.colors.textSecondary)
 }
 

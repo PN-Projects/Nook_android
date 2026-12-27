@@ -14,7 +14,10 @@ dependencies {
     implementation(project(":core:games"))
     implementation(project(":core:media"))
     implementation(libs.kotlinx.coroutines.android)
-    // BackHandler for the section's own page stack.
+    // BackHandler for the section's own page stack; the photo picker and the deck file picker (ADR-121).
     implementation(libs.androidx.activity.compose)
+    // Reads the Exif rotation of a picked photo before it is re-encoded without metadata (ADR-121; allow-listed with
+    // CameraX, ADR-068).
+    implementation(libs.androidx.exifinterface)
     testImplementation(project(":core:testing"))
 }

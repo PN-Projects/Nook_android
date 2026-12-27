@@ -29,6 +29,7 @@ import nook.core.shared.SharedEngine
 import nook.core.shared.SharedLimits
 import nook.core.shared.ValueCodec
 import nook.feature.intimacy.crypto.PairSeal
+import nook.feature.intimacy.gallery.GalleryIndex
 import nook.feature.intimacy.store.IntimacyVault
 import nook.feature.intimacy.store.LocalRecord
 import nook.feature.intimacy.store.OpenVault
@@ -58,6 +59,12 @@ internal class Unlocked(val opened: OpenVault, val publicKey: ByteArray) {
     /** The content last opened, for a lock that seals one last pause without reading the engine. */
     val latest = AtomicReference<Content?>(null)
 
+    /** The gallery's index once read (ADR-121 item 2); its item keys are zeroed by [close]. */
+    val gallery = MutableStateFlow<GalleryIndex?>(null)
+
+    /** The partner's photos waiting for this person's answer, as the last gallery pass found them (ids only). */
+    val inbox = MutableStateFlow(GalleryInbox.EMPTY)
+
     @Volatile
     var closed = false
         private set
@@ -79,6 +86,20 @@ internal class Unlocked(val opened: OpenVault, val publicKey: ByteArray) {
         derived
     }
 
+    /**
+     * Keeps [index] as the gallery's current index unless the tier closed meanwhile, in which case its keys are zeroed
+     * at once (ADR-121 item 2: locked means unreadable). True when kept.
+     */
+    fun keepGallery(index: GalleryIndex): Boolean = synchronized(sealLock) {
+        if (closed) {
+            index.wipe()
+            false
+        } else {
+            gallery.value = index
+            true
+        }
+    }
+
     /** The seal derived last, without deriving (for the lock's last pause). */
     fun currentSeal(): PairSeal? = synchronized(sealLock) { if (closed) null else seal }
 
@@ -89,6 +110,9 @@ internal class Unlocked(val opened: OpenVault, val publicKey: ByteArray) {
             seal = null
         }
         latest.set(null)
+        gallery.value?.wipe()
+        gallery.value = null
+        inbox.value = GalleryInbox.EMPTY
         opened.close()
     }
 }
@@ -132,7 +156,10 @@ internal class SpaceCore(
     val stances = PersonalRegister(engine, IntimacyCollections.stance, IntimacyCollections.ITEM_STANCE, Raw)
     val shares = PersonalRegister(engine, IntimacyCollections.boundaries, IntimacyCollections.ITEM_BOUNDARIES, Raw)
 
-    suspend fun action(block: suspend () -> Outcome<Unit>): Outcome<Unit> =
+    suspend fun action(block: suspend () -> Outcome<Unit>): Outcome<Unit> = actionOf(block)
+
+    /** [action] for a step with a result (reading a gallery photo, ADR-121). */
+    suspend fun <T> actionOf(block: suspend () -> Outcome<T>): Outcome<T> =
         withTimeoutOrNull(ACTION_MILLIS) { actions.withLock { block() } } ?: failure(ErrorCode.STORAGE_IO)
 
     suspend fun withOpen(block: suspend (Unlocked) -> Outcome<Unit>): Outcome<Unit> = action {

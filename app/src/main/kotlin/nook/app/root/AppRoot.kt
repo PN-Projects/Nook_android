@@ -80,6 +80,7 @@ import nook.feature.chat.ChatMenuEntry
 import nook.feature.chat.ChatScreen
 import nook.feature.chat.ChatStickers
 import nook.feature.chat.ChatViewModel
+import nook.feature.intimacy.ui.JustUsCallBar
 import nook.feature.intimacy.ui.JustUsScreen
 import nook.feature.intimacy.ui.JustUsSettingsSection
 import nook.feature.intimacy.ui.JustUsTile
@@ -310,6 +311,9 @@ private fun RootContent(
                     .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false) } },
             )
             CallScreen(call, quality = { onClose -> QualityLabPanel(hiltViewModel(), onClose) })
+            // ADR-121: over an Intimacy call, the consent bar (Pause, Stop, lights low, End and lock) on both phones.
+            // It shows only while Just us is open with a call activity; never in picture in picture (refused anyway).
+            if (!pictureInPicture) JustUsCallBar(Modifier.align(Alignment.TopCenter).padding(top = 56.dp))
         }
         // ADR-101: a screenshot or recording Android reports is told here, over every unlocked screen and a call.
         // Not in picture in picture, which shows the picture alone (ADR-097).

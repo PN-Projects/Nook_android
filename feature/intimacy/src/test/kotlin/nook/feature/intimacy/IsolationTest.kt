@@ -40,7 +40,86 @@ class IsolationTest {
             .filter { file -> file.readText().contains("nook.feature.intimacy") }
             .map { it.name }
             .toSet()
-        assertEquals(setOf("AppRoot.kt", "PanicWiring.kt"), importers)
+        // ADR-121: the third wiring point answers Intimacy Call Mode with feature:call's Private call; the fourth
+        // answers the gallery's "Pause incoming media" question from the chat's stored setting.
+        assertEquals(
+            setOf("AppRoot.kt", "PanicWiring.kt", "IntimacyCallWiring.kt", "IntimacyMediaWiring.kt"),
+            importers,
+        )
+        // And each imports only its port, nothing of the store, the gallery or the cards.
+        val ports = mapOf(
+            "IntimacyCallWiring.kt" to "nook.feature.intimacy.call.IntimacyCallPort",
+            "IntimacyMediaWiring.kt" to "nook.feature.intimacy.media.IntimacyMediaPort",
+        )
+        for ((file, port) in ports) {
+            val wiring = File(root, "app/src/main/kotlin/nook/app/di/$file").readText()
+            val imported = Regex("import (nook\\.feature\\.intimacy\\.[\\w.]+)").findAll(wiring)
+                .map { it.groupValues[1] }
+            assertEquals(listOf(port), imported.toList())
+        }
+    }
+
+    @Test
+    fun `no module outside the feature can read the gallery, and the gallery reaches no vault, chat or cache`() {
+        // ADR-121 item 2: its classes, file names and labels exist only inside feature:intimacy.
+        val outside = mainSources().filterNot { it.path.replace('\\', '/').contains("/feature/intimacy/") }
+        val names = listOf(
+            "GalleryStore",
+            "GalleryIndex",
+            "GalleryEntry",
+            "SpaceGallery",
+            "PhotoClean",
+            "gallery-index",
+            "gallery-item",
+            "intimacy/gallery",
+        )
+        val offenders = outside
+            .filter { file -> names.any { Regex("\\b${Regex.escape(it)}\\b").containsMatchIn(file.readText()) } }
+            .map { it.name }
+            .toList()
+        assertEquals(emptyList<String>(), offenders)
+        // Every gallery class is internal: nothing public another module could call.
+        val gallery = File(feature, "kotlin/nook/feature/intimacy/gallery")
+        val declarations =
+            Regex("^(public |)(class|object|interface|enum class|data class|fun) ", RegexOption.MULTILINE)
+        for (file in sources(gallery)) {
+            val text = file.readText()
+            assertTrue("${file.name} declares something public", !declarations.containsMatchIn(text))
+        }
+        // Nothing of the gallery path reaches the vault's index, the chat, the database, a cache, a temporary file,
+        // shared storage or another app.
+        val banned = listOf(
+            "nook.core.media.Vault", "VaultLibrary", "VaultMedia", "MediaImporter", "nook.feature.chat",
+            "ChatTransport", "TransferTransport", "nook.core.storage.db", "AttachmentDao", "cacheDir", "createTempFile",
+            "newTemporaryFile", "MediaStore", "getExternal", "FileProvider", "Intent.ACTION_SEND", "openFileOutput",
+            "Environment.",
+        )
+        val paths = sources(gallery) + sequenceOf(
+            File(feature, "kotlin/nook/feature/intimacy/SpaceGallery.kt"),
+            File(feature, "kotlin/nook/feature/intimacy/ui/JustUsGalleryUi.kt"),
+            File(feature, "kotlin/nook/feature/intimacy/ui/JustUsMoreViewModels.kt"),
+        )
+        for (file in paths) {
+            val text = file.readText()
+            for (word in banned) assertTrue("${file.name} uses $word", !text.contains(word))
+        }
+    }
+
+    @Test
+    fun `the call's consent bar and the camera window hold the secure flag`() {
+        val call = File(feature, "kotlin/nook/feature/intimacy/ui/JustUsCallUi.kt").readText()
+        val bar = call.substringAfter("fun JustUsCallBar(").substringBefore("@Composable")
+        assertTrue(bar.contains("ProtectFromCapture()"))
+        assertTrue(bar.indexOf("ProtectFromCapture()") < bar.indexOf("Column("))
+        val gallery = File(feature, "kotlin/nook/feature/intimacy/ui/JustUsGalleryUi.kt").readText()
+        val camera = gallery.substringAfter("private fun Camera(").substringBefore("/** Where a touch")
+        assertTrue(camera.contains("SecureFlagPolicy.SecureOn"))
+        assertTrue(camera.indexOf("ProtectFromCapture()") < camera.indexOf("InAppCamera("))
+        // The in-app camera only: the system camera is never launched (INTIMATE_MEDIA_PROTECTION.md leak path 3).
+        val text = sources(feature).joinToString("\n") { it.readText() }
+        for (word in listOf("ACTION_IMAGE_CAPTURE", "TakePicture", "ACTION_VIDEO_CAPTURE", "CaptureVideo")) {
+            assertTrue("feature:intimacy uses $word", !text.contains(word))
+        }
     }
 
     @Test

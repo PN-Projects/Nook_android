@@ -10,6 +10,7 @@ import nook.core.crypto.SecretBytes
 import nook.core.crypto.keystore.KeyWrapper
 import nook.core.crypto.primitive.X25519
 import nook.core.crypto.primitive.XChaCha20Poly1305
+import nook.feature.intimacy.gallery.GalleryStore
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
@@ -108,6 +109,14 @@ internal class IntimacyVault(
         }
     }
 
+    /**
+     * Runs [block] under the tier's lock while the tier exists (STORAGE_NOT_FOUND once shredded), so a gallery write
+     * (ADR-121 item 2) never interleaves with a shred and none lands after it.
+     */
+    fun <T> whileEnabled(block: () -> Outcome<T>): Outcome<T> = synchronized(lock) {
+        if (!isEnabled()) failure(ErrorCode.STORAGE_NOT_FOUND) else block()
+    }
+
     /** Seals [record] under the open key and replaces the store atomically. STORAGE_NOT_FOUND once shredded. */
     fun save(vault: OpenVault, record: LocalRecord): Outcome<Unit> = synchronized(lock) {
         if (!isEnabled()) failure(ErrorCode.STORAGE_NOT_FOUND) else saveLocked(vault, record)
@@ -140,11 +149,19 @@ internal class IntimacyVault(
         for (file in listOf(keyFile, storeFile, tempFile)) {
             if (!scrub(file)) failed = failed ?: ErrorCode.STORAGE_IO
         }
+        // The gallery's photos and index (ADR-121 item 2): unreadable already, now scrubbed and removed too.
+        val gallery = galleryDirectory
+        gallery.listFiles()?.forEach { if (!GalleryStore.scrub(it)) failed = failed ?: ErrorCode.STORAGE_IO }
+        if (gallery.exists() && !gallery.delete()) failed = failed ?: ErrorCode.STORAGE_IO
         return if (failed == null) Outcome.Unit else failure(failed)
     }
 
-    /** Files of the tier left on disk (residue check after a shred). */
-    fun residue(): Int = listOf(keyFile, storeFile, tempFile).count { it.exists() }
+    /** Files of the tier left on disk, the gallery's included (residue check after a shred). */
+    fun residue(): Int =
+        listOf(keyFile, storeFile, tempFile).count { it.exists() } + (galleryDirectory.listFiles()?.size ?: 0)
+
+    /** The gallery's own area inside the tier's directory (ADR-121 item 2). */
+    val galleryDirectory: File get() = File(directory, GalleryStore.DIRECTORY)
 
     private fun readRecord(key: SecretBytes): Outcome<LocalRecord> {
         val bytes = when (val read = read(storeFile)) {

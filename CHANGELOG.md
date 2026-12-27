@@ -2,6 +2,16 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Intimacy Mode, Part 2 (2026-12-25)
+
+### Added
+- **A private call in Just us** (ADR-121, INTIMACY_MODE.md section 3.6). Ask for a private call inside Just us; it starts on both phones only once your partner joins. It is a Private call: screens protected from screenshots, no notification, no snapshot and nothing added to your call history. Both phones show Pause and Stop over the call the whole time: Pause turns both cameras off at once and hides both pictures until the person who paused resumes; Stop ends the call. Your camera starts off unless you choose, "Lights low" dims the screen and keeps video quality up in a dark room, and "End and lock" hangs up and locks Just us in one step.
+- **Our gallery** (ADR-121, section 3.7). Take a photo with Nook's own camera or choose one, hide faces (found on your phone by Android's own detector) or brush over anything with Blur or Cover, then keep it in Just us or send it to your partner's. Photos are kept only in Just us under its own key, never in your phone's gallery, Nook's vault or the chat; location, device and time details are removed; a photo opens only while you hold it; delete destroys its key.
+- **Our cards** (ADR-121, section 3.4). Write your own question cards at any level, or import a deck from a text file on your phone, and play them together like the built-in cards. They are sealed so only your two phones can read them; a deck that marks cards graphic or explicit is not imported.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The call screen with the consent bar, the in-app camera, the photo picker, face finding and the screen dimming have not been seen on a device.
+
 ## Live Location, Part 2 (2026-12-25)
 
 ### Added

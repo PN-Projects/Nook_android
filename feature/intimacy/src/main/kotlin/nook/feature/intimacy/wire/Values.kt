@@ -246,10 +246,18 @@ internal object IntimacyWire {
     }
 }
 
-/** What a shared activity is. Only question cards in part 1. */
+/**
+ * What a shared activity is: the bundled question cards (part 1), an Intimacy call (part 2, ADR-121 item 1) or the
+ * couple's own cards (part 2, ADR-121 item 3). A phone that does not know a kind reads no session (fail closed).
+ */
 internal enum class ActivityKind(val code: Int) {
     QuestionCards(1),
+    Call(2),
+    OurCards(3),
     ;
+
+    /** Whether the activity shows cards (a card position moves only for these). */
+    val showsCards: Boolean get() = this != Call
 
     companion object {
         fun of(code: Int): ActivityKind? = entries.firstOrNull { it.code == code }

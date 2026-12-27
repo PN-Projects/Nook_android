@@ -25,6 +25,7 @@ import nook.core.rtc.overlay.LiveReactions
 import nook.core.rtc.webrtc.CallVideo
 import nook.core.stickers.ui.StickerCache
 import nook.feature.call.extras.CallExtras
+import nook.feature.call.mode.CallConsentGate
 import nook.feature.call.mode.CallModeOption
 import nook.feature.call.mode.CallModeState
 import nook.feature.call.mode.CallModes
@@ -93,8 +94,12 @@ class CallViewModel @Inject constructor(
     val extras: CallExtras,
     /** Decrypted stickers in bounded memory, for stickers over video (never sensitive ones, ADR-119). */
     val stickerCache: StickerCache,
+    consent: CallConsentGate,
 ) : ViewModel() {
     val view: StateFlow<CallView> = coordinator.view
+
+    /** ADR-121: true while an outside consent hold (an Intimacy call paused) keeps both pictures off. */
+    val veiled: StateFlow<Boolean> = consent.veiled
 
     /** The call's Date Mode on this phone (ADR-096); never sent. */
     val mode: StateFlow<CallModeState> = modes.state

@@ -274,7 +274,10 @@ fun CallScreen(viewModel: CallViewModel, quality: (@Composable (onClose: () -> U
         ByHandPanel(view)
         return
     }
-    val partnerVideo = view.state == PeerState.Connected && view.partner?.cameraOn == true
+    // ADR-121: while a consent hold veils the call (an Intimacy call paused), the partner's picture is not drawn here,
+    // whatever their phone sends, and this phone's camera is off.
+    val veiled by viewModel.veiled.collectAsStateWithLifecycle()
+    val partnerVideo = view.state == PeerState.Connected && view.partner?.cameraOn == true && !veiled
     val hold by viewModel.extras.hold.collectAsStateWithLifecycle()
     // Over the partner's video the controls step aside after a few quiet seconds (ADR-085); never while covered, with
     // the Quality Lab open, without video, for a TalkBack user, or while a finger holds the heart (ADR-119). Cover
@@ -346,7 +349,9 @@ private fun BoxScope.CallOverVideo(
     privateCall: Boolean,
     onQuality: (() -> Unit)?,
 ) {
-    val selfVideo = view.state == PeerState.Connected && view.local.cameraOn && !view.covered
+    // ADR-121: a veiled Intimacy call shows no self video either.
+    val veiled by viewModel.veiled.collectAsStateWithLifecycle()
+    val selfVideo = view.state == PeerState.Connected && view.local.cameraOn && !view.covered && !veiled
     // ADR-123: the optional ring light, off at the start of every call, never in a Private call.
     val mode by viewModel.mode.collectAsStateWithLifecycle()
     val ringLight = rememberRingLight(viewModel.video, mode, selfVideo, view.connectedAtMillis)
@@ -376,6 +381,8 @@ private fun BoxScope.CallOverVideo(
         }
         Spacer(Modifier.weight(1f))
         if (view.covered) Message(stringResource(R.string.call_covered), Nook.colors.onMedia)
+        val veiled by viewModel.veiled.collectAsStateWithLifecycle()
+        if (veiled && !view.covered) Message(stringResource(R.string.call_veiled), Nook.colors.onMedia)
         Spacer(Modifier.height(Nook.spacing.md))
         // ADR-114: "Note" only in a running Standard call; the editor closes itself if the call stops offering it.
         val notes by viewModel.noteActions.notesAvailable.collectAsStateWithLifecycle()

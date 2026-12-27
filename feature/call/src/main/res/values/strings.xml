@@ -22,6 +22,7 @@
     <string name="call_partner_camera_off">Camera off</string>
     <string name="call_partner_muted">Muted</string>
     <string name="call_covered">Covered: your camera and microphone are off</string>
+    <string name="call_veiled">Paused: both cameras are off</string>
 
     <!-- Controls -->
     <string name="call_mute">Mute</string>

@@ -74,6 +74,8 @@ fun InAppCamera(
     onDiscardVideo: (File) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    /** False for photos only (the Just us gallery, ADR-121): the video switch is not offered. */
+    allowVideo: Boolean = true,
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
@@ -124,10 +126,12 @@ fun InAppCamera(
             if (failed) Text(texts.failed, style = Nook.type.body, color = Color.White)
             Row(horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
                 if (recording == null) {
-                    NookQuietButton(
-                        text = if (videoMode) texts.photo else texts.video,
-                        onClick = { videoMode = !videoMode }
-                    )
+                    if (allowVideo) {
+                        NookQuietButton(
+                            text = if (videoMode) texts.photo else texts.video,
+                            onClick = { videoMode = !videoMode }
+                        )
+                    }
                     NookQuietButton(text = texts.flip, onClick = { front = !front })
                 }
                 NookQuietButton(text = texts.close, onClick = onClose)

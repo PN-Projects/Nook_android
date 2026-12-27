@@ -13,6 +13,11 @@ internal class ByteWriter {
         u8(value)
     }
 
+    fun u32(value: Int) {
+        u16(value ushr Short.SIZE_BITS)
+        u16(value)
+    }
+
     fun bytes(value: ByteArray) = out.write(value, 0, value.size)
 
     fun toByteArray(): ByteArray = out.toByteArray()
@@ -34,6 +39,13 @@ internal class ByteReader(private val data: ByteArray) {
         val high = u8() ?: return null
         val low = u8() ?: return null
         return (high shl Byte.SIZE_BITS) or low
+    }
+
+    /** An unsigned 32-bit value, as a Long so it is never negative. */
+    fun u32(): Long? {
+        val high = u16() ?: return null
+        val low = u16() ?: return null
+        return (high.toLong() shl Short.SIZE_BITS) or low.toLong()
     }
 
     /** True when every byte left is zero (padding); consumes them. O(remaining). */

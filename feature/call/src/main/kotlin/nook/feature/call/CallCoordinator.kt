@@ -164,7 +164,13 @@ class CallCoordinator(
     private val textsOn: () -> Boolean = { false },
     /** ADR-084: keeps a session that is up while something is on its way after Nook leaves the screen. */
     private val delivery: DeliveryHold? = null,
-
+    /**
+     * ADR-121: an outside consent hold (Intimacy Mode's Pause, through CallConsentGate) may forbid the camera; a
+     * request to turn it on is then ignored. Turning it off is always allowed.
+     */
+    private val cameraAllowed: () -> Boolean = { true },
+    /** ADR-121: false while the call must keep no session-log row (an Intimacy call, like a Private call's notes). */
+    private val recorded: () -> Boolean = { true },
 ) : QualityControls, ChatTransport, TransferTransport, WatchTransport, OverlayTransport, LocationTransport {
     /** The signaling stack of one listening period; everything here is zeroed or closed by [close]. */
     private class Listening(
@@ -250,6 +256,9 @@ class CallCoordinator(
     private var listeningFor: String? = null
     private var callStartedAt: Long? = null
     private var callPath: PathKind = PathKind.Unknown
+
+    /** Whether the current call must keep no session-log row, as decided when it connected (ADR-121). */
+    private var callUnrecorded = false
 
     private val manager = PeerSessionManager(
         scope = scope,
@@ -611,7 +620,11 @@ class CallCoordinator(
 
     fun setMicrophone(on: Boolean) = manager.setMicrophone(on)
 
-    fun setCamera(on: Boolean) = manager.setCamera(on)
+    /** Turns the camera on or off; "on" is ignored while a consent hold forbids it (ADR-121). */
+    fun setCamera(on: Boolean) {
+        if (on && !cameraAllowed()) return
+        manager.setCamera(on)
+    }
 
     fun switchCamera() = manager.switchCamera()
 
@@ -928,10 +941,15 @@ class CallCoordinator(
             view.state == PeerState.Connected && started == null -> {
                 callStartedAt = view.connectedAtMillis ?: clock.nowEpochMillis()
                 callPath = view.path
+                callUnrecorded = !recorded()
             }
             view.state == PeerState.Connected -> if (view.path != PathKind.Unknown) callPath = view.path
             started != null && !view.state.isActive() -> {
                 callStartedAt = null
+                // ADR-121: an Intimacy call keeps no record; unrecorded at its start or at its end is enough.
+                val unrecorded = callUnrecorded || !recorded()
+                callUnrecorded = false
+                if (unrecorded) return
                 val entry = SessionLogEntity(
                     startAt = started,
                     endAt = clock.nowEpochMillis(),

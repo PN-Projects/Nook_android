@@ -34,4 +34,7 @@
 
     <!-- Discreet mode (FR-SEC-5, ADR-098): the only words any Nook notification says while it is on. -->
     <string name="discreet_notification_title">New activity</string>
+
+    <!-- Loading placeholders, the error state and predictive back (ADR-122). -->
+    <string name="nook_loading">Loading</string>
 </resources>

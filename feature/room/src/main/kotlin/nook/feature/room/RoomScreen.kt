@@ -1,34 +1,27 @@
 package nook.feature.room
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import nook.core.designsystem.component.NookIcon
+import nook.core.designsystem.component.NookChevron
 import nook.core.designsystem.component.NookIconButton
+import nook.core.designsystem.component.NookListRow
+import nook.core.designsystem.component.NookTopBar
 import nook.core.designsystem.component.UnverifiedBanner
 import nook.core.designsystem.component.UsMotif
 import nook.core.designsystem.icon.NookIcons
@@ -79,21 +72,12 @@ fun RoomScreen(
             .background(Nook.colors.background)
             .safeDrawingPadding(),
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(Nook.spacing.xxs),
-            verticalAlignment = Alignment.CenterVertically,
+        // ADR-122: the same header as every other page (64 dp, back, title as a heading, actions).
+        NookTopBar(
+            title = stringResource(R.string.room_title),
+            onBack = onBack,
+            backLabel = stringResource(R.string.room_back),
         ) {
-            if (onBack != null) {
-                NookIconButton(NookIcons.Back, stringResource(R.string.room_back), onClick = onBack)
-            } else {
-                Spacer(Modifier.size(Nook.spacing.sm))
-            }
-            Text(
-                text = stringResource(R.string.room_title),
-                style = Nook.type.title,
-                color = Nook.colors.textPrimary,
-                modifier = Modifier.weight(1f).semantics { heading() },
-            )
             NookIconButton(NookIcons.Settings, stringResource(R.string.room_settings), onClick = onOpenSettings)
         }
         Column(
@@ -114,7 +98,7 @@ fun RoomScreen(
                 UsMotif(
                     closeness = 1f,
                     contentDescription = stringResource(R.string.room_us_description),
-                    size = 120.dp
+                    size = MOTIF_SIZE,
                 )
                 Spacer(Modifier.height(Nook.spacing.lg))
                 skies?.let {
@@ -173,25 +157,21 @@ fun RoomScreen(
     }
 }
 
-/** One way out of Our space: an icon, a title and a quiet line under it; the whole row is the target. */
+/**
+ * One way out of Our space, as a settings-style row (ADR-122): the icon in a tonal circle in the shared colour, a title
+ * and a quiet line under it, and a chevron; the whole row is the target (at least 72 dp).
+ */
 @Composable
 private fun SpaceRow(icon: ImageVector, title: Int, hint: Int, onClick: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onClick)
-            .sizeIn(minHeight = ROW_HEIGHT)
-            .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.sm),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Nook.spacing.md),
-    ) {
-        NookIcon(icon, tint = Nook.colors.us)
-        Column(Modifier.weight(1f)) {
-            Text(stringResource(title), style = Nook.type.body, color = Nook.colors.textPrimary)
-            Text(stringResource(hint), style = Nook.type.caption, color = Nook.colors.textSecondary)
-        }
-    }
+    NookListRow(
+        title = stringResource(title),
+        supporting = stringResource(hint),
+        icon = icon,
+        iconTint = Nook.colors.us,
+        onClick = onClick,
+        trailing = { NookChevron() },
+    )
 }
 
 private val PAGE_MAX_WIDTH = 480.dp
-private val ROW_HEIGHT = 64.dp
+private val MOTIF_SIZE = 120.dp

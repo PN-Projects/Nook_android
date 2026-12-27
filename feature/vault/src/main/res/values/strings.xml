@@ -10,7 +10,11 @@
     <string name="vault_both">Both of you</string>
     <string name="vault_sent">Sent</string>
     <string name="vault_received">Received</string>
-    <string name="vault_empty">Nothing here yet. What you send and receive is kept here, encrypted, and never in your gallery.</string>
+    <string name="vault_empty_title">Nothing here yet</string>
+    <string name="vault_empty">What you send and receive is kept here, encrypted, and never in your gallery.</string>
+    <string name="vault_error_title">The vault did not open</string>
+    <string name="vault_retry">Try again</string>
+    <string name="vault_select">Select</string>
     <string name="vault_locked">Unlock Nook first.</string>
     <string name="vault_problem">Something went wrong with the vault. Nothing was changed.</string>
     <string name="vault_close">Close</string>

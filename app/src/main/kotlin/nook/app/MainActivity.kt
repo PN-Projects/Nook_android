@@ -16,6 +16,7 @@ import nook.app.pip.PipBlank
 import nook.app.pip.PipHost
 import nook.app.root.AppRoot
 import nook.core.common.log.NookLogger
+import nook.core.designsystem.motion.rememberSystemReduceMotion
 import nook.core.designsystem.pip.LocalPictureInPicture
 import nook.core.designsystem.secure.CaptureWatch
 import nook.core.designsystem.secure.SecureWindow
@@ -99,7 +100,8 @@ class MainActivity : FragmentActivity() {
         val pip = PipHost(this, lockController, callCoordinator, callModes, callVideo, watchCoordinator)
         pip.start()
         setContent {
-            NookTheme {
+            // ADR-122: the system's "Remove animations" reaches every screen through Nook.motion.reduceMotion.
+            NookTheme(reduceMotion = rememberSystemReduceMotion()) {
                 // ADR-111: start-up is fully drawn when the lock screen shows; an unlocked start reports it when the
                 // conversation's first window is on screen (ChatScreen), so the measured start includes that read.
                 val lock by lockController.state.collectAsStateWithLifecycle()

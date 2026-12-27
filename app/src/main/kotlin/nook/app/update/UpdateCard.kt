@@ -149,7 +149,7 @@ private fun Scrim(onTapOutside: () -> Unit, content: @Composable () -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
-            .background(SCRIM)
+            .background(Nook.colors.scrim)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -325,4 +325,3 @@ private const val MAX_NOTES_SHOWN = 5
 private const val PERCENT = 100f
 private const val BYTES_PER_MB = 1_048_576.0
 private val CARD_MAX_WIDTH = 480.dp
-private val SCRIM = Color(0x99000000)

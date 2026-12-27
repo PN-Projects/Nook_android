@@ -15,7 +15,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -110,31 +109,28 @@ fun CallPill(viewModel: CallViewModel, modifier: Modifier = Modifier) {
     val microphoneOn = view.local.microphoneOn
     Row(
         modifier = modifier
-            .background(Color.Black.copy(alpha = PILL_SCRIM), Nook.shapes.pill)
+            // ADR-122: the scrim and on-media tokens instead of raw black and white (AA over any film frame).
+            .background(Nook.colors.scrim, Nook.shapes.pill)
             .padding(horizontal = Nook.spacing.xs, vertical = Nook.spacing.xxs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xxs),
     ) {
         NookIcon(NookIcons.Phone, tint = Nook.colors.success, size = 18.dp)
-        Text(stringResource(R.string.call_on_call), style = Nook.type.label, color = Color.White)
+        Text(stringResource(R.string.call_on_call), style = Nook.type.label, color = Nook.colors.onMedia)
         NookIconButton(
             icon = if (microphoneOn) NookIcons.Mic else NookIcons.MicOff,
             label = stringResource(if (microphoneOn) R.string.call_mute else R.string.call_unmute),
             onClick = viewModel::toggleMicrophone,
-            tint = Color.White,
-            size = 40.dp,
+            tint = Nook.colors.onMedia,
             iconSize = 20.dp,
         )
         NookIconButton(
             icon = NookIcons.CallEnd,
             label = stringResource(R.string.call_end),
             onClick = viewModel::hangup,
-            tint = Color.White,
+            tint = Nook.colors.onMedia,
             container = Nook.colors.danger,
-            size = 40.dp,
             iconSize = 20.dp,
         )
     }
 }
-
-private const val PILL_SCRIM = 0.6f

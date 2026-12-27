@@ -1,12 +1,12 @@
 package nook.feature.settings
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -64,7 +64,6 @@ fun SettingsScreen(
     restoreDelay: RestoreDelaySetting? = null,
     about: (@Composable () -> Unit)? = null,
 ) {
-    BackHandler(onBack = onBack)
     var confirming by remember { mutableStateOf(false) }
     var restoring by remember { mutableStateOf(false) }
     var restoreFailed by remember { mutableStateOf(false) }
@@ -85,6 +84,8 @@ fun SettingsScreen(
             Modifier
                 .fillMaxSize()
                 .navigationBarsPadding()
+                // ADR-122: the connection fields (TURN, brokers) stay above the keyboard as it slides in.
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = Nook.spacing.md),
             horizontalAlignment = Alignment.CenterHorizontally,

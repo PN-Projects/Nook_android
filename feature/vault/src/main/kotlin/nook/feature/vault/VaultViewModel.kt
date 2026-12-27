@@ -159,6 +159,12 @@ class VaultViewModel @Inject constructor(
         problemState.value = null
     }
 
+    /** "Try again" after a failed load (ADR-122): the problem clears and the grid loads from the start. */
+    fun retry() {
+        problemState.value = null
+        reload()
+    }
+
     private fun reload() {
         loadJob?.cancel()
         loadJob = null

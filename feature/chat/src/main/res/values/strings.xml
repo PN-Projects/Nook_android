@@ -5,6 +5,13 @@
     <string name="chat_more">More options</string>
     <string name="chat_media_settings">Media and disappearing messages</string>
     <string name="chat_jump_newest">Jump to the newest message</string>
+    <!-- ADR-122: the jump button's label with its badge; %1$s is the label above, %2$s the count ("99+" beyond 99). -->
+    <plurals name="chat_jump_newest_unread">
+        <item quantity="one">%1$s, %2$s unread</item>
+        <item quantity="other">%1$s, %2$s unread</item>
+    </plurals>
+    <!-- ADR-122: the divider above the first message that was unread when the conversation opened. -->
+    <string name="chat_new_messages">New messages</string>
     <string name="chat_today">Today</string>
     <string name="chat_yesterday">Yesterday</string>
     <string name="chat_presence_here">Here now</string>

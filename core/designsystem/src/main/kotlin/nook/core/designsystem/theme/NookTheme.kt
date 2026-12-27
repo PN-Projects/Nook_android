@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.sp
 import nook.core.assets.R
 import nook.core.designsystem.color.ColorMath
 import nook.core.designsystem.color.CoupleColors
+import nook.core.designsystem.color.MediaInk
 import nook.core.designsystem.color.NookColorTokens
 import nook.core.designsystem.color.NookThemes
 
@@ -59,10 +60,13 @@ data class NookColors(
 )
 
 /** Light ink over media, slightly off white so it does not glare in a dark room. */
-private val MEDIA_LIGHT = Color(0xFFF4F1EC)
+private val MEDIA_LIGHT = MediaInk.ON_MEDIA.toColor()
 
-/** Black at 56 percent: [MEDIA_LIGHT] text over it reaches AA on any picture. */
-private val SCRIM = Color(0x8F000000)
+/**
+ * Black at 60 percent: [MEDIA_LIGHT] text over it reaches AA (4.5:1) even over a white picture (ADR-122: at 56
+ * percent it reached only 4.4:1 there; TextContrastTest computes it).
+ */
+private val SCRIM = Color(red = 0f, green = 0f, blue = 0f, alpha = MediaInk.SCRIM_ALPHA)
 
 /** Bundled fonts only, no downloads (UX_SPEC.md section 1.2). */
 object NookFonts {
@@ -159,7 +163,10 @@ data class NookMotion(
     val reactionMinMillis: Int = 1_200,
     val reactionMaxMillis: Int = 2_000,
     val easeOut: Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f),
-)
+) {
+    /** [millis], or 0 when motion is reduced: a transition then cuts instead of moving (ADR-122). */
+    fun duration(millis: Int): Int = if (reduceMotion) 0 else millis
+}
 
 private val LocalNookColors = staticCompositionLocalOf<NookColors> { error("NookTheme not applied") }
 private val LocalNookTypography = staticCompositionLocalOf { NookTypography() }
@@ -206,9 +213,11 @@ fun NookTheme(
         hairline = tokens.hairline.toColor(),
         textPrimary = tokens.textPrimary.toColor(),
         textSecondary = tokens.textSecondary.toColor(),
-        success = tokens.success.toColor(),
-        warning = tokens.warning.toColor(),
-        danger = tokens.danger.toColor(),
+        // ADR-122: status colours carry text too (a danger row, a warning caption), so they are drawn at 4.5:1 on
+        // every surface.
+        success = tokens.readable(tokens.success).toColor(),
+        warning = tokens.readable(tokens.warning).toColor(),
+        danger = tokens.readable(tokens.danger).toColor(),
         mine = couple.mine.toColor(),
         partner = couple.partner.toColor(),
         us = couple.us.toColor(),
@@ -266,7 +275,7 @@ private fun materialColors(colors: NookColors, tokens: NookColorTokens): ColorSc
         outline = colors.hairline,
         outlineVariant = colors.hairline,
         error = colors.danger,
-        onError = onColor(tokens.danger).toColor(),
+        onError = onColor(tokens.readable(tokens.danger)).toColor(),
         errorContainer = colors.surfaceRaised,
         onErrorContainer = colors.textPrimary,
         scrim = colors.scrim,
@@ -296,11 +305,8 @@ private fun materialTypography(type: NookTypography = NookTypography()): Typogra
 fun inkOn(background: Color): Color = onColor(background.toArgb() and RGB_MASK).toColor()
 
 /** Black or white ink, whichever contrasts more with [background] (packed 0xRRGGBB). */
-private fun onColor(background: Int): Int =
-    if (ColorMath.contrast(WHITE, background) >= ColorMath.contrast(INK, background)) WHITE else INK
+private fun onColor(background: Int): Int = ColorMath.inkFor(background)
 
-private const val WHITE = 0xFFFFFF
-private const val INK = 0x141414
 private const val RGB_MASK = 0xFFFFFF
 
 /** Packed 0xRRGGBB to an opaque Compose color. */

@@ -11,7 +11,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
@@ -30,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
@@ -51,6 +51,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -58,6 +59,9 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -161,14 +165,18 @@ private fun Editing(viewModel: StickerEditorViewModel) {
             Chip(stringResource(shape.label()), edit.shape == shape) { viewModel.push(edit.copy(shape = shape)) }
         }
     }
+    // ADR-122: the swatches grew to 48 dp targets, so the row scrolls on narrow phones like the chip rows above.
     Row(
+        Modifier.horizontalScroll(rememberScrollState()),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xxs)
     ) {
         Chip(stringResource(R.string.stickers_tool_outline), edit.outline != null) {
             viewModel.push(edit.copy(outline = if (edit.outline == null) Outline() else null))
         }
-        SWATCHES.forEach { swatch -> Swatch(swatch, swatch == color) { color = swatch } }
+        SWATCHES.forEachIndexed { index, swatch ->
+            Swatch(swatch, stringResource(SWATCH_NAMES[index]), swatch == color) { color = swatch }
+        }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
         NookQuietButton(stringResource(R.string.stickers_undo), viewModel::undo, enabled = undoRedo.first)
@@ -436,15 +444,27 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
     FilterChip(selected = selected, onClick = onClick, label = { Text(label, style = Nook.type.label, maxLines = 1) })
 }
 
+/**
+ * A drawing colour (ADR-122): a 28 dp dot inside a 48 dp target, named for TalkBack and read as selected, since the
+ * colour alone says nothing to someone who cannot see it.
+ */
 @Composable
-private fun Swatch(color: Color, selected: Boolean, onClick: () -> Unit) {
+private fun Swatch(color: Color, name: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
-            .size(SWATCH)
-            .background(color, CircleShape)
-            .border(if (selected) 3.dp else 1.dp, Nook.colors.textPrimary, CircleShape)
-            .clickable(onClick = onClick),
-    )
+            .size(Nook.spacing.minTouchTarget)
+            .clip(CircleShape)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .semantics { contentDescription = name },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(SWATCH)
+                .background(color, CircleShape)
+                .border(if (selected) 3.dp else 1.dp, Nook.colors.textPrimary, CircleShape),
+        )
+    }
 }
 
 @Composable
@@ -489,6 +509,16 @@ private val SWATCHES = listOf(
     Color(0xFFF5C451),
     Color(0xFF7DB7E8),
     Color(0xFF7B4B94),
+)
+
+/** The swatches' names, in the order of [SWATCHES]. */
+private val SWATCH_NAMES = listOf(
+    R.string.stickers_color_white,
+    R.string.stickers_color_black,
+    R.string.stickers_color_rose,
+    R.string.stickers_color_yellow,
+    R.string.stickers_color_blue,
+    R.string.stickers_color_plum,
 )
 private val FPS = listOf(10, 15, 20)
 private val RESULT_SIZE = 220.dp

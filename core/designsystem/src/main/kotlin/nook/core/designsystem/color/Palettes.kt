@@ -20,7 +20,17 @@ data class NookColorTokens(
     val defaultMyAccent: Int,
     /** Default accent for the partner before they pick one (Rose). */
     val defaultPartnerAccent: Int,
-)
+) {
+    /** The three tones text is drawn on: background, surface and raised surface. */
+    val surfaces: List<Int> get() = listOf(background, surface, surfaceRaised)
+
+    /**
+     * [color] as it is drawn for text and icons (ADR-122): adjusted just enough to reach WCAG 2.1 AA for normal text
+     * (4.5:1) on every surface, so a status or accent colour may carry a caption, a section header or a danger row.
+     * O(1): a bounded number of contrast steps.
+     */
+    fun readable(color: Int): Int = ColorMath.ensureContrastOnAll(color, surfaces, ColorMath.AA_TEXT)
+}
 
 /** Themes from COUPLE_UI_AND_ASSETS.md section 1.3. The time-aware theme is P2. */
 enum class ThemeName { EmberNight, Moonlit, RoseDawn, Sunset, MidnightBlack }
@@ -135,16 +145,16 @@ data class CoupleColors(
         private const val BUBBLE_STEPS = 10
 
         /**
-         * Accents are adjusted against [background] so text or icons drawn in them stay readable, and the shared
-         * color is the Oklab midpoint, adjusted the same way.
+         * Accents are adjusted so text drawn in them (section headers, captions, the typing line) stays readable: at
+         * least 4.5:1 on every surface of the theme (WCAG 2.1 AA for normal text, ADR-122; before, 3:1 on the
+         * background only). The shared color is the Oklab midpoint, adjusted the same way.
          */
         fun resolve(theme: NookColorTokens, mine: Int, partner: Int): CoupleColors {
-            val background = theme.background
-            val us = ColorMath.ensureContrast(ColorMath.blend(mine, partner), background, ColorMath.AA_LARGE)
+            val us = theme.readable(ColorMath.blend(mine, partner))
             val bubble = bubbleFor(theme, mine)
             return CoupleColors(
-                mine = ColorMath.ensureContrast(mine, background, ColorMath.AA_LARGE),
-                partner = ColorMath.ensureContrast(partner, background, ColorMath.AA_LARGE),
+                mine = theme.readable(mine),
+                partner = theme.readable(partner),
                 us = us,
                 bubbleMine = bubble,
                 bubbleTick = ColorMath.ensureContrast(us, bubble, ColorMath.AA_LARGE),

@@ -2,6 +2,22 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Interface Polish and Accessibility (2026-12-25)
+
+### Added
+- **Your phone's "Remove animations" now reaches every screen** (ADR-122). Fades, jumps, the swipe's spring and the new loading pulse all go still when it is on, and they follow a change without restarting Nook.
+- **Readable colours everywhere.** Coloured text (section headers, "typing...", "Replying to", dates and labels in your partner colours, danger and warning lines) now reaches the WCAG 2.1 AA contrast for normal text on every surface, in every theme and with every pair of partner colours. Some colours are a touch lighter or darker as a result. Text over photos and the film sits on a slightly darker shade, so it stays readable over a white picture.
+- **The conversation.** A "New messages" line shows where the messages you had not read begin. Swiping a message to reply now resists a little past the reply point, and the reply arrow lights up when letting go will reply. The jump-to-newest button tells TalkBack how many messages are unread. While the conversation opens, soft placeholders show instead of "Say hello".
+- **The vault** has the same header as every other page, a proper empty state, placeholders while it loads, and a "Try again" when it cannot open (before, a failure looked like an empty vault).
+- **Our space** uses the same header and rows as Settings.
+- **Back gestures** on Android 14 and later preview going back: the page shrinks a little as you swipe and returns if you change your mind.
+- **The keyboard** no longer covers the connection fields in Settings, the statements in Two truths and a lie, or your notes in "Just us".
+- **Sticker colours** are bigger targets and have names for TalkBack.
+- Accessibility tests for the five most-used screens (every control named, every target at least 48 dp, nothing cut off at twice the text size), and a contrast test computed from the theme colours.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The screen tests are instrumented tests: they were compiled, not run, since no device was available.
+
 ## Listen Together and Look at Photos Together (2026-12-25)
 
 ### Added

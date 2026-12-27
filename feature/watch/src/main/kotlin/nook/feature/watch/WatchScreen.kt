@@ -904,7 +904,9 @@ private fun SyncLine(ui: WatchUi) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xxs)
     ) {
-        Canvas(Modifier.size(8.dp)) { drawCircle(if (synced) SYNC_GREEN else SYNC_AMBER) }
+        // ADR-122: the status tokens, not raw greens and ambers.
+        val dot = if (synced) Nook.colors.success else Nook.colors.warning
+        Canvas(Modifier.size(8.dp)) { drawCircle(dot) }
         Text(
             stringResource(if (synced) R.string.watch_in_sync else R.string.watch_syncing),
             style = Nook.type.caption,
@@ -1104,8 +1106,6 @@ private val SPEEDS = listOf(500, 750, 1_000, 1_250, 1_500, 2_000)
 
 /** The top bar's height: the reactions tray opens just below it. */
 private val TRAY_TOP = 60.dp
-private val SYNC_GREEN = Color(0xFF7BD88F)
-private val SYNC_AMBER = Color(0xFFFFC857)
 private const val DECIMALS = 3
 private const val SOFT_SCRIM = 0.35f
 private const val DIM = 0.8f

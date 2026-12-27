@@ -71,8 +71,8 @@ import nook.feature.call.CallViewModel
 import nook.feature.call.ConnectionSection
 import nook.feature.call.RoomCallPanel
 import nook.feature.call.companion.CompanionOffer
-import nook.feature.call.presence
 import nook.feature.call.mode.CallModeOption
+import nook.feature.call.presence
 import nook.feature.call.rememberCallPermissions
 import nook.feature.chat.ChatChrome
 import nook.feature.chat.ChatMenuEntry

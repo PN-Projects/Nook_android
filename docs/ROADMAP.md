@@ -43,11 +43,15 @@ Status (2026-12-23, ADR-063): the following are built and tested on emulators:
 - the Quality Lab and the stats-based connection test;
 - the emulator chaos scenario.
 
+Status (2026-12-25, ADR-123): also built and tested in JVM tests:
+- the objective metric harness (`./gradlew :core:rtc:callQualityMetrics`: PSNR and SSIM of the ladder, segmental SNR and an E-model MOS under loss, the chaos matrix over the controller; docs/perf/call-quality-metrics.md);
+- the per-device audio processing list (P1; it ships empty, so every phone uses the software path until lab results exist), shown in the Quality Lab;
+- the ring light (P1);
+- a chaos-matrix oscillation property test; it found and fixed video staying paused after an outage.
+
 Still open:
-- the device-matrix measurements (no physical phones yet);
-- the objective audio and video metric harness;
-- the per-device audio processing list (P1);
-- ring light (P1).
+- the device-matrix measurements, latency, soak and perceptual metrics (no physical phones yet);
+- telling random loss from congestion (5 percent random loss sends video to 180p), pending two-phone measurement.
 
 ## M5 — Chat and Presence
 

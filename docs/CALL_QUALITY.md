@@ -20,6 +20,8 @@ Goal: calls that feel like the partner is in the next room. Quality is a measure
 
 These are acceptance targets, measured in the lab and on two real phones. Any shortfall is reported with numbers, never rounded up.
 
+As built (ADR-123): none of these targets has been measured on a phone yet (no physical phones). docs/perf/call-quality-metrics.md holds the offline harness's numbers for the ladder, audio under loss and the chaos matrix, each with its limits.
+
 ## 2. Principles
 
 1. Audio has absolute priority over video, and over every bulk transfer (movies, attachments, history restore).
@@ -34,6 +36,7 @@ These are acceptance targets, measured in the lab and on two real phones. Any sh
 ### 3.1 Capture and playout
 - Use the platform's low-latency audio path (AAudio via the library's low-latency option when the chosen WebRTC build offers it, otherwise the highest-priority legacy path) with communication audio mode and proper audio focus.
 - Prefer the library's software echo canceller, noise suppressor and gain control (consistent across devices) and use the hardware equivalents only on devices on an allow-list that passed lab testing. Keep a per-device override list.
+  As built (ADR-123): the list is `calls/audio_processing.tsv` in core:assets (manufacturer, model or `*`, SDK range, echo, noise, gain, evidence). A phone that is not listed uses the software path for all three; hardware is used only when listed and offered by the platform; gain control is always software, because the pinned library has no hardware gain switch. The list ships empty, because no phone has passed the lab. The Quality Lab shows which path each step uses.
 - Always on: echo cancellation, high-pass filter, noise suppression (adjustable level), automatic gain control. Always off in Music mode: noise suppression and gain control.
 - Echo behavior while a movie plays: keep echo cancellation, apply movie ducking, recommend headphones; detect speaker-with-no-headphones and show a gentle hint.
 - Routing: earpiece, speaker, wired headset, Bluetooth; prefer the newest Bluetooth audio profile available, fall back gracefully; switching must never drop the call; show the active route.
@@ -63,6 +66,7 @@ Rules: constant adaptation only within the active profile's range; Auto escalate
 - Camera2 pipeline with continuous autofocus and exposure, the platform's video stabilization where available, a frame-rate range locked to 30 (24 in low light), and exposure compensation help in low light.
 - Switching front and back cameras must not renegotiate or flash; orientation changes must not restart the stream.
 - Optional "Ring light" (P1): a soft white border around the user's own tile and screen brightening to light the face on the front camera.
+  As built (ADR-123): off at the start of every call; a "Ring light" chip is offered only while the front camera's picture is dim (mean luma under 60 for three readings a second apart, bright again over 90) or the light is on. Lit, it sets the window's brightness to full and draws a soft white frame along the screen's edges and a ring around the self bubble; with reduce motion the frame appears without fading. Never in a Private or Sleep call (the scene is not even metered there), for the back camera, while covered or in picture in picture. Thresholds are unmeasured on phones.
 - Optional portrait background blur (P2) using an on-device model.
 
 ### 4.2 Codec selection
@@ -108,13 +112,17 @@ As built (M8, ADR-076): the cap applies while this phone serves a film (not yet 
 - Keep the radio awake: acquire the low-latency Wi-Fi lock and a partial CPU wake lock only for the duration of the call; release in every exit path.
 - Thermal and battery: read the platform thermal status; at Moderate lower the video ladder one step, at Severe cap at step 4 and offer audio-only; below 10 percent battery offer Data Saver.
 
+As built (ADR-123), oscillation review: `AdaptationChaosTest` runs the controller over the chaos matrix (24 seeds, 15 minutes each, a link model of the library) and asserts at most 7 rung changes and 4 reversals of direction in any minute and at most 10 reversals in any ten settled minutes; none of the profiles comes near. It found one fault, now fixed: after a 20-second outage, video stayed paused, because a resume that was only tried gave the estimate 6 seconds to climb from the audio's echo at the library's documented ramp (about 8 percent a second). A tried resume now waits as long as that ramp needs, 6 to 30 seconds, while loss or a long round trip still pause it at once. Not changed, pending real phones: steady random loss of 5 percent sends video to 180p and 10 percent pauses it.
+
 ## 6. Quality Lab (in-app diagnostics, local only)
 
-Implementation (ADR-063): a panel over the call in feature:qualitylab. Samples stay in memory only and are kept until the next call starts, which serves as the replay. "Test our connection" judges ten seconds of the call's own statistics instead of sending a probe burst.
+Implementation (ADR-063): a panel over the call in feature:qualitylab. Samples stay in memory only and are kept until the next call starts, which serves as the replay. "Test our connection" judges ten seconds of the call's own statistics instead of sending a probe burst. ADR-123 adds a "Voice clean-up" section: whether echo cancelling, noise reduction and level control run on the phone's own hardware or in the built-in software (section 3.1's list).
 
 Live view during a call (swipe-up panel) and a replay of the last call: round-trip time, jitter, packet loss per direction, bitrate sent and received, frame rate, resolution, quantizer, encode and decode times, freeze count and duration, audio level, concealment ratio, jitter buffer delay, A/V sync estimate, candidate pair type, codec chosen, thermal state, battery. A "Test our connection" button runs a 10-second probe with the partner and gives a plain-language verdict and a recommended preset. All data stays on the device and is redacted of addresses.
 
 ## 7. Verification Plan
+
+As built (ADR-123): items 2 and 3 run offline in `./gradlew :core:rtc:callQualityMetrics` (PSNR and SSIM of the ladder's scaling on a synthetic scene; segmental SNR and an ITU-T G.107 E-model MOS for a synthetic speech signal under frame loss; the chaos matrix over the controller), written to docs/perf/call-quality-metrics.md. No codec runs and no perceptual metric (POLQA, PESQ, ViSQOL, VMAF) is used; recordings from two phones can be compared with `-Pnook.qualityRecordings`. Items 4 to 6 need real phones and are open.
 
 1. **Network chaos:** the profiles in TESTING_STRATEGY.md applied with a network emulation tool between two emulators or devices; each profile has a recorded expected range for every metric in section 1.
 2. **Objective audio:** open-source perceptual audio metrics on recorded loopback samples before and after loss, jitter and bandwidth limits; regression threshold stored per profile.

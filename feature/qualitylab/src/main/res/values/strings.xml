@@ -57,5 +57,14 @@
     <string name="quality_verdict_fair">Fair. Video will be smaller; voice stays clear.</string>
     <string name="quality_verdict_poor">Weak. Voice comes first; data saver will help.</string>
     <string name="quality_verdict_unknown">Not enough to judge yet. Try again once the call has run a little.</string>
+    <!-- ADR-123: where the voice clean-up runs. -->
+    <string name="quality_processing">Voice clean-up</string>
+    <string name="quality_echo">Echo cancelling</string>
+    <string name="quality_noise">Noise reduction</string>
+    <string name="quality_gain">Level control</string>
+    <string name="quality_path_hardware">This phone\'s own</string>
+    <string name="quality_path_software">Built in (software)</string>
+    <string name="quality_processing_default">This phone is not on the tested list yet, so the built-in software handles all three, the same on every phone.</string>
+    <string name="quality_processing_listed">Chosen for this phone model from the tested list.</string>
     <string name="quality_private">These numbers stay on this phone. Nothing is sent or saved.</string>
 </resources>

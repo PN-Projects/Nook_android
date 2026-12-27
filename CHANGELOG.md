@@ -2,6 +2,17 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Call Quality: Objective Metrics, Audio Processing List and Ring Light (2026-12-25)
+
+### Added
+- **Ring light** (ADR-123, FR-QUAL-9). In a dim room during a video call with your front camera, a "Ring light" chip appears. Turn it on and your screen goes to full brightness with a soft white glow around its edges and your own picture, to light your face. It is off at the start of every call, appears without fading if you reduce motion, and is never offered in a Private or Sleep call. The light level is read from your own camera once a second, kept only in memory, and never sent.
+- **Voice clean-up per phone** (FR-QUAL-10). Echo cancelling, noise reduction and level control now use the same built-in software on every phone unless a bundled, tested list names your phone for its own hardware. The list ships empty for now, because no phone has been through the lab yet. The Quality Lab shows which one your call uses.
+- **Objective metric harness** (CALL_QUALITY.md section 7). `./gradlew :core:rtc:callQualityMetrics` computes PSNR and SSIM for each video ladder step, segmental SNR and an ITU-T G.107 E-model MOS estimate for speech under packet loss, and the adaptation's behaviour over the network chaos matrix, into docs/perf/call-quality-metrics.md. It can also compare recordings from two phones. It uses synthetic material and no codec, so its numbers are upper bounds and stand-ins, not device results.
+- **Adaptation review.** A property test now holds the call's quality adaptation to a few changes a minute on every chaos profile. It found that video could stay paused for good after a 20-second network outage; video now comes back within a minute.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. No call-quality target has been measured on a phone, and the ring light's look and thresholds have not been seen on a device.
+
 ## Interface Polish and Accessibility (2026-12-25)
 
 ### Added

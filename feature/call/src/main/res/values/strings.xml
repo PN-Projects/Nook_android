@@ -35,6 +35,9 @@
     <string name="call_uncover">Uncover</string>
     <string name="call_low_data_on">Low data: on</string>
     <string name="call_low_data_off">Low data: off</string>
+    <!-- ADR-123: the optional ring light, offered in a dim scene; it brightens the screen to light your face. -->
+    <string name="call_ring_light_on">Ring light: on</string>
+    <string name="call_ring_light_off">Ring light: off</string>
     <string name="call_quality">Quality</string>
     <string name="call_end">End</string>
     <string name="call_on_call">On a call</string>

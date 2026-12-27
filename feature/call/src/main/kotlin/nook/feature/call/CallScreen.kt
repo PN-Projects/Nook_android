@@ -96,6 +96,10 @@ import nook.feature.call.extras.CallExtrasControls
 import nook.feature.call.extras.CallExtrasLayer
 import nook.feature.call.mode.CallMode
 import nook.feature.call.notes.CallNoteEditor
+import nook.feature.call.ringlight.RingLightControl
+import nook.feature.call.ringlight.RingLightGlow
+import nook.feature.call.ringlight.rememberRingLight
+import nook.feature.call.ringlight.ringLightRing
 import kotlin.math.roundToInt
 
 /**
@@ -343,7 +347,11 @@ private fun BoxScope.CallOverVideo(
     onQuality: (() -> Unit)?,
 ) {
     val selfVideo = view.state == PeerState.Connected && view.local.cameraOn && !view.covered
-    if (selfVideo) SelfBubble(viewModel.video)
+    // ADR-123: the optional ring light, off at the start of every call, never in a Private call.
+    val mode by viewModel.mode.collectAsStateWithLifecycle()
+    val ringLight = rememberRingLight(viewModel.video, mode, selfVideo, view.connectedAtMillis)
+    RingLightGlow(ringLight.lit)
+    if (selfVideo) SelfBubble(viewModel.video, ringLight.lit)
     // Live reactions float over the video and under the controls, taking no touches (ADR-090).
     CallReactionLayer(viewModel)
     Column(
@@ -379,6 +387,7 @@ private fun BoxScope.CallOverVideo(
             onQuality = onQuality,
             onMakePrivate = if (privateCall) null else viewModel::makePrivate,
             onNote = if (notes) ({ noting = true }) else null,
+            ringLight = ringLight,
         )
         if (noting) CallNoteEditor(viewModel.noteActions, onClose = { noting = false })
     }
@@ -419,7 +428,7 @@ private fun VideoSurface(video: CallVideo, local: Boolean, modifier: Modifier, d
  * the nearest corner when let go, as video calls usually do (ADR-085).
  */
 @Composable
-private fun SelfBubble(video: CallVideo) {
+private fun SelfBubble(video: CallVideo, ringLight: Boolean) {
     BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().padding(Nook.spacing.md)) {
         val density = LocalDensity.current
         val maxX = with(density) { (maxWidth - BUBBLE_WIDTH).toPx() }.coerceAtLeast(0f)
@@ -430,6 +439,7 @@ private fun SelfBubble(video: CallVideo) {
             Modifier
                 .offset { IntOffset(offset.value.x.roundToInt(), offset.value.y.roundToInt()) }
                 .size(width = BUBBLE_WIDTH, height = BUBBLE_HEIGHT)
+                .ringLightRing(ringLight, Nook.colors.onMedia, Nook.shapes.card)
                 .clip(Nook.shapes.card)
                 .pointerInput(maxX, maxY) {
                     detectDragGestures(
@@ -587,6 +597,7 @@ private fun Controls(
     onQuality: (() -> Unit)?,
     onMakePrivate: (() -> Unit)?,
     onNote: (() -> Unit)?,
+    ringLight: RingLightControl,
 ) {
     val reactions by viewModel.reactionsAvailable.collectAsStateWithLifecycle()
     var tray by rememberSaveable { mutableStateOf(false) }
@@ -624,6 +635,13 @@ private fun Controls(
                 onQuality?.let { Chip(R.string.call_quality, active = false, onClick = it) }
                 onMakePrivate?.let { Chip(R.string.call_make_private, active = false, onClick = it) }
                 onNote?.let { Chip(R.string.call_notepad_open, active = false, onClick = it) }
+                if (ringLight.offered) {
+                    Chip(
+                        if (ringLight.on) R.string.call_ring_light_on else R.string.call_ring_light_off,
+                        active = ringLight.on,
+                        onClick = ringLight.onToggle,
+                    )
+                }
             }
         }
         // Cover is large and unmistakable (UX_SPEC.md 3.4), and never hides with the rest (FR-CALL-4: one tap).

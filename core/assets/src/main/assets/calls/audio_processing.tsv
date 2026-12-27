@@ -1,0 +1,9 @@
+# Nook per-device audio processing list (CALL_QUALITY.md section 3.1, FR-QUAL-10, ADR-123).
+# Tab separated: manufacturer, model, min_sdk, max_sdk, echo, noise, gain, evidence.
+# manufacturer and model are Build.MANUFACTURER and Build.MODEL (case and surrounding spaces ignored); model * is every
+# model of the manufacturer; max_sdk * has no upper bound. echo, noise and gain are hardware or software.
+# A phone that is not listed uses WebRTC's software echo canceller, noise suppressor and gain control: the safe
+# default, the same on every phone. A line may choose hardware only after that phone passed the lab checks in
+# CALL_QUALITY.md section 7, and its evidence column names the report in docs/perf. Gain control is always software:
+# the pinned WebRTC library has no hardware gain control switch.
+# No phone has been through the lab yet (no physical phones, docs/perf/call-quality-metrics.md), so the list is empty.

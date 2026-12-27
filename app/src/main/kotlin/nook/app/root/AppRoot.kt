@@ -80,6 +80,7 @@ import nook.feature.chat.ChatMenuEntry
 import nook.feature.chat.ChatScreen
 import nook.feature.chat.ChatStickers
 import nook.feature.chat.ChatViewModel
+import nook.feature.intimacy.ui.JustUsCallBar
 import nook.feature.intimacy.ui.JustUsScreen
 import nook.feature.intimacy.ui.JustUsSettingsSection
 import nook.feature.intimacy.ui.JustUsTile
@@ -310,6 +311,9 @@ private fun RootContent(
                     .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false) } },
             )
             CallScreen(call, quality = { onClose -> QualityLabPanel(hiltViewModel(), onClose) })
+            // ADR-121: over an Intimacy call, the consent bar (Pause, Stop, lights low, End and lock) on both phones.
+            // It shows only while Just us is open with a call activity; never in picture in picture (refused anyway).
+            if (!pictureInPicture) JustUsCallBar(Modifier.align(Alignment.TopCenter).padding(top = 56.dp))
         }
         // ADR-101: a screenshot or recording Android reports is told here, over every unlocked screen and a call.
         // Not in picture in picture, which shows the picture alone (ADR-097).
@@ -415,77 +419,79 @@ private fun PairedScreens(
     var space by rememberSaveable { mutableStateOf(false) }
     val watch: WatchViewModel = hiltViewModel()
     LaunchedEffect(verified) { if (!verified) pages.keep { !it.verified } }
-    // Registered before the pages, so a page's own back handling (Settings, the archive) comes first.
-    BackHandler(enabled = pages.top != null) { pages.close() }
-    when (pages.top) {
-        Page.Archive -> ArchiveScreen(hiltViewModel(), onBack = pages::close)
-        Page.Countdowns -> CountdownScreen(hiltViewModel(), onBack = pages::close)
-        Page.Sealed -> SealedScreen(hiltViewModel(), onBack = pages::close)
-        Page.Lists -> ListsScreen(hiltViewModel(), onBack = pages::close)
-        Page.Play -> PlayScreen(hiltViewModel(), onBack = pages::close)
-        Page.Location -> LocationScreen(hiltViewModel(), onBack = pages::close)
-        // ADR-110: a due date starts the matching call mode or Watch together, and the planner closes behind it.
-        Page.Plans -> PlansScreen(
-            hiltViewModel(),
-            hiltViewModel(),
-            onBack = pages::close,
-            onAction = rememberDateStarter(call, watch, onStarted = pages::close),
-        )
-        Page.JustUs -> JustUsScreen(onBack = pages::close)
-        Page.Doodle -> DoodleScreen(hiltViewModel(), onBack = pages::close)
-        Page.Vault ->
-            VaultScreen(hiltViewModel(), viewModel.lockFreshness, onBack = pages::close, makeSticker = vaultSticker)
-        Page.Settings -> {
-            val context = LocalContext.current
-            val reauthTitle = stringResource(R.string.restore_reauth_title)
-            val delay by viewModel.restoreDelay.collectAsStateWithLifecycle()
-            val delayChange by viewModel.restoreDelayChange.collectAsStateWithLifecycle()
-            SettingsScreen(
-                partner = if (verified) PartnerSummary.Verified else PartnerSummary.Unverified,
-                connection = { ConnectionSection(hiltViewModel()) },
-                revokePartner = viewModel::revokePartner,
-                updates = updateSettings(updates),
-                privacy = privacySettings(hiltViewModel(), hiltViewModel()),
-                onBack = pages::close,
-                helpRestore = { viewModel.helpRestore(context, reauthTitle) },
-                archive = { pages.open(Page.Archive) },
-                quickLock = {
-                    PanicSettingsSection(viewModel.panicSettings)
-                    // ADR-109: Settings, Privacy, "Just us" (Intimacy Mode), off by default.
-                    JustUsSettingsSection()
-                },
-                watch = { WatchSettingsSection(hiltViewModel()) },
-                about = { AboutSection(hiltViewModel()) },
-                restoreDelay = RestoreDelaySetting(
-                    delay.hours,
-                    viewModel::chooseRestoreDelay,
-                    delayChange?.to?.hours,
-                    delayChange?.at,
-                ),
-            )
-        }
-        null -> if (verified && !space) {
-            // ADR-074: the conversation is home. Chat runs only with a verified partner, like calls (the ratchet
-            // is bound to that pairing); until then Our space is home, with verification as its first line.
-            ChatScreen(
+    // Registered before the pages, so a page's own back handling (the archive, a page's inner step) comes first.
+    // ADR-122: on Android 14 and later the page previews going back while the gesture is held.
+    NookPredictiveBackPage(enabled = pages.top != null, onBack = pages::close) {
+        when (pages.top) {
+            Page.Archive -> ArchiveScreen(hiltViewModel(), onBack = pages::close)
+            Page.Countdowns -> CountdownScreen(hiltViewModel(), onBack = pages::close)
+            Page.Sealed -> SealedScreen(hiltViewModel(), onBack = pages::close)
+            Page.Lists -> ListsScreen(hiltViewModel(), onBack = pages::close)
+            Page.Play -> PlayScreen(hiltViewModel(), onBack = pages::close)
+            Page.Location -> LocationScreen(hiltViewModel(), onBack = pages::close)
+            // ADR-110: a due date starts the matching call mode or Watch together, and the planner closes behind it.
+            Page.Plans -> PlansScreen(
                 hiltViewModel(),
-                viewModel.lockFreshness,
-                onOpenSpace = { space = true },
-                stickers = chatStickers,
-                chrome = chatChrome(
-                    viewModel,
-                    call,
-                    watch,
-                    onSpace = { space = true },
-                    onVault = { pages.open(Page.Vault) },
-                    onSealed = { pages.open(Page.Sealed) },
-                    onLocation = { pages.open(Page.Location) },
-                ) {
-                    pages.open(Page.Settings)
-                },
+                hiltViewModel(),
+                onBack = pages::close,
+                onAction = rememberDateStarter(call, watch, onStarted = pages::close),
             )
-        } else {
-            OurSpace(viewModel, call, watch, pages, verified, onBack = { space = false })
+            Page.JustUs -> JustUsScreen(onBack = pages::close)
+            Page.Doodle -> DoodleScreen(hiltViewModel(), onBack = pages::close)
+            Page.Vault ->
+                VaultScreen(hiltViewModel(), viewModel.lockFreshness, onBack = pages::close, makeSticker = vaultSticker)
+            Page.Settings -> {
+                val context = LocalContext.current
+                val reauthTitle = stringResource(R.string.restore_reauth_title)
+                val delay by viewModel.restoreDelay.collectAsStateWithLifecycle()
+                val delayChange by viewModel.restoreDelayChange.collectAsStateWithLifecycle()
+                SettingsScreen(
+                    partner = if (verified) PartnerSummary.Verified else PartnerSummary.Unverified,
+                    connection = { ConnectionSection(hiltViewModel()) },
+                    revokePartner = viewModel::revokePartner,
+                    updates = updateSettings(updates),
+                    privacy = privacySettings(hiltViewModel(), hiltViewModel()),
+                    onBack = pages::close,
+                    helpRestore = { viewModel.helpRestore(context, reauthTitle) },
+                    archive = { pages.open(Page.Archive) },
+                    quickLock = {
+                        PanicSettingsSection(viewModel.panicSettings)
+                        // ADR-109: Settings, Privacy, "Just us" (Intimacy Mode), off by default.
+                        JustUsSettingsSection()
+                    },
+                    watch = { WatchSettingsSection(hiltViewModel()) },
+                    about = { AboutSection(hiltViewModel()) },
+                    restoreDelay = RestoreDelaySetting(
+                        delay.hours,
+                        viewModel::chooseRestoreDelay,
+                        delayChange?.to?.hours,
+                        delayChange?.at,
+                    ),
+                )
+            }
+            null -> if (verified && !space) {
+                // ADR-074: the conversation is home. Chat runs only with a verified partner, like calls (the ratchet
+                // is bound to that pairing); until then Our space is home, with verification as its first line.
+                ChatScreen(
+                    hiltViewModel(),
+                    viewModel.lockFreshness,
+                    onOpenSpace = { space = true },
+                    stickers = chatStickers,
+                    chrome = chatChrome(
+                        viewModel,
+                        call,
+                        watch,
+                        onSpace = { space = true },
+                        onVault = { pages.open(Page.Vault) },
+                        onSealed = { pages.open(Page.Sealed) },
+                        onLocation = { pages.open(Page.Location) },
+                    ) {
+                        pages.open(Page.Settings)
+                    },
+                )
+            } else {
+                OurSpace(viewModel, call, watch, pages, verified, onBack = { space = false })
+            }
         }
     }
 }

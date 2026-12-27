@@ -7,7 +7,7 @@
     <string name="location_title">Location</string>
     <string name="location_back">Back</string>
     <string name="location_icon">Location</string>
-    <string name="location_live_only">Updates arrive only while both phones are connected. Nothing is kept on a server; a relay, if your connection uses one, passes on only encrypted bytes.</string>
+    <string name="location_live_only">Updates arrive while both phones are connected. With “Keep updating when not connected” on, they also go through public relays as encrypted messages of one fixed size, and only the latest one waits there until the share ends. Relays never see your location data, but like any internet service they see this phone’s network address, which can show roughly where you are, when updates are sent and how often, and when the share ends.</string>
 
     <!-- The persistent notification: who sees it and when it ends; never a place, never a name. -->
     <string name="location_channel_name">Location sharing</string>
@@ -30,7 +30,7 @@
     <string name="location_low_battery">Battery is low, so updates are slower. Your partner can see this.</string>
     <string name="location_off_own">Location is off on this phone. Nothing is sent until it is on again.</string>
     <string name="location_not_reaching">Not reaching your partner right now. Updates resume when you are connected.</string>
-    <string name="location_max_reached">A share lasts at most 24 hours.</string>
+    <string name="location_max_reached">A share lasts at most 7 days.</string>
 
     <!-- Requests. -->
     <string name="location_asking">Waiting for your partner to answer</string>
@@ -164,4 +164,60 @@
     <string name="location_banner_open">View</string>
     <string name="location_card_idle">Share where you are, for as long as you choose</string>
     <string name="location_card_both">You are both sharing</string>
+
+    <!--
+      Live location, part 2 (ADR-117): the mailbox path, shares longer than a day with a daily confirmation, and Find
+      each other. Calm copy; nothing claims more than the design delivers (CLAUDE.md rule 20).
+    -->
+    <string name="location_setting_mailbox">Keep updating when not connected</string>
+    <string name="location_setting_mailbox_hint">While your phones are not connected, your share goes through public relays as encrypted messages, at most every 30 seconds and every few minutes when you are still, and only while this phone is unlocked. Relays never see your location data, but like any internet service they see this phone’s network address, which can show roughly where you are, when updates are sent and how often (with Exact, more often while you move), and when the share ends. Your partner needs “Ring when Nook is closed” on to receive them.</string>
+    <string name="location_via_mailbox">Not connected: updates go through the relays while this phone is unlocked.</string>
+    <string name="location_preset_3_days">3 days</string>
+    <string name="location_preset_7_days">7 days</string>
+    <string name="location_sheet_day_less">−1 day</string>
+    <string name="location_sheet_day_more">+1 day</string>
+    <string name="location_custom_days">%1$d d %2$d h %3$d min</string>
+    <string name="location_sheet_long_hint">Longer than a day: Nook asks you every day to keep sharing, and the share ends if you do not answer.</string>
+    <string name="location_confirm_by">Confirm by %1$s to keep sharing, or it ends then.</string>
+    <string name="location_confirm">Keep sharing</string>
+    <string name="location_banner_confirm">Still sharing your location. Keep sharing?</string>
+    <string name="location_notice_confirm">Reminder: still sharing. Open the app and tap Keep sharing by %1$s, or it ends then.</string>
+    <!-- Opens Nook behind its lock; the banner there confirms. Never a confirmation from the lock screen. -->
+    <string name="location_confirm_open">Open to keep sharing</string>
+    <string name="location_problem_not_confirmed">Your share ended because it was not confirmed within a day.</string>
+    <string name="location_problem_find_unavailable">Find each other needs this phone\'s precise location and a connection to your partner\'s Nook that supports it.</string>
+    <string name="location_problem_find_ended">Find each other ended. Neither of you is sharing for it any more.</string>
+    <string name="location_freshness_last_seen_now">Last seen just now</string>
+    <plurals name="location_last_seen_seconds">
+        <item quantity="one">Last seen %d second ago</item>
+        <item quantity="other">Last seen %d seconds ago</item>
+    </plurals>
+    <plurals name="location_last_seen_minutes">
+        <item quantity="one">Last seen %d minute ago</item>
+        <item quantity="other">Last seen %d minutes ago</item>
+    </plurals>
+    <plurals name="location_last_seen_hours">
+        <item quantity="one">Last seen %d hour ago</item>
+        <item quantity="other">Last seen %d hours ago</item>
+    </plurals>
+
+    <!-- Find each other (FR-LOC-8). -->
+    <string name="location_find">Find each other</string>
+    <string name="location_find_hint">For meeting up: you both share your exact location for up to 15 minutes, with a direction and a distance. It starts only if your partner agrees, and either of you can stop it for both.</string>
+    <string name="location_find_start">Ask to find each other</string>
+    <string name="location_find_asking">Waiting for your partner to agree…</string>
+    <string name="location_find_asked">Your partner wants to find each other</string>
+    <string name="location_find_asked_hint">You would both share your exact location for up to 15 minutes. Either of you can stop it for both.</string>
+    <string name="location_find_agree">Agree</string>
+    <string name="location_find_declined">Your partner declined this time</string>
+    <string name="location_find_until">Finding each other until %1$s</string>
+    <string name="location_find_waiting">Waiting for both positions…</string>
+    <string name="location_find_distance">%1$s away</string>
+    <string name="location_find_warmer">Getting closer</string>
+    <string name="location_find_colder">Getting farther</string>
+    <string name="location_find_arrow">Direction to your partner, %1$s of you</string>
+    <string name="location_find_north">N</string>
+    <string name="location_find_note">The arrow points from north, not from where your phone faces.</string>
+    <string name="location_find_stop">Stop for both</string>
+    <string name="location_find_banner">Finding each other: you are both sharing your exact location</string>
 </resources>

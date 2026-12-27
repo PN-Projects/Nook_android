@@ -10,6 +10,7 @@ import nook.core.protocol.chat.ChatFrame
 import nook.core.protocol.chat.ChatFrames
 import nook.core.protocol.history.HistoryCodec
 import nook.core.protocol.history.RestoreCodec
+import nook.core.protocol.location.LocationCodec
 import nook.core.protocol.mailbox.MailboxCodec
 import nook.core.protocol.overlay.CallExtrasCodec
 import nook.core.protocol.overlay.CallExtrasMessage
@@ -262,6 +263,12 @@ class ProtocolFuzzTest {
         val seeds = MailboxGenerators.seeds()
         fuzz("mailbox-frames", seeds) { input -> MailboxCodec.decodeFrame(input) }
         fuzz("mailbox-messages", seeds) { input -> MailboxCodec.decodeMessage(input) }
+    }
+
+    /** ADR-106 and ADR-117: every location type, the Find messages and mode included. */
+    @Test
+    fun `location parser survives mutation`() {
+        fuzz("location", LocationPartTwoWireTest.seeds()) { input -> LocationCodec.decode(input) }
     }
 
     @Test

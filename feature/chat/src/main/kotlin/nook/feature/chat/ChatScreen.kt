@@ -13,7 +13,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,6 +70,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
@@ -93,6 +93,7 @@ import nook.core.designsystem.component.NookIcon
 import nook.core.designsystem.component.NookIconButton
 import nook.core.designsystem.component.NookMessageField
 import nook.core.designsystem.component.NookQuietButton
+import nook.core.designsystem.component.NookSkeletonBubbles
 import nook.core.designsystem.component.UsMotif
 import nook.core.designsystem.component.nookWallpaper
 import nook.core.designsystem.icon.NookIcons
@@ -245,7 +246,8 @@ fun ChatScreen(
             .safeDrawingPadding()
             .imePadding(),
     ) {
-        Header(presence, typing, partnerName, onOpenSpace, media, chrome.withMenuEntry(starredEntry))
+        val headerChrome = chrome.withMenuEntry(starredEntry)
+        Header(presence, typing, partnerName, onOpenSpace, headerChrome.calls) { Overflow(media, headerChrome.menu) }
         Pinned {
             PinnedRegion(pinned, pinActions, markProblem, jump.missed, marks::dismissProblem)
             chrome.banners()
@@ -282,6 +284,7 @@ fun ChatScreen(
                 marks = markMenu,
                 jump = jump,
                 partnerName = partnerName,
+                loading = !windowRead,
             )
         }
         if (waiting > 0) Notice(pluralStringResource(R.plurals.chat_waiting, waiting, waiting))
@@ -488,13 +491,13 @@ private fun AskForNotifications(hidden: Boolean) {
  * open Our space; then the call buttons the app adds and the overflow menu.
  */
 @Composable
-private fun Header(
+internal fun Header(
     presence: Presence,
     typing: Boolean,
     partnerName: String,
     onOpenSpace: () -> Unit,
-    media: ChatMediaViewModel,
-    chrome: ChatChrome,
+    calls: @Composable RowScope.() -> Unit,
+    overflow: @Composable () -> Unit,
 ) {
     Row(
         Modifier
@@ -533,8 +536,8 @@ private fun Header(
                 )
             }
         }
-        chrome.calls(this)
-        Overflow(media, chrome.menu)
+        calls(this)
+        overflow()
     }
 }
 
@@ -685,9 +688,12 @@ private fun Messages(
     marks: MarkMenu,
     jump: JumpState,
     partnerName: String,
+    loading: Boolean = false,
 ) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    // ADR-122: with reduced motion every jump in the list is instant.
+    val reduceMotion = Nook.motion.reduceMotion
     // A tapped quote scrolls to its original when it is loaded and lights it up briefly. O(n) once, on the tap.
     var flash by remember { mutableStateOf<String?>(null) }
     // Runs in the screen's scope, so clearing a jump request does not cancel the scroll.
@@ -701,20 +707,16 @@ private fun Messages(
     }
     val showQuoted: (String) -> Unit = { id ->
         val index = items.indexOfFirst { it.id == id }
-        if (index >= 0) goTo(index, id, true)
+        if (index >= 0) goTo(index, id, !reduceMotion)
     }
-    val reduceMotion = Nook.motion.reduceMotion
     FollowJump(jump, items) { index, id -> goTo(index, id, !reduceMotion) }
     // Newest first with a reversed layout: the newest message sits at the bottom, next to the composer.
     LaunchedEffect(list, items.size) {
         snapshotFlow { list.firstVisibleItemIndex == 0 }.collect { atNewest -> if (atNewest) viewModel.markRead() }
     }
-    // A keyed list keeps the item that was newest in place when a newer one arrives, which leaves the new one just
-    // below the screen. Follow it when the person was at the newest message, and always after their own send.
-    val newest = items.firstOrNull()
-    LaunchedEffect(newest?.id) {
-        if (newest != null && (newest.mine || list.firstVisibleItemIndex <= 1)) list.animateScrollToItem(0)
-    }
+    // ADR-122: the "New messages" divider. Stepped before the follow below, so it sees where the list was.
+    val divider = rememberUnreadDivider(items, list)
+    FollowNewest(items, list, reduceMotion)
     LaunchedEffect(list, items.size) {
         snapshotFlow { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }.collect { last ->
             if (items.isNotEmpty() && last >= items.size - LOAD_MORE_MARGIN && viewModel.canLoadMore) {
@@ -722,15 +724,7 @@ private fun Messages(
             }
         }
     }
-    if (items.isEmpty()) {
-        Box(modifier.fillMaxWidth().nookWallpaper(), contentAlignment = Alignment.Center) {
-            NookEmptyState(
-                headline = stringResource(R.string.chat_empty_title),
-                caption = stringResource(R.string.chat_empty),
-            )
-        }
-        return
-    }
+    if (items.isEmpty()) return NoMessages(loading, modifier)
     // O(n) over the loaded window, again only when the window changes.
     val shapes = remember(items) { rowShapes(items, ZoneId.systemDefault()) }
     val unread = remember(items) { unreadCount(items) }
@@ -749,6 +743,7 @@ private fun Messages(
                 val shape = shapes.getOrNull(index) ?: RowShape(tail = true, runTop = true, day = null)
                 Column {
                     shape.day?.let { DatePill(it) }
+                    if (item.id == divider.anchor) UnreadDividerLine()
                     if (item.system) {
                         SystemLine(item, partnerName)
                     } else {
@@ -771,23 +766,73 @@ private fun Messages(
         }
         FloatingDate(list, items, Modifier.align(Alignment.TopCenter))
         val away by remember { derivedStateOf { list.firstVisibleItemIndex > JUMP_AFTER } }
+        // ADR-122: with reduced motion the button appears and the list jumps, without fades or scrolling.
+        val fade = Nook.motion.duration(Nook.motion.shortMillis)
         AnimatedVisibility(
             visible = away,
-            enter = fadeIn(tween(Nook.motion.shortMillis)) + scaleIn(tween(Nook.motion.shortMillis), JUMP_SCALE),
-            exit = fadeOut(tween(Nook.motion.shortMillis)) + scaleOut(tween(Nook.motion.shortMillis), JUMP_SCALE),
+            enter = fadeIn(tween(fade)) + scaleIn(tween(fade), JUMP_SCALE),
+            exit = fadeOut(tween(fade)) + scaleOut(tween(fade), JUMP_SCALE),
             modifier = Modifier.align(Alignment.BottomEnd).padding(Nook.spacing.sm),
         ) {
             JumpToNewest(
                 unread = unread,
-                onClick = {
-                    scope.launch {
-                        // A long way back jumps most of it at once, then animates the rest (no slow crawl).
-                        if (list.firstVisibleItemIndex > FAR) list.scrollToItem(NEAR)
-                        list.animateScrollToItem(0)
-                    }
-                },
+                onClick = { scope.launch { list.jumpToNewest(reduceMotion) } },
                 modifier = Modifier,
             )
+        }
+    }
+}
+
+/**
+ * Back to the newest message: a long way back jumps most of it at once, then animates the rest (no slow crawl); with
+ * reduced motion it jumps all the way (ADR-122).
+ */
+private suspend fun LazyListState.jumpToNewest(reduceMotion: Boolean) {
+    if (reduceMotion) {
+        scrollToItem(0)
+        return
+    }
+    if (firstVisibleItemIndex > FAR) scrollToItem(NEAR)
+    animateScrollToItem(0)
+}
+
+/** ADR-122: while the first window is read, placeholder bubbles, not "Say hello"; then the empty state. */
+@Composable
+private fun NoMessages(loading: Boolean, modifier: Modifier) {
+    Box(modifier.fillMaxWidth().nookWallpaper(), contentAlignment = Alignment.Center) {
+        if (loading) {
+            NookSkeletonBubbles(Modifier.align(Alignment.BottomCenter))
+        } else {
+            NookEmptyState(
+                headline = stringResource(R.string.chat_empty_title),
+                caption = stringResource(R.string.chat_empty),
+            )
+        }
+    }
+}
+
+/**
+ * ADR-122: the "New messages" divider for the loaded window ([UnreadDivider]); stepped when the window changes, O(1)
+ * unless the newest message changed (then O(n) at most once, to seed or to place it).
+ */
+@Composable
+private fun rememberUnreadDivider(items: List<ChatItem>, list: LazyListState): UnreadDivider {
+    var divider by remember { mutableStateOf(UnreadDivider()) }
+    LaunchedEffect(items) { divider = divider.step(items, away = list.firstVisibleItemIndex > FOLLOW_WITHIN) }
+    return divider
+}
+
+/**
+ * A keyed list keeps the item that was newest in place when a newer one arrives, which leaves the new one just below
+ * the screen. Follow it when the person was at the newest message, and always after their own send; without
+ * animation when motion is reduced (ADR-122).
+ */
+@Composable
+private fun FollowNewest(items: List<ChatItem>, list: LazyListState, reduceMotion: Boolean) {
+    val newest = items.firstOrNull()
+    LaunchedEffect(newest?.id) {
+        if (newest != null && (newest.mine || list.firstVisibleItemIndex <= FOLLOW_WITHIN)) {
+            if (reduceMotion) list.scrollToItem(0) else list.animateScrollToItem(0)
         }
     }
 }
@@ -812,29 +857,35 @@ private fun FloatingDate(list: LazyListState, items: List<ChatItem>, modifier: M
             shown = false
         }
     }
+    val fade = Nook.motion.duration(Nook.motion.shortMillis)
     AnimatedVisibility(
         visible = shown && day != null,
-        enter = fadeIn(tween(Nook.motion.shortMillis)),
-        exit = fadeOut(tween(Nook.motion.shortMillis)),
+        enter = fadeIn(tween(fade)),
+        exit = fadeOut(tween(fade)),
         modifier = modifier,
     ) {
         day?.let { DatePill(it) }
     }
 }
 
-/** The round jump-to-newest button, with the count of unread partner messages when there are any. */
+/**
+ * The round jump-to-newest button, with the count of unread partner messages when there are any. TalkBack hears the
+ * count with the label ("Jump to the newest message, 3 unread"), since the badge itself is silent.
+ */
 @Composable
-private fun JumpToNewest(unread: Int, onClick: () -> Unit, modifier: Modifier) {
+internal fun JumpToNewest(unread: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val badge = jumpBadgeText(unread)
+    val label = stringResource(R.string.chat_jump_newest)
     Box(modifier) {
         NookIconButton(
             NookIcons.ArrowDown,
-            stringResource(R.string.chat_jump_newest),
+            if (badge == null) label else pluralStringResource(R.plurals.chat_jump_newest_unread, unread, label, badge),
             onClick = onClick,
             container = Nook.colors.surfaceRaised,
         )
-        if (unread > 0) {
+        if (badge != null) {
             NookBadge(
-                if (unread > MAX_BADGE) "$MAX_BADGE+" else unread.toString(),
+                badge,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .offset(y = -Nook.spacing.xs)
@@ -1111,7 +1162,9 @@ private fun ReactionBar(chosen: String?, onReact: (String) -> Unit) {
                 Modifier
                     .sizeIn(minWidth = Nook.spacing.minTouchTarget, minHeight = Nook.spacing.minTouchTarget)
                     .then(if (mine) Modifier.background(Nook.colors.surfaceRaised, CircleShape) else Modifier)
-                    .combinedClickable(onClick = { onReact(if (mine) "" else emoji) }),
+                    // ADR-122: a button for TalkBack, and the chosen one read as selected.
+                    .clickable(role = Role.Button, onClick = { onReact(if (mine) "" else emoji) })
+                    .semantics { selected = mine },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(emoji, style = Nook.type.title)
@@ -1466,7 +1519,9 @@ private const val GIF_TYPE = "image/gif"
 private val STICKER_SIZE = 160.dp
 private const val LOAD_MORE_MARGIN = 20
 private const val JUMP_AFTER = 3
-private const val MAX_BADGE = 99
+
+/** The list follows a new newest message when it is within this many rows of it. */
+private const val FOLLOW_WITHIN = 1
 private const val JUMP_SCALE = 0.6f
 private val PRESENCE_DOT = 12.dp
 private val PRESENCE_RING = 2.dp

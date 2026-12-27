@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -54,9 +55,10 @@ import nook.feature.intimacy.OpenView
 import nook.feature.intimacy.Phase
 import nook.feature.intimacy.R
 import nook.feature.intimacy.SpaceState
+import nook.feature.intimacy.wire.ActivityKind
 
 /** The section's own pages (its navigation graph, ADR-109 item 9): Home at the root, one level below it. */
-internal enum class JustUsPage { Home, Cards, Notes, Boundaries, Comfort }
+internal enum class JustUsPage { Home, Cards, Notes, Boundaries, Comfort, Call, OurCards, Gallery }
 
 /**
  * Intimacy Mode, entered from Our space (ADR-109 item 9). The secure flag is held for as long as any of it is composed
@@ -151,6 +153,7 @@ private fun OpenPages(viewModel: JustUsViewModel, view: OpenView, page: JustUsPa
     val problem by viewModel.problem.collectAsStateWithLifecycle()
     Page {
         PauseBar(viewModel, view.activity.phase)
+        Proposal(view, page, go)
         if (problem != null) Problem(problem)
         when {
             view.link != Link.Together -> LinkCard(viewModel, view.link)
@@ -158,6 +161,9 @@ private fun OpenPages(viewModel: JustUsViewModel, view: OpenView, page: JustUsPa
             page == JustUsPage.Notes -> NotesPage(viewModel, view)
             page == JustUsPage.Boundaries -> BoundariesPage(viewModel, view)
             page == JustUsPage.Comfort -> ComfortPage(viewModel, view)
+            page == JustUsPage.Call -> CallPage(view)
+            page == JustUsPage.OurCards -> OurCardsPage(view)
+            page == JustUsPage.Gallery -> GalleryPage(view.link)
             else -> HomePage(viewModel, go)
         }
         Text(
@@ -173,7 +179,10 @@ private fun OpenPages(viewModel: JustUsViewModel, view: OpenView, page: JustUsPa
 private fun HomePage(viewModel: JustUsViewModel, go: (JustUsPage) -> Unit) {
     var leaving by rememberSaveable { mutableStateOf(false) }
     NookGroup {
+        HomeRow(R.string.justus_call, R.string.justus_call_hint) { go(JustUsPage.Call) }
         HomeRow(R.string.justus_cards, R.string.justus_cards_hint) { go(JustUsPage.Cards) }
+        HomeRow(R.string.justus_our_cards, R.string.justus_our_cards_hint) { go(JustUsPage.OurCards) }
+        HomeRow(R.string.justus_gallery, R.string.justus_gallery_hint) { go(JustUsPage.Gallery) }
         HomeRow(R.string.justus_notes, R.string.justus_notes_hint) { go(JustUsPage.Notes) }
         HomeRow(R.string.justus_boundaries, R.string.justus_boundaries_hint) { go(JustUsPage.Boundaries) }
         HomeRow(R.string.justus_comfort, R.string.justus_comfort_hint) { go(JustUsPage.Comfort) }
@@ -197,6 +206,25 @@ private fun HomePage(viewModel: JustUsViewModel, go: (JustUsPage) -> Unit) {
             danger = true,
         )
     }
+}
+
+/**
+ * A partner's proposal shows on every page, with a way to the page where it is joined (ADR-121): a private call is
+ * joined from its own page (with the camera and lights choices), cards from the cards page.
+ */
+@Composable
+private fun Proposal(view: OpenView, page: JustUsPage, go: (JustUsPage) -> Unit) {
+    val phase = view.activity.phase
+    if (phase !is Phase.Proposed || phase.byMe) return
+    val call = view.activity.session?.kind == ActivityKind.Call
+    val target = if (call) JustUsPage.Call else JustUsPage.Cards
+    if (page == target) return
+    NookBanner(
+        text = stringResource(if (call) R.string.justus_call_invite else R.string.justus_proposal),
+        action = stringResource(R.string.justus_proposal_open),
+        onAction = { go(target) },
+        modifier = Modifier.padding(bottom = Nook.spacing.xs),
+    )
 }
 
 @Composable
@@ -279,6 +307,8 @@ private fun Page(content: @Composable ColumnScope.() -> Unit) {
         Modifier
             .fillMaxSize()
             .navigationBarsPadding()
+            // ADR-122: the notes field stays above the keyboard (layout only; the page's secure window is unchanged).
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = Nook.spacing.md, vertical = Nook.spacing.sm),
         horizontalAlignment = Alignment.CenterHorizontally,

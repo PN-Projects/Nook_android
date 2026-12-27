@@ -16,8 +16,9 @@ import nook.feature.call.mode.CallModeState
 
 /**
  * What the film's partner bubble needs to know about the running call (ADR-113), so feature:watch never imports this
- * feature: the app maps it across. [partnerVideo]: connected and the partner's camera on; [covered]: this phone's call
- * is covered (FR-CALL-4); [privateCall]: a Private call (ADR-096), whose video never leaves the call screen.
+ * feature: the app maps it across. [partnerVideo]: connected, the partner's camera on and not veiled (ADR-121);
+ * [covered]: this phone's call is covered (FR-CALL-4); [privateCall]: a Private call (ADR-096), whose video never
+ * leaves the call screen.
  */
 @Immutable
 data class CallVideoState(val partnerVideo: Boolean, val covered: Boolean, val privateCall: Boolean)
@@ -27,8 +28,10 @@ data class CallVideoState(val partnerVideo: Boolean, val covered: Boolean, val p
 fun rememberCallVideoState(viewModel: CallViewModel): CallVideoState {
     val view by viewModel.view.collectAsStateWithLifecycle()
     val mode by viewModel.mode.collectAsStateWithLifecycle()
+    // ADR-121: a veiled call (an Intimacy call's Pause) never draws the partner's picture, whatever its mode.
+    val veiled by viewModel.veiled.collectAsStateWithLifecycle()
     return CallVideoState(
-        partnerVideo = view.state == PeerState.Connected && view.partner?.cameraOn == true,
+        partnerVideo = view.state == PeerState.Connected && view.partner?.cameraOn == true && !veiled,
         covered = view.covered,
         // Fail closed: a Private call still being placed or joined counts too.
         privateCall = mode.active == CallMode.Private || (mode as? CallModeState.Armed)?.mode == CallMode.Private,

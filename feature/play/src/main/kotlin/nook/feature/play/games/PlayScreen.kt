@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -196,6 +197,8 @@ private fun GameScreen(
         Column(
             Modifier
                 .fillMaxSize()
+                // ADR-122: a statement field (Two truths and a lie) stays above the keyboard.
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(Nook.spacing.md),

@@ -13,8 +13,9 @@ import nook.core.protocol.wire.parseWire
  * Feature bits a phone announces in its session capabilities (PROTOCOL.md section 5, Caps), all 64 of them in one
  * Long. Bits 0 to 15 belong to video codec support; protocol features start at bit 16. Bits 0 to 31 travel in every
  * Caps; bits 32 to 63 only in the minor-2 Caps extension (ADR-107), so a partner on minor 1 or older never sees them
- * and a feature on one of them is simply absent there. Bit 32 is on-screen text (ADR-113), bit 34 listen and look
- * together (ADR-118) and bit 35 the call extras (ADR-119); 33 and 36 to 63 are reserved here. A bit is only ever
+ * and a feature on one of them is simply absent there. Bit 32 is on-screen text (ADR-113), bit 33 location's mailbox
+ * path and Find each other (ADR-117), bit 34 listen and look together (ADR-118) and bit 35 the call extras (ADR-119);
+ * 36 to 63 are reserved here. A bit is only ever
  * acted on when the partner sent it, so an older partner (which never sets it, and ignores it) is never sent a
  * message type it would refuse.
  */
@@ -105,6 +106,15 @@ object ProtocolFeatures {
      * sends type 2 only to a partner that announced both, and a type 2 from a partner that did not is malformed.
      */
     const val OVERLAY_TEXT = 1L shl 32
+
+    /**
+     * Live location, part 2 (PROTOCOL.md sections 15.2 and 17.1, ADR-117): location over the mailbox (kind 14,
+     * Location) while the phones have no session, and Find each other (location types 5 and 6, update mode 3). Only
+     * meaningful with [LOCATION]. Both phones must announce it: a phone never sends either to a partner whose Caps
+     * lacked it (for the mailbox, the partner's last session), and a Find message from a partner that did not announce
+     * it ends location for that session. Travels in the Caps extension (minor 2, ADR-107).
+     */
+    const val LOCATION_MAILBOX = 1L shl 33
 
     /**
      * Listen together and look at photos together (PROTOCOL.md section 5.1, ADR-118): watch types 12 to 17 inside

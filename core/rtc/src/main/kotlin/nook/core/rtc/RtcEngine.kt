@@ -3,6 +3,7 @@ package nook.core.rtc
 import nook.core.common.result.Outcome
 import nook.core.protocol.session.SessionChannel
 import nook.core.protocol.signaling.IceCandidate
+import nook.core.rtc.quality.AudioProcessing
 import nook.core.rtc.quality.AudioProfile
 import nook.core.rtc.quality.CodecSupport
 import nook.core.rtc.quality.QualityTarget
@@ -173,4 +174,7 @@ interface RtcEngine {
 
     /** This phone's hardware video codecs (CALL_QUALITY.md section 4.2); empty when unknown. */
     fun videoCodecSupport(): Map<VideoCodec, CodecSupport> = emptyMap()
+
+    /** Where this phone's echo canceller, noise suppressor and gain control run (ADR-123); null when unknown. */
+    fun audioProcessing(): AudioProcessing? = null
 }

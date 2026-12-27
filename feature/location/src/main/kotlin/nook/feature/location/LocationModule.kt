@@ -1,5 +1,6 @@
 package nook.feature.location
 
+import android.app.KeyguardManager
 import android.content.Context
 import dagger.Module
 import dagger.Provides
@@ -20,6 +21,7 @@ import nook.core.common.platform.SecureRandomSource
 import nook.core.location.LocationSource
 import nook.core.location.PlatformBatterySource
 import nook.core.location.PlatformLocationSource
+import nook.core.rtc.LocationMailbox
 import nook.core.rtc.LocationTransport
 import nook.core.storage.StorageSession
 import nook.core.storage.partner.PartnerStatus
@@ -28,9 +30,10 @@ import nook.core.storage.sharing.SharingSettings
 import javax.inject.Singleton
 
 /**
- * Wires live location (ADR-106): the platform location manager (never Play Services), the encrypted database's rows,
- * the session's location channel (bound by feature:call's coordinator, as [LocationTransport]) and the visible
- * service. One engine for the app, so a share outlives any screen.
+ * Wires live location (ADR-106, ADR-117): the platform location manager (never Play Services), the encrypted
+ * database's rows, the session's location channel (bound by feature:call's coordinator, as [LocationTransport]), the
+ * mailbox path ([LocationMailbox], also from feature:call) and the visible service. One engine for the app, so a
+ * share outlives any screen.
  */
 @Module
 @InstallIn(SingletonComponent::class)
@@ -62,6 +65,7 @@ object LocationModule {
     fun locationEngine(
         @ApplicationContext context: Context,
         transport: LocationTransport,
+        mailbox: LocationMailbox,
         source: LocationSource,
         rows: LocationRows,
         settings: LocationSettings,
@@ -96,7 +100,20 @@ object LocationModule {
                 else -> false
             }
         },
+        // The mailbox path (ADR-117), carried by feature:call's Companion Link and mailbox.
+        mailbox = mailbox,
+        deviceLocked = deviceLock(context),
     ).also { it.start() }
+
+    /**
+     * Whether the phone is locked now: its lock screen shows (secure or not) or it needs its PIN, pattern or password.
+     * Unknown (no keyguard service) reads as locked: fail closed. Read on demand, never cached, so a lock that has
+     * just happened is seen by the next send (security review: Android 8 has no unlocked-device Keystore keys).
+     */
+    private fun deviceLock(context: Context): () -> Boolean {
+        val keyguard = context.getSystemService(KeyguardManager::class.java)
+        return { keyguard == null || keyguard.isKeyguardLocked || keyguard.isDeviceLocked }
+    }
 
     private fun scope(dispatchers: DispatcherProvider, logger: NookLogger) = CoroutineScope(
         SupervisorJob() + dispatchers.default + CoroutineExceptionHandler { _, _ -> logger.debug(TAG, FAULT) },

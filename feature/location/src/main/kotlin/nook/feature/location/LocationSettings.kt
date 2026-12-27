@@ -22,6 +22,11 @@ import nook.core.storage.location.LocationKeys
  * - **Never accept location requests:** every request is declined at once.
  * - **Use my position:** the Location screen may read this phone's own position to show distance and direction to
  *   the partner. That position never leaves the phone.
+ * - **Keep updating when not connected (ADR-117):** while the phones have no session, this phone's own share goes to
+ *   the partner's mailbox through the public brokers (sealed with the mailbox ratchet; brokers see one fixed size and
+ *   the timing). Off by default (CLAUDE.md rule 11). Unlike the other switches it is not forgotten when storage locks:
+ *   a share runs on while Nook is locked, and the person's last known choice is kept for it; until storage was first
+ *   read in this process it reads as off.
  *
  * Until storage unlocks and the rows are read ([ready]) the pause reads as on and requests as never accepted: nothing
  * starts and nothing is accepted before the person's choice is known (the more private default). O(1) state; a
@@ -38,6 +43,7 @@ class LocationSettings(
     private val pausedState = MutableStateFlow(false)
     private val neverAcceptState = MutableStateFlow(false)
     private val ownPositionState = MutableStateFlow(false)
+    private val mailboxState = MutableStateFlow(false)
     private val readyState = MutableStateFlow(false)
 
     init {
@@ -48,6 +54,9 @@ class LocationSettings(
     val paused: StateFlow<Boolean> = pausedState.asStateFlow()
     val neverAccept: StateFlow<Boolean> = neverAcceptState.asStateFlow()
     val ownPosition: StateFlow<Boolean> = ownPositionState.asStateFlow()
+
+    /** "Keep updating when not connected": off until read, and off by default. */
+    val mailbox: StateFlow<Boolean> = mailboxState.asStateFlow()
     val ready: StateFlow<Boolean> = readyState.asStateFlow()
 
     /**
@@ -69,10 +78,12 @@ class LocationSettings(
             val paused = rows.read(LocationKeys.PAUSED)
             val never = rows.read(LocationKeys.NEVER_ACCEPT)
             val own = rows.read(LocationKeys.OWN_POSITION)
+            val mailbox = rows.read(LocationKeys.MAILBOX)
             pausedState.value = (paused as? Outcome.Success)?.value == ON
             neverAcceptState.value = (never as? Outcome.Success)?.value == ON
             ownPositionState.value = (own as? Outcome.Success)?.value == ON
-            readyState.value = listOf(paused, never, own).all { it is Outcome.Success }
+            if (mailbox is Outcome.Success) mailboxState.value = mailbox.value == ON
+            readyState.value = listOf(paused, never, own, mailbox).all { it is Outcome.Success }
         }
     }
 
@@ -88,6 +99,8 @@ class LocationSettings(
     suspend fun setNeverAccept(on: Boolean): Outcome<Unit> = save(LocationKeys.NEVER_ACCEPT, on, neverAcceptState)
 
     suspend fun setOwnPosition(on: Boolean): Outcome<Unit> = save(LocationKeys.OWN_POSITION, on, ownPositionState)
+
+    suspend fun setMailbox(on: Boolean): Outcome<Unit> = save(LocationKeys.MAILBOX, on, mailboxState)
 
     private suspend fun save(key: String, on: Boolean, state: MutableStateFlow<Boolean>): Outcome<Unit> =
         io.withLock {

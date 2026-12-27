@@ -3,6 +3,9 @@ package nook.core.protocol.mailbox
 import nook.core.common.error.ErrorCode
 import nook.core.common.result.Outcome
 import nook.core.common.result.failure
+import nook.core.protocol.location.LocationCodec
+import nook.core.protocol.location.LocationMessage
+import nook.core.protocol.location.ShareMode
 import nook.core.protocol.wire.WireException
 import nook.core.protocol.wire.WireReader
 import nook.core.protocol.wire.WireWriter
@@ -132,6 +135,31 @@ sealed interface MailboxMessage {
     }
 
     /**
+     * Live location while the phones have no session (kind 14, ADR-117, PROTOCOL.md section 17.1): [payload] is exactly
+     * one padded location payload ([LocationCodec.PADDED_SIZE] bytes, PROTOCOL.md section 15.1) holding a Live
+     * Update or a Stop, nothing else. The sender publishes the latest Update retained where a broker supports it, so
+     * [sentAt] may be minutes old when it arrives: the receiver measures the share's time left from it. Redacted: it
+     * carries coordinates.
+     */
+    class Location(override val sentAt: Long, payload: ByteArray) : MailboxMessage {
+        val payload: ByteArray = payload.copyOf()
+
+        init {
+            require(MailboxCodec.locationAllowed(payload)) { "Invariant: a padded Live Update or Stop" }
+        }
+
+        override fun equals(other: Any?): Boolean =
+            other is Location && other.sentAt == sentAt && other.payload.contentEquals(payload)
+
+        override fun hashCode(): Int = 31 * sentAt.hashCode() + payload.contentHashCode()
+
+        override fun toString(): String = "Location(redacted)"
+
+        /** Zeroes the payload once it is read (it carries coordinates). */
+        fun wipe() = payload.fill(0)
+    }
+
+    /**
      * A kind reserved for a later milestone (pulses, check-ins, location, safety alerts) or added by a newer
      * version: authenticated but not acted on. Its body is not kept.
      */
@@ -154,7 +182,8 @@ sealed interface MailboxMessage {
  *
  * Message (exactly [PLAINTEXT_SIZE] bytes, one size bucket): kind (u8, nonzero), sent at (i64), body length (u16),
  * body, then zeros. Hello's and Cancel's body is the 16-byte nonce, Nudge's and Waiting's are empty, SmallChat's is
- * the message id, part, parts and a chunk (ADR-086); another kind's is at most [MAX_BODY] bytes.
+ * the message id, part, parts and a chunk (ADR-086), Location's one padded location payload (ADR-117); another kind's
+ * is at most [MAX_BODY] bytes.
  */
 object MailboxCodec {
     const val VERSION = 1
@@ -180,6 +209,7 @@ object MailboxCodec {
     const val CANCEL = 11
     const val WAITING = 12
     const val SMALL_CHAT = 13
+    const val LOCATION = 14
 
     /** SmallChat: the chat message id, part and parts before the chunk. */
     const val MESSAGE_ID_SIZE = 16
@@ -192,9 +222,12 @@ object MailboxCodec {
     const val MAX_PARTS = 3
 
     /** Kinds with a defined body. */
-    val DEFINED = setOf(HELLO, NUDGE, CANCEL, WAITING, SMALL_CHAT)
+    val DEFINED = setOf(HELLO, NUDGE, CANCEL, WAITING, SMALL_CHAT, LOCATION)
 
-    /** Pulse, CheckIn, TalkRequest, Location, SosAlert, SafeWalkAlert, SealedReveal: later milestones. */
+    /**
+     * Pulse, CheckIn, TalkRequest, SosAlert, SafeWalkAlert, SealedReveal: later milestones. Location took kind 14
+     * rather than one of these (ADR-117), as Cancel, Waiting and SmallChat took 11 to 13.
+     */
     val RESERVED = 3..10
 
     fun encodeFrame(frame: MailboxFrame): ByteArray = frame.header.encode() + frame.sealed + frame.signature
@@ -220,6 +253,7 @@ object MailboxCodec {
             is MailboxMessage.Waiting -> WAITING to ByteArray(0)
             is MailboxMessage.SmallChat -> SMALL_CHAT to WireWriter(SMALL_CHAT_HEADER + message.chunk.size)
                 .bytes(message.id).u8(message.part).u8(message.parts).bytes(message.chunk).toByteArray()
+            is MailboxMessage.Location -> LOCATION to message.payload
             is MailboxMessage.Reserved -> message.kind to ByteArray(0)
         }
         val writer = WireWriter(PLAINTEXT_SIZE).u8(kind).i64(message.sentAt).u16(body.size).bytes(body)
@@ -253,6 +287,7 @@ object MailboxCodec {
                     MailboxMessage.Waiting(sentAt)
                 }
                 SMALL_CHAT -> smallChat(reader, sentAt, length)
+                LOCATION -> location(reader, sentAt, length)
                 0 -> throw fieldError()
                 else -> {
                     reader.skip(length)
@@ -276,6 +311,34 @@ object MailboxCodec {
         if (badCount || (!last && size != MAX_CHUNK)) throw fieldError()
         val chunk = reader.fixed(size)
         return MailboxMessage.SmallChat(sentAt, id, part, parts, chunk).also { chunk.fill(0) }
+    }
+
+    /** Location's body (ADR-117): exactly one padded Live Update or Stop, checked by the location codec itself. */
+    private fun location(reader: WireReader, sentAt: Long, length: Int): MailboxMessage.Location {
+        if (length != LocationCodec.PADDED_SIZE) throw fieldError()
+        val payload = reader.fixed(LocationCodec.PADDED_SIZE)
+        try {
+            if (!locationAllowed(payload)) throw fieldError()
+            return MailboxMessage.Location(sentAt, payload)
+        } finally {
+            payload.fill(0)
+        }
+    }
+
+    /**
+     * Whether [payload] may travel in the mailbox (ADR-117): a well-formed padded location payload holding a Live
+     * Update or a Stop. Requests, answers, snapshots and Find each other never do: they need both phones present. O(1).
+     */
+    fun locationAllowed(payload: ByteArray): Boolean {
+        if (payload.size != LocationCodec.PADDED_SIZE) return false
+        return when (val decoded = LocationCodec.decode(payload)) {
+            is Outcome.Failure -> false
+            is Outcome.Success -> when (val message = decoded.value) {
+                is LocationMessage.Update -> message.mode == ShareMode.Live
+                is LocationMessage.Stop -> true
+                else -> false
+            }
+        }
     }
 
     private fun fieldError() = WireException(ErrorCode.PROTOCOL_INVALID_FIELD)

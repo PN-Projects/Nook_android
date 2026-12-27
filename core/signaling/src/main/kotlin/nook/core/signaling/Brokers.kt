@@ -43,7 +43,9 @@ object Brokers {
 
     /**
      * One MQTT broker per configured endpoint, each checked against [policy] now (so a misconfiguration fails
-     * closed at once) and again by every connection. Ids are positional ("broker-1"...), never host names.
+     * closed at once) and again by every connection. Ids are positional ("broker-1"...), never host names; each
+     * broker's endpoint goes only into [BrokerFanout.brokerSet], so an id kept across an edit of the list is never
+     * taken to mean the same host (security re-review N3).
      */
     fun mqttBrokers(
         endpoints: List<EgressEndpoint>,
@@ -58,7 +60,7 @@ object Brokers {
             valid.mapIndexed { index, endpoint ->
                 policy.authorize(endpoint.host, endpoint.port, EgressPurpose.Broker).orReturn { return it }
                 val id = "broker-${index + 1}"
-                Broker(id) { HiveMqTransport(id, policy, endpoint, random) }
+                Broker(id, "${endpoint.host}:${endpoint.port}") { HiveMqTransport(id, policy, endpoint, random) }
             },
         )
     }

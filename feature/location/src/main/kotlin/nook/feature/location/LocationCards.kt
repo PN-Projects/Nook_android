@@ -1,6 +1,8 @@
 package nook.feature.location
 
+import android.content.Context
 import android.text.format.DateFormat
+import android.text.format.DateUtils
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,6 +21,7 @@ import nook.core.designsystem.component.NookCompactButton
 import nook.core.designsystem.component.NookGroup
 import nook.core.designsystem.component.NookListRow
 import nook.core.designsystem.theme.Nook
+import nook.core.protocol.location.ShareMode
 import java.util.Date
 
 /**
@@ -33,15 +36,17 @@ fun LocationBanner(viewModel: LocationViewModel, onOpen: () -> Unit, modifier: M
     LaunchedEffect(own != null) { if (own != null) viewModel.keepVisible() }
     val partnerSharing = state.partner is PartnerView.Sharing
     val interrupted = state.interrupted
-    if (!partnerSharing && listOf(own, state.incoming, interrupted).all { it == null }) return
+    if (!partnerSharing && listOf(own, state.incoming, interrupted, state.find).all { it == null }) return
     Column(modifier, verticalArrangement = Arrangement.spacedBy(Nook.spacing.xs)) {
         if (interrupted != null) InterruptedCard(interrupted, viewModel)
-        if (own != null) {
+        if (own != null) OwnBanner(own, viewModel)
+        if (state.find?.stage == FindView.Stage.Asked) {
             NookBanner(
-                text = stringResource(R.string.location_banner_own, timeText(own.endsAtMillis)),
+                text = stringResource(R.string.location_find_asked),
+                tone = BannerTone.Warning,
                 icon = LocationIcons.Pin,
-                action = stringResource(R.string.location_stop),
-                onAction = viewModel::stop,
+                action = stringResource(R.string.location_banner_open),
+                onAction = onOpen,
             )
         }
         if (partnerSharing) {
@@ -61,6 +66,40 @@ fun LocationBanner(viewModel: LocationViewModel, onOpen: () -> Unit, modifier: M
                 onAction = onOpen,
             )
         }
+    }
+}
+
+/**
+ * This phone's own share in a banner: always with Stop; a Find share stops for both; a long share asks for its daily
+ * confirmation here as well as in the notification (ADR-117).
+ */
+@Composable
+private fun OwnBanner(own: OwnView, viewModel: LocationViewModel) {
+    when {
+        own.mode == ShareMode.Find -> NookBanner(
+            text = stringResource(R.string.location_find_banner),
+            icon = LocationIcons.Pin,
+            action = stringResource(R.string.location_find_stop),
+            onAction = viewModel::stopFind,
+        )
+        own.confirmDue -> {
+            NookBanner(
+                text = stringResource(R.string.location_banner_confirm),
+                tone = BannerTone.Warning,
+                icon = LocationIcons.Pin,
+                action = stringResource(R.string.location_confirm),
+                onAction = viewModel::confirmShare,
+            )
+            Row(Modifier.padding(horizontal = Nook.spacing.md)) {
+                NookCompactButton(stringResource(R.string.location_stop), viewModel::stop)
+            }
+        }
+        else -> NookBanner(
+            text = stringResource(R.string.location_banner_own, timeText(own.endsAtMillis)),
+            icon = LocationIcons.Pin,
+            action = stringResource(R.string.location_stop),
+            onAction = viewModel::stop,
+        )
     }
 }
 
@@ -112,6 +151,23 @@ fun InterruptedCard(interrupted: InterruptedView, viewModel: LocationViewModel, 
     }
 }
 
-/** [millis] (wall clock) as this phone's short time, for "until 18:30". */
+/** [millis] (wall clock) as this phone's short time, for "until 18:30"; with the weekday when it is not today's. */
 @Composable
-internal fun timeText(millis: Long): String = DateFormat.getTimeFormat(LocalContext.current).format(Date(millis))
+internal fun timeText(millis: Long): String = endText(LocalContext.current, millis, System.currentTimeMillis())
+
+/**
+ * An end time for display: the time alone within [SAME_DAY_MILLIS] of [nowMillis], else with the short weekday
+ * ("Fri 18:30"), since a share can last seven days (ADR-117). O(1).
+ */
+internal fun endText(context: Context, millis: Long, nowMillis: Long): String =
+    if (kotlin.math.abs(millis - nowMillis) < SAME_DAY_MILLIS) {
+        DateFormat.getTimeFormat(context).format(Date(millis))
+    } else {
+        DateUtils.formatDateTime(
+            context,
+            millis,
+            DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_ABBREV_WEEKDAY or DateUtils.FORMAT_SHOW_TIME,
+        )
+    }
+
+private const val SAME_DAY_MILLIS = 20L * 60 * 60 * 1_000

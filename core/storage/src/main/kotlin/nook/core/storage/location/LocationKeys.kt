@@ -21,8 +21,20 @@ object LocationKeys {
     const val OWN_POSITION = "location.ownPosition"
 
     /**
+     * "Keep updating when not connected" (ADR-117): while the phones have no session, this phone's own share goes to
+     * the partner's mailbox through the public brokers (encrypted; brokers see size and timing). Off by default.
+     */
+    const val MAILBOX = "location.mailbox"
+
+    /**
+     * What the partner's last session announced about the mailbox path (ADR-117): "0" not spoken, "1" spoken (Caps bits
+     * 31 and 33), "2" spoken with its Companion Link on (bit 24 too), so updates may go to its mailbox. No coordinate.
+     */
+    const val PARTNER_MAILBOX = "location.partnerMailbox"
+
+    /**
      * Rows that end with the pairing (deleted by resetPairingData): a share was consented to for one partner, and the
      * grid offset must not carry over to the next. The two switches and the own-position choice are this phone's own.
      */
-    val PAIRING_SCOPED: List<String> = listOf(OWN_SHARE, GRID_SEED)
+    val PAIRING_SCOPED: List<String> = listOf(OWN_SHARE, GRID_SEED, PARTNER_MAILBOX)
 }

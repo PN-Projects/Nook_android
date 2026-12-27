@@ -2,6 +2,7 @@ package nook.feature.location
 
 import nook.core.protocol.location.LocationCodec
 import nook.core.protocol.location.LocationId
+import nook.core.protocol.location.ShareMode
 import nook.core.protocol.location.SharePrecision
 import java.time.Instant
 import java.time.ZoneId
@@ -11,7 +12,8 @@ import java.time.ZoneId
  * finely and until when, never where. [startedAtMillis] and [endsAtMillis] are wall-clock instants of this phone; the
  * running share also keeps a boot-clock deadline, so changing the clock never lengthens it. [sequenceReserved] is the
  * highest update sequence that may already have been used: after a process death the share continues above it, so
- * the partner never drops a restored share's updates as old.
+ * the partner never drops a restored share's updates as old. [mode] is Live, or Find for Find each other (ADR-117),
+ * which is never written down: it lasts minutes, runs only while both phones are connected, and never resumes.
  */
 data class OwnShare(
     val id: LocationId,
@@ -19,6 +21,7 @@ data class OwnShare(
     val startedAtMillis: Long,
     val endsAtMillis: Long,
     val sequenceReserved: Long,
+    val mode: ShareMode = ShareMode.Live,
 ) {
     override fun toString(): String = "OwnShare($precision, redacted)"
 }
@@ -57,11 +60,23 @@ object OwnShareCodec {
     private const val MAX_LENGTH = 128
 }
 
-/** The durations of this part (LOCATION_SHARING.md section 2.1, ADR-106 item 9). */
+/** The durations (LOCATION_SHARING.md section 2.1, ADR-106 item 9, ADR-117). */
 object ShareLimits {
-    /** Part 1 stops at 24 hours: longer shares need the daily re-confirmation, which is not built yet. */
-    const val MAX_SHARE_MILLIS = 24L * 60 * 60 * 1_000
+    /** The longest single share: seven days, extend included (ADR-117). */
+    const val MAX_SHARE_MILLIS = 7L * 24 * 60 * 60 * 1_000
     const val MIN_SHARE_MILLIS = 60_000L
+
+    /** A share is confirmed with a tap at least this often, or it ends (shares longer than a day, ADR-117). */
+    const val CONFIRM_EVERY_MILLIS = 24L * 60 * 60 * 1_000
+
+    /** The notification reminds, and asks for the confirmation, this long after the last one (or the start). */
+    const val REMIND_EVERY_MILLIS = 12L * 60 * 60 * 1_000
+
+    /** Find each other: at most 15 minutes (FR-LOC-8). */
+    const val FIND_MILLIS = 15L * 60 * 1_000
+
+    /** An unanswered Find invitation lapses after this. */
+    const val FIND_INVITE_LIFETIME_MILLIS = 2L * 60 * 1_000
 
     /** A request or an unanswered invitation lapses after this. */
     const val REQUEST_LIFETIME_MILLIS = 5L * 60 * 1_000
@@ -73,13 +88,15 @@ object ShareLimits {
     const val SEQUENCE_BLOCK = 256L
 }
 
-/** The presets of section 2.1 that this part offers. */
+/** The presets of section 2.1. Longer than a day needs a confirmation tap every day (ADR-117). */
 enum class DurationPreset(val millis: Long?) {
     Minutes15(15L * 60_000),
     Hour1(60L * 60_000),
     Hours4(4L * 60 * 60_000),
     Hours8(8L * 60 * 60_000),
     Hours24(24L * 60 * 60_000),
+    Days3(3L * 24 * 60 * 60_000),
+    Days7(7L * 24 * 60 * 60_000),
 
     /** Until the next local midnight (at least one minute, at most 24 hours). */
     UntilMidnight(null),

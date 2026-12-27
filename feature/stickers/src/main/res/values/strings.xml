@@ -47,6 +47,13 @@
     <string name="stickers_tool_draw">Draw</string>
     <string name="stickers_tool_text">Text</string>
     <string name="stickers_tool_outline">Outline</string>
+    <!-- ADR-122: the drawing colours, named for TalkBack. -->
+    <string name="stickers_color_white">White</string>
+    <string name="stickers_color_black">Black</string>
+    <string name="stickers_color_rose">Rose</string>
+    <string name="stickers_color_yellow">Yellow</string>
+    <string name="stickers_color_blue">Blue</string>
+    <string name="stickers_color_plum">Plum</string>
     <string name="stickers_undo">Undo</string>
     <string name="stickers_redo">Redo</string>
     <string name="stickers_text_hint">Words or emoji</string>

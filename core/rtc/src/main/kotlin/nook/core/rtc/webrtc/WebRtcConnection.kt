@@ -13,6 +13,8 @@ import nook.core.rtc.PathKind
 import nook.core.rtc.RtcConnection
 import nook.core.rtc.RtcEvents
 import nook.core.rtc.TransportState
+import nook.core.rtc.quality.AudioPath
+import nook.core.rtc.quality.AudioProcessing
 import nook.core.rtc.quality.AudioProfile
 import nook.core.rtc.quality.QualityTarget
 import nook.core.rtc.quality.StatEntry
@@ -61,8 +63,9 @@ import org.webrtc.IceCandidate as NativeCandidate
  * - **Back-pressure:** [send] refuses when a channel's buffered amount is over its limit (256 KiB for small
  *   channels, 1 MiB for bulk), so bulk data can never starve control and chat (call quality: audio first).
  * - **Media:** one audio track always; a camera track when [MediaOptions.video], otherwise a receive-only video
- *   transceiver so the partner's camera still shows. Hardware echo cancellation and noise suppression when the
- *   device has them. Turning the camera off stops capture, so the camera is released, not just muted.
+ *   transceiver so the partner's camera still shows. Hardware echo cancellation and noise suppression only when
+ *   the per-device list chooses them and the device has them (ADR-123); otherwise WebRTC's software path.
+ *   Turning the camera off stops capture, so the camera is released, not just muted.
  * - **Frame encryption (ADR-062):** every sender and receiver gets an enabled [MediaFrameProtection] cryptor before
  *   the first offer, and again after every remote description (a transceiver the partner's offer creates is
  *   protected before any of its frames can flow), so no audio or video frame is ever sent or played without the
@@ -85,6 +88,7 @@ internal class WebRtcConnection private constructor(
     private val events: RtcEvents,
     private val local: ProxySink,
     private val remote: ProxySink,
+    private val processing: AudioProcessing,
 ) : RtcConnection {
     private lateinit var factory: PeerConnectionFactory
     private lateinit var audioDevice: JavaAudioDeviceModule
@@ -131,8 +135,9 @@ internal class WebRtcConnection private constructor(
         audioProfile = media.audioProfile
         videoCodecs = media.videoCodecs
         audioDevice = JavaAudioDeviceModule.builder(context)
-            .setUseHardwareAcousticEchoCanceler(JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported())
-            .setUseHardwareNoiseSuppressor(JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported())
+            // ADR-123: the per-device list decides; an unlisted phone uses WebRTC's software path for both.
+            .setUseHardwareAcousticEchoCanceler(processing.echo == AudioPath.Hardware)
+            .setUseHardwareNoiseSuppressor(processing.noise == AudioPath.Hardware)
             .createAudioDeviceModule()
         factory = PeerConnectionFactory.builder()
             .setAudioDeviceModule(audioDevice)
@@ -301,6 +306,8 @@ internal class WebRtcConnection private constructor(
         textureHelper = helper
         videoSource = source
         capturing = false
+        // ADR-123: the ring light needs to know the camera faces the person; unknown never counts as front.
+        local.meter?.facing(enumerator.isFrontFacing(name))
         videoTrack = factory.createVideoTrack(VIDEO_TRACK_ID, source).also {
             it.setEnabled(false)
             it.addSink(local)
@@ -466,7 +473,19 @@ internal class WebRtcConnection private constructor(
     }
 
     override fun switchCamera() {
-        if (!closed && capturing) capturer?.switchCamera(null)
+        if (closed || !capturing) return
+        val camera = capturer ?: return
+        // While the switch runs the facing is unknown, so the ring light goes out until the new camera is known.
+        local.meter?.facing(null)
+        camera.switchCamera(
+            object : CameraVideoCapturer.CameraSwitchHandler {
+                override fun onCameraSwitchDone(isFrontCamera: Boolean) {
+                    if (!closed) local.meter?.facing(isFrontCamera)
+                }
+
+                override fun onCameraSwitchError(errorDescription: String?) = Unit
+            },
+        )
     }
 
     override fun setSpeakerphone(enabled: Boolean) {
@@ -560,6 +579,7 @@ internal class WebRtcConnection private constructor(
         if (closed) return
         closed = true
         local.target = null
+        local.meter?.reset()
         remote.target = null
         // Each native step is isolated (security review): one that throws never leaves the microphone or the
         // camera held by skipping the steps after it. Capture is silenced first, before any disposal.
@@ -711,6 +731,8 @@ internal class WebRtcConnection private constructor(
         private val SENT_VIDEO_CODECS = listOf("VP8", "VP9")
         private const val OPUS = "opus"
 
+        // The engine's parts for one connection: a holder class would only move the same list elsewhere.
+        @Suppress("LongParameterList")
         fun open(
             context: Context,
             egl: EglBase,
@@ -719,8 +741,9 @@ internal class WebRtcConnection private constructor(
             events: RtcEvents,
             local: ProxySink,
             remote: ProxySink,
+            processing: AudioProcessing,
         ): WebRtcConnection? {
-            val connection = WebRtcConnection(context, egl, events, local, remote)
+            val connection = WebRtcConnection(context, egl, events, local, remote, processing)
 
             // Native setup can throw on broken devices (no audio, camera in use): fail this call, never the app.
             @Suppress("TooGenericExceptionCaught")

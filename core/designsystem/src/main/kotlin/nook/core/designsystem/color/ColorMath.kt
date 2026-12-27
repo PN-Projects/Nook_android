@@ -86,7 +86,46 @@ object ColorMath {
         return if (contrast(WHITE, background) >= contrast(INK, background)) WHITE else INK
     }
 
+    /**
+     * Returns [foreground] adjusted until it reaches [minimum] against every one of [backgrounds] (ADR-122). A theme's
+     * surfaces sit on one side of mid-grey (all dark or all light), so moving the colour away from the background it
+     * contrasts least with also moves it away from the others. Bounded: at most `backgrounds.size + 1` passes of
+     * [ensureContrast], each O(40) steps, then white or near-black, whichever contrasts more with the worst background.
+     */
+    fun ensureContrastOnAll(foreground: Int, backgrounds: List<Int>, minimum: Double = AA_TEXT): Int {
+        if (backgrounds.isEmpty()) return foreground
+        var color = foreground
+        repeat(backgrounds.size + 1) {
+            val worst = backgrounds.minBy { contrast(color, it) }
+            if (contrast(color, worst) >= minimum) return color
+            color = ensureContrast(color, worst, minimum)
+        }
+        val worst = backgrounds.minBy { contrast(color, it) }
+        if (contrast(color, worst) >= minimum) return color
+        return if (contrast(WHITE, worst) >= contrast(INK, worst)) WHITE else INK
+    }
+
     private const val BACKGROUND_MIDPOINT = 0.18
+
+    /** The ink drawn on accent fills (badges, avatars, switch thumbs): white or this near-black. */
+    const val ACCENT_INK = 0x141414
+
+    /** White or [ACCENT_INK], whichever contrasts more with [background] (packed 0xRRGGBB). O(1). */
+    fun inkFor(background: Int): Int =
+        if (contrast(WHITE, background) >= contrast(ACCENT_INK, background)) WHITE else ACCENT_INK
+
+    /**
+     * Opaque black at [alpha] (0..1) composited over [background]: what a scrim looks like over a picture. Each
+     * channel is scaled by (1 - alpha) and rounded. O(1).
+     */
+    fun blackOver(alpha: Float, background: Int): Int {
+        val keep = 1.0 - alpha.coerceIn(0f, 1f)
+        return rgb(
+            Math.round(red(background) * keep).toInt(),
+            Math.round(green(background) * keep).toInt(),
+            Math.round(blue(background) * keep).toInt(),
+        )
+    }
 
     private fun linear(channel: Int): Double {
         val c = channel / CHANNEL_MAX

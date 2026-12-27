@@ -2,6 +2,64 @@
 
 All notable changes, one section per milestone (docs/ROADMAP.md). Generated code requires human review; nothing here is production-ready until the release plan in SECURITY_AND_THREAT_MODEL.md is complete.
 
+## Intimacy Mode, Part 2 (2026-12-25)
+
+### Added
+- **A private call in Just us** (ADR-121, INTIMACY_MODE.md section 3.6). Ask for a private call inside Just us; it starts on both phones only once your partner joins. It is a Private call: screens protected from screenshots, no notification, no snapshot and nothing added to your call history. Both phones show Pause and Stop over the call the whole time: Pause turns both cameras off at once and hides both pictures until the person who paused resumes; Stop ends the call. Your camera starts off unless you choose, "Lights low" dims the screen and keeps video quality up in a dark room, and "End and lock" hangs up and locks Just us in one step.
+- **Our gallery** (ADR-121, section 3.7). Take a photo with Nook's own camera or choose one, hide faces (found on your phone by Android's own detector) or brush over anything with Blur or Cover, then keep it in Just us or send it to your partner's. Photos are kept only in Just us under its own key, never in your phone's gallery, Nook's vault or the chat; location, device and time details are removed; a photo opens only while you hold it; delete destroys its key.
+- **Our cards** (ADR-121, section 3.4). Write your own question cards at any level, or import a deck from a text file on your phone, and play them together like the built-in cards. They are sealed so only your two phones can read them; a deck that marks cards graphic or explicit is not imported.
+
+### Fixed
+- **While incoming media is paused, photos from your partner in Our gallery stay sealed and unopened on this phone** (ADR-121 amendment 2). The gallery page now says so. Your own sent photos show whether they arrived once you turn the pause off.
+- **A private call that could not start as private is hung up**, and the activity stops for both of you, instead of continuing as an ordinary call.
+- **A photo you declined is not offered again** if removing it was interrupted, and your partner sees "Not delivered" for it.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The call screen with the consent bar, the in-app camera, the photo picker, face finding and the screen dimming have not been seen on a device.
+
+## Live Location, Part 2 (2026-12-25)
+
+### Added
+- **Keep updating when not connected** (ADR-117, FR-LOC-5). A new switch on the Location screen, off by default. With it on, while your phones are not connected, your share goes through the public relays as encrypted messages of one fixed size, sealed with the mailbox ratchet (a new key for every update), every 30 to 60 seconds while you move and every 3 to 5 minutes when you are still (Approximate every 3 minutes and City every 5, whatever you do), and only while your phone is unlocked. Only the latest one waits on a relay, and only until the share ends; it is cleared when you stop or the share ends. Your partner sees it as "Last seen 4 minutes ago", if their "Ring when Nook is closed" is on. It goes only to a partner whose Nook supports it (Caps bit 33, mailbox kind 14).
+- **Shares up to 7 days** (LOCATION_SHARING.md section 2.1). New 3-day and 7-day choices and a custom length up to 7 days. Past a day, Nook asks you every day to keep sharing: from 12 hours after the start or your last answer, the notification and the banner show "Keep sharing", and the share ends if you do not tap it within the day. Restarting Nook or the phone does not reset that day.
+- **Find each other** (FR-LOC-8). For meeting up: one of you asks, the other agrees, and then you both share your exact location for up to 15 minutes. The screen shows an arrow, the distance, and "Getting closer" or "Getting farther", with a gentle vibration for each change (none with reduce motion). Either of you can stop it for both, and it ends for both when the time runs out or the connection drops.
+
+### Fixed (security re-review, ADR-117 amendment 2)
+- **Clearing a relay's copy survives a restart.** If a relay was unreachable when your share ended and Nook was closed before it came back, its copy of your last update could stay until it expired by itself (up to a day). Nook now notes, before each update goes, which relays may keep a copy (no location, only the relay and the topic name it used), and clears it the next time Nook runs, on any later day and even while your phone is locked. It never forgets one early when the clock changes, and an update still on its way when you stop is waited for, so the clear always comes last.
+- **The clearing starts as soon as Nook's process starts**, even if nobody opens the app and the phone stays locked, rather than waiting for the Location screen. A relay list you edited no longer sends a clear to the wrong relay, and the stop message still reaches your partner when its copy on the relay could not be recorded.
+- **Nook does nothing in the background for location while nothing is shared**: it no longer wakes every second, and it checks your location permission only when a screen needs it. If its small location record cannot be read or written for a moment, Nook tries again by itself rather than waiting for you to open the app.
+- **An ended share stays ended on your partner's side after a restart.** A copy of an old update that arrives late through the relays is no longer shown as "Last seen" once that share stopped, expired or you stopped seeing it, even after Nook restarted.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones, and not against the real public relays' retained messages.
+
+## Call Quality: Objective Metrics, Audio Processing List and Ring Light (2026-12-25)
+
+### Added
+- **Ring light** (ADR-123, FR-QUAL-9). In a dim room during a video call with your front camera, a "Ring light" chip appears. Turn it on and your screen goes to full brightness with a soft white glow around its edges and your own picture, to light your face. It is off at the start of every call, appears without fading if you reduce motion, and is never offered in a Private or Sleep call. The light level is read from your own camera once a second, kept only in memory, and never sent.
+- **Voice clean-up per phone** (FR-QUAL-10). Echo cancelling, noise reduction and level control now use the same built-in software on every phone unless a bundled, tested list names your phone for its own hardware. The list ships empty for now, because no phone has been through the lab yet. The Quality Lab shows which one your call uses.
+- **Objective metric harness** (CALL_QUALITY.md section 7). `./gradlew :core:rtc:callQualityMetrics` computes PSNR and SSIM for each video ladder step, segmental SNR and an ITU-T G.107 E-model MOS estimate for speech under packet loss, and the adaptation's behaviour over the network chaos matrix, into docs/perf/call-quality-metrics.md. It can also compare recordings from two phones. It uses synthetic material and no codec, so its numbers are upper bounds and stand-ins, not device results.
+- **Adaptation review.** A property test now holds the call's quality adaptation to a few changes a minute on every chaos profile. It found that video could stay paused for good after a 20-second network outage; video now comes back within a minute.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. No call-quality target has been measured on a phone, and the ring light's look and thresholds have not been seen on a device.
+
+## Interface Polish and Accessibility (2026-12-25)
+
+### Added
+- **Your phone's "Remove animations" now reaches every screen** (ADR-122). Fades, jumps, the swipe's spring and the new loading pulse all go still when it is on, and they follow a change without restarting Nook.
+- **Readable colours everywhere.** Coloured text (section headers, "typing...", "Replying to", dates and labels in your partner colours, danger and warning lines) now reaches the WCAG 2.1 AA contrast for normal text on every surface, in every theme and with every pair of partner colours. Some colours are a touch lighter or darker as a result. Text over photos and the film sits on a slightly darker shade, so it stays readable over a white picture.
+- **The conversation.** A "New messages" line shows where the messages you had not read begin. Swiping a message to reply now resists a little past the reply point, and the reply arrow lights up when letting go will reply. The jump-to-newest button tells TalkBack how many messages are unread. While the conversation opens, soft placeholders show instead of "Say hello".
+- **The vault** has the same header as every other page, a proper empty state, placeholders while it loads, and a "Try again" when it cannot open (before, a failure looked like an empty vault).
+- **Our space** uses the same header and rows as Settings.
+- **Back gestures** on Android 14 and later preview going back: the page shrinks a little as you swipe and returns if you change your mind.
+- **The keyboard** no longer covers the connection fields in Settings, the statements in Two truths and a lie, or your notes in "Just us".
+- **Sticker colours** are bigger targets and have names for TalkBack.
+- Accessibility tests for the five most-used screens (every control named, every target at least 48 dp, nothing cut off at twice the text size), and a contrast test computed from the theme colours.
+
+### Not verified
+- Checked in JVM tests only; not on emulators or real phones. The screen tests are instrumented tests: they were compiled, not run, since no device was available.
+
 ## Listen Together and Look at Photos Together (2026-12-25)
 
 ### Added

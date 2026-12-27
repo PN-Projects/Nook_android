@@ -1,0 +1,10 @@
+profile	settled_step	settled_share	max_video_changes_per_min	max_flips_per_min	max_settled_flips_per_10min	median_audio_kbps	mean_loss_percent	settled_step_ssim	emodel_mos
+Normal	Fhd	1.00	1	0	0	40	0.00	1.0000	4.32
+Delay150	Hd	0.63	1	0	0	40	0.00	0.9923	3.71
+Loss5	Tiny	1.00	4	0	0	32	5.00	0.9084	3.75
+Loss10	Paused	1.00	5	0	0	32	10.00	-	3.21
+Cap1	Sd	1.00	1	0	0	32	0.83	0.9641	4.23
+Cap3	Hd	1.00	0	0	0	32	0.83	0.9923	4.23
+AsymmetricUplink	Tiny	1.00	1	0	0	40	0.45	0.9084	4.27
+Outage20	Fhd	1.00	5	2	0	40	0.00	1.0000	4.32
+Handover	Hd	1.00	1	1	0	40	0.16	0.9923	4.26

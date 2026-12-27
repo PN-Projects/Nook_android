@@ -8,7 +8,7 @@ This extends UX_SPEC.md with the couple-specific visual identity and the full as
 Two overlapping circles (a soft lens shape where they meet) are the visual signature: avatar pair in the header, the loading indicator, the empty-state ornament, the app icon family and the connection indicator. When the partners are connected the circles slide together; when apart they sit separated by a thin dotted line that shortens as the countdown to the next visit approaches.
 
 ### 1.2 Two colors, one blend
-Each partner chooses a personal accent from a curated set of twelve harmonized hues. Messages, reactions and cursors use the author's accent. Shared surfaces (the Room hero, countdown ring, call controls, sealed envelopes) use a smooth blend of both accents. All combinations must pass contrast checks automatically; the system adjusts lightness to keep text accessible.
+Each partner chooses a personal accent from a curated set of twelve harmonized hues. Messages, reactions and cursors use the author's accent. Shared surfaces (the Room hero, countdown ring, call controls, sealed envelopes) use a smooth blend of both accents. All combinations must pass contrast checks automatically; the system adjusts lightness to keep text accessible: each accent and the blend reach 4.5:1 (WCAG 2.1 AA for normal text) on the background, surface and raised surface of every theme, since they are drawn as text as well as fills (ADR-122).
 
 ### 1.3 Themes
 Ember Night (default dark), Moonlit (cool dark), Rose Dawn (light), Sunset (warm dark with golden accents), and Midnight Black (true black for OLED and sleep call). A Time-aware theme (P2) shifts warmth by the user's local evening.

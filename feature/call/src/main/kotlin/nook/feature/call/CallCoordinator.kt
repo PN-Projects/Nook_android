@@ -164,7 +164,13 @@ class CallCoordinator(
     private val textsOn: () -> Boolean = { false },
     /** ADR-084: keeps a session that is up while something is on its way after Nook leaves the screen. */
     private val delivery: DeliveryHold? = null,
-
+    /**
+     * ADR-121: an outside consent hold (Intimacy Mode's Pause, through CallConsentGate) may forbid the camera; a
+     * request to turn it on is then ignored. Turning it off is always allowed.
+     */
+    private val cameraAllowed: () -> Boolean = { true },
+    /** ADR-121: false while the call must keep no session-log row (an Intimacy call, like a Private call's notes). */
+    private val recorded: () -> Boolean = { true },
 ) : QualityControls, ChatTransport, TransferTransport, WatchTransport, OverlayTransport, LocationTransport {
     /** The signaling stack of one listening period; everything here is zeroed or closed by [close]. */
     private class Listening(
@@ -251,6 +257,9 @@ class CallCoordinator(
     private var callStartedAt: Long? = null
     private var callPath: PathKind = PathKind.Unknown
 
+    /** Whether the current call must keep no session-log row, as decided when it connected (ADR-121). */
+    private var callUnrecorded = false
+
     private val manager = PeerSessionManager(
         scope = scope,
         signaling = port,
@@ -267,15 +276,16 @@ class CallCoordinator(
         // Shared sync (ADR-066), attachments (ADR-068), stickers (ADR-070), history checks (ADR-071), restore
         // (ADR-072), restored media (ADR-073), Watch Together in both modes (ADR-075, ADR-076), together signals
         // (ADR-087), live reactions (ADR-090), capture notices (ADR-101), restored shared collections (ADR-103),
-        // buddy backup (ADR-104), live location (ADR-106), on-screen text over a film (ADR-113, bit 32: minor-2
-        // partners only), listen and look together (ADR-118, bit 34) and the call extras (ADR-119, bit 35): all ride
-        // the session's own channels.
+        // buddy backup (ADR-104), live location (ADR-106; part 2's mailbox path and Find each other, ADR-117, bit 33,
+        // the mailbox path riding the mailbox), on-screen text over a film (ADR-113, bit 32: minor-2 partners only),
+        // listen and look together (ADR-118, bit 34) and the call extras (ADR-119, bit 35): all ride the session's
+        // own channels.
         localFeatures = ProtocolFeatures.SHARED_SYNC or ProtocolFeatures.ATTACHMENTS or ProtocolFeatures.STICKERS or
             ProtocolFeatures.HISTORY or ProtocolFeatures.RESTORE or ProtocolFeatures.RESTORE_MEDIA or
             ProtocolFeatures.WATCH or ProtocolFeatures.WATCH_STREAM or ProtocolFeatures.TOGETHER or
             ProtocolFeatures.OVERLAY or ProtocolFeatures.CAPTURE_NOTICE or ProtocolFeatures.RESTORE_SHARED or
-            ProtocolFeatures.BUDDY or ProtocolFeatures.LOCATION or ProtocolFeatures.OVERLAY_TEXT or
-            ProtocolFeatures.LISTEN_VIEW or ProtocolFeatures.CALL_EXTRAS,
+            ProtocolFeatures.BUDDY or ProtocolFeatures.LOCATION or ProtocolFeatures.LOCATION_MAILBOX or
+            ProtocolFeatures.OVERLAY_TEXT or ProtocolFeatures.LISTEN_VIEW or ProtocolFeatures.CALL_EXTRAS,
         statusFeatures = {
             when {
                 !alertsOn() -> 0L
@@ -610,7 +620,11 @@ class CallCoordinator(
 
     fun setMicrophone(on: Boolean) = manager.setMicrophone(on)
 
-    fun setCamera(on: Boolean) = manager.setCamera(on)
+    /** Turns the camera on or off; "on" is ignored while a consent hold forbids it (ADR-121). */
+    fun setCamera(on: Boolean) {
+        if (on && !cameraAllowed()) return
+        manager.setCamera(on)
+    }
 
     fun switchCamera() = manager.switchCamera()
 
@@ -927,10 +941,15 @@ class CallCoordinator(
             view.state == PeerState.Connected && started == null -> {
                 callStartedAt = view.connectedAtMillis ?: clock.nowEpochMillis()
                 callPath = view.path
+                callUnrecorded = !recorded()
             }
             view.state == PeerState.Connected -> if (view.path != PathKind.Unknown) callPath = view.path
             started != null && !view.state.isActive() -> {
                 callStartedAt = null
+                // ADR-121: an Intimacy call keeps no record; unrecorded at its start or at its end is enough.
+                val unrecorded = callUnrecorded || !recorded()
+                callUnrecorded = false
+                if (unrecorded) return
                 val entry = SessionLogEntity(
                     startAt = started,
                     endAt = clock.nowEpochMillis(),

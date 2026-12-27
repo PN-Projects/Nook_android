@@ -16,6 +16,7 @@ import nook.app.pip.PipBlank
 import nook.app.pip.PipHost
 import nook.app.root.AppRoot
 import nook.core.common.log.NookLogger
+import nook.core.designsystem.motion.rememberSystemReduceMotion
 import nook.core.designsystem.pip.LocalPictureInPicture
 import nook.core.designsystem.secure.CaptureWatch
 import nook.core.designsystem.secure.SecureWindow
@@ -23,6 +24,7 @@ import nook.core.designsystem.secure.SensitiveClipboard
 import nook.core.designsystem.theme.NookTheme
 import nook.core.rtc.webrtc.CallVideo
 import nook.feature.call.CallCoordinator
+import nook.feature.call.mode.CallConsentGate
 import nook.feature.call.mode.CallModes
 import nook.feature.lock.AppLockController
 import nook.feature.lock.BiometricAuthenticator
@@ -68,6 +70,9 @@ class MainActivity : FragmentActivity() {
     lateinit var callModes: CallModes
 
     @Inject
+    lateinit var callConsent: CallConsentGate
+
+    @Inject
     lateinit var callVideo: CallVideo
 
     @Inject
@@ -96,10 +101,11 @@ class MainActivity : FragmentActivity() {
         lifecycleScope.launch {
             lockController.state.collect { state -> if (state == LockState.Unlocked) recentsGuard.release() }
         }
-        val pip = PipHost(this, lockController, callCoordinator, callModes, callVideo, watchCoordinator)
+        val pip = PipHost(this, lockController, callCoordinator, callModes, callVideo, watchCoordinator, callConsent)
         pip.start()
         setContent {
-            NookTheme {
+            // ADR-122: the system's "Remove animations" reaches every screen through Nook.motion.reduceMotion.
+            NookTheme(reduceMotion = rememberSystemReduceMotion()) {
                 // ADR-111: start-up is fully drawn when the lock screen shows; an unlocked start reports it when the
                 // conversation's first window is on screen (ChatScreen), so the measured start includes that read.
                 val lock by lockController.state.collectAsStateWithLifecycle()

@@ -8,12 +8,14 @@ import org.gradle.api.JavaVersion
 import org.gradle.api.Project
 import org.gradle.api.artifacts.VersionCatalog
 import org.gradle.api.artifacts.VersionCatalogsExtension
+import org.gradle.api.tasks.testing.Test
 import org.gradle.kotlin.dsl.configure
 import org.gradle.kotlin.dsl.dependencies
 import org.gradle.kotlin.dsl.getByType
 import org.gradle.kotlin.dsl.withType
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask
+import java.time.Duration
 
 /** Single place for SDK levels. See ADR-013 (minimum API) and ADR-030 (target API). */
 internal object NookSdk {
@@ -58,8 +60,15 @@ internal fun Lint.configureNookLint(project: Project) {
     lintConfig = project.rootProject.file("config/lint/lint.xml")
 }
 
-/** Kotlin compiler warnings are errors in every module. */
+/**
+ * A hung test must fail its task, not stall a build until the CI job's own limit (the v0.46.0 release sat silent for
+ * 75 minutes). A module's whole JVM test task normally finishes in well under 5 minutes; 20 is the bound.
+ */
+private val TEST_TASK_LIMIT: Duration = Duration.ofMinutes(20)
+
+/** Kotlin compiler warnings are errors in every module, and every test task is time-bounded. */
 internal fun Project.configureKotlinCompilerStrictness() {
+    tasks.withType<Test>().configureEach { timeout.set(TEST_TASK_LIMIT) }
     tasks.withType<KotlinCompilationTask<*>>().configureEach {
         // JVM unit-test compilations only (compileTestKotlin, compileDebugUnitTestKotlin); androidTest has no Kotest.
         val isUnitTestCompilation = name.contains("Test") && !name.contains("AndroidTest")

@@ -106,6 +106,7 @@ class MailboxCodecTest {
             MailboxCodec.CANCEL,
             MailboxCodec.WAITING,
             MailboxCodec.SMALL_CHAT,
+            MailboxCodec.LOCATION,
         )
         (listOf(0, 256) + defined).forEach { kind ->
             assertThrows(IllegalArgumentException::class.java) { MailboxMessage.Reserved(kind, 0) }
@@ -207,6 +208,7 @@ internal object MailboxGenerators {
             val size = if (part == parts - 1) random.nextInt(1, MailboxCodec.MAX_CHUNK + 1) else MailboxCodec.MAX_CHUNK
             MailboxMessage.SmallChat(seed, random.nextBytes(16), part, parts, random.nextBytes(size))
         },
+        Arb.long().map { seed -> MailboxMessage.Location(seed, LocationPartTwoWireTest.mailboxPayload(seed)) },
     )
 
     val frame: Arb<MailboxFrame> = Arb.long().map { seed ->
@@ -231,5 +233,6 @@ internal object MailboxGenerators {
         add(MailboxCodec.encodeMessage(MailboxMessage.Nudge(2)))
         add(MailboxCodec.encodeMessage(MailboxMessage.Waiting(3)))
         add(MailboxCodec.encodeMessage(MailboxMessage.SmallChat(5, ByteArray(16) { 6 }, 1, 2, ByteArray(9) { 7 })))
+        add(MailboxCodec.encodeMessage(MailboxMessage.Location(6, LocationPartTwoWireTest.mailboxPayload(6))))
     }
 }

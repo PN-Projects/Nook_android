@@ -1,5 +1,8 @@
 package nook.core.rtc.quality
 
+import kotlin.math.ceil
+import kotlin.math.ln
+
 /**
  * In-call adaptation (CALL_QUALITY.md sections 3.2, 4.3 and 5; FR-QUAL-3, FR-QUAL-4, FR-QUAL-6). Fed one
  * [QualitySample] a second, it picks the video ladder rung and the audio bitrate the senders should use. The
@@ -19,8 +22,9 @@ package nook.core.rtc.quality
  *   probe the next one ([QualityTarget.videoMaxBps]); paused video is resumed by trying when the estimate is only
  *   an echo of the audio being sent ([APP_LIMITED_FACTOR]), because then it cannot prove anything; and for
  *   [WARMUP_MS] after the call starts and after each up-step a low estimate (still ramping up) lowers nothing; loss
- *   and round trip still do. These rules follow libwebrtc's documented behaviour and need measuring on real phones
- *   (CALL_QUALITY.md section 7); unit tests cannot show the library's estimate.
+ *   and round trip still do. A resume that was only tried waits as long as the library's ramp needs (ADR-123).
+ *   These rules follow libwebrtc's documented behaviour and need measuring on real phones (CALL_QUALITY.md
+ *   section 7); unit tests cannot show the library's estimate.
  * - The ceiling from the person's preset, the network kind, the codec, heat and Stream mode applies at once.
  * - Audio escalates within its profile only after [AUDIO_UP_SECONDS] healthy seconds and drops at once on
  *   sustained loss (section 3.2).
@@ -108,8 +112,12 @@ class AdaptationController(conditions: QualityConditions = QualityConditions(), 
         goodRun = if (healthy) goodRun + 1 else 0
         when {
             badRun >= DOWN_SAMPLES -> stepDown(trusted, sample.atMillis)
-            goodRun >= upHold && next != step && next.atOrBelow(ceiling()) ->
-                stepUp(next, sample.atMillis, proven = budget != null && budget >= next.minBps * UP_MARGIN)
+            goodRun >= upHold && next != step && next.atOrBelow(ceiling()) -> stepUp(
+                next,
+                sample.atMillis,
+                proven = budget != null && budget >= next.minBps * UP_MARGIN,
+                available = sample.availableOutgoingBps,
+            )
         }
     }
 
@@ -155,12 +163,29 @@ class AdaptationController(conditions: QualityConditions = QualityConditions(), 
         restartVideoRuns()
     }
 
-    private fun stepUp(next: VideoStep, atMillis: Long, proven: Boolean) {
+    private fun stepUp(next: VideoStep, atMillis: Long, proven: Boolean, available: Int?) {
         triedResume = step == VideoStep.Paused && !proven
         step = next
         lastUpAt = atMillis
-        warmUntil = atMillis + WARMUP_MS
+        warmUntil = atMillis + if (triedResume) resumeWarmupMs(next, available) else WARMUP_MS
         restartVideoRuns()
+    }
+
+    /**
+     * ADR-123: how long a resume that was only tried (the estimate echoed the audio) gives the estimate to ramp up
+     * before a low estimate may pause video again. libwebrtc raises its estimate by at most about [LIBRARY_RAMP] a
+     * second without probing, so from an echo of the audio it needs this long to reach what [next] needs; with the
+     * plain [WARMUP_MS] the chaos harness showed video never returning after an outage on a fast link (the estimate
+     * could not climb in time, and each failed try doubled the wait). Loss or a long round trip still end the
+     * warm-up at once, so a link too small for video still pauses within seconds (rule 16). O(1).
+     */
+    private fun resumeWarmupMs(next: VideoStep, available: Int?): Long {
+        val have = available ?: return WARMUP_MS
+        val need = startEstimateBps(next, conditions)
+        if (have >= need) return WARMUP_MS
+        if (have <= 0) return MAX_RESUME_WARMUP_MS
+        val seconds = ceil(ln(need.toDouble() / have) / ln(LIBRARY_RAMP)).toLong()
+        return ((seconds + RAMP_MARGIN_SECONDS) * MILLIS_PER_SECOND).coerceIn(WARMUP_MS, MAX_RESUME_WARMUP_MS)
     }
 
     /** An up-step that held through the reversal window proves the link: the hold returns to its base. */
@@ -222,6 +247,15 @@ class AdaptationController(conditions: QualityConditions = QualityConditions(), 
         const val REVERSAL_WINDOW_MS = 120_000L
         const val WARMUP_MS = 6_000L
 
+        /**
+         * ADR-123: the most a tried resume waits for the estimate to ramp. The ramp is libwebrtc's documented
+         * multiplicative increase (about 8 percent a second, draft-ietf-rmcat-gcc-02 section 5.5) plus a margin.
+         */
+        const val MAX_RESUME_WARMUP_MS = 30_000L
+        const val LIBRARY_RAMP = 1.08
+        const val RAMP_MARGIN_SECONDS = 2L
+        private const val MILLIS_PER_SECOND = 1_000L
+
         /** libwebrtc's estimate stays within about 1.5 times what is acknowledged plus 10 kbps (with slack). */
         const val APP_LIMITED_FACTOR = 1.6
         const val APP_LIMITED_SLACK_BPS = 15_000
@@ -235,7 +269,7 @@ class AdaptationController(conditions: QualityConditions = QualityConditions(), 
 
         /** The smallest estimate whose video budget holds [step]'s minimum (one bit of margin for rounding). */
         fun startEstimateBps(step: VideoStep, conditions: QualityConditions): Int =
-            kotlin.math.ceil(step.minBps / VIDEO_SHARE).toInt() + 1 + conditions.audio.maxBps
+            ceil(step.minBps / VIDEO_SHARE).toInt() + 1 + conditions.audio.maxBps
 
         /** The highest rung allowed by [conditions] (CALL_QUALITY.md sections 4.2 to 4.4 and 5). */
         fun ceilingOf(conditions: QualityConditions): VideoStep {

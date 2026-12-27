@@ -36,6 +36,7 @@ import nook.core.rtc.PeerState
 import nook.core.rtc.webrtc.CallVideo
 import nook.feature.call.CallCoordinator
 import nook.feature.call.CallPresence
+import nook.feature.call.mode.CallConsentGate
 import nook.feature.call.mode.CallMode
 import nook.feature.call.mode.CallModes
 import nook.feature.call.presence
@@ -78,6 +79,8 @@ internal class PipHost(
     private val modes: CallModes,
     private val video: CallVideo,
     private val watch: WatchCoordinator,
+    /** ADR-121: an Intimacy call's Pause veils the partner's picture; PiP never shows it, Private or not. */
+    private val gate: CallConsentGate,
 ) {
     /**
      * Read by the composition as LocalPictureInPicture: the picture-in-picture form (no chrome, the screens under a
@@ -143,6 +146,7 @@ internal class PipHost(
                 DiscreetMode.on,
                 DialogWindows.open,
                 video.remoteFrameSize,
+                gate.veiled,
             ).collect { refresh() }
         }
     }
@@ -150,18 +154,20 @@ internal class PipHost(
     private fun inputs(): PipInputs {
         val view = calls.view.value
         val mode = modes.state.value.active
+        // A veiled call (a Pause) is protected content whatever its mode: the partner's picture is never drawn.
+        val veiled = gate.veiled.value
         return PipInputs(
             supported = supported,
             unlocked = lock.state.value == LockState.Unlocked,
             locksOnLeave = lock.locksOnLeave,
             discreet = DiscreetMode.on.value,
-            protectedContent = ScreenCapture.protecting.value,
+            protectedContent = ScreenCapture.protecting.value || veiled,
             privateCall = mode == CallMode.Private,
             covered = view.covered,
             sleepCall = mode == CallMode.Sleep,
             dialogOpen = DialogWindows.open.value,
             callActive = view.presence() == CallPresence.InCall,
-            partnerVideo = view.state == PeerState.Connected && view.partner?.cameraOn == true,
+            partnerVideo = view.state == PeerState.Connected && view.partner?.cameraOn == true && !veiled,
             filmRunning = watch.ui.value.filmForPictureInPicture,
         )
     }

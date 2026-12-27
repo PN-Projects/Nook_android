@@ -2,6 +2,8 @@ package nook.feature.chat
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -25,14 +27,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
@@ -40,11 +41,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -276,7 +279,7 @@ internal fun BubbleRow(
     // A shown original (a tapped quote) lights its row up briefly.
     val flash by animateColorAsState(
         if (highlighted) Nook.colors.us.copy(alpha = HIGHLIGHT_ALPHA) else Color.Transparent,
-        tween(Nook.motion.shortMillis),
+        tween(Nook.motion.duration(Nook.motion.shortMillis)),
         label = "flash",
     )
     // Wide enough for prose, narrow enough to tell the sides apart on any phone.
@@ -292,13 +295,20 @@ internal fun BubbleRow(
             .then(swipe.modifier),
         contentAlignment = if (item.mine) Alignment.CenterEnd else Alignment.CenterStart,
     ) {
-        // The reply hint fades in from the start edge while the bubble is pulled.
+        // The reply hint fades and grows in from the start edge while the bubble is pulled, and takes the shared
+        // colour once letting go would reply (ADR-122).
         NookIcon(
             NookIcons.Reply,
-            tint = Nook.colors.textSecondary,
+            tint = if (swipe.armed) Nook.colors.us else Nook.colors.textSecondary,
             modifier = Modifier
                 .align(Alignment.CenterStart)
-                .alpha(swipe.progress),
+                .graphicsLayer {
+                    val progress = swipe.progress
+                    alpha = progress
+                    val scale = HINT_MIN_SCALE + (1f - HINT_MIN_SCALE) * progress
+                    scaleX = scale
+                    scaleY = scale
+                },
         )
         Column(
             Modifier.offset { IntOffset(swipe.offset.value.roundToInt(), 0) },
@@ -366,46 +376,69 @@ private fun Modifier.bubbleSurface(mine: Boolean, shape: RowShape): Modifier = b
     BubbleShape(mine, shape.tail, shape.runTop),
 )
 
-/** A row's swipe to reply: how far it is pulled, and the gesture and TalkBack action that pull it. */
-internal class SwipeToReply(val offset: Animatable<Float, *>, private val trigger: Float, val modifier: Modifier) {
+/**
+ * A row's swipe to reply: how far it is pulled, whether letting go would reply, and the gesture and TalkBack action
+ * that pull it.
+ */
+internal class SwipeToReply(
+    val offset: Animatable<Float, *>,
+    private val trigger: Float,
+    private val armedState: State<Boolean>,
+    val modifier: Modifier,
+) {
     val progress: Float get() = (offset.value / trigger).coerceIn(0f, 1f)
+    val armed: Boolean get() = armedState.value
 }
 
+/**
+ * Swipe to reply (ADR-074, ADR-122): the bubble follows the finger one to one up to the reply point, then with
+ * resistance ([SwipeFeel.resist]); crossing the point ticks the haptics once, and letting go past it replies. The
+ * bubble springs back softly, or jumps back with reduced motion. In right-to-left layouts the pull mirrors. O(1) per
+ * pointer event.
+ */
 @Composable
 private fun rememberSwipeToReply(key: String, enabled: Boolean, onReply: () -> Unit): SwipeToReply {
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val still = Nook.motion.reduceMotion
     val limit = with(density) { SWIPE_LIMIT.toPx() }
     val trigger = with(density) { SWIPE_TRIGGER.toPx() }
     val offset = remember(key) { Animatable(0f) }
-    var armed by remember(key) { mutableStateOf(false) }
+    val armed = remember(key) { mutableStateOf(false) }
+    // The finger's own travel; the bubble's offset is this after resistance.
+    val travel = remember(key) { floatArrayOf(0f) }
     val replyLabel = stringResource(R.string.chat_reply)
     val settle = {
-        armed = false
-        scope.launch { offset.animateTo(0f) }
+        armed.value = false
+        travel[0] = 0f
+        scope.launch {
+            if (still) offset.snapTo(0f) else offset.animateTo(0f, spring(SETTLE_DAMPING, Spring.StiffnessMediumLow))
+        }
     }
-    val gesture = Modifier.pointerInput(key, enabled) {
+    val gesture = Modifier.pointerInput(key, enabled, rtl) {
         if (!enabled) return@pointerInput
         detectHorizontalDragGestures(
             onDragEnd = {
-                if (armed) onReply()
+                if (armed.value) onReply()
                 settle()
             },
             onDragCancel = { settle() },
         ) { change, delta ->
-            val next = (offset.value + delta).coerceIn(0f, limit)
+            travel[0] = (travel[0] + SwipeFeel.towardsReply(delta, rtl)).coerceIn(0f, limit / SwipeFeel.RESISTANCE)
+            val next = SwipeFeel.resist(travel[0], trigger, limit)
             if (next != offset.value) change.consume()
             scope.launch { offset.snapTo(next) }
             val nowArmed = next >= trigger
-            if (nowArmed && !armed) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            armed = nowArmed
+            if (nowArmed && !armed.value) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            armed.value = nowArmed
         }
     }
     val action = Modifier.semantics {
         if (enabled) customActions = listOf(CustomAccessibilityAction(replyLabel) { onReply().let { true } })
     }
-    return SwipeToReply(offset, trigger, gesture.then(action))
+    return SwipeToReply(offset, trigger, armed, gesture.then(action))
 }
 
 /**
@@ -448,6 +481,8 @@ private val META_SPACING = 3.dp
 private val TICK_SIZE = 16.dp
 private val SWIPE_LIMIT = 80.dp
 private val SWIPE_TRIGGER = 56.dp
+private const val HINT_MIN_SCALE = 0.6f
+private const val SETTLE_DAMPING = 0.8f
 private val QUOTE_BAR = 3.dp
 private const val QUOTE_ALPHA = 0.35f
 private const val TAIL_RISE = 2.2f

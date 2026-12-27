@@ -28,7 +28,14 @@ import nook.core.common.result.failure
 import nook.core.shared.PersonalRegister
 import nook.core.shared.PersonalView
 import nook.core.shared.SharedEngine
+import nook.feature.intimacy.call.IntimacyCallMode
+import nook.feature.intimacy.call.IntimacyCallPort
+import nook.feature.intimacy.call.LiveCall
+import nook.feature.intimacy.call.NoIntimacyCall
+import nook.feature.intimacy.gallery.GalleryStore
+import nook.feature.intimacy.media.IntimacyMediaPort
 import nook.feature.intimacy.store.IntimacyVault
+import nook.feature.intimacy.wire.ActivityKind
 import nook.feature.intimacy.wire.HeatLevel
 import nook.feature.intimacy.wire.IntimacyWire
 
@@ -60,11 +67,24 @@ class IntimacySpace internal constructor(
     private val scope: CoroutineScope,
     io: CoroutineDispatcher,
     logger: NookLogger = NoOpLogger(),
+    /** feature:call's Private call, supplied by the app (ADR-121 item 1); none in a build or test without calls. */
+    callPort: IntimacyCallPort = NoIntimacyCall,
+    /**
+     * The person's "Pause incoming media" (FR-MEDIA-6), supplied by the app from the chat's media settings. Required,
+     * with no default (re-review L1): a default that never paused would let a caller forget the setting silently.
+     */
+    mediaPort: IntimacyMediaPort,
 ) {
     internal val core = SpaceCore(engine, vault, contentShown, storageOpen, random, io, logger)
     internal val activities = SpaceActivities(core)
     internal val notes = SpaceNotes(core)
     internal val boundaries = SpaceBoundaries(core)
+
+    /** The couple's own cards (ADR-121 item 3). */
+    internal val cards = SpaceCards(core)
+
+    /** The Just us gallery, under the Intimacy key tier only (ADR-121 item 2). */
+    internal val gallery = SpaceGallery(core, GalleryStore(vault.galleryDirectory, vault, random), mediaPort)
 
     /** What the section shows. Content flows only while open and while content may be shown (ADR-084). */
     val state: StateFlow<SpaceState> = combine(core.mode, core.keys.view, core.contentShown) { m, k, shown ->
@@ -78,6 +98,29 @@ class IntimacySpace internal constructor(
             else -> flowOf(SpaceState.Locked)
         }
     }.stateIn(scope, SharingStarted.Eagerly, SpaceState.Off(invited = false))
+
+    /** The couple's own cards while open and together (ADR-121 item 3). */
+    internal val cardsView: StateFlow<List<CardView>> =
+        cards.view().stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    /** The gallery while open (ADR-121 item 2). */
+    internal val galleryView: StateFlow<GalleryView> =
+        gallery.view().stateIn(scope, SharingStarted.Eagerly, GalleryView.EMPTY)
+
+    /**
+     * Intimacy Call Mode (ADR-121 item 1): follows the Call activity, which exists only while the section is open, and
+     * the call. The section closing during an Intimacy call veils it and hangs up (fail closed).
+     */
+    internal val call = IntimacyCallMode(
+        callPort,
+        state.map { current ->
+            (current as? SpaceState.Open)?.view?.activity?.let { activity ->
+                activity.session?.takeIf { it.kind == ActivityKind.Call }?.let { LiveCall(it.tag, activity.phase) }
+            }
+        },
+        stopActivity = { core.outcome(CALL_STOP_FAILED, activities.stop()) },
+        scope = scope,
+    )
 
     /** True while the section is unlocked. */
     val isOpen: Boolean get() = core.mode.value is Mode.Open
@@ -100,6 +143,8 @@ class IntimacySpace internal constructor(
         scope.launch { keepOffClean() }
         scope.launch { boundaries.run() }
         scope.launch { boundaries.keepWithdrawn() }
+        scope.launch { gallery.run() }
+        call.start()
     }
 
     /**
@@ -291,5 +336,6 @@ class IntimacySpace internal constructor(
         val UNLOCK_FAILED = LogEvent.of("intimacy.unlockFailed")
         val CLEAN_FAILED = LogEvent.of("intimacy.cleanFailed")
         val PAUSE_FAILED = LogEvent.of("intimacy.pauseFailed")
+        val CALL_STOP_FAILED = LogEvent.of("intimacy.callStopFailed")
     }
 }

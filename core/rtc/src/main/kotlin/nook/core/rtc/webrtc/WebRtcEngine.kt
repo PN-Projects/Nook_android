@@ -1,6 +1,7 @@
 package nook.core.rtc.webrtc
 
 import android.content.Context
+import android.os.Build
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -17,7 +18,12 @@ import nook.core.rtc.MediaOptions
 import nook.core.rtc.RtcConnection
 import nook.core.rtc.RtcEngine
 import nook.core.rtc.RtcEvents
+import nook.core.rtc.quality.AudioListParse
+import nook.core.rtc.quality.AudioProcessing
+import nook.core.rtc.quality.AudioProcessingList
 import nook.core.rtc.quality.CodecSupport
+import nook.core.rtc.quality.DeviceModel
+import nook.core.rtc.quality.HardwareEffects
 import nook.core.rtc.quality.VideoCodec
 import org.webrtc.EglBase
 import org.webrtc.HardwareVideoDecoderFactory
@@ -26,6 +32,8 @@ import org.webrtc.Logging
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.VideoFrame
 import org.webrtc.VideoSink
+import org.webrtc.audio.JavaAudioDeviceModule
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -53,6 +61,15 @@ interface CallVideo {
     fun detachLocal(sink: VideoSink)
 
     fun detachRemote(sink: VideoSink)
+
+    /**
+     * ADR-123: how bright this phone's own camera picture is, for the ring light; null while not metering, before
+     * the first metered frame, or while the camera's facing is unknown. On this phone only.
+     */
+    val localScene: StateFlow<LocalScene?>
+
+    /** Starts or stops metering [localScene]; the call screen meters only while the ring light could be offered. */
+    fun meterLocalScene(on: Boolean)
 }
 
 /** What a still capture's wait got: a packed frame, or null when the frame could not be read. */
@@ -65,7 +82,10 @@ data class VideoFrameSize(val width: Int, val height: Int)
  * Forwards frames to a renderer that can come and go, and remembers the size of the last frame. Thread-safe: frames
  * arrive on WebRTC threads. O(1) per frame; the size flow changes, and allocates, only when the size does.
  */
-internal class ProxySink : VideoSink {
+internal class ProxySink(
+    /** ADR-123: only the local sink meters the scene for the ring light. */
+    val meter: SceneMeter? = null,
+) : VideoSink {
     @Volatile var target: VideoSink? = null
 
     /** ADR-119: a one-shot reader of the next frame (the consented snapshot); at most one waits. */
@@ -80,6 +100,7 @@ internal class ProxySink : VideoSink {
         val known = size.value
         if (known == null || known.width != width || known.height != height) size.value = VideoFrameSize(width, height)
         tap.getAndSet(null)?.invoke(frame)
+        meter?.onFrame(frame)
         target?.onFrame(frame)
     }
 
@@ -117,7 +138,7 @@ class WebRtcEngine(
 ) : RtcEngine, CallVideo, LocalStillSource {
     private val appContext = context.applicationContext
     private val egl: EglBase by lazy { EglBase.create() }
-    private val local = ProxySink()
+    private val local = ProxySink(SceneMeter())
     private val remote = ProxySink()
 
     override val eglContext: EglBase.Context get() = egl.eglBaseContext
@@ -135,6 +156,35 @@ class WebRtcEngine(
     override fun detachLocal(sink: VideoSink) = local.detach(sink)
 
     override fun detachRemote(sink: VideoSink) = remote.detach(sink)
+
+    override val localScene: StateFlow<LocalScene?> get() = requireNotNull(local.meter).scene
+
+    override fun meterLocalScene(on: Boolean) {
+        local.meter?.setMetering(on)
+    }
+
+    /**
+     * ADR-123: the audio path for this phone, from the bundled list (core:assets) and what the platform offers. Read
+     * once. A list that cannot be read or is refused gives the safe default, WebRTC's software path for all three.
+     */
+    private val processing: AudioProcessing by lazy {
+        val list = readBoundedAsset(appContext, AudioProcessingList.ASSET, AudioProcessingList.MAX_CHARS)
+            ?.let { (AudioProcessingList.parse(it) as? AudioListParse.Valid)?.list }
+            ?: AudioProcessingList.EMPTY
+
+        @Suppress("TooGenericExceptionCaught") // The platform's effect queries can throw on broken audio stacks.
+        val available = try {
+            HardwareEffects(
+                echo = JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported(),
+                noise = JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported(),
+            )
+        } catch (_: RuntimeException) {
+            HardwareEffects(echo = false, noise = false)
+        }
+        list.select(DeviceModel(Build.MANUFACTURER.orEmpty(), Build.MODEL.orEmpty(), Build.VERSION.SDK_INT), available)
+    }
+
+    override fun audioProcessing(): AudioProcessing = processing
 
     /**
      * ADR-119: the next frame of this phone's own camera only, read from the local sink (the partner's frames go to
@@ -193,7 +243,8 @@ class WebRtcEngine(
     override fun open(config: IceConfig, media: MediaOptions, events: RtcEvents): Outcome<RtcConnection> {
         initialize(appContext)
         remote.forgetFrameSize()
-        return WebRtcConnection.open(appContext, egl, config, media, events, local, remote)
+        local.meter?.reset()
+        return WebRtcConnection.open(appContext, egl, config, media, events, local, remote, processing)
             ?.let { Outcome.Success(it) }
             ?: failure(ErrorCode.PEER_CONNECTION_FAILED)
     }
@@ -235,4 +286,23 @@ class WebRtcEngine(
             }
         }
     }
+}
+
+/**
+ * The UTF-8 text of [asset], or null when it cannot be read or is over [maxBytes] bytes (never loaded whole: one byte
+ * past the limit means too large). API 26 has no readNBytes. O(n) in the file size.
+ */
+private fun readBoundedAsset(context: Context, asset: String, maxBytes: Int): String? = try {
+    context.assets.open(asset).use { input ->
+        val buffer = ByteArray(maxBytes + 1)
+        var filled = 0
+        while (filled < buffer.size) {
+            val read = input.read(buffer, filled, buffer.size - filled)
+            if (read < 0) break
+            filled += read
+        }
+        if (filled > maxBytes) null else String(buffer, 0, filled, Charsets.UTF_8)
+    }
+} catch (_: IOException) {
+    null
 }

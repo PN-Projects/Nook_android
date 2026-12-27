@@ -37,35 +37,39 @@ internal class SpaceActivities(private val core: SpaceCore) {
         if (notTogether) Outcome.Unit else shared
     }
 
-    /** Proposes question cards at [level], capped at the agreed level. Nothing shows until the partner joins. */
-    suspend fun propose(level: HeatLevel): Outcome<Unit> = core.withTogether { u, seal, content ->
-        val phase = SpaceModel.phase(content.session, content.myStance, content.partnerStance)
-        if (phase !is Phase.Idle && phase !is Phase.Ended) {
-            return@withTogether failure(ErrorCode.PEER_ILLEGAL_TRANSITION)
+    /**
+     * Proposes an activity of [kind] (question cards, our own cards or an Intimacy call, ADR-121) at [level], capped at
+     * the agreed level. Nothing shows, and no call starts, until the partner joins: the mutual consent check.
+     */
+    suspend fun propose(level: HeatLevel, kind: ActivityKind = ActivityKind.QuestionCards): Outcome<Unit> =
+        core.withTogether { u, seal, content ->
+            val phase = SpaceModel.phase(content.session, content.myStance, content.partnerStance)
+            if (phase !is Phase.Idle && phase !is Phase.Ended) {
+                return@withTogether failure(ErrorCode.PEER_ILLEGAL_TRANSITION)
+            }
+            val agreed = HeatLevel.agreed(u.record.value.heat, content.partnerStance?.heat)
+            val session = Session(
+                core.random.nextBytes(IntimacyWire.ID_SIZE),
+                kind,
+                if (level.ordinal <= agreed.ordinal) level else agreed,
+                core.random.nextBytes(IntimacyWire.SEED_SIZE),
+            )
+            val sessionBytes = core.sealValue(seal, IntimacyCollections.ACTIVITY, IntimacyCollections.ITEM_SESSION) {
+                IntimacyWire.encodeSession(session)
+            } ?: return@withTogether failure(ErrorCode.CRYPTO_KEY_UNAVAILABLE)
+            val positionBytes = core.sealValue(seal, IntimacyCollections.ACTIVITY, IntimacyCollections.ITEM_POSITION) {
+                IntimacyWire.encodePosition(Position(session.id, 0))
+            } ?: return@withTogether failure(ErrorCode.CRYPTO_KEY_UNAVAILABLE)
+            val written = core.engine.change(IntimacyCollections.activity) {
+                add(IntimacyCollections.sessionItem, IntimacyCollections.ITEM_SESSION)
+                setValue(IntimacyCollections.sessionItem, sessionBytes)
+                add(IntimacyCollections.positionItem, IntimacyCollections.ITEM_POSITION)
+                setValue(IntimacyCollections.positionItem, positionBytes)
+            }
+            if (written is Outcome.Failure) return@withTogether written
+            val tag = session.tag
+            core.writeStance { Stance(u.record.value.heat, tag, Stance.JOINED) }
         }
-        val agreed = HeatLevel.agreed(u.record.value.heat, content.partnerStance?.heat)
-        val session = Session(
-            core.random.nextBytes(IntimacyWire.ID_SIZE),
-            ActivityKind.QuestionCards,
-            if (level.ordinal <= agreed.ordinal) level else agreed,
-            core.random.nextBytes(IntimacyWire.SEED_SIZE),
-        )
-        val sessionBytes = core.sealValue(seal, IntimacyCollections.ACTIVITY, IntimacyCollections.ITEM_SESSION) {
-            IntimacyWire.encodeSession(session)
-        } ?: return@withTogether failure(ErrorCode.CRYPTO_KEY_UNAVAILABLE)
-        val positionBytes = core.sealValue(seal, IntimacyCollections.ACTIVITY, IntimacyCollections.ITEM_POSITION) {
-            IntimacyWire.encodePosition(Position(session.id, 0))
-        } ?: return@withTogether failure(ErrorCode.CRYPTO_KEY_UNAVAILABLE)
-        val written = core.engine.change(IntimacyCollections.activity) {
-            add(IntimacyCollections.sessionItem, IntimacyCollections.ITEM_SESSION)
-            setValue(IntimacyCollections.sessionItem, sessionBytes)
-            add(IntimacyCollections.positionItem, IntimacyCollections.ITEM_POSITION)
-            setValue(IntimacyCollections.positionItem, positionBytes)
-        }
-        if (written is Outcome.Failure) return@withTogether written
-        val tag = session.tag
-        core.writeStance { Stance(u.record.value.heat, tag, Stance.JOINED) }
-    }
 
     suspend fun join(): Outcome<Unit> = stance { phase, _ ->
         if (phase is Phase.Proposed && !phase.byMe) Stance.JOINED else null
@@ -93,7 +97,8 @@ internal class SpaceActivities(private val core: SpaceCore) {
     /** The next card, only while running. */
     suspend fun next(): Outcome<Unit> = core.withTogether { _, seal, content ->
         val session = content.session ?: return@withTogether failure(ErrorCode.PEER_ILLEGAL_TRANSITION)
-        if (SpaceModel.phase(session, content.myStance, content.partnerStance) != Phase.Running) {
+        val running = SpaceModel.phase(session, content.myStance, content.partnerStance) == Phase.Running
+        if (!running || !session.kind.showsCards) {
             return@withTogether failure(ErrorCode.PEER_ILLEGAL_TRANSITION)
         }
         val current = content.position?.takeIf { it.session.contentEquals(session.id) }?.index ?: 0

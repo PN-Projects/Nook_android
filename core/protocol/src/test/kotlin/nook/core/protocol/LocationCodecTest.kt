@@ -146,6 +146,8 @@ class LocationCodecTest {
         // Flags other than low battery, an unknown mode and an unknown precision, written by hand.
         val body = "0101020304050607080000000101020036ee80000005dc00051eb26218ff439eb2000002c601".unhex()
         assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, LocationCodec.decodeBody(body.with(37, 3)).code())
+        assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, LocationCodec.decodeBody(body.with(13, 4)).code())
+        // Mode 3 is Find each other since ADR-117: never Approximate, never an hour long.
         assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, LocationCodec.decodeBody(body.with(13, 3)).code())
         assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, LocationCodec.decodeBody(body.with(14, 4)).code())
     }
@@ -207,12 +209,17 @@ class LocationCodecTest {
 
     private val messages: Arb<LocationMessage> = Arb.choice(
         arbitrary {
+            val mode = Arb.enum<ShareMode>().bind()
+            val find = mode == ShareMode.Find
             LocationMessage.Update(
                 share = ids.bind(),
                 sequence = Arb.long(1..LocationCodec.MAX_SEQUENCE).bind(),
-                mode = Arb.enum<ShareMode>().bind(),
-                precision = Arb.enum<SharePrecision>().bind(),
-                remainingMillis = Arb.long(1..LocationCodec.MAX_SHARE_MILLIS).bind(),
+                mode = mode,
+                // A Find update is always Exact and at most 15 minutes long (ADR-117).
+                precision = if (find) SharePrecision.Exact else Arb.enum<SharePrecision>().bind(),
+                remainingMillis = Arb.long(
+                    1..if (find) LocationCodec.MAX_FIND_MILLIS else LocationCodec.MAX_SHARE_MILLIS,
+                ).bind(),
                 ageMillis = Arb.long(0..LocationCodec.MAX_FIX_AGE_MILLIS).bind(),
                 windowSeconds = Arb.int(1..LocationCodec.MAX_WINDOW_SECONDS).bind(),
                 latitudeE7 = Arb.int(-LocationCodec.MAX_LATITUDE_E7..LocationCodec.MAX_LATITUDE_E7).bind(),
@@ -234,6 +241,12 @@ class LocationCodecTest {
             LocationMessage.Answer(ids.bind(), answer, share)
         },
         arbitrary { LocationMessage.Stop(ids.bind(), Arb.enum<StopReason>().bind()) },
+        arbitrary { LocationMessage.FindInvite(ids.bind(), Arb.long(1..LocationCodec.MAX_FIND_MILLIS).bind()) },
+        arbitrary {
+            val answer = Arb.enum<RequestAnswer>().bind()
+            val share = if (answer == RequestAnswer.Accepted) ids.bind() else LocationId.ZERO
+            LocationMessage.FindAnswer(ids.bind(), answer, share)
+        },
     )
 
     private fun id(hex: String): LocationId = LocationId.of(hex.unhex())!!

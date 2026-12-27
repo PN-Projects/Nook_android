@@ -1,5 +1,6 @@
 package nook.feature.location
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -27,8 +28,11 @@ import nook.core.protocol.shared.ProtocolFeatures
 import nook.core.rtc.ChatLink
 import nook.core.rtc.ChatSend
 import nook.core.rtc.LocationInbound
+import nook.core.rtc.LocationMailbox
 import nook.core.rtc.LocationTransport
+import nook.core.rtc.MailboxLocationInbound
 import nook.core.rtc.PartnerFeatures
+import nook.core.rtc.RetainedClear
 import nook.core.testing.FakeBatterySource
 import nook.core.testing.FakeClock
 import nook.core.testing.FakeLocationSource
@@ -189,6 +193,152 @@ internal class FakeTransport : LocationTransport {
     }
 }
 
+/**
+ * The public brokers as a test sees them (ADR-117 amendment 2): what each broker retains on the one location topic, and
+ * which are [down]. Outlives a phone's process (a [FakeMailbox] of a new process over the same world). [sameDay]: a
+ * new process can find the topic again by itself (today's topics, derived from the sending tier); false models a topic
+ * from an earlier UTC day, or a sending tier that cannot be read, which only the ledger names.
+ */
+internal class BrokerWorld(val brokers: Set<String> = setOf("broker-1")) {
+    val retained = LinkedHashMap<String, Pair<Long, ByteArray>>()
+    val down = HashSet<String>()
+    var sameDay = true
+
+    fun isEmpty(): Boolean = retained.isEmpty()
+}
+
+/**
+ * The mailbox path as the engine sees it (ADR-117): what was published, retained and cleared, per broker of [world].
+ * [locked] models the sending key that needs an unlocked device; [peer] is the partner's Companion Link, which gets
+ * each message only while [deliver] (its link listens); [handRetainedTo] is a link that starts later and is handed the
+ * retained update. Like the real mailbox it owes each topic's clear to the brokers a retained send reached, in memory
+ * only ([owedClears] and [oweClears] carry it across a process death through the ledger), and hands every retained
+ * send's topics to `keep` before anything leaves. [gate], when set, holds an update on the wire until completed.
+ */
+internal class FakeMailbox(val world: BrokerWorld = BrokerWorld()) : LocationMailbox {
+    override val inbound = MutableSharedFlow<MailboxLocationInbound>(extraBufferCapacity = 64)
+    var peer: FakeMailbox? = null
+    var deliver = true
+    var locked = false
+    var clearWorks = true
+    var keepRefused = 0
+    var plainStops = 0
+    var gate: CompletableDeferred<Unit>? = null
+    val updates = mutableListOf<LocationMessage.Update>()
+    val stops = mutableListOf<LocationMessage.Stop>()
+    val sizes = mutableListOf<Int>()
+    val retainSeconds = mutableListOf<Long>()
+    val stopRetainSeconds = mutableListOf<Long>()
+
+    /** What happened on the wire, in order: "update", "stop", "clear". */
+    val events = mutableListOf<String>()
+    var clears = 0
+    private val owed = HashSet<String>()
+    private var owedLeft = 0L
+
+    /** The latest retained message on any broker; null when every broker is clear. */
+    val retained: Pair<Long, ByteArray>? get() = world.retained.values.lastOrNull()
+
+    override suspend fun publishUpdate(
+        payload: ByteArray,
+        sentAtMillis: Long,
+        retainSeconds: Long,
+        keep: suspend (List<RetainedClear>) -> Boolean,
+    ): Outcome<Unit> {
+        if (locked) return Outcome.Failure(NookError(ErrorCode.CRYPTO_USER_AUTHENTICATION_REQUIRED))
+        if (!keep(planned(retainSeconds))) {
+            keepRefused++
+            return Outcome.Failure(NookError(ErrorCode.STORAGE_IO))
+        }
+        val copy = payload.copyOf()
+        gate?.await()
+        sizes += copy.size
+        updates += (LocationCodec.decode(copy) as Outcome.Success).value as LocationMessage.Update
+        this.retainSeconds += retainSeconds
+        retain(sentAtMillis, copy, retainSeconds)
+        events += "update"
+        if (deliver) peer?.inbound?.tryEmit(MailboxLocationInbound(sentAtMillis, copy))
+        return Outcome.Success(Unit)
+    }
+
+    override suspend fun publishStop(
+        payload: ByteArray,
+        sentAtMillis: Long,
+        retainSeconds: Long?,
+        keep: suspend (List<RetainedClear>) -> Boolean,
+    ): Outcome<Unit> {
+        if (locked) return Outcome.Failure(NookError(ErrorCode.CRYPTO_USER_AUTHENTICATION_REQUIRED))
+        if (retainSeconds == null) {
+            // Once, plain: nothing is retained and nothing is owed.
+            stops += (LocationCodec.decode(payload) as Outcome.Success).value as LocationMessage.Stop
+            plainStops++
+            events += "plain stop"
+            if (deliver) peer?.inbound?.tryEmit(MailboxLocationInbound(sentAtMillis, payload))
+            return Outcome.Success(Unit)
+        }
+        if (!keep(planned(retainSeconds))) {
+            keepRefused++
+            return Outcome.Failure(NookError(ErrorCode.STORAGE_IO))
+        }
+        sizes += payload.size
+        stops += (LocationCodec.decode(payload) as Outcome.Success).value as LocationMessage.Stop
+        stopRetainSeconds += retainSeconds
+        // Retained in place of the update: a broker that misses the clear hands out the Stop.
+        retain(sentAtMillis, payload.copyOf(), retainSeconds)
+        events += "stop"
+        if (deliver) peer?.inbound?.tryEmit(MailboxLocationInbound(sentAtMillis, payload))
+        return Outcome.Success(Unit)
+    }
+
+    override suspend fun clearRetained(): Outcome<Unit> {
+        clears++
+        events += "clear"
+        if (!clearWorks) return Outcome.Failure(NookError(ErrorCode.SIGNALING_ALL_BROKERS_DOWN))
+        // Today's topic found again by itself, on every broker it can reach (a lenient clear).
+        if (world.sameDay) world.brokers.filter { it !in world.down }.forEach { world.retained.remove(it) }
+        owed.filter { it !in world.down }.forEach { broker ->
+            world.retained.remove(broker)
+            owed -= broker
+        }
+        return if (owed.isEmpty()) {
+            Outcome.Success(Unit)
+        } else {
+            Outcome.Failure(NookError(ErrorCode.SIGNALING_ALL_BROKERS_DOWN))
+        }
+    }
+
+    override fun owedClears(): List<RetainedClear> =
+        if (owed.isEmpty()) emptyList() else listOf(RetainedClear(TOPIC, owed.toSet(), owedLeft, lenient = false))
+
+    override fun oweClears(clears: List<RetainedClear>) {
+        clears.filter { it.topic == TOPIC }.forEach { clear ->
+            owed += clear.brokers.filter { it in world.brokers }
+            owedLeft = maxOf(owedLeft, clear.leftMillis)
+        }
+    }
+
+    /** The partner's link starts now and gets the retained update, as a broker hands it on subscribe. */
+    fun handRetainedTo(target: FakeMailbox) {
+        retained?.let { (sentAt, payload) -> target.inbound.tryEmit(MailboxLocationInbound(sentAt, payload)) }
+    }
+
+    private fun planned(retainSeconds: Long): List<RetainedClear> =
+        listOf(RetainedClear(TOPIC, world.brokers + owed, maxOf(retainSeconds * 1_000, owedLeft), lenient = false))
+
+    private fun retain(sentAtMillis: Long, payload: ByteArray, retainSeconds: Long) {
+        world.brokers.filter { it !in world.down }.forEach { broker ->
+            world.retained[broker] = sentAtMillis to payload
+            owed += broker
+        }
+        owedLeft = maxOf(owedLeft, retainSeconds * 1_000)
+    }
+
+    companion object {
+        /** The one location topic of these tests: 32 base32 characters, as a derived topic is. */
+        val TOPIC = "a".repeat(32)
+    }
+}
+
 /** One phone: an engine over fakes, on the test's scheduler. [job] ends it like a process death. */
 /**
  * The test scheduler's time as a phone's clocks: the boot clock keeps counting through [slept] (deep sleep, which a
@@ -215,6 +365,7 @@ internal class Phone(
     seed: Long,
     val rows: MemoryRows = MemoryRows(),
     val ledger: MemoryLedger = MemoryLedger(),
+    world: BrokerWorld = BrokerWorld(),
 ) {
     val clock = SleepyClock(test.testScheduler)
     val source = FakeLocationSource()
@@ -226,7 +377,12 @@ internal class Phone(
     val paired = MutableStateFlow<Boolean?>(true)
     val sharingPaused = MutableStateFlow(false)
     val transport = FakeTransport()
+    val mailbox = FakeMailbox(world)
     val exits = FakeExits()
+
+    /** The phone's own lock screen shows (Android 8 has no unlocked-device Keystore keys to enforce it). */
+    @Volatile
+    var deviceLocked = false
     val job = Job()
     private val scope = CoroutineScope(test.backgroundScope.coroutineContext + job)
     val settings = LocationSettings(rows, unlocked, sharingPaused, scope)
@@ -246,6 +402,8 @@ internal class Phone(
         logger = logs,
         unlocked = unlocked,
         paired = paired,
+        mailbox = mailbox,
+        deviceLocked = { deviceLocked },
     ).also { it.start() }
 
     val state: LocationState get() = engine.state.value

@@ -43,6 +43,7 @@ import nook.core.signaling.UtcDays
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -76,10 +77,40 @@ data class MailboxHealth(
     val refused: Long = 0,
 )
 
+/**
+ * A topic that may still hold this phone's retained Location message (ADR-117 amendment 2), in the form its owner keeps
+ * across a process death (feature:location's ledger): the [topic] as every broker sees it (a derived id, never a key),
+ * the [brokers] that have not taken its clear yet, and for how long, from now on this phone's boot clock, the clear
+ * stays owed ([leftMillis]: until every broker has dropped the message by itself). [lenient]: known without a retained
+ * send (today's topics found again), so a broker that keeps no retained messages counts as clear. [brokerSet]: the
+ * [nook.core.signaling.BrokerFanout.brokerSet] the broker ids refer to. Redacted.
+ */
+data class RetainedDebt(
+    val topic: String,
+    val brokers: Set<String>,
+    val leftMillis: Long,
+    val lenient: Boolean,
+    val brokerSet: String = "",
+) {
+    override fun toString(): String = "RetainedDebt(brokers=${brokers.size}, redacted)"
+}
+
+/**
+ * The most topics the mailbox owes a clear at once, and the most it takes back from its owner after a process death
+ * ([Mailbox.oweAgain]); the owner keeps as many (feature:location's ledger; core:rtc's `RetainedClear.MAX_OWED` is
+ * the same number, checked by a test), so neither side ever drops what the other still owes.
+ */
+const val MAX_OWED_RETAINED = 8
+
 /** Bounds and timing of the mailbox (ADR-067). */
 data class MailboxConfig(
     /** How far a message's own timestamp may be from this phone's clock. */
     val freshness: Duration = 120.seconds,
+    /**
+     * How old a Location message (kind 14, ADR-117) may be: the latest one is retained by brokers, so it can arrive
+     * long after it was sent. Its own share's time left decides what is shown; this only bounds what is opened at all.
+     */
+    val retainedAge: Duration = 24.hours,
     /** Frames per minute allowed the costly fast-forward over a gap above [MailboxRatchet.MAX_SKIP]. */
     val fastForwardPerMinute: Int = 6,
     /** How long a send keeps trying for a connected broker. */
@@ -105,7 +136,17 @@ data class MailboxConfig(
  *   resurrect the mailbox.
  * - **Sending:** the advanced state is saved before any frame leaves, so a one-time key is never used twice even if
  *   the process dies. One frame per held generation (at most two), each to its generation's topic for today, through
- *   the inbox's live subscription when there is one.
+ *   the inbox's live subscription when there is one. A Location message (ADR-117) may go as each topic's retained
+ *   message ([send] with a retention), so a partner who starts listening later still gets the latest one.
+ * - **Clearing, per broker:** for each topic a retained send used, the brokers that may hold it are remembered (every
+ *   broker it was sent to, less any that said it keeps no retained messages; at most [MAX_OWED_TOPICS] topics), and
+ *   [clearRetained] sends an empty retained message until each of those brokers took it. A clear one broker took is
+ *   never counted for another, and a broker that keeps nothing never counts as a clear (security review: a partial
+ *   clear looked complete). Topics a later retained send no longer uses (a new day or generation) are cleared then.
+ *   What is owed is given up only on the boot clock (a wall clock moved forward never forgets it) and never to make
+ *   room: a retained send that would need room held by topics still owed is refused (security re-review L1). Its
+ *   owner keeps it across a process death: [send]'s `beforeRetain` is handed every topic that may hold a retained
+ *   message once this send is out, before it goes ([retainedDebts] after a clear, [oweAgain] in the next process).
  * - **Receiving ([inbox]):** listens on the receiving generations' topics of the listening days, adjusting
  *   subscriptions by difference so a day or generation that stays is never interrupted. Each frame is size-checked,
  *   opened (a forged or replayed frame changes nothing; costly fast-forwards are budgeted), the advanced state saved
@@ -113,7 +154,7 @@ data class MailboxConfig(
  *
  * Every state access is confined by one mutex. Thread-safe.
  */
-@Suppress("TooManyFunctions") // Seeding, sending, receiving and both stored tiers, kept in one confinement domain.
+@Suppress("TooManyFunctions", "LargeClass") // Seeding, sending, receiving, both tiers, owed clears: one confinement.
 class Mailbox(
     private val sendVault: MailboxVault,
     private val receiveVault: MailboxVault,
@@ -150,6 +191,27 @@ class Mailbox(
 
     @Volatile
     private var live: BrokerFanout.Subscription? = null
+
+    /**
+     * A topic that may hold this phone's retained message (ADR-117): the [brokers] (ids) that may hold it until each
+     * took a clear, at most until [until] (the boot clock, which a wall-clock change never moves: security re-review
+     * L1), when every broker has dropped it by itself. [lenient]:
+     * known without a retained send in this process (today's topics after a process death), so a broker that keeps no
+     * retained messages counts as clear. [version] moves with every retained send, so a clear that raced one never
+     * forgets a broker the send just used.
+     */
+    private class Owed(var until: Long, var lenient: Boolean) {
+        val brokers = HashSet<String>()
+        var version = 0L
+
+        fun snapshot() = OwedSnapshot(brokers.toSet(), version, lenient, known = true)
+    }
+
+    /** What one clear works from: [known] false for a topic not remembered (owed by every configured broker). */
+    private class OwedSnapshot(val brokers: Set<String>, val version: Long, val lenient: Boolean, val known: Boolean)
+
+    /** Topics that may hold this phone's retained message, oldest first; guarded by itself. Bounded. */
+    private val retained = LinkedHashMap<Topic, Owed>()
 
     val health: StateFlow<MailboxHealth> = healthState.asStateFlow()
 
@@ -233,8 +295,21 @@ class Mailbox(
      * Seals [message] under every held sending generation and publishes each frame on its topic for today.
      * CRYPTO_RATCHET_NO_SESSION before the first session; the tier's own failure when it cannot be read now (for
      * example the device is locked); SIGNALING_ALL_BROKERS_DOWN when no broker took the newest frame in time.
+     *
+     * With [retainSeconds] (a Location message only), [beforeRetain] is first handed every topic that may hold a
+     * retained message once this send is out, each new one owed by every configured broker, so its owner can keep them
+     * across a process death; false refuses the send (STORAGE_IO) before anything leaves: nothing is retained that
+     * could not be cleared after a restart (security re-review M1). A send that would need room still held by topics
+     * owed a clear is refused (PLATFORM_RESOURCE_EXHAUSTED; security re-review L1).
      */
-    suspend fun send(message: MailboxMessage): Outcome<Unit> {
+    suspend fun send(
+        message: MailboxMessage,
+        retainSeconds: Long? = null,
+        beforeRetain: suspend (List<RetainedDebt>) -> Boolean = { true },
+    ): Outcome<Unit> {
+        // Only location is ever retained (PROTOCOL.md section 17.1): the latest update, or the Stop that replaces it at
+        // a share's end. Nothing else lingers on a broker.
+        require(retainSeconds == null || message is MailboxMessage.Location) { "Invariant: only Location is retained" }
         fanout.ensureStarted(scope)
         var own: OwnSubscription? = null
         var handedOff = false
@@ -243,13 +318,269 @@ class Mailbox(
             return when (frames) {
                 is Outcome.Failure -> frames
                 is Outcome.Success -> {
+                    val refused = retainSeconds?.let { seconds ->
+                        val topics = frames.value.mapTo(HashSet()) { it.first }
+                        retire(topics, own)
+                        admitRetained(topics, seconds, beforeRetain)
+                    }
+                    if (refused != null) return refused
                     handedOff = true
-                    publish(frames.value, own)
+                    publish(frames.value, own, retainSeconds)
                 }
             }
         } finally {
-            // A pre-opened subscription never outlives a send that failed or threw (protocol review N2).
+            // A pre-opened subscription never outlives a send that failed, was refused or threw (protocol review N2).
             if (!handedOff) own?.close()
+        }
+    }
+
+    /**
+     * Whether a retained send to [topics] may go: room for them among the remembered topics without forgetting one
+     * still owed a clear, and [beforeRetain] kept what will be owed. Null when it may; otherwise why not.
+     */
+    private suspend fun admitRetained(
+        topics: Set<Topic>,
+        retainSeconds: Long,
+        beforeRetain: suspend (List<RetainedDebt>) -> Boolean,
+    ): Outcome<Unit>? {
+        val left = retainSeconds.coerceIn(1L, MAX_RETAIN_SECONDS) * MILLIS_PER_SECOND
+        val planned = synchronized(retained) {
+            if (!makeRoom(topics.count { it !in retained })) return failure(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED)
+            val debts = debtsLocked(clock.bootElapsedMillis()).associateByTo(LinkedHashMap()) { it.topic }
+            topics.forEach { topic ->
+                val earlier = debts[topic.value]
+                debts[topic.value] = RetainedDebt(
+                    topic = topic.value,
+                    brokers = fanout.brokerIds + earlier?.brokers.orEmpty(),
+                    leftMillis = maxOf(left, earlier?.leftMillis ?: 0L),
+                    lenient = false,
+                    brokerSet = fanout.brokerSet,
+                )
+            }
+            debts.values.toList()
+        }
+        if (!beforeRetain(planned)) return failure(ErrorCode.STORAGE_IO)
+        return null
+    }
+
+    /**
+     * Every topic that may still hold this phone's retained message and the brokers still owed its clear, with the
+     * time left before each is given up (boot clock), for its owner to keep across a process death. O(t), t at most
+     * [MAX_OWED_TOPICS] (twice that just after [oweAgain]).
+     */
+    fun retainedDebts(): List<RetainedDebt> = synchronized(retained) { debtsLocked(clock.bootElapsedMillis()) }
+
+    /**
+     * After a process death: what an earlier process owed ([retainedDebts], kept by the owner) is owed again here, so
+     * [clearRetained] clears it, whatever day it was retained on (security re-review M1). Topics that are not topics,
+     * brokers that are no longer configured (nothing can reach them; their own expiry ends the message) and debts with
+     * no time left are dropped. A debt kept under another broker list ([RetainedDebt.brokerSet]: ids are positional, so
+     * "broker-2" may now be another host) is owed by every configured broker (security re-review N3). At most
+     * [MAX_OWED_TOPICS], the owner's own bound too, are taken, and none is ever dropped for room: this process may then
+     * owe up to twice that until they are cleared. Merges with what this process already owes. O(t).
+     */
+    fun oweAgain(debts: List<RetainedDebt>) {
+        val now = clock.bootElapsedMillis()
+        val configured = fanout.brokerIds
+        synchronized(retained) {
+            expireOwed(now)
+            debts.take(MAX_OWED_TOPICS).forEach { debt ->
+                val topic = Topic.parse(debt.topic) ?: return@forEach
+                val brokers = if (debt.brokerSet == fanout.brokerSet) {
+                    debt.brokers.filterTo(HashSet()) { it in configured }
+                } else {
+                    configured.toHashSet()
+                }
+                if (brokers.isEmpty() || debt.leftMillis <= 0) return@forEach
+                // Never dropped for room: at most twice the usual number (this process's own and the owner's).
+                if (topic !in retained) makeRoom(1)
+                val entry = retained.getOrPut(topic) { Owed(now, debt.lenient) }
+                entry.lenient = if (entry.brokers.isEmpty()) debt.lenient else entry.lenient && debt.lenient
+                entry.brokers += brokers
+                entry.until = maxOf(entry.until, now + debt.leftMillis.coerceAtMost(MAX_RETAIN_MILLIS))
+                // A clear already on its way counts for none of these brokers: they are tried again.
+                entry.version++
+            }
+        }
+    }
+
+    /** What is owed now, under the [retained] lock. */
+    private fun debtsLocked(now: Long): List<RetainedDebt> {
+        expireOwed(now)
+        return retained.filter { (_, owed) -> owed.brokers.isNotEmpty() }.map { (topic, owed) ->
+            val left = (owed.until - now).coerceAtLeast(1L)
+            RetainedDebt(topic.value, owed.brokers.toSet(), left, owed.lenient, fanout.brokerSet)
+        }
+    }
+
+    /**
+     * Clears this phone's retained message (ADR-117: a share stopped or ended): an empty retained message on every
+     * topic that may hold one, until every broker that may hold it took the clear; today's sending topics, when the
+     * sending tier can be read now and this process knows nothing of them (it died after a retained send), are owed by
+     * every configured broker. Success only once nothing is owed; a broker that was down keeps its topic owed, tried
+     * again at the next call, until the broker took the clear or the retained message's own expiry passed (each
+     * retained send says it, the share's time left at most).
+     */
+    suspend fun clearRetained(): Outcome<Unit> {
+        fanout.ensureStarted(scope)
+        val now = clock.bootElapsedMillis()
+        val targets = LinkedHashMap<Topic, OwedSnapshot>()
+        synchronized(retained) {
+            expireOwed(now)
+            retained.forEach { (topic, owed) -> if (owed.brokers.isNotEmpty()) targets[topic] = owed.snapshot() }
+        }
+        todaysSendTopics()?.forEach { topic ->
+            val known = synchronized(retained) { topic in retained }
+            if (!known) targets[topic] = OwedSnapshot(fanout.brokerIds, version = -1, lenient = true, known = false)
+        }
+        if (targets.isEmpty()) return Outcome.Unit
+        val left = clearTopics(targets, opened = null)
+        return if (left.isEmpty()) Outcome.Unit else failure(ErrorCode.SIGNALING_ALL_BROKERS_DOWN)
+    }
+
+    /** Clears every remembered topic outside [now] (another day or generation), before a retained send to [now]. */
+    private suspend fun retire(now: Set<Topic>, own: OwnSubscription?) {
+        val stale = synchronized(retained) {
+            expireOwed(clock.bootElapsedMillis())
+            retained.filter { (topic, owed) -> topic !in now && owed.brokers.isNotEmpty() }
+                .mapValuesTo(LinkedHashMap()) { (_, owed) -> owed.snapshot() }
+        }
+        if (stale.isNotEmpty()) clearTopics(stale, own)
+    }
+
+    /**
+     * Clears each of [targets] and records which brokers took it; the topics still owed afterwards. A remembered topic
+     * loses only the brokers that cleared it, and only if no retained send used it meanwhile; one not remembered is
+     * remembered now with the brokers that did not clear it (none: known clean) when there is room, and is otherwise
+     * still owed (found again by the next clear) but never makes room by forgetting another one still owed.
+     */
+    private suspend fun clearTopics(targets: Map<Topic, OwedSnapshot>, opened: OwnSubscription?): Set<Topic> {
+        val cleared = clearEach(targets, opened)
+        val now = clock.bootElapsedMillis()
+        return synchronized(retained) {
+            val left = HashSet<Topic>()
+            targets.forEach { (topic, snapshot) ->
+                val done = cleared[topic].orEmpty()
+                val entry = retained[topic]
+                if (entry == null && !snapshot.known) {
+                    val rest = snapshot.brokers - done
+                    if (makeRoom(1)) {
+                        retained[topic] = Owed(now + MAX_RETAIN_MILLIS, lenient = true).also { it.brokers += rest }
+                    }
+                    if (rest.isNotEmpty()) left += topic
+                } else if (entry != null) {
+                    if (entry.version == snapshot.version) entry.brokers -= done
+                    if (entry.brokers.isNotEmpty()) left += topic
+                }
+            }
+            makeRoom(0)
+            left
+        }
+    }
+
+    /** An empty retained message on each of [targets] until each broker it is owed by took it; who took each. */
+    private suspend fun clearEach(
+        targets: Map<Topic, OwedSnapshot>,
+        opened: OwnSubscription?,
+    ): Map<Topic, Set<String>> {
+        val cleared = HashMap<Topic, Set<String>>()
+        // At most MAX_OWED_TOPICS topics, so they fit one fan-out subscription's limit in chunks.
+        targets.keys.chunked(MAX_TOPICS_PER_CLEAR).forEach { chunk ->
+            val own = opened ?: OwnSubscription(chunk.toSet())
+            try {
+                chunk.forEach { topic -> cleared[topic] = clearOne(own, topic, targets.getValue(topic)) }
+            } finally {
+                if (opened == null) own.close()
+            }
+        }
+        return cleared
+    }
+
+    /**
+     * Sends [topic]'s clear until every broker in [owed] took it, within [MailboxConfig.publishTimeout], backing off
+     * between tries (a broker still connecting or reconnecting gets it on a later try); the brokers that took it.
+     */
+    private suspend fun clearOne(own: OwnSubscription, topic: Topic, owed: OwedSnapshot): Set<String> {
+        val left = owed.brokers.toHashSet()
+        val done = HashSet<String>()
+        var pause = config.publishRetry
+        withTimeoutOrNull(config.publishTimeout) {
+            while (left.isNotEmpty()) {
+                val report = when (val carrier = carrier(own)) {
+                    is Outcome.Failure -> {
+                        if (carrier.error.code != ErrorCode.SIGNALING_ALL_BROKERS_DOWN) return@withTimeoutOrNull
+                        null
+                    }
+                    is Outcome.Success ->
+                        (carrier.value.publishRetained(topic, EMPTY, CLEAR_SECONDS) as? Outcome.Success)?.value
+                }
+                if (report != null) {
+                    // A broker that keeps no retained messages cleared nothing, unless nothing says it ever kept one.
+                    val took = if (owed.lenient) report.kept + report.notRetaining else report.kept
+                    left -= took
+                    done += took
+                }
+                if (left.isNotEmpty()) {
+                    delay(pause)
+                    pause = (pause * 2).coerceAtMost(CLEAR_RETRY_MAX)
+                }
+            }
+        }
+        return done
+    }
+
+    /**
+     * Before a retained send on [topic]: every broker in [brokers] may hold it from now until [until]. Returns the
+     * brokers that already may have held one, so a broker that answers it keeps nothing is forgotten only if it was
+     * not owed before.
+     */
+    private fun oweRetained(topic: Topic, brokers: Set<String>, until: Long): Set<String> = synchronized(retained) {
+        val entry = retained.getOrPut(topic) { Owed(until, lenient = false) }
+        val before = if (entry.lenient) emptySet() else entry.brokers.toSet()
+        entry.lenient = false
+        entry.brokers += brokers
+        entry.until = maxOf(entry.until, until)
+        entry.version++
+        makeRoom(0)
+        before
+    }
+
+    /** The brokers in [brokers] said they keep no retained messages: they hold nothing of [topic]'s. */
+    private fun forgiveRetained(topic: Topic, brokers: Set<String>) {
+        if (brokers.isEmpty()) return
+        synchronized(retained) { retained[topic]?.brokers?.removeAll(brokers) }
+    }
+
+    /**
+     * Drops topics whose retained message every broker has expired by itself, by the boot clock [now] (security
+     * re-review L1: a wall clock moved forward never gives one up early). Under the [retained] lock.
+     */
+    private fun expireOwed(now: Long) {
+        retained.entries.removeAll { (_, owed) -> owed.until <= now }
+    }
+
+    /**
+     * Makes room for [extra] more topics within [MAX_OWED_TOPICS] by forgetting topics known clean, oldest first; never
+     * one still owed a clear (security re-review L1). False when that is not enough: the caller refuses whatever
+     * needed the room. Under the [retained] lock. O(t).
+     */
+    private fun makeRoom(extra: Int): Boolean {
+        while (retained.size + extra > MAX_OWED_TOPICS) {
+            val clean = retained.entries.firstOrNull { it.value.brokers.isEmpty() }?.key ?: return false
+            retained.remove(clean)
+        }
+        return true
+    }
+
+    /** Today's sending topics, or null when the sending tier cannot be read now (for example the device is locked). */
+    private suspend fun todaysSendTopics(): Set<Topic>? = mutex.withLock {
+        withContext(NonCancellable) {
+            val state = (load(sendVault) as? Outcome.Success)?.value ?: return@withContext null
+            try {
+                ratchet.sendTopics(state, clock.nowEpochMillis()).mapTo(HashSet(), Topic::fromDerived)
+            } finally {
+                state.close()
+            }
         }
     }
 
@@ -437,9 +768,14 @@ class Mailbox(
         val message = (MailboxCodec.decodeMessage(plaintext) as? Outcome.Success)?.value
         val digest = digestOf(plaintext)
         plaintext.fill(0)
-        // A range check, not a subtraction: a hostile sentAt cannot overflow it (protocol review L-F).
+        // A range check, not a subtraction: a hostile sentAt cannot overflow it (protocol review L-F). A retained
+        // Location may be older (ADR-117); never one from the future beyond the usual skew.
         val fresh = config.freshness.inWholeMilliseconds
-        if (message == null || message.sentAt !in (now - fresh)..(now + fresh)) return refuse()
+        val oldest = if (message is MailboxMessage.Location) config.retainedAge.inWholeMilliseconds else fresh
+        if (message == null || message.sentAt !in (now - oldest)..(now + fresh)) {
+            (message as? MailboxMessage.Location)?.wipe()
+            return refuse()
+        }
         // The same message sealed under the previous generation too: delivered once.
         if (!synchronized(recent) { recent.add(digest) }) return null
         healthState.update { it.copy(lastFrameAt = now) }
@@ -459,19 +795,23 @@ class Mailbox(
      * the inbox's current subscription, re-read every time so a subscription closed at midnight is never retried
      * (protocol review M-C); without one, a short-lived subscription on the outbound topics carries the frames.
      */
-    private suspend fun publish(frames: List<Pair<Topic, ByteArray>>, opened: OwnSubscription?): Outcome<Unit> {
+    private suspend fun publish(
+        frames: List<Pair<Topic, ByteArray>>,
+        opened: OwnSubscription?,
+        retainSeconds: Long? = null,
+    ): Outcome<Unit> {
         val own = opened ?: OwnSubscription(frames.mapTo(HashSet()) { it.first })
         return try {
             coroutineScope {
                 frames.map { (topic, bytes) ->
                     async {
                         withTimeoutOrNull(config.publishTimeout) {
-                            var result = publishOnce(own, topic, bytes)
+                            var result = publishOnce(own, topic, bytes, retainSeconds)
                             while (result is Outcome.Failure &&
                                 result.error.code == ErrorCode.SIGNALING_ALL_BROKERS_DOWN
                             ) {
                                 delay(config.publishRetry)
-                                result = publishOnce(own, topic, bytes)
+                                result = publishOnce(own, topic, bytes, retainSeconds)
                             }
                             result
                         } ?: failure(ErrorCode.SIGNALING_ALL_BROKERS_DOWN)
@@ -483,13 +823,35 @@ class Mailbox(
         }
     }
 
-    private suspend fun publishOnce(own: OwnSubscription, topic: Topic, bytes: ByteArray): Outcome<Unit> {
-        val carrier = live ?: when (val opened = own.get()) {
+    private suspend fun publishOnce(
+        own: OwnSubscription,
+        topic: Topic,
+        bytes: ByteArray,
+        retainSeconds: Long? = null,
+    ): Outcome<Unit> {
+        val carrier = when (val opened = carrier(own)) {
             is Outcome.Failure -> return opened
             is Outcome.Success -> opened.value
         }
-        return carrier.publish(topic, bytes)
+        if (retainSeconds == null) return carrier.publish(topic, bytes)
+        val until = clock.bootElapsedMillis() + retainSeconds.coerceIn(1L, MAX_RETAIN_SECONDS) * MILLIS_PER_SECOND
+        var before: Set<String> = emptySet()
+        // Owed before anything is sent: a broker that stored it but whose answer was lost is still cleared later.
+        val sent = carrier.publishRetained(topic, bytes, retainSeconds) { brokers ->
+            before = oweRetained(topic, brokers, until)
+        }
+        return when (sent) {
+            is Outcome.Failure -> sent
+            is Outcome.Success -> {
+                forgiveRetained(topic, sent.value.notRetaining - before)
+                if (sent.value.taken) Outcome.Unit else failure(ErrorCode.SIGNALING_ALL_BROKERS_DOWN)
+            }
+        }
     }
+
+    /** The inbox's current subscription, re-read each time, or the send's own one. */
+    private suspend fun carrier(own: OwnSubscription): Outcome<BrokerFanout.Subscription> =
+        live?.let { Outcome.Success(it) } ?: own.get()
 
     /** A short-lived subscription opened on first need and closed after the send. */
     private inner class OwnSubscription(private val topics: Set<Topic>) {
@@ -563,6 +925,21 @@ class Mailbox(
         const val SECONDS_PER_MINUTE = 60.0
         const val SHRED_ATTEMPTS = 3
         const val RECORD_VERSION = 2
+
+        /**
+         * Topics remembered as possibly holding this phone's retained message: two generations around a day change,
+         * today's two found again after a process death, and room for what an earlier process still owed.
+         */
+        const val MAX_OWED_TOPICS = MAX_OWED_RETAINED
+        const val MAX_TOPICS_PER_CLEAR = 4
+        const val CLEAR_SECONDS = 1L
+        val CLEAR_RETRY_MAX = 4.seconds
+
+        /** The longest any broker keeps a retained message (HiveMqTransport's cap): a day. */
+        const val MAX_RETAIN_SECONDS = 24L * 60 * 60
+        const val MILLIS_PER_SECOND = 1_000L
+        const val MAX_RETAIN_MILLIS = MAX_RETAIN_SECONDS * MILLIS_PER_SECOND
+        val EMPTY = ByteArray(0)
 
         /** Total: a record of the wrong version, or a corrupt state, is null. */
         fun decodeRecord(bytes: ByteArray): MailboxState? {

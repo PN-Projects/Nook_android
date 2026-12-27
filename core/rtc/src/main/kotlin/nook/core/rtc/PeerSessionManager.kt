@@ -2336,7 +2336,7 @@ class PeerSessionManager(
                 connection.setReceiving(false)
                 if (!current.room) {
                     connection.setSpeakerphone(viewState.value.speakerphone)
-                    val quality = CallQuality(choices(), device.value)
+                    val quality = CallQuality(choices(), device.value, audioProcessing = engine.audioProcessing())
                     current.quality = quality
                     applyTarget(current, quality.initial())
                 }

@@ -27,6 +27,8 @@ class ShareLedgerTest {
         live = LiveEntry(id(1), reserved = 512, bootDeadline = 9_000_000, bootWritten = 1_000),
         owed = listOf(OwedStop(stop(2), 1_700_000_000_000), OwedStop(stop(3, StopReason.Expired), 5)),
         refused = listOf(id(4)),
+        clears = listOf(OwedClear(TOPIC, setOf("broker-1", "broker-2"), 1_700_000_000_000, 5_000, 10, false, "0f9e")),
+        ended = listOf(EndedShare(id(5), 1_700_000_000_000)),
     )
 
     @Test
@@ -36,6 +38,8 @@ class ShareLedgerTest {
         assertFalse(full.toString().contains(id(1).hex()))
         assertFalse(full.live.toString().contains("512"))
         assertFalse(full.owed.first().toString().contains(id(2).hex()))
+        assertFalse(full.clears.first().toString().contains(TOPIC))
+        assertFalse(full.ended.first().toString().contains(id(5).hex()))
     }
 
     @Test
@@ -135,6 +139,7 @@ class ShareLedgerTest {
     }
 
     private companion object {
+        val TOPIC = "a".repeat(32)
         const val MUTATIONS = 2_000
         const val OTHER = 99L
         const val ALPHABET = "0123456789abcdefv|,:;-xZ"

@@ -27,6 +27,8 @@ class PartnerShare(
     val windowMillis: Long,
     val lowBattery: Boolean,
     val trail: List<GeoPoint>,
+    /** The newest update came through the mailbox (ADR-117): the screen says "Last seen", from its send time. */
+    val viaMailbox: Boolean = false,
 ) {
     override fun toString(): String = "PartnerShare($mode, $precision, seq=$sequence, redacted)"
 }
@@ -65,7 +67,18 @@ class PartnerShareTracker(startNanos: Long) {
 
     val current: PartnerShare? get() = share
 
-    fun onUpdate(update: LocationMessage.Update, nowMillis: Long, nowNanos: Long): Verdict {
+    /**
+     * [viaMailbox]: the update came through the mailbox (ADR-117), sent [delayMillis] ago; its times (fix, arrival,
+     * end) are then measured from its send time, so a retained update minutes old shows as minutes old and ends no
+     * later than the sharer said. The live path passes neither.
+     */
+    fun onUpdate(
+        update: LocationMessage.Update,
+        nowMillis: Long,
+        nowNanos: Long,
+        delayMillis: Long = 0L,
+        viaMailbox: Boolean = false,
+    ): Verdict {
         val existing = share
         val refusal = when {
             update.share in ended -> Refusal.NotActive
@@ -79,6 +92,7 @@ class PartnerShareTracker(startNanos: Long) {
         if (existing != null && !same) markEnded(existing.id)
         val point = GeoPoint(update.latitudeE7, update.longitudeE7)
         val trail = existing?.takeIf { same }?.let { (it.trail + point).takeLast(TRAIL_CAPACITY) } ?: listOf(point)
+        val sentAt = nowMillis - delayMillis.coerceAtLeast(0L)
         share = PartnerShare(
             id = update.share,
             mode = update.mode,
@@ -86,12 +100,13 @@ class PartnerShareTracker(startNanos: Long) {
             sequence = update.sequence,
             point = point,
             accuracyMeters = update.accuracyMeters,
-            fixAtMillis = nowMillis - update.ageMillis,
-            receivedAtMillis = nowMillis,
-            endsAtMillis = nowMillis + update.remainingMillis,
+            fixAtMillis = sentAt - update.ageMillis,
+            receivedAtMillis = sentAt,
+            endsAtMillis = sentAt + update.remainingMillis,
             windowMillis = update.windowSeconds * MILLIS_PER_SECOND,
             lowBattery = update.lowBattery,
             trail = trail,
+            viaMailbox = viaMailbox,
         )
         return Verdict.Accepted(started = !same)
     }
@@ -118,7 +133,7 @@ class PartnerShareTracker(startNanos: Long) {
     fun silent(nowMillis: Long): Boolean {
         val current = share ?: return false
         val quiet = nowMillis - current.receivedAtMillis
-        return current.mode == ShareMode.Live && quiet > current.windowMillis + GRACE_MILLIS
+        return current.mode != ShareMode.Once && quiet > current.windowMillis + GRACE_MILLIS
     }
 
     /** Forgets the current share and every remembered id (the pairing ended). */

@@ -185,6 +185,47 @@ fun NookEmptyState(
 }
 
 /**
+ * An error state (ADR-122): the counterpart of [NookEmptyState] when a screen could not load. A calm icon in a tonal
+ * circle, a serif headline that says what happened, a caption that says what to do, and [action] (usually "Try
+ * again"). The icon is in the warning colour, the text stays in the text tokens (AA). Read politely by TalkBack.
+ */
+@Composable
+fun NookErrorState(
+    headline: String,
+    caption: String,
+    modifier: Modifier = Modifier,
+    action: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    Column(
+        modifier
+            .fillMaxWidth()
+            .padding(Nook.spacing.xl)
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box(
+            Modifier
+                .size(ERROR_CIRCLE)
+                .clip(CircleShape)
+                .background(Nook.colors.surfaceRaised),
+            contentAlignment = Alignment.Center,
+        ) {
+            NookIcon(icon = NookIcons.Alert, tint = Nook.colors.warning, size = ERROR_ICON)
+        }
+        Spacer(Modifier.height(Nook.spacing.lg))
+        Text(text = headline, style = Nook.type.headline, color = Nook.colors.textPrimary, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(Nook.spacing.xs))
+        Text(text = caption, style = Nook.type.body, color = Nook.colors.textSecondary, textAlign = TextAlign.Center)
+        if (action != null && onAction != null) {
+            Spacer(Modifier.height(Nook.spacing.lg))
+            NookQuietButton(text = action, onClick = onAction)
+        }
+    }
+}
+
+/**
  * The partner's avatar without a photo (ADR-085): their initial on their accent. A photo, when one exists, is drawn by
  * the caller in the same circle. Decorative: the name beside it is what TalkBack reads.
  */
@@ -217,3 +258,5 @@ private const val FULL_TURN = 360f
 private const val START_ANGLE = -90f
 private val EMPTY_MOTIF = 120.dp
 private val AVATAR = 40.dp
+private val ERROR_CIRCLE = 72.dp
+private val ERROR_ICON = 32.dp

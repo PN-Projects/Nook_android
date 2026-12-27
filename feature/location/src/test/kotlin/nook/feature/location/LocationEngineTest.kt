@@ -438,8 +438,8 @@ class LocationEngineTest {
     }
 
     @Test
-    fun extendNeverPassesTwentyFourHoursFromTheStart() = test {
-        val (a, _) = sharing(length = 23 * HOUR)
+    fun extendNeverPassesSevenDaysFromTheStart() = test {
+        val (a, _) = sharing(length = 7 * 24 * HOUR - HOUR / 2)
         assertNull(a.engine.extend(HOUR))
         val own = a.state.own!!
         assertEquals(own.startedAtMillis + ShareLimits.MAX_SHARE_MILLIS, own.endsAtMillis)

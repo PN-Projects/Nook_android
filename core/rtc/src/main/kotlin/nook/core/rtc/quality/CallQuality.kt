@@ -24,6 +24,8 @@ data class QualityView(
     val target: QualityTarget,
     val ceiling: VideoStep,
     val conditions: QualityConditions,
+    /** Where the echo canceller, noise suppressor and gain control run (ADR-123); null when unknown. */
+    val audioProcessing: AudioProcessing? = null,
 )
 
 /**
@@ -33,7 +35,12 @@ data class QualityView(
  *
  * O(1) per sample apart from [view], which copies the bounded ring (O(capacity)).
  */
-class CallQuality(choices: QualityChoices, device: DeviceState, start: VideoStep = VideoStep.Hd) {
+class CallQuality(
+    choices: QualityChoices,
+    device: DeviceState,
+    start: VideoStep = VideoStep.Hd,
+    private val audioProcessing: AudioProcessing? = null,
+) {
     private var choices = choices
     private var device = device
     private var localHardware = true
@@ -102,7 +109,8 @@ class CallQuality(choices: QualityChoices, device: DeviceState, start: VideoStep
         applied = null
     }
 
-    fun view(): QualityView = QualityView(ring.snapshot(), controller.target(), controller.ceiling(), conditions())
+    fun view(): QualityView =
+        QualityView(ring.snapshot(), controller.target(), controller.ceiling(), conditions(), audioProcessing)
 
     private fun conditions() = QualityConditions(
         preset = if (choices.lowData) VideoPreset.DataSaver else choices.preset,

@@ -78,6 +78,7 @@ fun QualityLabPanel(viewModel: QualityLabViewModel, onClose: () -> Unit, modifie
         } else {
             BatteryOffer(view, call.lowData, onSaver = { viewModel.setPreset(VideoPreset.DataSaver) })
             Live(view)
+            VoiceCleanUp(view)
         }
         Section(stringResource(R.string.quality_video_choice))
         Choices(
@@ -137,6 +138,15 @@ private fun Live(view: QualityView) {
     Metric(R.string.quality_limit, latest.limitation)
     Metric(R.string.quality_path, pathLabel(latest.path))
     Metric(R.string.quality_heat, heatLabel(view.conditions.thermal))
+}
+
+/** ADR-123: where the echo canceller, noise suppressor and level control run on this phone. */
+@Composable
+private fun VoiceCleanUp(view: QualityView) {
+    val processing = view.audioProcessing ?: return
+    Section(stringResource(R.string.quality_processing))
+    AudioProcessingRows.rows(processing).forEach { row -> Metric(row.label, stringResource(row.value)) }
+    Caption(stringResource(AudioProcessingRows.note(processing)))
 }
 
 @Composable

@@ -82,6 +82,9 @@ class CompanionService : Service() {
     lateinit var early: EarlyInbox
 
     @Inject
+    lateinit var locationLink: MailboxLocationLink
+
+    @Inject
     lateinit var ringer: CallRinger
 
     @Inject
@@ -237,6 +240,9 @@ class CompanionService : Service() {
                             val whole = result == EarlyResult.Kept || result == EarlyResult.NotKept
                             if (whole && !foreground()) waitingNotice.show()
                         }
+                        // The partner's location while the phones have no session (ADR-117): to the location engine,
+                        // which applies its own rules (paired, the partner's bits, the share's end). Never a notice.
+                        is MailboxMessage.Location -> locationLink.offer(message)
                         else -> Unit
                     }
                 }

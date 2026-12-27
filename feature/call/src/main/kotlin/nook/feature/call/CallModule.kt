@@ -18,6 +18,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -36,7 +37,6 @@ import nook.core.crypto.keystore.AndroidKeystoreKeyWrapper
 import nook.core.crypto.keystore.WrappingPolicy
 import nook.core.designsystem.secure.ScreenCapture
 import nook.core.rtc.ChatTransport
-import nook.core.rtc.LocationTransport
 import nook.core.rtc.OverlayTransport
 import nook.core.rtc.TransferTransport
 import nook.core.rtc.WatchTransport
@@ -62,6 +62,7 @@ import nook.feature.call.companion.CompanionSettings
 import nook.feature.call.companion.CompanionState
 import nook.feature.call.companion.KeystoreMailboxVault
 import nook.feature.call.extras.CallExtras
+import nook.feature.call.mode.CallConsentGate
 import nook.feature.call.mode.CallModeControls
 import nook.feature.call.mode.CallModes
 import nook.feature.call.notes.CallNoteLines
@@ -102,10 +103,6 @@ object CallModule {
     /** Live reactions' pipe, the same session's overlay channel (ADR-090). */
     @Provides
     fun overlayTransport(coordinator: CallCoordinator): OverlayTransport = coordinator
-
-    /** Live location's pipe, the same session's location channel (ADR-106); feature:location takes it from here. */
-    @Provides
-    fun locationTransport(coordinator: CallCoordinator): LocationTransport = coordinator
 
     /**
      * Live reactions for every screen that floats them (ADR-090): the call and the player share one source, so
@@ -260,6 +257,7 @@ object CallModule {
         ringer: CallRinger,
         companion: CompanionSettings,
         delivery: DeliveryHold,
+        consent: CallConsentGate,
     ): CallCoordinator {
         val notices = NoticeMirror(context)
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
@@ -296,8 +294,13 @@ object CallModule {
             // ADR-086: only with the alerts above (the coordinator never announces it alone).
             textsOn = { companion.earlyTexts.value },
             delivery = delivery,
+            // ADR-121: an Intimacy call's Pause forbids the camera; its call keeps no session-log row.
+            cameraAllowed = { !consent.veiled.value },
+            recorded = { !consent.unrecorded },
         ).also { coordinator ->
             coordinator.start()
+            // ADR-121: a Pause turns this phone's camera off at once; "on" stays refused until it is lifted.
+            scope.launch { consent.veiled.filter { it }.collect { coordinator.setCamera(false) } }
             // ADR-083: a ringing call rings the phone (ringtone and vibration by the ringer mode) until it is answered,
             // declined, cancelled or times out.
             scope.launch {

@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -148,14 +149,15 @@ private fun GateDialog(title: String, body: String, onContinue: () -> Unit, onCa
 }
 
 /**
- * The share sheet (LOCATION_SHARING.md section 2): duration (presets or a custom stepper, at most 24 hours in this
- * part) and precision, for a live share, a snapshot, a request, or the answer to the partner's request (preselected
- * with their suggestion, which the person may change). [SheetMode.Precision] changes a running share's precision.
+ * The share sheet (LOCATION_SHARING.md section 2): duration (presets or a custom stepper, at most 7 days; longer than
+ * a day asks for a daily confirmation, ADR-117) and precision, for a live share, a snapshot, a request, or the
+ * answer to the partner's request (preselected with their suggestion, which the person may change).
+ * [SheetMode.Precision] changes a running share's precision.
  */
 @Composable
 internal fun LocationSheet(mode: SheetMode, state: LocationState, viewModel: LocationViewModel, onDismiss: () -> Unit) {
     val suggestion = state.incoming.takeIf { mode == SheetMode.Answer }
-    val coarseOnly = state.access == SourceAccess.ApproximateOnly && mode != SheetMode.Ask
+    val coarseOnly = remember(mode) { viewModel.accessNow() } == SourceAccess.ApproximateOnly && mode != SheetMode.Ask
     val initialPrecision = suggestion?.precision ?: state.own?.precision ?: SharePrecision.Approximate
     val allowedPrecision = if (coarseOnly && initialPrecision == SharePrecision.Exact) {
         SharePrecision.Approximate
@@ -206,6 +208,15 @@ internal fun LocationSheet(mode: SheetMode, state: LocationState, viewModel: Loc
                 })
             }
             PrecisionChoice(precision, coarseOnly, onChoose = { precision = it })
+            val chosen = preset?.let(viewModel::presetMillis) ?: (customMinutes * MILLIS_PER_MINUTE)
+            if (mode.startsShare() && chosen > ShareLimits.CONFIRM_EVERY_MILLIS) {
+                Text(
+                    text = stringResource(R.string.location_sheet_long_hint),
+                    style = Nook.type.caption,
+                    color = Nook.colors.textSecondary,
+                    modifier = Modifier.padding(horizontal = Nook.spacing.md),
+                )
+            }
             if (mode.startsShare()) {
                 Text(
                     text = stringResource(R.string.location_sheet_hint),
@@ -236,13 +247,23 @@ private fun DurationChoice(
     DurationPreset.entries.forEach { option ->
         ChoiceRow(presetLabel(option), selected = preset == option, onClick = { onPreset(option) })
     }
+    val days = customMinutes / MINUTES_PER_DAY
     ChoiceRow(
         title = stringResource(R.string.location_sheet_custom),
-        supporting = stringResource(
-            R.string.location_custom_value,
-            customMinutes / MINUTES_PER_HOUR,
-            customMinutes % MINUTES_PER_HOUR,
-        ),
+        supporting = if (days > 0) {
+            stringResource(
+                R.string.location_custom_days,
+                days,
+                customMinutes % MINUTES_PER_DAY / MINUTES_PER_HOUR,
+                customMinutes % MINUTES_PER_HOUR,
+            )
+        } else {
+            stringResource(
+                R.string.location_custom_value,
+                customMinutes / MINUTES_PER_HOUR,
+                customMinutes % MINUTES_PER_HOUR,
+            )
+        },
         selected = preset == null,
         onClick = { onCustom(customMinutes) },
     )
@@ -260,6 +281,21 @@ private fun DurationChoice(
                 stringResource(R.string.location_sheet_more),
                 { onCustom((customMinutes + CUSTOM_STEP_MINUTES).coerceAtMost(MAX_CUSTOM_MINUTES)) },
                 enabled = customMinutes < MAX_CUSTOM_MINUTES,
+            )
+        }
+        Row(
+            Modifier.padding(horizontal = Nook.spacing.md),
+            horizontalArrangement = Arrangement.spacedBy(Nook.spacing.xs),
+        ) {
+            NookCompactButton(
+                stringResource(R.string.location_sheet_day_less),
+                { onCustom((customMinutes - MINUTES_PER_DAY).coerceAtLeast(CUSTOM_STEP_MINUTES)) },
+                enabled = customMinutes > MINUTES_PER_DAY,
+            )
+            NookCompactButton(
+                stringResource(R.string.location_sheet_day_more),
+                { onCustom((customMinutes + MINUTES_PER_DAY).coerceAtMost(MAX_CUSTOM_MINUTES)) },
+                enabled = customMinutes + MINUTES_PER_DAY <= MAX_CUSTOM_MINUTES,
             )
         }
     }
@@ -369,6 +405,8 @@ private fun presetLabel(preset: DurationPreset): String = stringResource(
         DurationPreset.Hours4 -> R.string.location_preset_4
         DurationPreset.Hours8 -> R.string.location_preset_8
         DurationPreset.Hours24 -> R.string.location_preset_24
+        DurationPreset.Days3 -> R.string.location_preset_3_days
+        DurationPreset.Days7 -> R.string.location_preset_7_days
         DurationPreset.UntilMidnight -> R.string.location_preset_midnight
     },
 )
@@ -395,6 +433,7 @@ private fun confirmLabel(mode: SheetMode): String = stringResource(
 private const val MILLIS_PER_MINUTE = 60_000L
 private const val MINUTES_PER_HOUR = 60
 private const val CUSTOM_STEP_MINUTES = 15
-private const val MAX_CUSTOM_MINUTES = 24 * 60
+private const val MINUTES_PER_DAY = 24 * 60
+private const val MAX_CUSTOM_MINUTES = 7 * MINUTES_PER_DAY
 private const val DEFAULT_CUSTOM_MILLIS = 2L * 60 * 60 * 1_000
 private const val COORDINATE_FORMAT = "%.6f"

@@ -1,8 +1,8 @@
 package nook.feature.location
 
 import kotlinx.coroutines.flow.StateFlow
-import nook.core.location.SourceAccess
 import nook.core.protocol.location.LocationId
+import nook.core.protocol.location.ShareMode
 import nook.core.protocol.location.SharePrecision
 import nook.core.protocol.location.StopReason
 
@@ -17,8 +17,22 @@ data class OwnView(
     val locationOff: Boolean,
     /** Updates reach the partner now: a connected session whose partner speaks location, and the indicator shows. */
     val reaching: Boolean,
-    /** Whether Extend can add more time (this part stops at 24 hours from the start). */
+    /** Whether Extend can add more time (at most seven days from the start, ADR-117). */
     val canExtend: Boolean,
+    /**
+     * Updates go to the partner's mailbox now (ADR-117): no session, the person's "Keep updating when not connected"
+     * on, and the partner's Nook listening. They go out while this phone is unlocked.
+     */
+    val viaMailbox: Boolean = false,
+    /**
+     * Wall clock, for display: when the share ends unless the person confirms it (shares longer than a day, ADR-117);
+     * null when the share ends before any confirmation is needed.
+     */
+    val confirmByMillis: Long? = null,
+    /** The 12-hour reminder is due: the notification and the banner ask for the confirmation tap now. */
+    val confirmDue: Boolean = false,
+    /** Live, or Find for Find each other. */
+    val mode: ShareMode = ShareMode.Live,
 )
 
 /** The partner's share as the Location screen shows it. Memory only. */
@@ -58,11 +72,14 @@ data class LocationState(
     val incoming: IncomingRequest? = null,
     /** A session is connected and the partner's Nook speaks location (Caps bit 31). */
     val reachable: Boolean = false,
-    val access: SourceAccess = SourceAccess.Denied,
     /** Why this phone ended its own share by itself (the indicator could not be shown); null when nothing to say. */
     val notice: LocationProblem? = null,
     /** A share interrupted by the process ending: offered to resume or stop, never resumed by itself. */
     val interrupted: InterruptedView? = null,
+    /** Find each other (ADR-117): asking, asked, running or declined; null when none. */
+    val find: FindView? = null,
+    /** The partner's last session said its Nook takes location through the mailbox (Caps bits 31 and 33). */
+    val partnerMailbox: Boolean = false,
 )
 
 /**
@@ -94,6 +111,15 @@ enum class LocationProblem {
      * for Nook): a share never runs without its indicator (rule 15, security review H2).
      */
     NoIndicator,
+
+    /** The share ended because it was not confirmed within a day (shares longer than a day, ADR-117). */
+    NotConfirmed,
+
+    /** Find each other needs this phone's precise location, and the partner's Nook to support it (ADR-117). */
+    FindUnavailable,
+
+    /** Find each other ended: one of the two phones stopped it, its time ran out, or the connection dropped. */
+    FindEnded,
 }
 
 /** What [SharerPresence.verify] found. */

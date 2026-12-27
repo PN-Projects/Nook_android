@@ -43,11 +43,15 @@ Status (2026-12-23, ADR-063): the following are built and tested on emulators:
 - the Quality Lab and the stats-based connection test;
 - the emulator chaos scenario.
 
+Status (2026-12-25, ADR-123): also built and tested in JVM tests:
+- the objective metric harness (`./gradlew :core:rtc:callQualityMetrics`: PSNR and SSIM of the ladder, segmental SNR and an E-model MOS under loss, the chaos matrix over the controller; docs/perf/call-quality-metrics.md);
+- the per-device audio processing list (P1; it ships empty, so every phone uses the software path until lab results exist), shown in the Quality Lab;
+- the ring light (P1);
+- a chaos-matrix oscillation property test; it found and fixed video staying paused after an outage.
+
 Still open:
-- the device-matrix measurements (no physical phones yet);
-- the objective audio and video metric harness;
-- the per-device audio processing list (P1);
-- ring light (P1).
+- the device-matrix measurements, latency, soak and perceptual metrics (no physical phones yet);
+- telling random loss from congestion (5 percent random loss sends video to 180p), pending two-phone measurement.
 
 ## M5 — Chat and Presence
 
@@ -291,6 +295,8 @@ Acceptance: all acceptance tests in LOCATION_SHARING.md section 13; no coordinat
 
 Status, part 1 (2026-12-25, ADR-106): live location on the live path is built, checked in JVM tests only. Built: core:location (platform location manager, adaptive sampling with low-battery reporting, jitter smoothing, the keyed Approximate and City grid), the location channel's four messages behind Caps bit 31, share (presets and custom up to 24 hours), extend, instant stop, precision mid-share, share once, request with accept or decline, the persistent notification of a location foreground service with one-tap Stop, banners on both phones, the Our space card and the Location screen's radar, persistence of the own share across process death, expiry on both phones, chat lines, and the pause and never-accept switches. Acceptance tests 1, 2, 3, 5, 7 and 8 pass in JVM tests. Not built: the mailbox path (acceptance test 4), shares over 24 hours and daily re-confirmation, extras, the bundled coarse map and imported regions, find each other, places, safe walk (acceptance test 6), SOS and Companion Link integration. Not verified on emulators or real phones.
 
+Status, part 2 (2026-12-27, ADR-117): built and checked in JVM tests only. The mailbox path (Caps bit 33, mailbox kind 14 under the mailbox ratchet, one fixed frame size, adaptive low rate with fixed coarse rates and a daily allowance, the latest update retained on brokers with an expiry at the share's end and cleared at every end, "Last seen" on the receiver through the Companion Link, behind the off-by-default switch "Keep updating when not connected"); shares up to 7 days with the 12-hour reminder in the notification and a daily confirmation through the verified notification, kept on the boot clock in the ledger across restarts; and Find each other (consent from both, Exact for at most 15 minutes over the live path, direction, distance and a warmer or colder haptic that honours reduce motion, ending for both on either Stop). Acceptance test 4 now passes in JVM tests. Not built: extras, the bundled coarse map and imported regions, places, safe walk (acceptance test 6), SOS, trip logging and "Until I stop". Not verified on emulators or real phones, nor against the real public brokers' retained messages.
+
 ## M9F — Fun Activities and Game Engine
 
 Deliverables: core:games with registry, reducers, move log, commit-reveal; deck schema and loaders; P0 games and decks; P1 games, virtual dates library, challenges and suggestions.
@@ -305,6 +311,7 @@ Status (2026-12-25, ADR-120): FR-FUN-4 is complete with "How well do you know me
 Deliverables: feature:intimacy with separate navigation graph, key tier and store; enable and disable flows; mutual enablement; consent tools, pause and stop; boundaries map; heat levels; Spark, invitations, notes; custom cards and deck import; Intimacy Call Mode; intimacy gallery and identity-protection tools; P1 games and guided experiences; isolation tests.
 Acceptance: all acceptance tests in INTIMACY_MODE.md section 6.
 Status, part 1 (2026-12-27, ADR-109): built, checked in JVM tests only. feature:intimacy ("Just us") with its own key tier (Keystore-wrapped Intimacy key needing fresh authentication) and sealed store; enable from Settings with adult confirmation and a fresh credential, disable with crypto-shredding; mutual enablement over a pair key (nothing opens until both shared; either ends it at once on both phones); its own page stack and lock prompt from a small Our space tile, secure flag always on, locked by leaving, the app lock, Cover and the panic lock; Pause and Stop on per-person stances; heat levels; the boundaries map by private set intersection with tamper detection; sparks, notes and invitations; 48 bundled non-graphic question cards. Acceptance tests 1 to 6 of section 6 are covered by JVM tests as far as part 1 reaches; 7 (Intimacy Call Mode) and 8 (restore under the intimacy key) are not built. Not yet: Intimacy Call Mode, gallery and identity-protection tools, custom cards and deck import, safe word, check-ins and aftercare, P1 games and guided experiences, devices.
+Status, part 2 (2026-12-27, ADR-121): built, checked in JVM tests only. Intimacy Call Mode: a Call activity both join before a Private call starts on both phones, a consent bar over the call screen (Pause turns both cameras off and hides both pictures, Stop ends the call, lights low, End and lock), no notification and no call record. The Just us gallery under the Intimacy key tier only, photos sent sealed in pieces and removed once stored, hold to view, metadata stripped on both phones, on-device face hiding with Android's platform detector and a blur and cover brush, crypto-shred delete. The couple's own cards sealed under the pair key, sessions of them, and a bounded, total TSV deck import that refuses decks marked graphic. Acceptance test 7 of section 6 is covered by JVM tests for the consent and call rules (not the call screen on a device). Not yet: safe word, check-ins and aftercare, slow burn, P1 games and guided experiences, the wellbeing library, videos in the gallery, encrypted deck files, view-once and timer defaults in the gallery, devices, restore of intimacy items.
 
 ## M10 — Hardening and P1 Features
 

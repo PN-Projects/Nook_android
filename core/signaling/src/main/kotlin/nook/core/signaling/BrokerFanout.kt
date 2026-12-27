@@ -44,9 +44,12 @@ import kotlin.time.Duration.Companion.milliseconds
 /**
  * One configured rendezvous broker: a stable, non-identifying [id] ("broker-1", never a host name) and a factory
  * for fresh connections. Each call of [newTransport] must return an independent transport, because every
- * subscription gets its own connection (ADR-040).
+ * subscription gets its own connection (ADR-040). [endpoint] names what [id] stands for now ("host:port"); it is only
+ * ever hashed into [BrokerFanout.brokerSet], never logged, shown or stored.
  */
-class Broker(val id: String, val newTransport: () -> SignalingTransport)
+class Broker(val id: String, internal val endpoint: String = id, val newTransport: () -> SignalingTransport) {
+    override fun toString(): String = "Broker($id)"
+}
 
 /** Per-broker state for the diagnostics screen. Counts only; never host names or addresses. */
 data class BrokerHealth(
@@ -59,6 +62,16 @@ data class BrokerHealth(
     val duplicates: Long = 0,
     val dropped: Long = 0,
 )
+
+/**
+ * What each connected broker did with one retained publish (ADR-117), by broker id. [kept]: holds it (for an empty
+ * payload: cleared what it held). [notRetaining]: took it but keeps no retained messages. [failed]: was sent it but
+ * gave no success, so it may or may not hold it. A broker that was not connected is in none of the three.
+ */
+class RetainedReport(val kept: Set<String>, val notRetaining: Set<String>, val failed: Set<String>) {
+    /** Some broker took the publish. */
+    val taken: Boolean get() = kept.isNotEmpty() || notRetaining.isNotEmpty()
+}
 
 /** Ordered from worst to best: a broker's health shows the best state among its connections. */
 enum class BrokerState { Stopped, Idle, CircuitOpen, Backoff, Connecting, Connected }
@@ -127,6 +140,19 @@ class BrokerFanout(
     }
 
     val health: StateFlow<List<BrokerHealth>> = healthState.asStateFlow()
+
+    /** Every configured broker's id ([Broker.id]): non-identifying labels, never host names. */
+    val brokerIds: Set<String> = brokers.mapTo(LinkedHashSet()) { it.id }
+
+    /**
+     * A fingerprint of the configured list (ADR-117 amendment 2, security re-review N3): SHA-256 over each broker's id
+     * and endpoint, in order, first 16 bytes as hex. Broker ids are positional, so after the list is edited
+     * "broker-2" can name another host; a clear owed under another fingerprint is owed by every configured broker. A
+     * digest of public broker names, never a host name itself.
+     */
+    val brokerSet: String = Sha256.digest(
+        brokers.joinToString("\n") { "${it.id}=${it.endpoint}" }.toByteArray(Charsets.UTF_8),
+    ).copyOf(BROKER_SET_BYTES).joinToString("") { "%02x".format(it.toInt() and BYTE_MASK) }
 
     @Synchronized
     fun start(scope: CoroutineScope) {
@@ -208,10 +234,59 @@ class BrokerFanout(
         /** Publishes on every connected connection of this subscription; succeeds when one broker accepted. */
         suspend fun publish(topic: Topic, payload: ByteArray): Outcome<Unit> {
             if (payload.size > config.maxFrameSize) return failure(ErrorCode.PROTOCOL_OVERSIZE)
+            val results = publishWith(payload, attempting = {}) { transport -> transport.publish(topic, payload) }
+            return if (results.any { it.second.isSuccess }) {
+                Outcome.Unit
+            } else {
+                failure(ErrorCode.SIGNALING_ALL_BROKERS_DOWN)
+            }
+        }
+
+        /**
+         * Like [publish], as [topic]'s retained message on every connected broker that supports one (ADR-117), kept for
+         * at most [expirySeconds]; an empty [payload] clears it. Reports per broker ([RetainedReport]), so a caller can
+         * tell which brokers hold, cleared or may hold the message: a clear is never complete because one broker took
+         * it. [attempting] gets the ids of the brokers about to be sent to, before anything is sent, so a broker that
+         * stored the message but whose answer was lost is still known to the caller. Fails (SIGNALING_ALL_BROKERS_DOWN)
+         * only when no broker was connected; a report with nothing taken means every attempt failed.
+         */
+        suspend fun publishRetained(
+            topic: Topic,
+            payload: ByteArray,
+            expirySeconds: Long,
+            attempting: (Set<String>) -> Unit = {},
+        ): Outcome<RetainedReport> {
+            if (payload.size > config.maxFrameSize) return failure(ErrorCode.PROTOCOL_OVERSIZE)
+            val results = publishWith(payload, attempting) { transport ->
+                transport.publishRetained(topic, payload, expirySeconds)
+            }
+            if (results.isEmpty()) return failure(ErrorCode.SIGNALING_ALL_BROKERS_DOWN)
+            val kept = HashSet<String>()
+            val notRetaining = HashSet<String>()
+            val failed = HashSet<String>()
+            results.forEach { (index, result) ->
+                val id = slots[index].broker.id
+                when ((result as? Outcome.Success)?.value) {
+                    Retention.Kept -> kept += id
+                    Retention.NotRetained -> notRetaining += id
+                    null -> failed += id
+                }
+            }
+            return Outcome.Success(RetainedReport(kept, notRetaining, failed))
+        }
+
+        /** Sends on every connected connection in parallel; each broker's result, empty when none was connected. */
+        private suspend fun <T> publishWith(
+            payload: ByteArray,
+            attempting: (Set<String>) -> Unit,
+            send: suspend (SignalingTransport) -> Outcome<T>,
+        ): List<Pair<Int, Outcome<T>>> {
+            if (payload.size > config.maxFrameSize) return emptyList()
             val live = links.filter { it.state == BrokerState.Connected }
-            if (closed || live.isEmpty()) return failure(ErrorCode.SIGNALING_ALL_BROKERS_DOWN)
+            if (closed || live.isEmpty()) return emptyList()
+            attempting(live.mapTo(HashSet()) { slots[it.index].broker.id })
             val results = coroutineScope {
-                live.map { link -> async { link.index to link.transport.publish(topic, payload) } }.awaitAll()
+                live.map { link -> async { link.index to send(link.transport) } }.awaitAll()
             }
             results.forEach { (index, result) ->
                 when (result) {
@@ -219,11 +294,7 @@ class BrokerFanout(
                     is Outcome.Failure -> edit(index) { it.copy(lastError = result.error.code) }
                 }
             }
-            return if (results.any { it.second.isSuccess }) {
-                Outcome.Unit
-            } else {
-                failure(ErrorCode.SIGNALING_ALL_BROKERS_DOWN)
-            }
+            return results
         }
 
         override fun close() {
@@ -390,5 +461,7 @@ class BrokerFanout(
 
     private companion object {
         const val NANOS_PER_MILLI = 1_000_000L
+        const val BROKER_SET_BYTES = 16
+        const val BYTE_MASK = 0xFF
     }
 }

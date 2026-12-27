@@ -68,6 +68,8 @@ class ChatItem(
     val disappears: Boolean = false,
     /** A local line (ADR-072): [body] is a stable code, shown in the reader's language, never as a bubble. */
     val system: Boolean = false,
+    /** The message belongs to the current pairing, not one kept from an earlier partner (ADR-108 item 5). */
+    val ofThisPairing: Boolean = false,
 ) {
     /**
      * Whether what this message shows may be kept as a sticker (Make sticker, Save to pack): never when its sender
@@ -75,8 +77,11 @@ class ChatItem(
      */
     val keepable: Boolean get() = !captureProtected && !disappears && !deleted
 
-    /** ADR-108: may be pinned (both phones see the pin): any message that is not deleted and not a system line. */
-    val pinnable: Boolean get() = !deleted && !system
+    /**
+     * ADR-108: may be pinned (both phones see the pin): a message of this pairing that is not deleted and not a system
+     * line. Never an earlier partner's: the pin would send its identifier, which tells when it was written (item 5).
+     */
+    val pinnable: Boolean get() = !deleted && !system && ofThisPairing
 
     /**
      * ADR-108: may be starred (this phone only): never a message its sender protected, one that disappears, or a
@@ -120,6 +125,7 @@ class ChatItem(
                 sticker = StickerView.of(row),
                 disappears = message.disappearAfterSeconds != null,
                 system = message.kind == MessageKind.System,
+                ofThisPairing = row.thisPairing,
             )
         }
     }

@@ -62,6 +62,9 @@ class MemoryChatStore : ChatStore {
         private set
     var locked = false
 
+    /** Message ids the pins collection holds (ADR-108 amendment): what [ChatTx.pinned] reads. */
+    val pinned: MutableSet<String> = HashSet()
+
     override suspend fun <T> transaction(block: (ChatTx) -> T): Outcome<T> = mutex.withLock {
         if (locked) return@withLock failure(ErrorCode.STORAGE_LOCKED)
         val saved = Snapshot(
@@ -269,6 +272,8 @@ class MemoryChatStore : ChatStore {
         }
 
         override fun nextDeadline(): Long? = messages.values.mapNotNull { it.disappearDeadline }.minOrNull()
+
+        override fun pinned(id: String): Boolean = id in this@MemoryChatStore.pinned
 
         private fun update(id: String, change: (MessageEntity) -> MessageEntity) {
             messages[id]?.let { messages[id] = change(it) }

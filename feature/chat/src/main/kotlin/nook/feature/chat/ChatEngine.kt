@@ -63,6 +63,9 @@ import nook.core.storage.db.StickerSource
 import nook.core.storage.db.SystemLines
 import nook.core.storage.db.TransferState
 import nook.feature.chat.pins.PinAnnouncer
+import nook.feature.chat.pins.PinForget
+import nook.feature.chat.pins.PinLimits
+import nook.feature.chat.pins.PinLineWindow
 import java.util.EnumMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.hours
@@ -1293,20 +1296,35 @@ class ChatEngine(
 
     /**
      * ADR-108: lines for the partner's new pins, and what was announced, in one transaction: a crash between the two
-     * never repeats a line. O(p + k log n) for p pins read and k ≤ [PinAnnouncer.MAX_LINES] lines.
+     * never repeats a line. Only pins of a message this phone holds in the current pairing count (amendment, security
+     * review H1 and L2): a pin naming an earlier partner's message, an imported archive row, a system line, a deleted
+     * message or one not here is ignored, so a partner can never make lines appear for messages that do not exist.
+     * Lines are bounded per window ([PinLineWindow]). O(p log n + k log n) for p ≤ [PinLimits.READ] pins read and
+     * k ≤ [PinAnnouncer.MAX_LINES] lines.
      */
     private suspend fun announcePartnerPins(ids: List<String>): Outcome<String> {
         if (ids.isEmpty()) return Outcome.Success("0")
+        val since = pairing()?.pairedAtMillis ?: return Outcome.Success("0")
         val now = clock.nowEpochMillis()
         return store.transaction { tx ->
+            val held = ids.asSequence().take(PinLimits.READ).filter { id -> heldPinnable(tx, id, since) }.toList()
             val before = PinAnnouncer.decode(tx.setting(ChatSettingKeys.PINS_ANNOUNCED))
-            val next = PinAnnouncer.next(before, ids)
+            val window = PinLineWindow.at(tx.setting(ChatSettingKeys.PIN_LINES), now)
+            val next = PinAnnouncer.next(before, held, window.budget)
             repeat(next.lines) { insertLocalLine(tx, SystemLines.PIN_PARTNER, now) }
+            if (next.lines > 0) tx.putSetting(ChatSettingKeys.PIN_LINES, window.plus(next.lines).encode())
             if (next.remembered != before) {
                 tx.putSetting(ChatSettingKeys.PINS_ANNOUNCED, PinAnnouncer.encode(next.remembered))
             }
             next.lines.toString()
         }
+    }
+
+    /** A message of this pairing on this phone that may be pinned (MarkRules.pinnable's rule, in the transaction). */
+    private fun heldPinnable(tx: ChatTx, id: String, since: Long): Boolean {
+        val target = MessageId.parse(id)?.takeIf { it.text == id } ?: return false
+        val row = tx.find(id) ?: return false
+        return row.kind != MessageKind.System && !row.deleted && !row.archived && ofThisPairing(tx, target, since)
     }
 
     /**
@@ -1677,7 +1695,7 @@ class ChatEngine(
                 .orEmpty()
             for (row in page) {
                 row.attachmentId?.let { shredFor(row.id, it, stickers) }
-                if ((store.transaction { it.remove(row.id) } as? Outcome.Success)?.value == true) {
+                if ((store.transaction { tx -> removeExpired(tx, row.id) } as? Outcome.Success)?.value == true) {
                     removed++
                     gone += row.id
                 }
@@ -1693,6 +1711,20 @@ class ChatEngine(
         }
         // Locked: nothing is armed; the next session or unlock sweeps again.
         (store.transaction { it.nextDeadline() } as? Outcome.Success)?.value?.let(::armSweep)
+    }
+
+    /**
+     * Removes one expired message. A pinned one is noted in [ChatSettingKeys.PINS_TO_FORGET] in the same transaction
+     * (ADR-108 amendment, review L1), so its pin goes even when the unpin after this sweep is lost to a lock or a
+     * process death: the pin keeper drains the note until the unpin went through. O(log n + 64).
+     */
+    private fun removeExpired(tx: ChatTx, id: String): Boolean {
+        val pinned = tx.pinned(id)
+        val removed = tx.remove(id)
+        if (removed && pinned) {
+            tx.putSetting(ChatSettingKeys.PINS_TO_FORGET, PinForget.add(tx.setting(ChatSettingKeys.PINS_TO_FORGET), id))
+        }
+        return removed
     }
 
     /** Wakes the sweeper at [deadline] unless it is due earlier already; waits are capped for clock changes. */

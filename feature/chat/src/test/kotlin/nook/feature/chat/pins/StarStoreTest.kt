@@ -39,6 +39,18 @@ class StarStoreTest {
     }
 
     @Test
+    fun `an earlier partner's message cannot be starred and is never listed`() = runTest {
+        // Review L5: the Starred page would name the current partner as its author.
+        val earlier = add { marked(it, thisPairing = false, mine = false) }
+        assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, stars.star(earlier).code())
+        val kept = message()
+        assertTrue(stars.star(kept).isSuccess)
+        // A star of a message that turned out to be an earlier pairing's (as the database reads it) is not listed.
+        marks.put(marks.messages.value.getValue(kept).copy(thisPairing = false))
+        assertTrue(stars.starred.first().isEmpty())
+    }
+
+    @Test
     fun `protected, view-once, disappearing, deleted and system messages cannot be starred`() = runTest {
         listOf(
             add { marked(it, protected = true) },

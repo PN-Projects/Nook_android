@@ -58,10 +58,24 @@ object ChatSettingKeys {
     const val READ_GAP = "chat.readGap"
 
     /**
-     * ADR-108: the partner's pins this phone has already announced with a chat line (message ids, comma-separated, at
-     * most the pins read). A pin removed and made again is announced again.
+     * ADR-108: the partner's pins this phone has already announced with a chat line (message ids, comma-separated, the
+     * newest 128). The record only grows, dropping its oldest: a pin removed and made again is not announced again
+     * while its id is remembered (amendment, review L4).
      */
     const val PINS_ANNOUNCED = "chat.pinsAnnounced"
+
+    /**
+     * ADR-108 amendment (review L2): the hour window of "[Partner] pinned a message" lines, as `start,count` (epoch
+     * milliseconds, lines written since). At most PinAnnouncer.MAX_LINES lines are written in one window.
+     */
+    const val PIN_LINES = "chat.pinLines"
+
+    /**
+     * ADR-108 amendment (review L1): pinned messages removed when their disappearing time came whose pins this phone
+     * has still to remove (message ids, comma-separated, at most 64). Written in the transaction that removes the row,
+     * cleared once the unpin went through, so an unpin lost to a lock or a process death is retried.
+     */
+    const val PINS_TO_FORGET = "chat.pinsToForget"
 
     /** Reset when the partner changes; [CHANGES_SENT_AT] is then set to the revocation time instead. */
     val PAIRING_SCOPED = listOf(
@@ -80,5 +94,7 @@ object ChatSettingKeys {
         READ_GAP,
         // Message ids of one pairing (ADR-108).
         PINS_ANNOUNCED,
+        PIN_LINES,
+        PINS_TO_FORGET,
     )
 }

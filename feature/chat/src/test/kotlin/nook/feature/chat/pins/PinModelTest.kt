@@ -172,6 +172,17 @@ class PinModelTest {
     }
 
     @Test
+    fun `an earlier partner's message may not be pinned or starred and shows nothing`() {
+        // Security review H1: its identifier carries the time it was written, as ChatEngine.replyOf guards.
+        val id = MessageId.of(1, ByteArray(10)).text
+        val earlier = marked(id, thisPairing = false)
+        assertTrue(!MarkRules.pinnable(earlier))
+        assertTrue(!MarkRules.starrable(earlier))
+        assertEquals(MarkPreview.Missing, MarkRules.preview(earlier))
+        assertEquals(MarkPreview.Missing, MarkRules.preview(marked(id, thisPairing = false, deleted = true)))
+    }
+
+    @Test
     fun `pinned rows leave out deleted messages and keep the pin order`() {
         val random = Random(8)
         val ids = List(3) { MessageId.of(1, random.nextBytes(10)).text }
@@ -182,9 +193,63 @@ class PinModelTest {
         )
         assertEquals(listOf(ids[0], ids[2]), rows.map { it.messageId })
         assertEquals(false, rows[0].mine)
-        // A pin whose message is not on this phone stays, with nothing of it.
-        val missing = PinnedRow.of(listing, emptyList())
-        assertEquals(3, missing.size)
-        missing.forEach { assertEquals(MarkPreview.Missing, it.preview) }
+        // A pin whose message is not held in this pairing is ignored (security review H1): not on this phone, an
+        // earlier partner's message, or an imported archive row.
+        assertTrue(PinnedRow.of(listing, emptyList()).isEmpty())
+        val notThisPairing = PinnedRow.of(
+            listing,
+            listOf(marked(ids[0], thisPairing = false), marked(ids[1], archived = true), marked(ids[2])),
+        )
+        assertEquals(listOf(ids[2]), notThisPairing.map { it.messageId })
+    }
+
+    @Test
+    fun `partner pin lines are bounded by the window, and every fresh pin is remembered`() {
+        val random = Random(9)
+        val ids = List(6) { MessageId.of(1, random.nextBytes(10)).text }
+        val spent = PinAnnouncer.next(emptyList(), ids.take(4), budget = 1)
+        assertEquals(1, spent.lines)
+        assertEquals(ids.take(4), spent.remembered)
+        assertEquals(0, PinAnnouncer.next(spent.remembered, ids, budget = 0).lines)
+        assertEquals(ids, PinAnnouncer.next(spent.remembered, ids, budget = 0).remembered)
+        assertEquals(0, PinAnnouncer.next(emptyList(), ids, budget = -5).lines)
+    }
+
+    @Test
+    fun `the line window starts again after an hour and reads anything totally`() {
+        val hour = PinAnnouncer.WINDOW_MILLIS
+        val fresh = PinLineWindow.at(null, 5_000)
+        assertEquals(PinAnnouncer.MAX_LINES, fresh.budget)
+        val used = fresh.plus(2)
+        assertEquals("5000,2", used.encode())
+        assertEquals(1, PinLineWindow.at(used.encode(), 5_000 + hour - 1).budget)
+        assertEquals(0, PinLineWindow.at(used.plus(5).encode(), 5_000 + hour - 1).budget)
+        assertEquals("a new hour", PinAnnouncer.MAX_LINES, PinLineWindow.at(used.encode(), 5_000 + hour).budget)
+        assertEquals("the clock moved back", PinAnnouncer.MAX_LINES, PinLineWindow.at(used.encode(), 4_999).budget)
+        listOf("", ",", "x,1", "1,x", "1,-1", "1,2,3", "9".repeat(100)).forEach {
+            assertEquals(it, PinAnnouncer.MAX_LINES, PinLineWindow.at(it, 5_000).budget)
+        }
+        val random = Random(10)
+        repeat(2_000) {
+            val alphabet = "0123456789,-x"
+            val text = String(CharArray(random.nextInt(0, 30)) { alphabet[random.nextInt(alphabet.length)] })
+            val budget = PinLineWindow.at(text, random.nextLong(0, Long.MAX_VALUE)).budget
+            assertTrue(budget in 0..PinAnnouncer.MAX_LINES)
+        }
+    }
+
+    @Test
+    fun `the record of pins to forget adds once, drops what went and stays bounded`() {
+        val random = Random(11)
+        val ids = List(PinForget.MAX + 10) { MessageId.of(1, random.nextBytes(10)).text }
+        var record: String? = null
+        ids.forEach { record = PinForget.add(record, it) }
+        record = PinForget.add(record, ids.last())
+        assertEquals(ids.takeLast(PinForget.MAX), PinForget.decode(record))
+        assertEquals(PinForget.decode(record), PinForget.decode(PinForget.add(record, "not an id")))
+        val left = PinForget.drop(record, ids.takeLast(PinForget.MAX - 1))
+        assertEquals(listOf(ids[10]), PinForget.decode(left))
+        assertNull(PinForget.drop(left, listOf(ids[10])))
+        assertEquals(emptyList<String>(), PinForget.decode(",,junk,"))
     }
 }

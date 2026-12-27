@@ -7,12 +7,15 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import nook.core.common.platform.DispatcherProvider
 import nook.core.common.result.Outcome
 import nook.core.storage.StorageSession
+import nook.core.storage.db.ChatSettingKeys
 import nook.core.storage.db.MarkDao
 import nook.core.storage.db.MarkedMessage
+import nook.core.storage.db.SettingEntity
 import nook.core.storage.db.StarredMessageEntity
 import nook.core.storage.db.StarredRow
 
@@ -49,6 +52,15 @@ interface MarkStore {
 
     /** How many live chat messages come after [id], counting at most [cap]; null when [id] is not in the live chat. */
     suspend fun newerThan(id: String, cap: Int): Outcome<Int?>
+
+    /**
+     * The pinned messages removed when they disappeared whose pins are still to go ([PinForget], ADR-108 amendment),
+     * live; empty while content does not show. O(1) per emission.
+     */
+    fun toForget(): Flow<List<String>>
+
+    /** Takes [ids] off the record of [toForget] once their pins went, in one transaction. O(r + k). */
+    suspend fun forgotten(ids: List<String>): Outcome<Unit>
 }
 
 /** [MarkStore] over the SQLCipher database: one Room transaction per write, on the IO dispatcher. */
@@ -74,6 +86,22 @@ class RoomMarkStore(private val session: StorageSession, private val dispatchers
 
     override suspend fun newerThan(id: String, cap: Int): Outcome<Int?> = session.withStorage { storage ->
         storage.database.markDao().newerThan(id, cap)
+    }
+
+    override fun toForget(): Flow<List<String>> =
+        live<String?>(null) { it.settingFlow(ChatSettingKeys.PINS_TO_FORGET) }.map(PinForget::decode)
+
+    override suspend fun forgotten(ids: List<String>): Outcome<Unit> = session.withStorage { storage ->
+        withContext(dispatchers.io) {
+            val database = storage.database
+            database.runInTransaction<Unit> {
+                val dao = database.markDao()
+                when (val left = PinForget.drop(dao.setting(ChatSettingKeys.PINS_TO_FORGET), ids)) {
+                    null -> dao.deleteSetting(ChatSettingKeys.PINS_TO_FORGET)
+                    else -> dao.putSetting(SettingEntity(ChatSettingKeys.PINS_TO_FORGET, left))
+                }
+            }
+        }
     }
 
     private fun <T> live(empty: T, query: (MarkDao) -> Flow<T>): Flow<T> =

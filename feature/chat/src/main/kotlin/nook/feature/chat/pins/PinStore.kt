@@ -38,23 +38,30 @@ class PinStore(
     val listing: Flow<PinListing> = engine.items(PinCollections.pins, PinLimits.READ).map(PinListing::of)
 
     /**
-     * Pins message [id]. Idempotent: a message already pinned is left as it is. PROTOCOL_INVALID_FIELD for an
+     * Pins message [id]; true when a pin was written, false when the message was pinned already (nothing is written, so
+     * no "You pinned a message" line either: ADR-108 item 2, security review L3). PROTOCOL_INVALID_FIELD for an
      * identifier that is not a message identifier or a message that may not be pinned (a system line, deleted, an
-     * imported archive row); STORAGE_NOT_FOUND when it is not on this phone; PLATFORM_RESOURCE_EXHAUSTED at the bound;
-     * STORAGE_LOCKED while locked; STORAGE_IO when storage does not answer in time (a retry is safe).
+     * imported archive row, or **one kept from an earlier pairing**, whose identifier would tell the partner when it
+     * was written: security review H1); STORAGE_NOT_FOUND when it is not on this phone; PLATFORM_RESOURCE_EXHAUSTED at
+     * the bound; STORAGE_LOCKED while locked; STORAGE_IO when storage does not answer in time (a retry is safe).
+     *
+     * The pin write is the only way a message identifier enters this phone's outgoing pin operations, so the pairing
+     * check is made here, under the write lock, immediately before the write: it fails closed.
      */
-    suspend fun pin(id: String): Outcome<Unit> = bounded {
+    suspend fun pin(id: String): Outcome<Boolean> = bounded {
         val target = MessageId.parse(id)?.takeIf { it.text == id }
             ?: return@bounded failure(ErrorCode.PROTOCOL_INVALID_FIELD)
-        val message = when (val found = marks.messages(listOf(id))) {
-            is Outcome.Failure -> return@bounded failure(found.error.code)
-            is Outcome.Success -> found.value.firstOrNull() ?: return@bounded failure(ErrorCode.STORAGE_NOT_FOUND)
-        }
-        if (!MarkRules.pinnable(message)) return@bounded failure(ErrorCode.PROTOCOL_INVALID_FIELD)
         writes.withLock {
+            val message = when (val found = marks.messages(listOf(id))) {
+                is Outcome.Failure -> return@withLock failure(found.error.code)
+                is Outcome.Success -> found.value.firstOrNull { it.id == id }
+                    ?: return@withLock failure(ErrorCode.STORAGE_NOT_FOUND)
+            }
+            if (!MarkRules.pinnable(message)) return@withLock failure(ErrorCode.PROTOCOL_INVALID_FIELD)
             val full = !listing.first().canPin
             val value = PinCodec.encode(now().coerceAtLeast(0))
             var refused = false
+            var wrote = false
             val written = engine.change(PinCollections.pins) {
                 when {
                     item(target) != null -> Unit
@@ -62,13 +69,14 @@ class PinStore(
                     else -> {
                         add(target, PinCollections.ITEM_PIN)
                         setValue(target, value)
+                        wrote = true
                     }
                 }
             }
             when {
                 written is Outcome.Failure -> written
                 refused -> failure(ErrorCode.PLATFORM_RESOURCE_EXHAUSTED)
-                else -> Outcome.Success(Unit)
+                else -> Outcome.Success(wrote)
             }
         }
     }
@@ -96,6 +104,6 @@ class PinStore(
         }
     }
 
-    private suspend fun bounded(block: suspend () -> Outcome<Unit>): Outcome<Unit> =
+    private suspend fun <T> bounded(block: suspend () -> Outcome<T>): Outcome<T> =
         withTimeoutOrNull(PinLimits.WRITE_TIMEOUT_MILLIS) { block() } ?: failure(ErrorCode.STORAGE_IO)
 }

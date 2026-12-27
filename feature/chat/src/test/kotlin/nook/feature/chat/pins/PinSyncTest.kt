@@ -213,6 +213,115 @@ class PinSyncTest {
     }
 
     @Test
+    fun `an earlier pairing's message can never be pinned, and nothing about it is sent`() = runTest {
+        // Security review H1: its identifier carries the time it was written (as replies, ChatEngine.replyOf).
+        val (a, b, wire) = phones(SEED)
+        val random = Random(12)
+        val earlier = messageId(random)
+        val imported = messageId(random)
+        a.marks.put(marked(earlier, thisPairing = false))
+        b.marks.put(marked(earlier, thisPairing = false, mine = false))
+        a.marks.put(marked(imported, archived = true, thisPairing = false))
+        wire.connect()
+        settle()
+        assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, a.pins.pin(earlier).code())
+        assertEquals(ErrorCode.PROTOCOL_INVALID_FIELD, a.pins.pin(imported).code())
+        settle()
+        assertTrue(a.listing().shown.isEmpty())
+        assertTrue(b.listing().shown.isEmpty())
+        assertTrue("no pin operation left the phone", wire.ops().none { it.collection == PinCollections.pins })
+        val needles = listOf(earlier, imported).map { MessageId.parse(it)!!.bytes }
+        wire.sent.forEach { payload -> needles.forEach { assertFalse(payload.contains(it)) } }
+    }
+
+    @Test
+    fun `a partner pin naming a message not held in this pairing is ignored until it is`() = runTest {
+        val (a, b, wire) = phones(SEED)
+        val random = Random(13)
+        // The same two phones paired again: B keeps this message from their earlier pairing.
+        val earlier = messageId(random)
+        a.marks.put(marked(earlier))
+        b.marks.put(marked(earlier, thisPairing = false, mine = false))
+        // A message A holds that has not reached B yet.
+        val late = messageId(random)
+        a.marks.put(marked(late))
+        val announced = mutableListOf<List<String>>()
+        backgroundScope.launch { PinKeeper(b.pins, b.marks) { announced += it }.run() }
+        wire.connect()
+        assertTrue(a.pins.pin(earlier).isSuccess)
+        assertTrue(a.pins.pin(late).isSuccess)
+        settle()
+        assertEquals("the pins are present", 2, b.listing().present)
+        assertTrue(ChatMarksViewModel.pinnedRows(b.pins.listing, b.marks).first().isEmpty())
+        assertTrue("no line for either", announced.flatten().isEmpty())
+        // The late message arrives: its pin shows and is announced; the earlier pairing's never is.
+        b.marks.put(marked(late, mine = false))
+        settle()
+        assertEquals(listOf(late), ChatMarksViewModel.pinnedRows(b.pins.listing, b.marks).first().map { it.messageId })
+        assertEquals(setOf(late), announced.flatten().toSet())
+    }
+
+    @Test
+    fun `pinning what is pinned already writes nothing and says so`() = runTest {
+        // Review L3: the caller writes "You pinned a message" only for a pin it wrote.
+        val (a, b, wire) = phones(SEED)
+        val id = messageId(Random(14))
+        both(a, b, id)
+        wire.connect()
+        assertEquals(true, (a.pins.pin(id) as Outcome.Success).value)
+        settle()
+        val ops = a.store.allOps(PinCollections.pins.text).size
+        assertEquals(false, (a.pins.pin(id) as Outcome.Success).value)
+        assertEquals("the partner pinned it a moment ago", false, (b.pins.pin(id) as Outcome.Success).value)
+        assertEquals(ops, a.store.allOps(PinCollections.pins.text).size)
+    }
+
+    @Test
+    fun `a pin the disappearing sweep noted waits out a lock, then goes on both phones`() = runTest {
+        // Review L1: the unpin right after the sweep was lost; the note survives and the keeper drains it.
+        val (a, b, wire) = phones(SEED)
+        val random = Random(15)
+        val gone = messageId(random)
+        val kept = messageId(random)
+        both(a, b, gone)
+        both(a, b, kept)
+        wire.connect()
+        assertTrue(a.pins.pin(gone).isSuccess)
+        assertTrue(a.pins.pin(kept).isSuccess)
+        settle()
+        a.marks.remove(gone)
+        a.marks.locked = true
+        a.marks.forgetRecord.value = PinForget.add(null, gone)
+        backgroundScope.launch { PinKeeper(a.pins, a.marks) { }.run() }
+        settle()
+        assertEquals("locked: nothing drained yet", listOf(gone), PinForget.decode(a.marks.forgetRecord.value))
+        a.marks.locked = false
+        a.marks.forgetRecord.value = a.marks.forgetRecord.value + "," // An unlock re-reads the record.
+        settle()
+        assertEquals(null, a.marks.forgetRecord.value)
+        assertEquals(listOf(kept), a.pinnedIds())
+        assertEquals(listOf(kept), b.pinnedIds())
+    }
+
+    @Test
+    fun `the gone reports go through one bounded queue and take pins and stars`() = runTest {
+        val (a, _, _) = phones(SEED)
+        val random = Random(16)
+        val ids = List(3) { messageId(random) }
+        ids.forEach { a.marks.put(marked(it)) }
+        ids.forEach { assertTrue(a.pins.pin(it).isSuccess) }
+        val stars = StarStore(a.marks) { 1 }
+        ids.forEach { assertTrue(stars.star(it).isSuccess) }
+        val forget = ChatMarkHooks(a.pins, a.marks, stars).forgetter(backgroundScope)
+        // Far more reports than the queue holds: the newest are kept, and none blocks the caller.
+        repeat(PinLimits.GONE_QUEUE * 4) { forget(listOf(messageId(random))) }
+        forget(ids.take(2))
+        settle()
+        assertEquals(listOf(ids[2]), a.pinnedIds())
+        assertEquals(listOf(ids[2]), stars.starred.first().map { it.message.id })
+    }
+
+    @Test
     fun `a protected, view-once or disappearing message may be pinned, without its text`() = runTest {
         val (a, _, _) = phones(SEED)
         val random = Random(9)

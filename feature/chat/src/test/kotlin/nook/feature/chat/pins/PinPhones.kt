@@ -42,6 +42,7 @@ fun marked(
     disappears: Boolean = false,
     archived: Boolean = false,
     createdAt: Long = 1_000,
+    thisPairing: Boolean = true,
 ) = MarkedMessage(
     id = id,
     direction = if (mine) Direction.Outgoing else Direction.Incoming,
@@ -53,6 +54,7 @@ fun marked(
     viewOnce = viewOnce,
     disappearAfterSeconds = if (disappears) 60 else null,
     archived = archived,
+    thisPairing = thisPairing,
 )
 
 /** A fresh message identifier from [random]. */
@@ -111,12 +113,25 @@ class MemoryMarkStore : MarkStore {
     override fun starredIds(limit: Int): Flow<List<String>> = stars.map { it.keys.take(limit) }
 
     override fun starred(limit: Int): Flow<List<StarredRow>> = stars.map { starred ->
-        starred.mapNotNull { (id, at) -> messages.value[id]?.takeIf { !it.deleted }?.let { StarredRow(it, at) } }
+        starred.mapNotNull { (id, at) ->
+            messages.value[id]?.takeIf { !it.deleted && it.thisPairing }?.let { StarredRow(it, at) }
+        }
             .sortedWith(compareByDescending<StarredRow> { it.message.createdAt }.thenByDescending { it.message.id })
             .take(limit)
     }
 
     override suspend fun newerThan(id: String, cap: Int): Outcome<Int?> = Outcome.Success(null)
+
+    /** The disappearing sweep's record of pins still to go (as the setting `chat.pinsToForget`). */
+    val forgetRecord = MutableStateFlow<String?>(null)
+
+    override fun toForget(): Flow<List<String>> = forgetRecord.map { if (locked) emptyList() else PinForget.decode(it) }
+
+    override suspend fun forgotten(ids: List<String>): Outcome<Unit> {
+        if (locked) return failure(ErrorCode.STORAGE_LOCKED)
+        forgetRecord.value = PinForget.drop(forgetRecord.value, ids)
+        return Outcome.Success(Unit)
+    }
 }
 
 /** A collection type both test phones register, standing in for every other feature's (it must keep syncing). */

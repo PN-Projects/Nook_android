@@ -379,6 +379,11 @@ data class ChatRow(
     @ColumnInfo(name = "sticker_animated") val stickerAnimated: Boolean? = null,
     @ColumnInfo(name = "sticker_sensitive") val stickerSensitive: Boolean? = null,
     @ColumnInfo(name = "sticker_ready") val stickerReady: Boolean? = null,
+    /**
+     * The message belongs to the current pairing (OF_THIS_PAIRING): false for one kept from an earlier partner, which
+     * may never be pinned (ADR-108 item 5). False unless read, so a row built elsewhere offers no pin.
+     */
+    @ColumnInfo(name = "this_pairing") val thisPairing: Boolean = false,
 ) {
     override fun toString(): String = "ChatRow(redacted)"
 }

@@ -35,6 +35,15 @@ object PinLimits {
 
     /** A local write waits at most this long for the lock and storage (STORAGE_IO after). */
     const val WRITE_TIMEOUT_MILLIS = 10_000L
+
+    /** Reports of messages gone waiting for their pins and stars to go (ADR-108 amendment, review L1). */
+    const val GONE_QUEUE = 16
+
+    /** Tries to unpin what the disappearing sweep noted before waiting for the next change or an unlock. */
+    const val FORGET_ATTEMPTS = 5
+
+    /** The first wait between those tries; each next one doubles (1, 2, 4, 8 and 16 seconds). */
+    const val FORGET_BACKOFF_MILLIS = 1_000L
 }
 
 /**
@@ -103,31 +112,36 @@ class PinListing(val shown: List<Pin>, val present: Int) {
 }
 
 /**
- * Which of the partner's pins this phone has announced with a chat line (ADR-108 item 5). The record is a list of
- * message identifiers, newest last, at most [MAX_REMEMBERED]; it only grows (then drops its oldest), so a moment in
- * which the pins read as empty (storage locking) never makes old pins look new.
+ * Which of the partner's pins this phone has announced with a chat line (ADR-108 item 7 and its amendment). The record
+ * is a list of message identifiers, newest last, at most [MAX_REMEMBERED]; it only grows (then drops its oldest), so a
+ * moment in which the pins read as empty (storage locking) never makes old pins look new, and a pin removed and made
+ * again is not announced again while it is remembered. Lines are bounded twice: at most [MAX_LINES] at once, and at
+ * most [MAX_LINES] in one [WINDOW_MILLIS] window ([PinLineWindow]), so a partner pinning and unpinning messages over
+ * and over cannot grow this phone's message table (security review L2). Only pins of messages this phone holds in the
+ * current pairing are offered at all (the chat engine checks again in its transaction).
  */
 object PinAnnouncer {
-    /** Lines written at once: a partner pinning many messages apart shows a few lines, not a wall. */
+    /** Lines written at once, and in one window: a partner pinning many messages shows a few lines, not a wall. */
     const val MAX_LINES = 3
     const val MAX_REMEMBERED = 128
+
+    /** The window [MAX_LINES] lines are counted in: one hour. */
+    const val WINDOW_MILLIS = 3_600_000L
     private const val SEPARATOR = ','
 
     class Next(val lines: Int, val remembered: List<String>)
 
     /** Total: anything but well-formed identifiers is dropped. O(r) for the record's r characters, bounded. */
-    fun decode(text: String?): List<String> {
-        if (text.isNullOrEmpty()) return emptyList()
-        return text.takeLast(MAX_REMEMBERED * (MessageId.TEXT_LENGTH + 1))
-            .split(SEPARATOR)
-            .filter { MessageId.parse(it)?.text == it }
-            .takeLast(MAX_REMEMBERED)
-    }
+    fun decode(text: String?): List<String> = IdRecord.decode(text, MAX_REMEMBERED)
 
     fun encode(ids: List<String>): String = ids.joinToString(SEPARATOR.toString())
 
-    /** The lines to write and the new record. O(r + p) for r remembered and p pins (p bounded by [PinLimits.READ]). */
-    fun next(before: List<String>, partnerPins: List<String>): Next {
+    /**
+     * The lines to write (at most [budget], and at most [MAX_LINES]) and the new record. Every fresh pin is
+     * remembered, written as a line or not, so it is never announced later. O(r + p) for r remembered and p pins (p
+     * bounded by [PinLimits.READ]).
+     */
+    fun next(before: List<String>, partnerPins: List<String>, budget: Int = MAX_LINES): Next {
         val known = before.toHashSet()
         val fresh = partnerPins.asSequence()
             .take(PinLimits.READ)
@@ -135,6 +149,70 @@ object PinAnnouncer {
             .distinct()
             .toList()
         if (fresh.isEmpty()) return Next(0, before)
-        return Next(minOf(fresh.size, MAX_LINES), (before + fresh).takeLast(MAX_REMEMBERED))
+        val lines = minOf(fresh.size, MAX_LINES, budget.coerceAtLeast(0))
+        return Next(lines, (before + fresh).takeLast(MAX_REMEMBERED))
+    }
+}
+
+/**
+ * The hour window of partner pin lines (setting `chat.pinLines`, `start,count`), pure and total: anything unreadable,
+ * a window that ended, or one that starts in the future (the clock moved back) starts a new window at [now].
+ */
+class PinLineWindow private constructor(val start: Long, val count: Int) {
+    /** Lines still allowed in this window. */
+    val budget: Int get() = (PinAnnouncer.MAX_LINES - count).coerceAtLeast(0)
+
+    fun plus(lines: Int): PinLineWindow = PinLineWindow(start, (count + lines).coerceAtMost(PinAnnouncer.MAX_LINES))
+
+    fun encode(): String = "$start,$count"
+
+    companion object {
+        private const val MAX_TEXT = 40
+
+        /** O(1): the text is bounded before it is read. */
+        fun at(text: String?, now: Long): PinLineWindow {
+            val parts = text?.takeIf { it.length <= MAX_TEXT }?.split(',')?.takeIf { it.size == 2 }
+            val start = parts?.get(0)?.toLongOrNull() ?: return PinLineWindow(now, 0)
+            val count = parts[1].toIntOrNull()?.takeIf { it >= 0 } ?: return PinLineWindow(now, 0)
+            val open = start <= now && now - start < PinAnnouncer.WINDOW_MILLIS
+            return if (open) PinLineWindow(start, count.coerceAtMost(PinAnnouncer.MAX_LINES)) else PinLineWindow(now, 0)
+        }
+    }
+}
+
+/**
+ * The pinned messages removed when their disappearing time came whose pins this phone has still to remove (setting
+ * `chat.pinsToForget`, ADR-108 amendment, review L1): written by the disappearing sweep in the transaction that removes
+ * the row, drained by [PinKeeper] once the unpin went through. Only pinned messages are noted, so honest use stays far
+ * below [MAX]; past it the oldest is dropped. Pure and total.
+ */
+object PinForget {
+    /** As many as pins are read. */
+    const val MAX = PinLimits.READ
+
+    fun decode(text: String?): List<String> = IdRecord.decode(text, MAX)
+
+    /** The record with [id] added (once), at most [MAX], newest last. O(r). */
+    fun add(text: String?, id: String): String {
+        val before = decode(text)
+        if (MessageId.parse(id)?.text != id || id in before) return PinAnnouncer.encode(before)
+        return PinAnnouncer.encode((before + id).takeLast(MAX))
+    }
+
+    /** The record without [ids]; null when nothing is left. O(r + k). */
+    fun drop(text: String?, ids: Collection<String>): String? {
+        val gone = ids.toHashSet()
+        return decode(text).filter { it !in gone }.takeIf { it.isNotEmpty() }?.let(PinAnnouncer::encode)
+    }
+}
+
+/** A comma-separated record of message identifiers, read totally: at most [max], each well formed. */
+private object IdRecord {
+    fun decode(text: String?, max: Int): List<String> {
+        if (text.isNullOrEmpty()) return emptyList()
+        return text.takeLast(max * (MessageId.TEXT_LENGTH + 1))
+            .split(',')
+            .filter { MessageId.parse(it)?.text == it }
+            .takeLast(max)
     }
 }

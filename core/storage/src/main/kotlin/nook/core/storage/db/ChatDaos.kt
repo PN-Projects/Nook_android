@@ -53,7 +53,8 @@ interface ChatDao {
             a.mime_type AS att_type, a.display_name AS att_name, a.vault_file_name AS att_file,
             a.wrapped_file_key AS att_key, a.duration_ms AS att_duration, a.content_hash AS att_hash,
             a.source AS att_source, a.width AS att_width, a.height AS att_height, s.animated AS sticker_animated,
-            s.sensitive AS sticker_sensitive, s.vault_file_name IS NOT NULL AS sticker_ready
+            s.sensitive AS sticker_sensitive, s.vault_file_name IS NOT NULL AS sticker_ready,
+            $M_OF_THIS_PAIRING AS this_pairing
         FROM message m INDEXED BY index_message_archived_created_id
         LEFT JOIN reaction rm ON rm.message_id = m.id AND rm.author = 'Me'
         LEFT JOIN reaction rp ON rp.message_id = m.id AND rp.author = 'Partner'
@@ -345,6 +346,13 @@ interface ChatDao {
 
     @Query("SELECT COUNT(*) FROM message")
     fun count(): Long
+
+    /**
+     * ADR-108 amendment (review L1): [item] is present (not removed) in the shared [collection], for the disappearing
+     * sweep to note a pinned message it removes. O(log n) on the primary key.
+     */
+    @Query("SELECT EXISTS(SELECT 1 FROM shared_item WHERE collection = :collection AND item = :item AND deleted = 0)")
+    fun sharedItemPresent(collection: String, item: String): Boolean
 }
 
 /** Reactions (one per person per message, DATA_MODEL.md): blocking, for the chat engine's single writer. */

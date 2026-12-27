@@ -9,6 +9,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -47,6 +48,11 @@ data class MarkedMessage(
     @ColumnInfo(name = "view_once") val viewOnce: Boolean,
     @ColumnInfo(name = "disappear_after_seconds") val disappearAfterSeconds: Int?,
     val archived: Boolean,
+    /**
+     * The message belongs to the current pairing (OF_THIS_PAIRING, with the pairing time of the partner row): never
+     * one kept from an earlier partner, whose identifier would tell the partner when it was written (ADR-108 item 5).
+     */
+    @ColumnInfo(name = "this_pairing") val thisPairing: Boolean,
 ) {
     override fun toString(): String = "MarkedMessage($kind, redacted)"
 }
@@ -61,7 +67,7 @@ data class StarredRow(
 
 /** The columns [MarkedMessage] reads, for the message table aliased as m. */
 private const val MARKED_COLUMNS = "m.id, m.direction, m.kind, m.body, m.created_at, m.deleted, m.capture_protected, " +
-    "m.view_once, m.disappear_after_seconds, m.archived"
+    "m.view_once, m.disappear_after_seconds, m.archived, $M_OF_THIS_PAIRING AS this_pairing"
 
 /**
  * Pins and stars over the message table (ADR-108). Every read is by primary key or bounded by a limit: O(k log n) for
@@ -90,19 +96,34 @@ interface MarkDao {
     @Query("DELETE FROM starred_message WHERE message_id IN (:ids)")
     fun unstar(ids: List<String>): Int
 
+    /** A setting, live (ADR-108 amendment: the pins still to forget). O(1) per emission. */
+    @Query("SELECT value FROM setting WHERE `key` = :key")
+    fun settingFlow(key: String): Flow<String?>
+
+    @Query("SELECT value FROM setting WHERE `key` = :key")
+    fun setting(key: String): String?
+
+    @Upsert
+    fun putSetting(setting: SettingEntity)
+
+    @Query("DELETE FROM setting WHERE `key` = :key")
+    fun deleteSetting(key: String): Int
+
     /** The starred identifiers, at most [limit], for the action card's Star or Unstar. O(limit). */
     @Query("SELECT message_id FROM starred_message LIMIT :limit")
     fun starredIds(limit: Int): Flow<List<String>>
 
     /**
-     * The Starred page: starred messages not deleted, newest message first. O(s log s) for s stars (at most 1,000): a
-     * sort of the bounded star table joined by primary key, never a scan of the history.
+     * The Starred page: starred messages of this pairing not deleted, newest message first. O(s log s) for s stars (at
+     * most 1,000): a sort of the bounded star table joined by primary key, never a scan of the history. An unpairing
+     * deletes every star; the pairing filter keeps an earlier partner's message from ever being listed under the
+     * current partner's name (ADR-108 item 9 amendment, review L5).
      */
     @Query(
         """
         SELECT $MARKED_COLUMNS, s.starred_at FROM starred_message s
         JOIN message m ON m.id = s.message_id
-        WHERE m.deleted = 0
+        WHERE m.deleted = 0 AND $M_OF_THIS_PAIRING
         ORDER BY m.created_at DESC, m.id DESC
         LIMIT :limit
         """,

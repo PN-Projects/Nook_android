@@ -318,6 +318,9 @@ interface PairingDao {
         deleteSharedOps()
         deleteSharedItems()
         deleteSharedCollections()
+        // Stars (ADR-108 item 9): the messages stay in the chat, but the Starred page would name the next partner as
+        // the author of the earlier partner's messages. A star is this phone's own bookmark, so nothing is sent.
+        deleteStars()
     }
 
     @Query(
@@ -341,6 +344,10 @@ interface PairingDao {
 
     @Query("DELETE FROM shared_collection")
     suspend fun deleteSharedCollections()
+
+    /** Every star (ADR-108 item 9). O(s) for s ≤ 1,000 stars. */
+    @Query("DELETE FROM starred_message")
+    suspend fun deleteStars()
 
     /** O(q + log n) on the state index. */
     @Query(

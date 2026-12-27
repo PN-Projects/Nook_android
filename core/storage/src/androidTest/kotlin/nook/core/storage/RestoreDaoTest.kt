@@ -4,6 +4,7 @@ import androidx.room.Room
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import nook.core.storage.db.AttachmentEntity
 import nook.core.storage.db.AttachmentSource
@@ -242,6 +243,30 @@ class RestoreDaoTest {
         // An earlier pairing's message never qualifies, whatever its time.
         assertFalse(chat.ofThisPairing(id(1), since = 0))
         assertFalse(chat.ofThisPairing("01K-missing", since = 0))
+    }
+
+    @Test
+    fun pinsAndStarsSeeOnlyThisPairingAndAnUnpairingDropsStars() = runBlocking {
+        // ADR-108 items 5 and 9 (security review H1 of pins): an earlier partner's message is never this pairing's.
+        db.execSQL("INSERT INTO setting (`key`, value) VALUES ('${HistoryKeys.LEGACY_ROWID}', '1')")
+        insert(id(1), direction = "Incoming")
+        db.execSQL("INSERT INTO starred_message (message_id, starred_at) VALUES ('${id(1)}', 1)")
+        pairing.upsertPartner(partner(OLD, pairedAt = 1))
+        val marks = database.markDao()
+        assertTrue(marks.messagesNow(listOf(id(1))).single().thisPairing)
+        pairing.resetPairingData(now = 5)
+        pairing.deletePartner()
+        pairing.upsertPartner(partner(NEW, pairedAt = 7))
+        insert(id(2), direction = "Incoming")
+        val rows = marks.messagesNow(listOf(id(1), id(2))).associateBy { it.id }
+        assertFalse(rows.getValue(id(1)).thisPairing)
+        assertTrue(rows.getValue(id(2)).thisPairing)
+        assertEquals(0, count("SELECT COUNT(*) FROM starred_message"))
+        assertEquals(2, count("SELECT COUNT(*) FROM message"))
+        // The Starred page lists only this pairing's messages, whatever the star table holds (review L5).
+        db.execSQL("INSERT INTO starred_message (message_id, starred_at) VALUES ('${id(1)}', 2)")
+        db.execSQL("INSERT INTO starred_message (message_id, starred_at) VALUES ('${id(2)}', 3)")
+        assertEquals(listOf(id(2)), marks.starred(limit = 10).first().map { it.message.id })
     }
 
     @Test

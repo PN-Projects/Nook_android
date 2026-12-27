@@ -363,6 +363,17 @@ class MediaBubbleTest {
 
     // --- From the row ------------------------------------------------------------------------------------------
 
+    @Test
+    fun `only a message of this pairing offers Pin or Star`() {
+        // ADR-108 amendment (security review H1): an earlier partner's message is shown but never pinned or starred.
+        val earlier = ChatItem.of(row(viewOnce = false))
+        assertFalse(earlier.pinnable)
+        assertFalse(earlier.starrable)
+        val current = ChatItem.of(row(viewOnce = false).copy(thisPairing = true))
+        assertTrue(current.pinnable)
+        assertTrue(current.starrable)
+    }
+
     private fun row(viewOnce: Boolean) = ChatRow(
         message = MessageEntity(
             id = "m1",

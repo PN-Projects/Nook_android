@@ -21,7 +21,11 @@ import nook.core.storage.db.StarredRow
 import nook.feature.chat.ChatEngine
 import javax.inject.Inject
 
-/** One pin as the pinned bar and the pinned list show it; deleted messages are never among them. */
+/**
+ * One pin as the pinned bar and the pinned list show it. Only pins of a message this phone holds in the current
+ * pairing are among them: never a deleted one, and never one naming an earlier partner's message, an imported archive
+ * row or a message not here (ADR-108 amendment, security review H1).
+ */
 class PinnedRow(
     val messageId: String,
     val preview: MarkPreview,
@@ -33,19 +37,18 @@ class PinnedRow(
 
     companion object {
         /**
-         * Pins with their messages, in the listing's order (newest pin first); a pin whose message reads as deleted
-         * is left out at once (the keeper unpins it). O(p) with a hash map for p ≤ [PinLimits.MAX_PINS].
+         * Pins with their messages, in the listing's order (newest pin first). A pin whose message reads as deleted
+         * is left out at once (the keeper unpins it); so is one whose message is not held in this pairing
+         * ([MarkPreview.Missing]): it is ignored, and shows once its message arrives. O(p) with a hash map for
+         * p ≤ [PinLimits.MAX_PINS].
          */
         fun of(listing: PinListing, messages: List<MarkedMessage>): List<PinnedRow> {
             val byId = messages.associateBy { it.id }
             return listing.shown.mapNotNull { pin ->
                 val message = byId[pin.messageId]
-                val preview = MarkRules.preview(message)
-                if (preview == MarkPreview.Deleted) {
-                    null
-                } else {
-                    val mine = message?.let { it.direction == Direction.Outgoing }
-                    PinnedRow(pin.messageId, preview, mine, pin.byPartner)
+                when (val preview = MarkRules.preview(message)) {
+                    MarkPreview.Deleted, MarkPreview.Missing -> null
+                    else -> PinnedRow(pin.messageId, preview, message?.direction == Direction.Outgoing, pin.byPartner)
                 }
             }
         }
@@ -81,7 +84,8 @@ class ChatMarksViewModel @Inject constructor(
     fun pin(id: String) {
         viewModelScope.launch {
             when (val done = pins.pin(id)) {
-                is Outcome.Success -> engine.notePinned()
+                // A line only for a pin this phone wrote: pinning what is pinned already writes nothing (review L3).
+                is Outcome.Success -> if (done.value) engine.notePinned()
                 is Outcome.Failure -> problemState.value = problemOf(done.error.code, MarkProblem.PinsFull)
             }
         }

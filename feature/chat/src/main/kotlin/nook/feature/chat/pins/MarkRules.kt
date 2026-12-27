@@ -19,7 +19,10 @@ sealed interface MarkPreview {
     /** Deleted for both: nothing, and the pin goes. */
     data object Deleted : MarkPreview
 
-    /** Not on this phone (not arrived yet, removed, or never a chat message here): nothing of it. */
+    /**
+     * Not on this phone (not arrived yet, removed, or never a chat message here), or not of this pairing (an earlier
+     * partner's message or an imported archive row): nothing of it.
+     */
     data object Missing : MarkPreview
 }
 
@@ -32,9 +35,14 @@ sealed interface MarkPreview {
 object MarkRules {
     const val MAX_PREVIEW = 160
 
-    /** Pinnable: a message of the live chat, not a system line, not deleted, not an imported archive row. */
+    /**
+     * Pinnable: a message of the live chat of this pairing, not a system line, not deleted, not an imported archive
+     * row. Never one kept from an earlier partner: a pin sends the message's identifier, which carries the time it
+     * was written (as replies, ChatEngine.replyOf, security review H1; ADR-108 item 5).
+     */
     fun pinnable(message: MarkedMessage?): Boolean =
-        message != null && message.kind != MessageKind.System && !message.deleted && !message.archived
+        message != null && message.thisPairing && message.kind != MessageKind.System && !message.deleted &&
+            !message.archived
 
     /**
      * Starrable: pinnable, and neither protected by its sender, view-once, nor disappearing. A star is a way back to a
@@ -46,7 +54,8 @@ object MarkRules {
 
     /** O(b) for a body of b characters (bodies are bounded by the chat codec). */
     fun preview(message: MarkedMessage?): MarkPreview = when {
-        message == null || message.kind == MessageKind.System || message.archived -> MarkPreview.Missing
+        message == null || !message.thisPairing || message.kind == MessageKind.System || message.archived ->
+            MarkPreview.Missing
         message.deleted -> MarkPreview.Deleted
         message.captureProtected || message.viewOnce || message.disappearAfterSeconds != null -> MarkPreview.Hidden
         message.kind == MessageKind.Text -> oneLine(message.body)?.let(MarkPreview::Text) ?: MarkPreview.Hidden

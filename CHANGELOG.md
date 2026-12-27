@@ -5,13 +5,21 @@ All notable changes, one section per milestone (docs/ROADMAP.md). Generated code
 ## Pinned and Starred Messages (2026-12-25)
 
 ### Added
-- **Pinned messages** (ADR-108, COUPLE_FEATURES.md D5). Pin a message from its options and it shows in a slim bar under the chat header on both phones, with "1 of 3" and one line of it; tap to jump to the message, tap again for the next pin, or open the list of all pins. Up to 20 pins; past that Nook asks you to unpin one first. Only the message's identifier and the time travel to your partner's phone, never its words or media. A protected, view-once or disappearing message shows only "Pinned message". A message deleted for both is unpinned on both phones. Pinning adds a quiet line, "You pinned a message", without the message.
+- **Pinned messages** (ADR-108, COUPLE_FEATURES.md D5). Pin a message from its options and it shows in a slim bar under the chat header on both phones, with "1 of 3" and one line of it; tap to jump to the message, tap again for the next pin, or open the list of all pins. Up to 20 pins; past that Nook asks you to unpin one first. Only the message's identifier (which includes the time it was written) and the time it was pinned travel to your partner's phone, never its words or media. A protected, view-once or disappearing message shows only "Pinned message". A message deleted for both is unpinned on both phones. Pinning adds a quiet line, "You pinned a message", without the message.
 - **Starred messages** (ADR-108). Star a message from its options and find it again under "Starred messages" in the chat's menu, newest first, tap to jump. Stars stay on this phone and your partner is not told. Up to 1,000 stars. Protected, view-once and disappearing messages cannot be starred.
 - Pins work with a partner on an older Nook too: theirs simply waits until they update, and nothing else stops syncing.
 - Database schema 10 adds the starred messages table.
 
+### Security review fixes
+- **Only messages of your current pairing can be pinned or starred.** A message kept from an earlier pairing or brought back from an archive offers neither, and is refused if asked, so its identifier and the time inside it never reach your partner. A pin from your partner naming a message this phone does not hold in this pairing is ignored: it shows nothing and adds no line until the message arrives.
+- **"[Partner] pinned a message" lines are bounded:** only for messages this phone holds, each pin once, and at most three an hour, so pinning and unpinning over and over cannot fill the chat.
+- **Pinning a message that is already pinned adds no "You pinned a message" line.**
+- **A pinned disappearing message is unpinned even if Nook was locked or closed when it disappeared:** the phone notes it when the message goes and unpins it at the next chance.
+- **Stars end with the pairing:** removing your partner deletes every star, and the Starred page never lists an earlier partner's message under your current partner's name.
+- A pin removed and made again is not announced again while this phone remembers it (the docs said otherwise).
+
 ### Not verified
-- Checked in JVM tests only; not on emulators or real phones. The instrumented migration test for schema 10 was not run.
+- Checked in JVM tests only; not on emulators or real phones. The instrumented migration test for schema 10 and the instrumented database checks of the pairing filter and the star deletion were not run.
 
 ## Restore of Shared Collections, Scope and Delay (2026-12-25)
 
